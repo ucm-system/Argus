@@ -9,6 +9,9 @@
 # 白名单保持为空。
 # 2026-11-30：D-79~D-82 只改语义描述（exist-deploy / mock 预设 / 平台目录服务 / OIDC 对齐），
 # 端点集合不变（61），白名单保持为空。
+# 2026-12-01：D-83 PAT +5（POST/GET /api/v1/tokens、DELETE /api/v1/tokens/{token_id}、
+# GET /api/v1/admin/tokens、DELETE /api/v1/admin/tokens/{token_id}，均已在 openapi 实现），
+# 白名单保持为空。
 
-design_endpoints=61
-sha256=52597dc0ba247f02952453751feb34f54bf8e03bec80a0d6f593107669a304c3
+design_endpoints=66
+sha256=837f3b5ef19ecb3044e82729b1ef2be4c78625a9739d29d15ed78ce9e355e070
