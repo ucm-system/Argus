@@ -28,14 +28,27 @@
 
 ## 2. 鉴权与 RBAC
 
-### 2.1 两种调用方
+### 2.1 调用方与凭据通道（v2.0.6 起三种）
 
 | 调用方 | 方式 | 说明 |
 |---|---|---|
 | Web UI | OIDC authorization code + PKCE → 会话 Cookie | `HttpOnly; Secure; SameSite=Lax; Path=/`；写操作要求 `X-CSRF-Token`（双提交，值来自 `GET /me`） |
-| Jenkins / Agent / CLI | `Authorization: Bearer <JWT>` | 统一身份源签发；JWKS 校验；`aud == clientId`；`exp/nbf` 容差 60s |
+| Jenkins 等服务账号 | `Authorization: Bearer <JWT>` | 统一身份源签发（client_credentials）；JWKS 校验；`aud == clientId`；`exp/nbf` 容差 60s |
+| Agent / `argus` CLI / MCP（D-79） | `Authorization: Bearer ag_pat_…`（PAT） | 平台自签个人令牌，Web 登录后自助创建（§2.5）；查库鉴权、随时吊销；免 CSRF；同一套 RBAC |
 
 无匿名端点（`/healthz`、`/metrics` 除外，按部署要求限制）。
+
+**Agent/CLI 令牌：PAT（D-79，2026-12-01 裁决）**：企业 IdP 对普通用户**没有**非交互签发口子（无
+client_credentials / device flow，见 `docs/research/genet-oidc.md`），Agent / `argus` CLI / MCP 无法自行取得
+Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作还要 CSRF，是浏览器凭据不是机器凭据）。
+因此新增**第三条通道：平台自签 PAT（Personal Access Token）**：
+
+- **不做"永久 JWT"**：JWT 无状态、不可吊销（Genet 的不可吊销会话 JWT 已是反面教材，R5），且 claims 烤死、
+  权限变更不生效。PAT 是**查库的长期令牌**——吊销/过期即时生效，TTL 有上界（默认 90 天）；
+- 明文 `ag_pat_` + 32B 随机**只在创建响应出现一次**，服务端只存 SHA-256；语义与端点见 §2.5，表结构见
+  `03 §3.2` 的 `api_tokens`；
+- D-51 的「服务间用统一身份源 JWT」**保持不变**——那是给真正能配 client_credentials 的服务账号（Jenkins）；
+  PAT 是"人替机器领的令牌"，同一套 RBAC，不设后门。
 
 **与 Genet 的边界（D-48，2026-11-05 调研结论）**：Genet 只有两类身份——浏览器侧的企业 OAuth 会话 Cookie，与机器侧的 `Authorization: Bearer <Open API Key>`（打 `/api/open/*`，key 绑定唯一 namespace）。它**没有** client-credentials / PAT，其 OIDC Provider 默认 `enabled:false` 且只有两个硬编码 client。因此：
 
@@ -81,6 +94,8 @@
 | `GET /tasks*`、`/runners*`、`/profiles`、`/clusters`、`/queue-status`、`/meta`、`/me` | ✅ | ✅ | ✅ |
 | `POST /tasks`、`POST /tasks/{id}/cancel`、`POST /tasks/{id}/retry`、`POST /tasks/{id}/clean` | — | ✅ | ✅ |
 | `GET /secrets` | — | ✅ | ✅ |
+| `/tokens*`（自己的 PAT，D-79） | ✅ | ✅ | ✅ |
+| `/admin/tokens*`（任意人的 PAT，审计/应急吊销） | — | — | ✅ |
 | `/admin/*` | — | — | ✅ |
 | 下载产物/日志 | ✅ | ✅ | ✅ |
 
@@ -94,6 +109,32 @@
 | `GET` | `/auth/callback` | 换取会话，Set-Cookie，302 回 `return` |
 | `POST` | `/auth/logout` | 清会话 |
 | `GET` | `/me` | `{user, role, csrf_token, groups}` |
+
+### 2.5 访问令牌 PAT（D-79）
+
+**为什么**：见 §2.1。Agent / `argus` CLI / MCP 用 `Authorization: Bearer ag_pat_…` 调所有 `/api/v1` 端点，
+RBAC 与人类用户同一套（§2.3）；Bearer 通道天然免 CSRF。
+
+| 方法 | 路径 | 角色 | 说明 |
+|---|---|---|---|
+| `POST` | `/api/v1/tokens` | viewer+（本人） | 创建 PAT。体 `{name, expires_in_days?}`；`expires_in_days` 被 clamp 到 `[1, AG_PAT_MAX_TTL_DAYS]`，缺省 = 上限。201 返回 `{id, token, name, created_at, expires_at}`——**明文只在本次响应出现** |
+| `GET` | `/api/v1/tokens` | viewer+（本人） | 列出自己的令牌：`{id, name, preview, created_at, last_used_at, expires_at, revoked_at}`（无明文；`preview` = 明文前 12 字符） |
+| `DELETE` | `/api/v1/tokens/{id}` | viewer+（本人） | 吊销（立即失效；行保留供审计，`revoked_at` 置位；重复吊销幂等 200）。只能操作自己的——他人的返回 404 |
+| `GET` | `/api/v1/admin/tokens` | admin | 全量列表（含 `user_sub`），审计 / 应急用 |
+| `DELETE` | `/api/v1/admin/tokens/{id}` | admin | 吊销任意用户的令牌（泄露应急通道） |
+
+实现口径：
+
+| 项 | 取值 / 行为 |
+|---|---|
+| 格式 | `ag_pat_` + 64 位 hex（32B `crypto/rand`）；固定前缀让 `FromRequest` 不查库即可分流（Cookie / JWT / PAT / dev subject） |
+| 存储 | 只存 `token_hash`（SHA-256 hex，UNIQUE）、`preview`、`name`、`user_sub`、`groups` 快照与时间字段（`03 §3.2`）；明文与哈希原像不落库、不落日志 |
+| 鉴权 | `FromRequest` 顺序：会话 Cookie → Bearer JWT → PAT。PAT 分支：按哈希查库 → `revoked_at IS NULL` 且未过期 → `Identity{User: user_sub, Groups: 创建时快照, Via: "pat"}`；角色 = 快照 groups × `AG_ROLE_MAP` 现算。吊销 / 过期即时生效（查库）；组成员变化需重建令牌，快照腐化由 TTL 上界兜底 |
+| 过期 | `expires_at` 到期即 401 `UNAUTHENTICATED`；上限 `AG_PAT_MAX_TTL_DAYS`（默认 90 天） |
+| `last_used_at` | 鉴权成功后回写，但**每小时最多一次**（避免每请求写放大；列表页展示用） |
+| 审计 | `token_created` / `token_revoked`（`03 §4.6.1`）；吊销失败（他人 / 不存在）也记 `rejected` |
+| dev 模式 | 端点照常注册（属 `/api/v1`），但 dev 鉴权只认 `Bearer <subject>`，**不消费 PAT**（行为不变） |
+| 已接受的风险 | 用户离开公司后 IdP 账号失效但 PAT 仍可用至过期 / 吊销——内网平台以 TTL 上界 + admin 应急吊销 + 审计兜底；不自建用户生命周期（§12.1 裁决：不自建账号体系） |
 
 ---
 
@@ -357,6 +398,8 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 | `GET/POST` | `/admin/secrets` | 引用列表/登记 |
 | `POST` | `/admin/secrets/{name}/rotate` | 轮换校验 + 审计 |
 | `GET` | `/admin/audit` | 审计（`actor`、`action`、时间） |
+| `GET` | `/admin/tokens` | 全量 PAT 列表（含 `user_sub`；审计 / 应急，D-79） |
+| `DELETE` | `/admin/tokens/{id}` | 吊销任意用户的 PAT（泄露应急；语义见 §2.5） |
 | `DELETE` | `/admin/tasks/{id}/artifacts` | 人工清理产物 |
 
 **`/shared-mounts` 的语义（D-63/D-65）**：这些挂载点由 executor 渲染进**所有** runner Job（含 precheck 与内置
@@ -370,6 +413,18 @@ deploy/clean），`shared_mounts` 表是运行时真源（`AG_SHARED_MOUNTS` 只
 ### 5.5 运维
 
 `GET /healthz`（进程存活）、`GET /readyz`（DB + 存储可写 + 迁移版本；不含 K8s）、`GET /metrics`（Prometheus）。
+
+### 5.6 访问令牌（PAT，D-79）
+
+Agent / CLI / MCP 的机器凭据管理端点，完整语义与实现口径见 §2.5；此处只列目录。
+
+| 方法 | 路径 | 说明 | 成功 |
+|---|---|---|---|
+| `POST` | `/api/v1/tokens` | 创建自己的 PAT（`{name, expires_in_days?}`；明文只回一次） | 201 |
+| `GET` | `/api/v1/tokens` | 列出自己的 PAT（无明文，`preview` 前 12 字符） | 200 |
+| `DELETE` | `/api/v1/tokens/{id}` | 吊销自己的 PAT（幂等；行保留供审计） | 200 |
+| `GET` | `/api/v1/admin/tokens` | 全量列表（admin，审计 / 应急） | 200 |
+| `DELETE` | `/api/v1/admin/tokens/{id}` | 吊销任意 PAT（admin） | 200 |
 
 ---
 

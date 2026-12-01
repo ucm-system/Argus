@@ -55,6 +55,7 @@ web/
 | `/submit` | 提交 Task：一张"服务来源"卡两形态（**部署 XOR 外接**，§10.1 互斥）+ env/secrets + runner 列表（每 runner 一个输入框，按 `input_format` 占位） | 参数说明（只读，来自 `runner.yaml.parameters`） | `GET /runners`、`POST /tasks?dry_run=true`、`POST /tasks` | `submit.png` / `submit-no-deploy.png` |
 | `/runners` | Runner 目录：名称、版本、role、失败策略、`input_format`、参数数、exports/consumes；`?open=<name>` 打开详情抽屉（参数清单、env 声明、placeholder、镜像） | 注册规则 | `GET /runners`、`GET /runners/{name}` | `testers.png` / `tester-drawer.png` |
 | `/profiles` | 执行环境：Profile / 集群 / 命名空间 / 挂载 | 边界说明 | `GET /profiles` | 无独立截图，见 `run-detail.png` 右栏 |
+| `/tokens` | **访问令牌（PAT，D-79）**：创建 / 列表 / 吊销自己的 Agent 令牌。创建成功用一次性弹层展示明文 `ag_pat_…`（一键复制 + "关闭后无法再看"提示），列表只显示 `preview`、`last_used_at`、到期与吊销状态；吊销需二次确认 | 令牌用法说明：`$AG_TOKEN` / `--token` 注入、Bearer 免 CSRF、90 天上限（AG_PAT_MAX_TTL_DAYS），链接 Agent 接入手册 | `GET /api/v1/tokens`、`POST /api/v1/tokens`、`DELETE /api/v1/tokens/{id}` | 无独立截图 |
 
 覆盖自检（§11.2 P0）：列表 ✅（概览全量 Task 表）、详情（runner 管道时间线）✅、报告 ✅、日志 ✅、单输入框提交 ✅、Runner 目录 ✅、取消/重试 ✅（详情页头：取消；重试 = 新 attempt，二次确认"将重新部署"）、环境信息 ✅、部署状态与 Pod 日志 ✅。看板为 P1（§11.4），路由保留、导航项按 `flags.board` 隐藏。
 
@@ -74,6 +75,7 @@ web/
 | 导航项 | viewer | operator | admin |
 |---|---|---|---|
 | 概览 / 提交 Task / Runner 目录 / **集群与队列** | ✅ 可见（提交按钮对 viewer 置灰） | ✅ | ✅ |
+| **访问令牌**（自己的 PAT，D-79） | ✅ | ✅ | ✅ |
 | **管理台**（Profile / Cluster / Secret 引用 / 审计 / 清理产物） | —（不显示入口，直接访问显示无权限页） | — | ✅ |
 
 > `集群与队列` 对 viewer **可见是设计要求的**：普通用户要能自己判断"卡在队列还是卡在平台槽位"（`ARCHITECTURE §10`）；它只读，不提供运维写操作。

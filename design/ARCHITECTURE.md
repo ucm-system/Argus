@@ -73,6 +73,7 @@ Argus 是**对内工具**，以下事项已由团队裁决，本文按结论描�
 | **2.0.2** | 2026-11-11 | **提交页三选一下拉与退役清理**：① 服务来源改为与 runner 行同形态的下拉——Genet（默认）/ Mock / 已有服务（外接三元组），provider 卡片取消（用户裁决：一张卡片一个 deploy runner 太怪）；② `existing-deploy`（与外接语义重复）与改名期并存别名 `service-deploy`/`service-clean` 从目录退役——「已有服务」统一走 service 块，历史 Task 仍按 name@version 解析；③ 整页文件查看器吃满视口高度（预览区 stretch）；④ 结果视图删「runner 明细」卡（与结论重复）；三选一渲染优先度改 **html > csv > json**（用户裁决：完整报告最直观） |
 | **2.0.3** | 2026-11-13 | **D-77：runners 可为 0**——「只验证服务能否启动」（deploy + precheck 探活 + clean）不再要求至少 1 个测试 runner；`deploy` XOR `service` 仍必填其一，上限 200 不变。提交页删除「至少需要 1 个 runner」置灰，空列表给中性说明。另：界面去噪音两轮（规格引用灰字清除、按钮变体约束）、重试回填尾随换行误报修复、编辑器随内容自动长高 |
 | **2.0.5** | 2026-11-26 | **D-78：提交名称可选**——`task.name` 与 `runners[].name` 均改为可选：Task 名缺省取 Task ID；未命名 runner 的执行行名按解析出的注册表 Runner 名派生（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）。派生名只进执行行（`task_runners` / `tasks.resolved`），`tasks.manifest` 保持提交原文。提交页两个名称输入框去必填（placeholder 提示"留空自动生成"），显式给名时的唯一性 / 保留名 / ≤200 字符（D-58）约束不变 |
+| **2.0.6** | 2026-12-01 | **D-79：PAT（个人访问令牌）**——Agent / `argus` CLI / MCP 的机器凭据：企业 IdP 无普通用户非交互签发口子，此前只能手动抠 `ag_session` Cookie。新增第三条鉴权通道：Web 登录后经 `POST /api/v1/tokens` 自助创建 `ag_pat_` 令牌（服务端只存 SHA-256，明文只显示一次；TTL 上限 `AG_PAT_MAX_TTL_DAYS` 默认 90 天，随时可吊销）；`FromRequest` 顺序 Cookie → JWT → PAT；不做"永久 JWT"（不可吊销 + claims 腐化）。D-51 服务间统一身份源 JWT 口径不变（服务账号另配 client_credentials） |
 
 ---
 
@@ -1176,7 +1177,8 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
 约束：
 
 - 每个写操作都要记录操作者（写入 `events.jsonl` 与审计表），**禁止匿名提交**。
-- 服务间调用（Jenkins、Agent）使用统一身份源签发的 JWT + JWKS 校验；控制面 / CLI 调 Genet 的 Open API Key 由 admin 管理（D-48/D-51/D-53 沿用）。
+- 服务间调用（Jenkins 等服务账号）使用统一身份源签发的 JWT + JWKS 校验；控制面 / CLI 调 Genet 的 Open API Key 由 admin 管理（D-48/D-51/D-53 沿用）。
+- Agent / CLI / MCP 的机器凭据走**平台自签 PAT**（D-79）：Web 登录后自助创建、服务端只存 SHA-256、TTL 上界（默认 90 天）、随时可吊销；RBAC 与人类一致，不做永久不可吊销的 JWT。
 - 内置 Runner 的变更（service-deploy / service-clean / endpoint-probe）随平台发版走代码评审，不接受运行时上传。
 
 ### 12.2 网络与执行边界
@@ -1726,4 +1728,5 @@ placeholder: |
 | **D-76** | **UI 重试 = 带参重新提交**：详情页「重试」跳转 `/submit?retry=<task_id>`，用 `GET /tasks/{id}/manifest` 的提交原文回填表单（可修改），提交生成**新 Task（新 ID）**，原 Task 保留不动；attempt 级重放（§7.8）仍保留在 API/CLI（`POST /tasks/{id}/retry`），UI 不再暴露。配套：详情页取消「报告」页签（report.json 只是产物之一，D-74），终态默认「结果」视图（结论 + runner 明细 + 三选一内联渲染 + 产物下载），「事件」并入「执行细节」；`runners.clean_runner` 落库并在 `GET /runners` 回显 | views/07、openapi.yaml |
 | **D-77** | **runners 可为 0**：「测试服务能否启动」（deploy 拉起 + precheck 探活 + 按声明 clean，无任何测试 runner）是常用操作，`runners[]` 下限从 1（D-57）改为 0；`deploy` XOR `service` 必填其一不变（管道永远非空），`maxItems: 200` 不变。提交页允许空 runner 列表直接提交 | openapi.yaml、impl/control-plane.md 提交校验表 |
 | **D-78** | **提交名称可选，缺省自动生成**：`task.name` 与 `runners[].name` 从必填改为可选——Task 名缺省取 Task ID；未命名 runner 的执行行名按解析出的注册表 Runner 名派生（`aisbench-acc`、`aisbench-acc-2`…重名追加序号），派生集合避开用户显式名与注入行保留名（`precheck` / deploy / clean runner 名），显式名永远不被改写。派生名只进执行行（`task_runners` / `tasks.resolved`），`tasks.manifest` 保持提交原文不回填；显式给名时的唯一性、保留名、D-58 上限约束不变。提交页两个名称输入框去必填并提示"留空自动生成" | §10.1、views/07、views/03、openapi.yaml |
+| **D-79** | **PAT 个人访问令牌（Agent / CLI / MCP 的机器凭据）**：企业 IdP 对普通用户无非交互签发口子（无 client_credentials / device flow，`docs/research/genet-oidc.md`），Agent 此前只能手动抠 `ag_session` Cookie。新增第三条鉴权通道：Web 登录后经 `POST /api/v1/tokens` 自助创建 `ag_pat_` 令牌（`ag_pat_` + 32B 随机，服务端只存 SHA-256 + 前 12 字符预览，**明文只显示一次**）；查库鉴权，吊销 / 过期即时生效；角色 = 创建时 groups 快照 × `AG_ROLE_MAP` 现算；TTL 上限 `AG_PAT_MAX_TTL_DAYS`（默认 90 天）；`last_used_at` 每小时最多回写一次；admin 可全量查看与应急吊销（`/api/v1/admin/tokens*`）。**不做"永久 JWT"**——不可吊销 + claims 烤死（Genet R5 教训）；`FromRequest` 顺序 Cookie → Bearer JWT → PAT。D-51 服务间统一身份源 JWT 口径不变（那是可配 client_credentials 的服务账号）；用户离职后 PAT 仍可用至过期 / 吊销是已接受风险（不自建账号体系，§12.1） | §12.1、views/07 §2.1/§2.5/§5.6、views/03 `api_tokens`、impl/control-plane C-2.2/C-8.2/C-10/C-11、openapi.yaml、impl/agent-integration §8/§9 |
 
