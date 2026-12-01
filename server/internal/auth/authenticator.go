@@ -32,6 +32,12 @@ type Config struct {
 	TTL           time.Duration
 	Secure        bool
 
+	// PATLookup 是 PAT（个人访问令牌，D-83）的查库回调（views/07 §2.5）：
+	// 校验 ag_pat_ 明文（不存在 / 已吊销 / 已过期统一返回包装 ErrUnauthenticated 的错误），
+	// 成功返回 Identity{User: user_sub, Role: 快照 groups 现算, Via: "pat"}。
+	// auth 包不做 SQL —— 回调由 api 层注入（依赖倒置）；nil 时 PAT 通道按 401 拒绝。
+	PATLookup func(ctx context.Context, token string) (*Identity, error)
+
 	HTTP *http.Client
 	Now  func() time.Time
 }
@@ -200,13 +206,17 @@ func (a *Authenticator) FromRequest(r *http.Request) (*Identity, error) {
 			}, nil
 		}
 	}
-	// 2) Bearer JWT
+	// 2) Bearer：PAT（ag_pat_ 前缀，D-83）优先分流，其余按 IdP JWT（服务间）走 JWKS。
 	if h := r.Header.Get("Authorization"); h != "" {
 		parts := strings.SplitN(h, " ", 2)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 			return nil, fmt.Errorf("%w: Authorization 头格式非法", ErrUnauthenticated)
 		}
-		claims, raw, err := a.provider.VerifyJWT(r.Context(), strings.TrimSpace(parts[1]))
+		token := strings.TrimSpace(parts[1])
+		if strings.HasPrefix(token, PATPrefix) {
+			return a.identityFromPAT(r.Context(), token)
+		}
+		claims, raw, err := a.provider.VerifyJWT(r.Context(), token)
 		if err != nil {
 			return nil, err
 		}
@@ -220,6 +230,15 @@ func (a *Authenticator) FromRequest(r *http.Request) (*Identity, error) {
 		}, nil
 	}
 	return nil, fmt.Errorf("%w: 缺少会话或承载令牌", ErrUnauthenticated)
+}
+
+// identityFromPAT 走查库校验（D-83）：Lookup 由 api 层注入（本包不做 SQL）。
+// Via = "pat"：Bearer 通道天然免疫 CSRF，CheckCSRF 直接放行。
+func (a *Authenticator) identityFromPAT(ctx context.Context, token string) (*Identity, error) {
+	if a.cfg.PATLookup == nil {
+		return nil, fmt.Errorf("%w: PAT 鉴权未启用（未配置令牌存储）", ErrUnauthenticated)
+	}
+	return a.cfg.PATLookup(ctx, token)
 }
 
 // CSRFFor 返回该请求会话对应的 CSRF token（供 GET /me 下发）。

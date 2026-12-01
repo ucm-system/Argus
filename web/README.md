@@ -156,7 +156,7 @@ export function applyIdentity(identity: Identity): void {
 | 认证头 | OIDC 会话走 Cookie，**不发** Bearer（免得后端优先读 Bearer 里的假 subject 盖掉会话身份）；dev 部署才发 `Authorization: Bearer <subject>` |
 | 401 | `handleUnauthorized()`：OIDC 部署 → `location.assign('/auth/login?return=<当前路径+查询串>')`；dev 部署**什么都不做**；一次会话只跳一次（`sessionStorage` guard），`/me` 成功后清除 guard |
 | 403 | 不当网络错误：`ErrorState` 渲染成「无权限：&lt;message&gt;」，**不给重试按钮** |
-| 角色 UI | 顶栏显示 `user` + 角色徽章（viewer 灰 / operator 蓝 / admin 琥珀）；下拉里 OIDC 有「登出」（`POST /auth/logout` → 回 `/`），dev 有「切换 dev 身份」 |
+| 角色 UI | 顶栏显示 `user` + 角色徽章（viewer 灰 / operator 蓝 / admin 琥珀）；下拉里 OIDC 有「访问令牌」（PAT 弹层，D-79：生成明文只显示一次 / 列表手动刷新 / 两段确认吊销）与「登出」（`POST /auth/logout` → 回 `/`），dev 有「切换 dev 身份」 |
 | viewer 只读 | 提交 / 校验 / 取消 Run 按钮置灰 + `title="需要 operator 角色"`，页脚写明只读；不靠后端 403 兜底 |
 
 dev 部署与 mock 模式都没有 `/auth/*`：`/me` 无 `csrf_token` → mode=dev，不会触发登录跳转。
