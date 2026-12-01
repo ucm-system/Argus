@@ -13,5 +13,8 @@
 # GET /api/v1/admin/tokens、DELETE /api/v1/admin/tokens/{token_id}，均已在 openapi 实现），
 # 白名单保持为空。
 
-design_endpoints=66
-sha256=837f3b5ef19ecb3044e82729b1ef2be4c78625a9739d29d15ed78ce9e355e070
+# 2026-12-01：观测层 +5（GET /pool、/podgroups、/services、/services/{release}、/blocked，
+# 07-api.md §5.7），均已在 openapi 实现，白名单保持为空。
+
+design_endpoints=71
+sha256=0a5c3a064e92301b49d3116689d2b0f0218ffd0a422c7d482ea33070dcf90bb5

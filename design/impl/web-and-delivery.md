@@ -46,12 +46,12 @@ web/
 
 | 路由 | 页面 | 右栏 | 数据来源 | 原型截图 |
 |---|---|---|---|---|
-| `/` | **概览 = 系统状态 + 全量 Task 表**（D-62）：KPI 四卡（紧凑档：p-4 + 24px 数值）+ **完整 Task 表格**（Excel 式列筛选 + 分页 + 深链 URL）；「进度 / 结果」列把**执行进度**（已结束 E / T，运行中标注部署排队或执行中）与**执行结果**（失败 / 成功 / 跳过 / 取消分段，失败最先）分开表达（#114，口径 = `succeeded+failed+skipped+canceled` / total）；右上「新建 Task」。搜索框只做**页内查找**（`GET /tasks` 契约无名称/ID 查询参数，未知过滤字段返回 400）：输入框 placeholder、命中计数与空态都写明"在当前页 N 条内查找，不跨页"，只有关键字时空态不提示"放宽列筛选"（#113；全量搜索需后端支持，单独开 Issue） | 无（宽表，右栏取消；排队信息并入 KPI 区） | `GET /tasks`、`GET /tasks/facets`、`GET /queue-status`（30s 轮询） | `dashboard.png` |
+| `/` | **概览 = 系统状态 + 全量 Task 表**（D-62）：KPI 四卡（紧凑档：p-4 + 24px 数值）+ **完整 Task 表格**（Excel 式列筛选 + 分页 + 深链 URL）；「进度 / 结果」列把**执行进度**（已结束 E / T，运行中标注部署排队或执行中）与**执行结果**（失败 / 成功 / 跳过 / 取消分段，失败最先）分开表达（#114，口径 = `succeeded+failed+skipped+canceled` / total）；右上「新建 Task」。搜索框只做**页内查找**（`GET /tasks` 契约无名称/ID 查询参数，未知过滤字段返回 400）：输入框 placeholder、命中计数与空态都写明"在当前页 N 条内查找，不跨页"，只有关键字时空态不提示"放宽列筛选"（#113；全量搜索需后端支持，单独开 Issue）。**刷新口径**：排队摘要每 30s、KPI（`getDashboardStats` 在真实接口下是 tasks×200 + runners + queue-status 三次请求）每 60s 自动重拉，页面不可见时不打；Task 表**不自动刷新**（§2.4），页头「刷新」一键重拉三路并标出更新时间；行可点（鼠标点行内非交互区域进详情，键盘走名称链接）。右上「新建 Task」 | 无（宽表，右栏取消；排队信息并入 KPI 区） | `GET /tasks`、`GET /tasks/facets`、`GET /queue-status`（30s 轮询） | `dashboard.png` |
 | `/runs` | **仅作兼容重定向**：`/runs?<query>` → `/?<query>`（保留全部筛选与分页参数，旧链接与文档不失效）；`/runs/{id}` → `/tasks/{id}` | — | — | `runs.png` |
-| `/tasks/$taskId` | 详情：概要 kv、**runner 管道时间线**（串行链路：deploy → pre_check → tests → clean，逐节点展开）、attempt 切换、节点详情（deploy / runner） | 事件时间线（首屏 `GET /tasks/{id}/events/history`，之后由 SSE 增量） | `GET /tasks/{id}` + `events/history` + SSE | `run-detail.png` |
-| `/tasks/$taskId?tab=report` | 报告：指标表（按 labels 分组；仅 `result.json` 存在时渲染——D-74 三选一，仅 html/csv 的 runner 以产物预览/下载为主）、`report.md`、产物下载 | 报告分工说明 | `GET /tasks/{id}/attempts/{n}/runners/{seq}/result`、`GET /tasks/{id}/report.md`、`GET /tasks/{id}/artifacts`、`GET /tasks/{id}/files?path=` | `run-detail.png` 的「结果指标」卡 |
-| `/tasks/$taskId?node=runner:N&tab=logs` | 日志：runner 执行记录级定位、跟随/分页 | 日志边界说明 | `GET /tasks/{id}/attempts/{n}/runners/{seq}/logs?stream=stdout&follow=1`（fetch 流） | `run-detail.png` |
-| `/tasks/$taskId/file?path=&attempt=&seq=` | **Task 详情上的文件弹窗**（2026-11-26）：不再切成孤立整页；桌面大弹窗承载 JSON / CSV / HTML / 文本预览与下载，背景保留当前 Task。URL 不变，刷新、收藏与分享仍可直接打开；关闭回到该 Task。所有现有 `/file` 入口共用这一形态 | 无独立右栏 | 复用 `GET /tasks/{id}/artifacts` 与 `/files?path=` | — |
+| `/tasks/$taskId` | 详情：页头 = **Task 名**（与列表"名称主行 + ID 副行"同口径；未起名时只显示 ID）+ 状态徽标 + 可复制的 ID + `Attempt #N · 提交人 · 提交时间 · 耗时`；「执行细节」= 四个块：**执行概览**卡（统计条：执行进度 / 耗时 / 提交人 / Endpoint + attempt 切换 + **runner 管道时间线**：串行链路 deploy → pre_check → tests → clean，节点 = 角色标签 + 状态点 + 名称 + 「状态 · 耗时」，连接线按"已走过 / 未走到"分色）→ 部署（phase / 水位 / Pods / Pod 日志）→ 选中 runner 的详情（执行信息 / 产物引用可点进查看器 / 日志）→ 执行事件（竖向时间线） | 事件时间线（首屏 `GET /tasks/{id}/events/history`，之后由 SSE 增量） | `GET /tasks/{id}` + `events/history` + SSE | `run-detail.png` |
+| `/tasks/$taskId?tab=result\|detail` | 页签深链：`tab` **只记录用户显式的选择**——点回当前状态的缺省页签（终态 = 结果，运行中 = 执行细节）即删除参数，所以"刚打开"的详情永远是干净的 `/tasks/:id`（分享、书签、重试回跳都依赖这一点）；首次加载与"跑完自动切到结果"都不写参数。页签切换 push（后退回上一页签）。**结果视图** = 结论 + 主动作行 + runner 结果 + 产物下载（D-74；「报告」页签已取消，`/tasks/:id/report` 重定向回详情） | — | `GET /tasks/{id}/attempts/{n}/runners/{seq}/result`、`GET /tasks/{id}/artifacts`、`GET /tasks/{id}/files?path=`、`GET /tasks/{id}/bundle` | `run-detail.png` |
+| `/tasks/$taskId?attempt=N&node=runner:N` | 节点 / attempt 深链（`replace`，不堆历史）：`node` 选中管道节点（runner 详情 + 日志面板），缺省选中正在跑的节点、终态失败任务默认落在**失败的 runner**上（排障一步到日志）；`attempt` 切到历史 attempt（只读），换 attempt 时清掉 `node`；两者等于缺省值时不写。非法值（不存在的 seq / attempt、不是 `runner:N` 形态）静默回退并从 URL 删除 | — | `GET /tasks/{id}/attempts/{n}/runners/{seq}/logs`（按游标追加，运行中轮询） | `run-detail.png` |
+| `/tasks/$taskId/file?path=&attempt=&seq=` | **Task 详情上的文件弹窗**（2026-11-26）：不再切成孤立整页；桌面大弹窗承载 JSON / CSV / HTML / 文本预览与下载，背景保留当前 Task。URL 不变，刷新、收藏与分享仍可直接打开；关闭回到该 Task。所有现有 `/file` 入口共用这一形态。关闭的两种路径：站内打开 → `navigate(-1)`，**原样回到打开前的 URL**（页签 / 节点都在）；直接加载的文件链接 → 回到干净的详情地址（只保留 `tab` / `node`） | 无独立右栏 | 复用 `GET /tasks/{id}/artifacts` 与 `/files?path=` | — |
 | `/tasks/$taskId?node=deploy&pod=<pod>` | 部署 Pod 日志：按 Pod 分页签 + 重启/gap 标记 | Pod 拓扑与区间；**排队中显示 deploy-state.json 的 phase / 水位 / 已等待时长**（无位次，D-46） | `GET /tasks/{id}/deploy-state`、`GET /tasks/{id}/attempts/{n}/runners/{deploy_seq}/logs`；排队期无 Pod 时显示"尚未产生 Pod" | `deploy-logs.png` |
 | `/submit` | 提交 Task：**单页专业表单，按主次分四块**（#111，不做成向导）：① **服务来源**卡（Segmented「平台部署 / 已有服务」显式互斥，当前 deploy runner 的版本 / input_format / clean 注入可读；YAML 状态三态——空白=中性"尚未填写"、语法错误、语法有效并注明"配置完整性以提交校验为准"，空白不显示"配置有效"）；② **测试配置**卡（Task 名称 + runner 通用输入行，示例可查看 / 填入，校验与格式化就地生效）；③ **高级配置**（env / secrets / precheck / 执行环境折叠为一组，已填内容或 off 时自动展开；能力一个不少）；④ **提交检查与动作**（sticky 页脚：服务来源 / Runner 输入 / 校验状态三枚检查 chip +「校验」secondary +「提交」primary 蓝色主按钮） | 参数说明（只读，来自 `runner.yaml.parameters`） | `GET /runners`、`POST /tasks?dry_run=true`、`POST /tasks` | `submit.png` / `submit-no-deploy.png` |
 | `/runners` | Runner 目录：名称、版本、role、失败策略、`input_format`、参数数、exports/consumes；`?open=<name>` 打开详情抽屉（参数清单、env 声明、placeholder、镜像） | 注册规则 | `GET /runners`、`GET /runners/{name}` | `testers.png` / `tester-drawer.png` |
@@ -85,6 +85,9 @@ web/
 | **管理台**（Profile / Cluster / Secret 引用 / 审计 / 清理产物） | —（不显示入口，直接访问显示无权限页） | — | ✅ |
 
 > `集群与队列` 对 viewer **可见是设计要求的**：普通用户要能自己判断"卡在队列还是卡在平台槽位"（`ARCHITECTURE §10`）；它只读，不提供运维写操作。
+
+**用户头像（程序化、随机外观）**：顶栏与用户菜单展示一个内联 SVG 机器人头像，造型参考 BotStyle Studio（squircle / blob / hexagon 等），由 `GET /me` 的 `user` 做 32 位哈希后确定性生成——同一用户刷新/换设备不变，不同用户自然分散；纯前端、零网络、零新依赖。头像只是身份装饰，**不承载权限信息**，角色仍以 `/me` 的 `role` 与服务端 403 为准；`dev` 模式下 subject 为空时回退到 `argus`。
+
 ### 2.3 错误与失败的呈现（三件套，不许只有 toast）
 
 实测过的一次事故：提交失败的错误条渲染在表单最顶部、而用户视线停在底部按钮上，`[role=alert]` 的 `top=-279`、`inViewport=false`——错误"存在但看不见"。所以规则是：
@@ -239,10 +242,26 @@ const onFrame = (e: Envelope) => {
 
 确认后统一 `POST`（带 `X-CSRF-Token` 双提交，C-10），按钮进入 pending 态并禁用；成功不跳转，只让 SSE 把状态推回来（避免本地乐观更新与"先落库者为准"打架，§6.6 取消竞态）。
 
+#### 4.5 全局导航与快捷键（2026-11-30）
+
+| 能力 | 做法 | 边界 |
+|---|---|---|
+| 命令面板 `Ctrl / ⌘ + K` | 页头「搜索」按钮或快捷键打开顶部命令面板（Radix Dialog：焦点陷阱 + Esc + 关闭后焦点归还）。三组条目：**页面**（与左侧导航同源，管理台只对 admin 出现）、**Task**（输入里带 `t-YYYYMMDD-XXXX` 即给"打开 Task"；另列最近 6 个 Task，按名称 / ID / 提交人过滤）、**Runner**（输入非空时按名称 / 显示名 / 说明过滤目录，选中 = `/runners?open=`）。`combobox` + `listbox` 语义：↑↓ 移动、Enter 执行、Esc 关闭 | 已有别的模态（取消确认、抽屉）时不抢；匹配是大小写不敏感的 `includes`，不引 fuzzy 库、不做拼音；Runner 目录会话内缓存一次、最近 Task 缓存 30s，关闭即清空输入 |
+| `/` | 概览页非输入态按下 → 聚焦页内查找框；查找框里 Esc 清空 | 焦点已在输入控件 / CodeMirror 里时不插手 |
+| `Ctrl / ⌘ + B` | 折叠 / 展开侧栏（shadcn Sidebar 自带，cookie 持久） | — |
+| 路由切换 | 主内容 150ms 淡入（`motion-safe:animate-fade-in`，按 pathname 作 key） | `prefers-reduced-motion` 下直接显示终态 |
+
 ### 5 样式与设计令牌
 
 **结论：Tailwind CSS v4 + shadcn/ui 为实现基座，原型 CSS 不再作为实现依赖（K-2）。**
 
+- **容器与状态表达纪律（2026-12-01 识图审计后新增）**：
+  - **一卡一层**：卡片里不再嵌带边框/染底的块。结论、警告用 `Banner`（左侧 3px 语义色条，不染底不描边）；统计用一行等宽小字（不画竖线格子）；产物/事件分组用发丝分隔线。首屏带边框容器 ≤ 3 个（页面卡 + 日志终端 + 事件卡）。
+  - **状态两形态**（`Badge`）：普通态（ok / info / primary / muted）= 色点 + 文字，**无底无框**；注意态（warn / err）= 柔和染底胶囊 + 图标。全屏同一状态的染底胶囊 ≤ 2 枚（页头 + 当前对象）；成功态逐行不重复标记。角色 / 输入格式 / 失败策略 / 版本这类**元信息不是状态**——纯文本或弱底 `Tag`，不用彩色徽标。
+  - **每项事实只出现一次**：Attempt / 耗时 / 提交人 / 提交时间 / 状态在全页各出现一处（Attempt 在概览的切换器、耗时在页头副行或统计行、状态在页头徽标 + 当前对象行）。「Task 已结束，日志不再更新」每个日志面板至多一处。
+  - **可点性词汇**：行可点 = 行尾常驻 `›` + hover 底色 + 手型（键盘走行内链接，`tr` 不加 tabIndex）；文字动作 = `secondary` 描边按钮（刷新 / 校验 / 复制 / 下载，图标按钮必须带文字）；`ghost` 只留给「返回」与次要行内操作；`↗` 只给真正跳离当前页的链接；展开/收起只用 chevron；蓝色只给可点元素与主操作，静态文本（版本号 / Endpoint / ID）不用链接色、不做胶囊。
+  - **动作层级**：一屏至多一个实心主按钮；顶栏不放「新建 Task」（侧栏 + 命令面板已覆盖，避免在管理台等页面抢页内主操作）；失败日志类主动作 = 实心蓝，「修改并重新提交」= 次级；空值行不渲染；只有 1 页时不渲染翻页控件。
+  - **弹层**：初始焦点落在面板（`initialFocus="panel"`，表单类传 `field`），不落在关闭按钮；遮罩 50–55% + 轻微 blur。
 - **强调色纪律（#111~#117 UX 改造）**：**蓝色（`--color-primary`）是唯一的行动与交互强调色**——主按钮（shadcn `primary` variant = `bg-primary`，不再用墨黑）、Task ID / 链接与可点击资源、当前导航 / 选中页签 / 选中 Runner、输入框焦点环与关键节点选中态，全部同源；墨色（`--color-ink`）只保留给正文与框架（深色 toast 面）。语义色只表达状态：绿=成功/通过、红=失败/错误、琥珀=等待/警告、灰黑=普通信息与次要操作；不给卡片大面积染色、不用渐变、不用颜色代替文字状态。
 - **字号层级（#117）**：`--text-sm` 14px（正文 / 表格内容）≥ `--text-xs` 13.5px（辅助说明 / 关键操作文字 / sm 按钮 / 徽标）≥ `--text-2xs` 12px（仅非关键元信息：时间戳、mono 引用、表头角标）；11px 档已取消。中文正文、表格内容与关键操作文字不低于 13.5px。
 - **主题映射**：把原型 `tokens.css` 的色板 / 字号 / 圆角 / 间距搬进 shadcn 的 CSS 变量（`--background`、`--foreground`、`--primary`、`--muted-foreground`、`--border`、`--ring`…），放在 `globals.css`；业务组件只用语义变量，**禁止裸 hex**（保留原型的配色纪律）。
@@ -275,7 +294,8 @@ pyftsubset NotoSansSC[wght].ttf --text-file=.cache/glyphs.txt \
 | 首屏 budget / 拆包 | entry JS ≤ 250KB gz（Tailwind + shadcn 基元）、CSS ≤ 60KB gz、字体 178KB（latin preload，中文 `swap`）、LCP < 2.5s；每个 route `lazyRouteComponent`，CodeMirror / `react-virtual` / `report.md` 渲染器各自独立 chunk，不进首屏 |
 | 表格虚拟化阈值 | Task 列表 > 100 行、日志 > 10k 行；低于阈值渲染完整 DOM（否则滚动条跳动） |
 | SSE 降级 | 见 §3 第 4 条；降级时页头显示"实时更新已降级为 5s 轮询"，不静默 |
-| 键盘可达 | 全局 skip link（跳到主内容 / 跳到导航）；focus 环统一 `--ring`（3px，不用 `outline:none`）；可点击表格行用 `tabIndex=0` + `Enter/Space` 且整行有 `<a>` 语义兜底；Dialog/Sheet 用 shadcn 自带的焦点陷阱 + `Esc` + 关闭后焦点归位 |
+| 键盘可达 | 全局 skip link（跳到主内容 / 跳到导航）；focus 环统一 `--ring`（3px，不用 `outline:none`）；可点击表格行用 `tabIndex=0` + `Enter/Space` 且整行有 `<a>` 语义兜底——**概览 Task 表的实现有意偏离**：行只做鼠标热区（点非交互区域进详情），键盘走名称链接，`tr` 不加 `tabIndex`（否则每行两个 Tab 站，密集表格里反而更慢）；Dialog/Sheet 用 shadcn 自带的焦点陷阱 + `Esc` + 关闭后焦点归位 |
+| 快捷键 | 见 §4.5：`Ctrl / ⌘ + K` 命令面板、`/` 聚焦页内查找、`Ctrl / ⌘ + B` 折叠侧栏；快捷键一律在 `keydown` 上 `preventDefault`，并避开输入态（命令面板除外，它在任何焦点下都可用） |
 | 状态表达 | 状态不只靠颜色：badge 一律"文字 + 色"，链路节点带 `aria-label`；弱化文字用 `--muted-foreground`（对应原型 `#667085`，4.9:1），中文正文不低于 13.5px；只中文不引 i18n 库，文案集中在 `lib/copy.ts`（同时作为子集采集源） |
 | 动效 | 用 Tailwind `motion-safe:` 变体；全局 `@media (prefers-reduced-motion: reduce)` 关掉位移/缩放/animation |
 
@@ -405,10 +425,12 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | `AG_DB_DSN` | 必填 | Secret 注入；含 `sslmode=require` |
 | `AG_DB_MAX_OPEN_CONNS` | `20` | 状态查询 P95 300ms 的关键参数 |
 | `AG_STORAGE_ROOT` | `/storage-root` | NFS 挂载点，承载 `<task_id>/attempts/<n>/…` 产物树与报告 |
-| `AG_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` | 必填 | 会话 cookie 流程；`_CLIENT_SECRET` 来自 Secret |
-| `AG_OIDC_SCOPES` / `AG_OIDC_ROLE_CLAIM` | `openid profile email groups` / `groups` | 需要 `groups` 才能映射 `viewer/operator/admin` 三组 |
+| `AG_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` | 必填（oidc；oauth2 复用后两项） | 会话 cookie 流程；`_CLIENT_SECRET` 来自 Secret；`oauth2` 无 discovery，不使用 `_ISSUER` |
+| `AG_OIDC_SCOPES` / `AG_OIDC_ROLE_CLAIM` | `openid profile email groups` / `groups` | 需要 `groups` 才能映射 `viewer/operator/admin` 三组；oauth2 下 scopes 为空时用 `base.profile` |
+| `AG_OAUTH2_AUTHORIZE_URL` / `_TOKEN_URL` / `_USERINFO_URL` | 无（仅 oauth2 模式必填） | 无 OIDC discovery、不发 id_token 的企业 IdP（如 UniPortal）；缺失启动即失败 |
+| `AG_OAUTH2_LOGOUT_URL` / `_SUBJECT_FIELD` / `_DISPLAY_FIELD` / `_GROUPS_FIELD` | 空 | 可选：登出端点（本期不参与流程）与 userinfo 字段映射；空 = 自动识别 / 用户标识即唯一组 |
 | `AG_SESSION_COOKIE` / `_TTL` / `_KEY` | `ag_session` / `8h` / 必填 32B | `HttpOnly; Secure; SameSite=Lax; Path=/`；签名密钥轮换时新老共存 1 个 TTL |
-| `AG_AUTH_MODE` | `oidc` | `dev` 仅在 dev 环境允许，**其他环境启动即拒绝** |
+| `AG_AUTH_MODE` | `oidc`（chart 默认；代码默认 `dev`） | `dev` 仅在 dev 环境允许，**其他环境启动即拒绝**；`oidc` / `oauth2` 二选一 |
 | ~~`AG_GENET_BASE_URL` / `_TOKEN_FILE`~~ | - | **v2 移出平台配置（D-70）**：Genet OpenAPI 地址与 Open API Key 经 Task 级 `secret_env` 注入 service-deploy / service-clean runner；genet-local 地址在 dev values 经 runner env 传入 |
 | `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限，K-6）；排队计入窗口，取消不受限 |
 | `AG_CLUSTERS_DIR` / `_DEFAULT_CLUSTER` / `_EXECUTOR_NAMESPACE` | `/etc/argus/clusters` / 空 / `argus` | 一集群一 `.kubeconfig`；未指定时用默认集群（生产建议显式）；Job 与 PVC 所在 namespace |
@@ -420,6 +442,10 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | `AG_SSE_HEARTBEAT` | `15s` | 心跳间隔；客户端 3× 判假活 |
 
 **OIDC 参数**：只用标准 discovery（`<issuer>/.well-known/openid-configuration`），JWKS 缓存 10min；服务调用走 `Authorization: Bearer <JWT>`，`aud` 必须等于 `clientId`，`exp/nbf` 容许 60s 偏移；不实现密码模式、不实现 token 透传到 Runner。
+
+**OAuth2 参数（`AG_AUTH_MODE=oauth2`）**：不拉 discovery、不验 id_token（因此**不接受 Bearer**），三个端点手填；授权跳转只带 `response_type/client_id/redirect_uri/scope/state`（**不带** nonce/PKCE）；token 与 userinfo 均为 `POST application/json`，响应体上限 1MiB，只有 HTTP ≥500 算传输层失败。userinfo 支持 `data/user/profile/userInfo` 信封，并按可配字段（`AG_OAUTH2_SUBJECT_FIELD` / `_DISPLAY_FIELD` / `_GROUPS_FIELD`）归一化身份；角色仍走 `AG_ROLE_MAP`（未命中默认 `operator`，`*` 为通配）。登录成功只记 `subject/display/groups/role`，不记 token 与档案原文。
+
+**角色默认值**：映射未命中时默认 `operator`（不再是 `viewer`）；`AG_ROLE_MAP` 形如 `ag-admins=admin,ag-ops=operator`，`*=admin` 仅用于临时/内网环境，正式环境应写明确名单并删除 `*`。
 
 **多集群 kubeconfig**：Secret `argus-clusters` 的 key = `<cluster-name>.kubeconfig`，挂到 `CLUSTERS_DIR`。轮换流程：① 更新 Secret（`kubectl create secret ... --dry-run=client -o yaml | kubectl apply`）→ ② 控制面 fsnotify 感知后重建 `rest.Config` 与 client（**不重启**），并在 `clusters` 表写一条 `credential_rotated` 审计事件 → ③ 新 Task 用新凭据，已运行的 Job 不受影响。**不把 kubeconfig 写进数据库**（避免凭据入库），库里只存集群名、namespace、`kubeconfig_key` 与最近连通性检查结果。
 

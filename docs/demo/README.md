@@ -1,6 +1,6 @@
 # TestPlane · 演示截图
 
-**01–09 是真实后端 + 真实 kind 集群数据**；**10–14 带 `-mock` 后缀，是用 mock 数据截的**（只展示形态，不代表真实执行）。文件名与下表**一一对应**，改文件名必须同步本表。
+**01–09 是真实后端 + 真实 kind 集群数据**；**10–14 带 `-mock` 后缀，是用 mock 数据截的**（只展示形态，不代表真实执行）；**20–21 是用户头像组件与顶栏用户菜单的预览**。文件名与下表**一一对应**，改文件名必须同步本表。
 
 | 文件 | 界面 | 数据来源 | 这一屏要证明什么 |
 |---|---|---|---|
@@ -18,8 +18,24 @@
 | `12-three-columns-1280-mock.png` | 1280 三列 | mock | 页头分隔线正对 240 / vw−288，三列等高 |
 | `13-two-columns-900-mock.png` | 900 收右栏 | mock | 768–1024 隐右栏，左栏仍钉住 |
 | `14-stacked-480-mock.png` | 480 堆叠 | mock | <768 单列 + 抽屉导航 |
+| `20-bot-avatars.png` | 用户头像（GrotBot 风格） | 组件预览 | 渲染器照搬 BotStyle Studio（viyozc，Apache-2.0）：用户名哈希从 12 套原版预设里确定性选一套（形状/配色/眼睛几何照搬），同一用户稳定 |
+| `21-user-menu-avatar.png` | 顶栏用户菜单 | mock | 26px 头像 + 角色徽章；下拉里 36px 头像、身份来源与 groups 排障 |
 
 > 截图里的 Run ID（`r-20261105-*`）是当次演示的真实记录，集群重置后无法复现；看形态而非复现数据。
+
+## `20–26 ux-*`：2026-11-30 体验优化后的关键页（mock，1440 宽）
+
+由 `web/tests/ux-screenshots.spec.ts` 生成（每个页面还另截 1280 / 1920 两档，落在 `web/.data/ux-overhaul/`，不入库）；入库的是 **1440** 这一档，给 PR 评审肉眼复核用。改了这些页面就重跑并把副本换掉。
+
+| 文件 | 界面 | 这一屏要证明什么 |
+|---|---|---|
+| `20-ux-overview.png` | 概览 | KPI 四卡 + 「更新于」小字 + 页头刷新；Task 表行可点、名称主行 + ID 副行、等宽进度 `E/T` + 细条 |
+| `21-ux-detail-success.png` | Task 详情 · 成功（结果页签） | 结论 + 主动作「查看报告」+ 计数条 + runner 结果 + 产物下载；页头标题是 Task 名，ID 可复制 |
+| `22-ux-detail-failed.png` | Task 详情 · 失败（结果页签） | 「测试 runner「…」失败」+ 影响 + 下一步，主动作「查看失败日志」 |
+| `23-ux-detail-exec.png` | Task 详情 · 执行细节（深链 `?tab=detail`） | 执行概览卡：统计条 + attempt 胶囊 + 管道时间线（连接线分"已走过 / 未走到"）；失败任务默认选中失败的 runner → 日志面板直接可见 |
+| `24-ux-runners.png` | Runner 目录 | 名称格 = 显示名主行 + mono 名副行，整格可点开抽屉 |
+| `25-ux-clusters.png` | 集群与队列 | 平台槽位四瓦片 + 用量条 + 「更新于」与刷新 |
+| `26-ux-submit.png` | 提交 Task | ① 服务来源 ② 测试配置 ③ 高级配置 + sticky 提交检查（本轮未改，作对照） |
 
 ## 怎么重新生成
 
@@ -33,6 +49,7 @@ $env:DEMO_RUNS='{"green":"r-...","red":"r-...","deploy":"r-..."}'
 $env:DEMO_OUT='..\.data\demo\shots'
 node tests/demo-capture.mjs
 
-# 3) mock 形态（CI 友好，不依赖后端）
-pnpm exec playwright test tests/demo.spec.ts
+# 3) 20–26 ux-*：mock、三档宽度，断言无横向溢出 / 无脚本错误；入库副本取 1440
+pnpm exec playwright test tests/ux-screenshots.spec.ts
+Copy-Item .data\ux-overhaul\overview-1440.png ..\docs\demo\20-ux-overview.png   # 其余六张同理
 ```

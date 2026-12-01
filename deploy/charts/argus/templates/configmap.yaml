@@ -37,23 +37,67 @@ data:
   AG_SSE_REPLAY_HOURS: {{ .Values.config.sseReplayHours | quote }}
   {{- if eq .Values.config.deployProvider "genet" }}
   AG_GENET_BASE_URL: {{ .Values.genet.baseURL | quote }}
-  AG_GENET_INSECURE: {{ .Values.genet.insecure | quote }}
   {{- if .Values.genet.caFile }}
   AG_GENET_CA_FILE: {{ .Values.genet.caFile | quote }}
   {{- end }}
   {{- end }}
-  {{- if eq .Values.config.authMode "oidc" }}
-  AG_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}
+  {{- /* 观测层（观测指南 §3.5）：与 genet 块相互独立（红线 #12/#13）。
+       API Key 是敏感项，走 deployment 的 secretKeyRef，不进 ConfigMap。
+       AG_GENET_INSECURE 整张 ConfigMap 只渲染一次：观测已配置 URL 时以
+       observe.genet.insecure 为准，否则沿用 genet.insecure（无消费者时的兼容回退）。 */}}
+  AG_OBSERVE_ENABLED: {{ .Values.observe.enabled | quote }}
+  {{- if and .Values.observe.enabled .Values.observe.genet.url }}
+  AG_GENET_URL: {{ .Values.observe.genet.url | quote }}
+  AG_GENET_INSECURE: {{ .Values.observe.genet.insecure | quote }}
+  {{- if .Values.observe.genet.caFile }}
+  AG_GENET_CA_FILE: {{ .Values.observe.genet.caFile | quote }}
+  {{- end }}
+  AG_GENET_POLL_INTERVAL: {{ .Values.observe.genet.pollInterval | quote }}
+  AG_GENET_TIMEOUT: {{ .Values.observe.genet.timeout | quote }}
+  {{- else if eq .Values.config.deployProvider "genet" }}
+  AG_GENET_INSECURE: {{ .Values.genet.insecure | quote }}
+  {{- end }}
+  {{- if and .Values.observe.enabled .Values.observe.k8s.namespaces }}
+  AG_K8S_OBSERVE_NAMESPACES: {{ join "," .Values.observe.k8s.namespaces | quote }}
+  {{- end }}
+  {{- if and .Values.observe.enabled .Values.observe.k8s.poolNodeSelector }}
+  AG_K8S_POOL_NODE_SELECTOR: {{ .Values.observe.k8s.poolNodeSelector | quote }}
+  {{- end }}
+  {{- if and .Values.observe.enabled (not (typeIs "invalid" .Values.observe.k8s.reserveRatio)) }}
+  AG_K8S_RESERVE_RATIO: {{ .Values.observe.k8s.reserveRatio | quote }}
+  {{- end }}
+  {{- if or (eq .Values.config.authMode "oidc") (eq .Values.config.authMode "oauth2") }}
+  # 通用身份项：oidc 与 oauth2 共用（oauth2 复用 AG_OIDC_* 的 client/回调/scope/角色映射）。
   AG_OIDC_CLIENT_ID: {{ .Values.oidc.clientID | quote }}
   AG_OIDC_REDIRECT_URL: {{ .Values.oidc.redirectURL | quote }}
   AG_OIDC_SCOPES: {{ .Values.oidc.scopes | quote }}
   AG_OIDC_ROLE_CLAIM: {{ .Values.oidc.roleClaim | quote }}
-  AG_OIDC_CLIENT_AUTH: {{ .Values.oidc.clientAuth | quote }}
   AG_ROLE_MAP: {{ .Values.oidc.roleMap | quote }}
   AG_ADMIN_USERS: {{ .Values.oidc.adminUsers | quote }}
   AG_SESSION_COOKIE: {{ .Values.session.cookie | quote }}
   AG_SESSION_TTL: {{ .Values.session.ttl | quote }}
   AG_SESSION_SECURE: {{ .Values.session.secure | quote }}
+  {{- end }}
+  {{- if eq .Values.config.authMode "oidc" }}
+  AG_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}
+  AG_OIDC_CLIENT_AUTH: {{ .Values.oidc.clientAuth | quote }}
+  {{- end }}
+  {{- if eq .Values.config.authMode "oauth2" }}
+  AG_OAUTH2_AUTHORIZE_URL: {{ .Values.oauth2.authorizeURL | quote }}
+  AG_OAUTH2_TOKEN_URL: {{ .Values.oauth2.tokenURL | quote }}
+  AG_OAUTH2_USERINFO_URL: {{ .Values.oauth2.userinfoURL | quote }}
+  {{- with .Values.oauth2.logoutURL }}
+  AG_OAUTH2_LOGOUT_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.oauth2.subjectField }}
+  AG_OAUTH2_SUBJECT_FIELD: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.oauth2.displayField }}
+  AG_OAUTH2_DISPLAY_FIELD: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.oauth2.groupsField }}
+  AG_OAUTH2_GROUPS_FIELD: {{ . | quote }}
+  {{- end }}
   {{- end }}
   {{- /* 任意追加/覆盖键：给"代码新增了环境变量、chart 还没跟上"留出口 */}}
   {{- range $k, $v := .Values.config.extra }}

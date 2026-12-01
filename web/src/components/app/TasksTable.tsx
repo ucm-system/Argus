@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
-import { Search, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { ChevronRight, Search, X } from 'lucide-react'
 import type { ColumnDef } from '@tanstack/react-table'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
@@ -33,6 +33,12 @@ import { cn, formatDateTime, formatDuration, formatRelative, runDuration } from 
  * 搜索语义（#113）：`GET /tasks` 契约只有 status/runner/submitter 过滤，**没有名称/ID 查询**；
  * 在不改契约的前提下，`q` 是**页内查找**——输入框、结果计数与空态都必须把范围写在明面上，
  * 不伪装成全库搜索，也不能让"另一个页里存在的 ID"被读成"Task 不存在"。
+ *
+ * 交互：
+ *  - `refreshKey`（页头「刷新」）变化 → 列表与列筛选候选值一起重拉；表格本身不自动刷新（§2.4）；
+ *  - 行可点：点在非交互元素上就进详情（鼠标用户的整行热区）；键盘走名称链接，
+ *    刻意不给 `tr` 加 tabIndex——否则每行两个 Tab 站，密集表格里反而更慢；
+ *  - `/` 聚焦页内查找框（焦点不在输入控件时），Esc 清空。
  */
 
 const DEFAULT_PAGE_SIZE = 20
@@ -112,8 +118,10 @@ function ProgressCell({ task }: { task: Task }) {
   )
 }
 
-export function TasksTable() {
+export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
+  const searchRef = useRef<HTMLInputElement>(null)
 
   const page = Math.max(1, Number(params.get('page') ?? 1) || 1)
   const pageSize = pickPageSize(params.get('page_size'))
@@ -121,6 +129,16 @@ export function TasksTable() {
   const submitterRaw = params.get('submitter')
   const runnerRaw = params.get('runner')
   const search = params.get('q') ?? ''
+
+  /**
+   * 查找框的本地草稿：URL 是真源，但 URL 更新走的是 transition（低优先级），
+   * 连续快速打字时中间若有渲染拿到的还是旧值，受控输入会把刚敲的字抹掉（实测 0ms 连打只剩最后一个字符）。
+   * 草稿同步提交、URL 异步跟上；URL 被外部改掉（后退 / Esc 清空）时再同步回草稿。
+   */
+  const [searchDraft, setSearchDraft] = useState(search)
+  useEffect(() => {
+    setSearchDraft(search)
+  }, [search])
 
   const filters = useMemo(
     () => ({
@@ -167,7 +185,7 @@ export function TasksTable() {
     [filters],
   )
 
-  // 列表：page / page_size / 过滤条件任何一个变都重拉
+  // 列表：page / page_size / 过滤条件 / 页头刷新信号任何一个变都重拉
   useEffect(() => {
     const id = ++requestId.current
     setLoading(true)
@@ -188,7 +206,7 @@ export function TasksTable() {
       .finally(() => {
         if (id === requestId.current) setLoading(false)
       })
-  }, [query, page, pageSize, reloadToken])
+  }, [query, page, pageSize, reloadToken, refreshKey])
 
   // 表头候选值：筛选变化就重拉（计数随其它列变化）
   useEffect(() => {
@@ -208,7 +226,20 @@ export function TasksTable() {
     return () => {
       alive = false
     }
-  }, [query, reloadToken])
+  }, [query, reloadToken, refreshKey])
+
+  /* 快捷键：`/` 聚焦页内查找框（焦点已在输入控件里时不插手）；查找框里 Esc 清空 */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return
+      event.preventDefault()
+      searchRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   /** 本页内的关键字查找（服务端没有全文搜索；文案已写清"在当前页内查找"） */
   const visible = useMemo(() => {
@@ -263,7 +294,7 @@ export function TasksTable() {
         id: 'submitter',
         header: FACET_LABEL.submitter,
         meta: {
-          className: 'hidden whitespace-nowrap min-[1440px]:table-cell',
+          className: 'whitespace-nowrap',
           filter: (
             <FacetFilter
               label={FACET_LABEL.submitter}
@@ -286,6 +317,16 @@ export function TasksTable() {
           </span>
         ),
       },
+      {
+        id: 'open',
+        header: () => <span className="sr-only">打开</span>,
+        meta: { className: 'w-8' },
+        cell: () => (
+          <span className="text-fg-3" aria-hidden>
+            <ChevronRight className="size-4" />
+          </span>
+        ),
+      },
     ],
     // facets / filters 变了要重建表头（下拉里的计数与勾选态跟着变）
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -298,28 +339,15 @@ export function TasksTable() {
         <CardHeader
           tone="ok"
           title="全部 Task"
-          sub={
-            loading
-              ? '加载中…'
-              : search
-                ? `共 ${total} 条 · 在当前页 ${items.length} 条内查找「${search}」：命中 ${visible.length} 条`
-                : `共 ${total} 条 · 第 ${Math.min(page, totalPages)} / ${totalPages} 页`
-          }
+          sub={loading ? '加载中…' : undefined}
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              <span className="min-[1440px]:hidden">
-                <FacetFilter
-                  label={FACET_LABEL.submitter}
-                  selected={filters.submitter}
-                  buckets={facets?.submitter ?? []}
-                  onApply={(values) => applyFacet('submitter', values)}
-                />
-              </span>
               <FacetFilter
                 label={FACET_LABEL.runner}
                 selected={filters.runner}
                 buckets={facets?.runner ?? []}
                 onApply={(values) => applyFacet('runner', values)}
+                labeled
               />
               <div className="relative">
                 <Search
@@ -327,12 +355,24 @@ export function TasksTable() {
                   aria-hidden
                 />
                 <Input
-                  value={search}
-                  onChange={(event) => updateQuery({ q: event.target.value }, { resetPage: true })}
-                  placeholder="在当前页查找名称 / ID"
-                  aria-label="在当前页查找名称 / ID"
-                  title="查找只在当前页内进行，不跨页"
-                  className="h-9 w-72 pl-9"
+                  ref={searchRef}
+                  value={searchDraft}
+                  onChange={(event) => {
+                    setSearchDraft(event.target.value)
+                    updateQuery({ q: event.target.value }, { resetPage: true })
+                  }}
+                  onKeyDown={(event) => {
+                    // Esc 清空：不读闭包里的 search——setSearchParams 是 transition，
+                    // 刚打完字的那一刻闭包里还是旧值（实测 guard 会静默失效）；删一个不存在的键无害。
+                    if (event.key === 'Escape') {
+                      if (searchDraft) setSearchDraft('')
+                      updateQuery({ q: null }, { resetPage: true })
+                    }
+                  }}
+                  placeholder="搜索名称 / ID"
+                  aria-label="搜索名称 / ID"
+                  title="只在当前页内查找（契约没有跨页搜索）；按 / 快速聚焦"
+                  className="h-9 w-60 pl-9"
                 />
               </div>
             </div>
@@ -340,18 +380,17 @@ export function TasksTable() {
         />
 
         {anyFilter ? (
-          <div className="flex flex-wrap items-center gap-2 border-b border-line-soft bg-surface-2 px-5 py-2 text-2xs text-fg-3">
-            <span>已应用的筛选：</span>
+          <div className="flex flex-wrap items-center gap-2 border-b border-line-soft px-5 py-2 text-xs text-fg-3">
             {activeChips.map((chip) => (
               <button
                 key={`${chip.key}-${chip.value}`}
                 type="button"
                 onClick={() => applyFacet(chip.key, filters[chip.key].filter((value) => value !== chip.value))}
-                aria-label={`清除 ${FACET_LABEL[chip.key]} 过滤 ${chip.value}`}
-                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                aria-label={`清除${FACET_LABEL[chip.key]}筛选 ${chip.value}`}
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
               >
-                <span className="font-mono">
-                  {FACET_LABEL[chip.key]}：{chip.value}
+                <span>
+                  {FACET_LABEL[chip.key]}：{chip.key === 'status' ? taskStatusMeta(chip.value).label : chip.value}
                 </span>
                 <X className="size-3" aria-hidden />
               </button>
@@ -361,15 +400,15 @@ export function TasksTable() {
                 type="button"
                 onClick={() => updateQuery({ q: null })}
                 aria-label="清除页内查找"
-                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
               >
-                <span className="font-mono">当前页查找：{search}</span>
+                <span>搜索：{search}</span>
                 <X className="size-3" aria-hidden />
               </button>
             ) : null}
             <Button
               size="sm"
-              variant="ghost"
+              variant="secondary"
               className="ml-auto"
               data-testid="clear-all-filters"
               onClick={() =>
@@ -405,6 +444,16 @@ export function TasksTable() {
               columns={columns}
               data={visible}
               rowTestId={(task) => `task-row-${task.id}`}
+              /* 整行可点（鼠标）：点在链接 / 按钮上不重复处理；正在拖选文字时也不跳 */
+              rowProps={(task) => ({
+                className: 'cursor-pointer',
+                onClick: (event: MouseEvent<HTMLTableRowElement>) => {
+                  const target = event.target as HTMLElement | null
+                  if (target?.closest('a, button, input, select, textarea, label, summary, [role="button"], [role="option"]')) return
+                  if (window.getSelection()?.toString()) return
+                  navigate(`/tasks/${encodeURIComponent(task.id)}`)
+                },
+              })}
               empty={
                 /**
                  * 空态按条件组合分文案（#113）：
