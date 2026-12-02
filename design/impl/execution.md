@@ -365,7 +365,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 |---|---|---|
 | genet-deploy（`runners/genet-deploy/`，role: deploy，仅内置；历史名 service-deploy） | 读 `params.yaml`（Genet 部署描述）；调 Genet 安装 release；轮询状态并**周期改写 `deploy-state.json`**；ready 后导出四件套 | 不做 Helm 渲染；不解析部署描述语义；不直连 K8s API（一切经 Genet，§12.2） |
 | exist-deploy（`runners/exist-deploy/`，role: deploy，仅内置，D-79） | 读 `params.jsonl`（`url` / `model_name` / `model_path` / `ready_timeout`；鉴权走 Task secret `ENDPOINT_API_KEY`）；探 `{url}/models` 校验可达与模型存在；写 deploy-state（`phase=ready`，`pods` 空）；导出四件套 | 不创建任何集群对象；不判服务"好用"（可用性归 pre_check）；不声明 `clean_runner` |
-| mock-deploy（`runners/mock-deploy/`，role: deploy，仅内置，D-80） | 与 exist-deploy **同镜像同实现**的预设条目：env 预填平台常驻 mock 地址、`placeholder` 为空（选中零输入） | 同上；mock 服务是平台组件，不属 Task 拓扑 |
+| mock-deploy（`runners/mock-deploy/`，role: deploy，仅内置，D-80） | 与 exist-deploy **同镜像同实现**的预设条目：env 预填平台常驻 mock 地址（D-85 起不预填模型名——留空取 `/models` 首项）、`placeholder` 为空（选中零输入） | 同上；mock 服务是平台组件，不属 Task 拓扑 |
 | genet-clean（`runners/genet-clean/`，role: clean，仅内置；历史名 service-clean） | 消费 `AG_DEPLOY_REF` + deploy-state 副本；调 Genet 卸载；判干净；幂等 | 同上；不改变 Task 终态（失败只打 `cleanup_failed`） |
 | 平台（controller / `internal/deploystate`） | 读 runner 输出目录的 deploy-state.json → 结构校验 → 归档 `attempts/<n>/deploy-state.json` → UI 投影与 `deploy.state_changed` 事件 | 不发 Genet HTTP；不解释 `genet_status` 原值；不重试部署（fresh-deploy 只经整 Task 重试，§7.8） |
 | genet-local（假 Genet） | 本地联调后端：实现与真实 Genet 相同形状的 OpenAPI（install/get/pods/uninstall/queue） | 不模拟排队时长之外的故障注入细节（E2E 用 httptest 注入 401/5xx） |

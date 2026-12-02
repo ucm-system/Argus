@@ -46,11 +46,15 @@ resources:
     cpu: "2"
     memory: 2Gi
 
-# 本地 kind：内置 mock LLM（mock-deploy 缺省接入点；与进程内假 Genet 无关）
+# 本地 kind：内置 mock LLM = **GPT-Zero**（D-85；mock-deploy 缺省接入点，零输入可跑——
+# mock-deploy@1.2.3 起不预填模型名，自动取 /models 首项 gpt-3.5-turbo）。
+# 离线先灌镜像（公开多架构镜像，pull 一次即可；已 load 则 IfNotPresent 直接用）：
+#   docker pull ghcr.io/potterluo/gpt-zero:4.0.1
+#   .\.tools\kind.exe load docker-image ghcr.io/potterluo/gpt-zero:4.0.1 --name argus
 mockLlm:
   enabled: true
   image:
-    repository: ghcr.io/ucm-system/argus-mock-llm
-    tag: kind-local
+    repository: ghcr.io/potterluo/gpt-zero
+    tag: "4.0.1"
     digest: ""
     pullPolicy: IfNotPresent

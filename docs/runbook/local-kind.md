@@ -164,17 +164,12 @@ spec:
 | `TESTPLANE_NAMESPACE` | `testplane` | Job 落到错误的 namespace（默认值恰好也是 testplane，但别赌默认） |
 | `TESTPLANE_CLUSTER_NAME` | `cluster-01` | 与启动 seed 的 clusters 行对不上 |
 | `TESTPLANE_K8S_IN_CLUSTER` | `true` | Pod 内去找 kubeconfig，controller 降级（`k8s: no in-cluster config …`，Run 卡 queued） |
-| `TESTPLANE_MOCK_ENDPOINT_URL` | `http://mock-llm.default.svc:18080/v1` | **deploy 形态不可用**：DeployReady 注入的 Endpoint 指向不存在的地址（默认 `mock-llm.testplane.svc:8080`），pre-check 直接 `ENDPOINT_UNREACHABLE` |
-| `MODEL_NAME` / `DEPLOY_MOCK_MODEL_NAME` | `mock-llm` | 注入的 Endpoint 模型名是默认 `mock-model`，与被测服务不匹配 |
-| `DEPLOY_MOCK_DURATION_SECONDS` | `3` | 部署 mock 默认 5s（能用，只是 E2E 慢一点） |
 
-在 kind 里 deploy 形态要跑通，最少就是这三行（mock Genet，`internal/genet/mocks`，D-14）：
-
-```yaml
-TESTPLANE_MOCK_ENDPOINT_URL: "http://mock-llm.default.svc:18080/v1"
-MODEL_NAME: "mock-llm"
-DEPLOY_MOCK_DURATION_SECONDS: "3"
-```
+> **v1 的 Deploy mock 键已删**（`TESTPLANE_MOCK_ENDPOINT_URL` / `MODEL_NAME` /
+> `DEPLOY_MOCK_MODEL_NAME` / `DEPLOY_MOCK_DURATION_SECONDS`，2026-12-02 #184）：
+> v1 mocks 路径（`internal/genet/mocks`）随 v2 runner 化下线，代码不读这四个键。
+> 部署 mock 走内置 `mock-deploy` runner + chart `mockLlm` 块的常驻 mock-llm 服务
+> （D-85 起实现为 GPT-Zero，`mock-llm:18080`，模型名留空自动取 `/models` 首项）。
 
 改完 ConfigMap 必须 `rollout restart`（原生清单没有 Helm 的 `checksum/config` 注解，
 env 不会热更新）：
