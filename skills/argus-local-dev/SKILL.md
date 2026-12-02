@@ -15,8 +15,8 @@ description: 本地 kind 环境操作与排障——集群/端口/kubeconfig 现
   `postgres://argus:argus@127.0.0.1:5432/argus?sslmode=disable`；psql 走
   `docker exec argus-pg psql -U argus -d argus`
 
-> ⚠️ `docs/runbook/local-kind.md` 的**重灌动线模式仍对，但名词是 v1**（kind-testplane /
-> testplaned / testplane-storage）。v2 一律用下面的 argus 名词；跑之前先核对。
+> `docs/runbook/local-kind.md` 已按 v2 口径整体重写（2026-12-02）：坑的**原理与判据**以它为准，
+> 本文只记日常速查与沙箱特有坑，两边不重复维护。
 
 ## server 代码改后重灌动线（顺序不能换）
 
