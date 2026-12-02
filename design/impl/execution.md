@@ -431,8 +431,8 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 **行为序列**：
 
 1. 预检：`url` 缺失或不可解析 → 退出 **2**（`DEPLOY_FAILED`，detail 记原因）；
-2. 就绪探测：`GET {url}/models`（有 key 则带 `Authorization: Bearer`），2xx 视为可达；**401/403 立即失败**（`DEPLOY_FAILED`，不重试，与 §5.11 第 3 条同口径）；连接拒绝 / 5xx 在窗口内按退避重试；
-3. `model_name` 给定则校验在列表中（缺失 → 退出 2，detail 列可用模型名）；未给定取列表首项写回；
+2. 就绪探测：`GET {url}/models`（有 key 则带 `Authorization: Bearer`），2xx 视为可达；**401/403 立即失败**（`DEPLOY_FAILED`，不重试，与 §5.11 第 3 条同口径）；连接拒绝 / 5xx 在窗口内按退避重试；**404 按 `model_name` 是否已填分流**——已填 = 服务可达但未实现 `/models`，视为就绪（WARN，模型名由用户负责）；未填 = 拿不到列表，快速失败（`DEPLOY_FAILED`，detail 提示填 `model_name`，不白等窗口）；
+3. `model_name` **给定则直接采用，不校验列表**（1.0.2 用户裁决：不是所有服务都实现 `/models`，校验会把「服务正常、只是没这个端点」误判成失败——内网 t-20261202-7D41 的 `model_not_found` 即此）；未给定取列表首项写回；
 4. 写 `deploy-state.json`：`phase=ready`、`release_name` / `namespace` 留空、`pods: []`、`exports` 四件套（`AG_DEPLOY_REF = "service:<host:port>"`），同时写 `exports.env`；
 5. 退出 **0**。
 
