@@ -339,7 +339,8 @@ extraObjects: []
 # 平台契约只有一条：**Service 名 mock-llm、端口 18080**（runner 缺省地址 / NetworkPolicy
 # 说明 / e2e 脚本都按它探测）；容器端口与探活路径是实现细节，随实现走 port / healthPath。
 #
-# 实现 = GPT-Zero（https://github.com/Potterluo/GPT-Zero，Apache-2.0）：OpenAI Chat /
+# 实现 = GPT-Zero（https://github.com/Potterluo/GPT-Zero，Apache-2.0，上游直链构建）：
+# OpenAI Chat /
 # Responses / Anthropic Messages 三协议 + 真实 TTFT/TPOT/排队/prefix-cache/vLLM 风格
 # /metrics——SLA、压测类 runner 离线也能跑出有意义的结果；/v1/models 返回
 # gpt-3.5-turbo / qwen3-32b / deepseek-v3 / claude-3-opus / deepseek-r1。
@@ -355,9 +356,13 @@ extraObjects: []
 mockLlm:
   enabled: true
   image:
-    repository: ghcr.io/potterluo/gpt-zero
-    tag: "4.0.1"
-    digest: ""          # 建议生产钉 digest（docker buildx imagetools inspect 取 index digest）
+    # **自建镜像**：release.yml 发版期从上游 GPT-Zero（ref 钉在 deploy/docker/mock-llm-upstream.ref，
+    # 升级 = 改那一个文件）构建的多架构镜像，不 fork 不 vendor。
+    repository: ghcr.io/ucm-system/argus-mock-llm
+    # 首个可用镜像随 v0.6.0 发版产生；在那之前的部署临时用上游镜像
+    # ghcr.io/potterluo/gpt-zero:4.0.1，或本地 `build-push.ps1 -Component mockllm -Tag <tag>`。
+    tag: "0.6.0"
+    digest: ""          # 发版 PR 回填（buildx imagetools inspect 取 index digest）
     pullPolicy: IfNotPresent
   # 容器监听端口（gpt-zero 缺省 8090；GPTZERO_PORT 可改但保持与这里一致）
   port: 8090

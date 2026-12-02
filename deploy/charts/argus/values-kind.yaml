@@ -48,13 +48,17 @@ resources:
 
 # 本地 kind：内置 mock LLM = **GPT-Zero**（D-85；mock-deploy 缺省接入点，零输入可跑——
 # mock-deploy@1.2.3 起不预填模型名，自动取 /models 首项 gpt-3.5-turbo）。
-# 离线先灌镜像（公开多架构镜像，pull 一次即可；已 load 则 IfNotPresent 直接用）：
-#   docker pull ghcr.io/potterluo/gpt-zero:4.0.1
-#   .\.tools\kind.exe load docker-image ghcr.io/potterluo/gpt-zero:4.0.1 --name argus
+# 灌镜像：自建 argus-mock-llm（上游 ref 钉在 deploy/docker/mock-llm-upstream.ref），
+# 一条命令构建 + 导入 kind（首次要拉上游仓，需外网）：
+#   pwsh deploy/docker/build-push.ps1 -Component mockllm -Tag kind-local -KindCluster argus
+# 或 pull 发版镜像后 load 并补 kind-local tag：
+#   docker pull ghcr.io/ucm-system/argus-mock-llm:0.6.0
+#   docker tag  ghcr.io/ucm-system/argus-mock-llm:0.6.0 ghcr.io/ucm-system/argus-mock-llm:kind-local
+#   .\.tools\kind.exe load docker-image ghcr.io/ucm-system/argus-mock-llm:kind-local --name argus
 mockLlm:
   enabled: true
   image:
-    repository: ghcr.io/potterluo/gpt-zero
-    tag: "4.0.1"
+    repository: ghcr.io/ucm-system/argus-mock-llm
+    tag: kind-local
     digest: ""
     pullPolicy: IfNotPresent

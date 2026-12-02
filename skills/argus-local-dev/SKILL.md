@@ -59,9 +59,11 @@ kubectl --kubeconfig .data/kubeconfig-argus.yaml rollout restart deploy/argusd -
   **本地构建后多打一个 tag = runner.yaml 里的引用名，再 load-image**：
   `build-push.ps1 -Component runner:<name> -Tag kind-<name>` → `docker tag ghcr.io/ucm-system/argus-runner-<name>:kind-<name> <runner.yaml 里的 image>` → `load-image.ps1 -Image <同上>`。
   管道骨架 4 个必须有：genet-deploy / genet-clean / exist-deploy（mock-deploy 共用）/ endpoint-probe。
-- **mock-llm**：kind 里跑的是 chart 内置的 **GPT-Zero**（`ghcr.io/potterluo/gpt-zero:4.0.1`，
-  D-85；离线先 `docker pull` + `kind load`，见 `values-kind.yaml` 头注）。`/v1/models` 返回
-  gpt-3.5-turbo / qwen3-32b / deepseek-v3 / claude-3-opus / deepseek-r1。mock-deploy
+- **mock-llm**：kind 里跑的是 chart 内置的 **GPT-Zero**（自建镜像 `ghcr.io/ucm-system/argus-mock-llm`，
+  发版期从上游 `Potterluo/GPT-Zero` 钉 ref 构建——ref 在 `deploy/docker/mock-llm-upstream.ref`，D-85）。
+  首次灌镜像（需外网拉上游仓）：
+  `pwsh deploy/docker/build-push.ps1 -Component mockllm -Tag kind-local -KindCluster argus`。
+  `/v1/models` 返回 gpt-3.5-turbo / qwen3-32b / deepseek-v3 / claude-3-opus / deepseek-r1。mock-deploy
   **1.2.3 起不预填模型名**（留空 = 自动取 /models 首项），零输入可跑，对任何 mock 实现都成立
   ——**别再给预设钉默认模型名**：模型列表属于 mock 实现，钉 `mock-llm`（≤1.2.2）或
   `deepseek-r1`（#187）都在换实现时 `DEPLOY_FAILED: model_name=… 不在 /models 列表里`。
