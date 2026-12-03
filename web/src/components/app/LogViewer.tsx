@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Banner, ErrorState } from '@/components/ui/states'
 import { Dialog } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -118,6 +118,20 @@ export function LogViewer({
     if (node) node.scrollTop = node.scrollHeight
   }, [follow.ref])
 
+  /**
+   * 关闭弹窗时展开按钮是重新挂载的（内嵌面板在展开态被卸载），Dialog 的「焦点还给触发元素」
+   * 因此找不到目标；这里等内嵌面板挂回去后自己把焦点还给展开按钮，键盘用户不会掉到 body。
+   */
+  const panelRef = useRef<HTMLDivElement>(null)
+  const closeDialog = () => {
+    setExpanded(false)
+    requestAnimationFrame(() => {
+      panelRef.current
+        ?.querySelector<HTMLButtonElement>(`[data-testid="${testIdPrefix}-expand"]`)
+        ?.focus({ preventScroll: true })
+    })
+  }
+
   const copyAll = async () => {
     const ok = await copyText(lines.join('\n'))
     toast({ title: ok ? '已复制日志' : '复制失败，请手动选择文本', tone: ok ? 'ok' : 'err' })
@@ -129,7 +143,7 @@ export function LogViewer({
   ].filter(Boolean).join(' · ') || undefined)
 
   const panel = (
-    <div className={cn('flex min-w-0 flex-col gap-2', (stretch || dialogOpen) && 'min-h-0 flex-1', className)}>
+    <div ref={panelRef} className={cn('flex min-w-0 flex-col gap-2', (stretch || dialogOpen) && 'min-h-0 flex-1', className)}>
       <LogToolbar
         testIdPrefix={testIdPrefix}
         source={source}
@@ -143,7 +157,7 @@ export function LogViewer({
         onResume={follow.resume}
         onCopy={text ? () => void copyAll() : undefined}
         expanded={expanded}
-        onToggleExpand={stretch ? undefined : () => setExpanded((v) => !v)}
+        onToggleExpand={stretch ? undefined : dialogOpen ? closeDialog : () => setExpanded(true)}
       />
 
       {error && lines.length === 0 ? (
@@ -284,7 +298,7 @@ export function LogViewer({
   return (
     <Dialog
       open
-      onClose={() => setExpanded(false)}
+      onClose={closeDialog}
       size="xl"
       title={expandTitle ?? (source?.label ? <span className="break-all font-mono text-sm">{source.label}</span> : '日志')}
       description={dialogDescription}

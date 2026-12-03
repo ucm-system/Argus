@@ -73,6 +73,8 @@ test('① Runner 日志展开：弹窗受视口约束、窗内可滚动，Esc �
   await expect(dialog).toHaveCount(0)
   await expect(page.getByTestId('runner-log-scroller')).toBeVisible()
   await expect(page.getByTestId('runner-log-expand')).toBeVisible()
+  // 焦点还给触发按钮，键盘用户不会掉到 body
+  await expect(page.getByTestId('runner-log-expand')).toBeFocused()
 })
 
 test('② 服务 Pod 日志展开：Pod / 容器页签与下载留在窗内，× 关闭回内嵌面板', async ({ page }) => {
@@ -104,4 +106,5 @@ test('② 服务 Pod 日志展开：Pod / 容器页签与下载留在窗内，×
   await expect(dialog).toHaveCount(0)
   await expect(page.getByTestId('deploy-log-scroller')).toBeVisible()
   await expect(page.getByTestId('deploy-log-expand')).toBeVisible()
+  await expect(page.getByTestId('deploy-log-expand')).toBeFocused()
 })

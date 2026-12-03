@@ -217,6 +217,17 @@ export function DeployLogsPanel({
     if (node) node.scrollTop = node.scrollHeight
   }, [follow.ref])
 
+  /** 关闭弹窗后把焦点还给重新挂载的展开按钮（同 LogViewer：#203）。 */
+  const panelRef = useRef<HTMLDivElement>(null)
+  const closeDialog = () => {
+    setExpanded(false)
+    requestAnimationFrame(() => {
+      panelRef.current
+        ?.querySelector<HTMLButtonElement>('[data-testid="deploy-log-expand"]')
+        ?.focus({ preventScroll: true })
+    })
+  }
+
   // Pod 全部回收（或切到没有 Pod 的 Task）时数据源已经没了：收起大窗，别留下一个悬空的弹窗。
   useEffect(() => {
     if (pods.length === 0) setExpanded(false)
@@ -421,7 +432,7 @@ export function DeployLogsPanel({
   const lineCount = data.entries.reduce((sum, entry) => sum + entry.line_count, 0)
 
   const panel = (
-    <div className={cn('flex flex-col gap-2', expanded ? 'min-h-0 flex-1' : 'px-5 py-4')}>
+    <div ref={panelRef} className={cn('flex flex-col gap-2', expanded ? 'min-h-0 flex-1' : 'px-5 py-4')}>
       {error ? (
         <p role="alert" className="text-xs text-danger-text">
           {error.code}：{stripErrorCodePrefix(error.code, error.message)}（日志已保留，下一轮自动重试）
@@ -513,7 +524,7 @@ export function DeployLogsPanel({
         onPause={() => follow.setFollowing(false)}
         onResume={follow.resume}
         expanded={expanded}
-        onToggleExpand={() => setExpanded((v) => !v)}
+        onToggleExpand={expanded ? closeDialog : () => setExpanded(true)}
       >
         <span className="mr-1 text-xs tabular-nums text-fg-3">
           {lineCount} 行{data.truncated ? ' · 还有更多' : ''}
@@ -595,7 +606,7 @@ export function DeployLogsPanel({
   return (
     <Dialog
       open
-      onClose={() => setExpanded(false)}
+      onClose={closeDialog}
       size="xl"
       title="服务 Pod 日志"
       description={selectedPod ? (
