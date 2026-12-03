@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Banner, ErrorState } from '@/components/ui/states'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
@@ -6,7 +7,7 @@ import { LogToolbar } from '@/components/app/LogToolbar'
 import type { ApiErrorBody } from '@/api/types'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
 import { logMarkerTone } from '@/lib/log-markers'
-import { isTqdmProgressLine, splitLogLines } from '@/lib/log-text'
+import { isTqdmProgressLine, splitLogLines, countFoldedRevisions } from '@/lib/log-text'
 import { cn, copyText } from '@/lib/utils'
 
 /** 后端 404 的 `detail.reason`：Pod 还没起来 / 还没写日志——不是错误，是「等」（#D）。 */
@@ -60,6 +61,8 @@ export function LogViewer({
   /** 整页查看器用：滚动区吃满可用高度（44rem 上限只在嵌入形态保留） */
   stretch = false,
   testIdPrefix = 'log',
+  /** 日志超过 2 MB，只加载了前 2 MB（见 useLogTail）；给完整文件入口，不静默截断 */
+  truncated = false,
   /**
    * 日志还没就绪时「在等什么」（#D）：Pod 名 / 命名空间 / 阶段 / 阻塞原因。
    * 后端返回 `log_not_ready` 时渲染成黄色等待态（不是红色错误），把这些信息一并给出。
@@ -85,9 +88,12 @@ export function LogViewer({
   testIdPrefix?: string
   /** 等待 Pod 就绪的说明（标题 + 可选的 Pod 定位信息行 + 最近事件） */
   pending?: { title: string; lines?: string[]; events?: string[] } | null
+  /** 只加载了前 2 MB（服务端单次 64 KiB，页面已续读；更大请打开完整文件） */
+  truncated?: boolean
 }) {
   const toast = useToast()
   const lines = useMemo(() => splitLogLines(text), [text])
+  const foldedRevisions = useMemo(() => countFoldedRevisions(text), [text])
   const follow = useFollowScroll(text, lines.length > 0)
   const notReady = isLogNotReady(error)
   // 展开为大窗（issue #190 讨论补充）：内嵌形态下滚动区脱离 28/36rem 上限。
@@ -116,6 +122,23 @@ export function LogViewer({
         expanded={expanded}
         onToggleExpand={stretch ? undefined : () => setExpanded((v) => !v)}
       />
+
+      {truncated ? (
+        <Banner
+          tone="warn"
+          data-testid={`${testIdPrefix}-truncated`}
+          title="日志较大，这里只加载了前 2 MB"
+          actions={
+            source?.href ? (
+              <Link to={source.href} className="text-xs font-medium text-primary-text hover:underline">
+                打开完整日志
+              </Link>
+            ) : undefined
+          }
+        >
+          服务端单次最多返回 64 KiB，页面已自动续读；完整原文请以 {source?.label ?? '日志文件'} 为准。
+        </Banner>
+      ) : null}
 
       {error && lines.length === 0 ? (
         notReady ? (
@@ -247,6 +270,11 @@ export function LogViewer({
               </div>
             )}
           </div>
+          {foldedRevisions > 0 ? (
+            <p data-testid={`${testIdPrefix}-folded`} className="text-2xs leading-4 text-fg-3">
+              已按终端语义折叠 {foldedRevisions} 次回车（\r）进度刷新，只显示最后一次；下载仍是原始文件。
+            </p>
+          ) : null}
         </>
       )}
     </div>

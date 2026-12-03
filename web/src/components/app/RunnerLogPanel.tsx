@@ -51,6 +51,7 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
           ended={!runnerLive}
           lastUpdatedAt={logs.lastUpdatedAt}
           appended={logs.appended}
+          truncated={logs.truncated}
           onRetry={logs.reload}
           source={{ label: 'stdout.log', href: logPath ? fileViewerUrl(task.id, { path: logPath, seq: runner.seq }, window.location.search) : undefined, testId: 'runner-log-link' }}
           pending={notReady ? { ...(pendingInfo ?? { title: '等待 Pod 就绪，暂无日志' }), events: podPendingEvents(pod.data) } : null}
