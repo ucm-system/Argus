@@ -657,6 +657,11 @@ with open(path, "r", encoding="utf-8") as handle:
                         print("输入第 %d 行：metrics_info 的每一项不能含空白：%r" % (lineno, text),
                               file=sys.stderr)
                         raise SystemExit(2)
+                    if "@" in text:
+                        print("输入第 %d 行：metrics_info 不支持带凭据的 URL（user:pass@host）："
+                              "凭据只走环境变量（§12.4），本 Runner 也不支持给 metrics "
+                              "端点鉴权" % lineno, file=sys.stderr)
+                        raise SystemExit(2)
                     if not (text.startswith(("http://", "https://")) or ":" in text):
                         print("输入第 %d 行：metrics_info 需要 http(s):// 开头的 URL 或 host:port，"
                               "收到 %r" % (lineno, text), file=sys.stderr)

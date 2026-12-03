@@ -282,7 +282,11 @@ def collect_endpoints(events, hits):
     labels = []
     has_ext = False
     for group, conc, ev_rows in events:
-        event = next((r for r in ev_rows if r.get("kind") == "hit"), None)
+        # 端点表只认 **full 阶段**：每个点目录里 hit 事件有 prefix（预热）与 full 两条，
+        # 取第一条会把预热命中率当成 full 展示（同一份报告里两处命中率对不上）。
+        event = next((r for r in ev_rows
+                      if r.get("kind") == "hit"
+                      and (r.get("phase") or "full") == "full"), None)
         if event is None:
             continue
         rows = endpoint_rows(event)

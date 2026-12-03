@@ -29,6 +29,11 @@ def normalize_metrics_endpoint(spec):
         raise ValueError(f"metrics 端点只支持 http/https：{spec!r}")
     if not parts.netloc:
         raise ValueError(f"metrics 端点缺少 host：{spec!r}")
+    if parts.username is not None or parts.password is not None:
+        # §12.4：凭据只走环境变量，不能进参数文件/日志/产物。本 Runner 也没有给
+        # metrics 端点做鉴权的参数——能塞凭据的地方就这一个 URL，所以直接拒。
+        raise ValueError("metrics 端点不支持带凭据（user:pass@host）；"
+                         "需要鉴权的端点暂不支持，请不要把凭据写进 URL")
     path = parts.path or DEFAULT_METRICS_PATH
     if path == "/":
         path = DEFAULT_METRICS_PATH

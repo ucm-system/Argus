@@ -248,6 +248,7 @@ def build_metrics(events):
     if not picks:
         missing.append("hit_rate（工具没算出命中率快照：--prefix_test 关闭，"
                        "或目标服务 /metrics 没有 vllm:prefix_cache_* 计数器）")
+    endpoints_missing_external = []
     for (group, conc, _phase), event in sorted(picks.items()):
         plabel = point_label(group, conc)
         reason = event.get("reason") or ""
@@ -283,10 +284,9 @@ def build_metrics(events):
                 percent, queries = row_percent(
                     endpoint_row, scope, event.get("external_available"))
                 if percent is None:
-                    if scope == "external":
-                        missing.append(
-                            "hit_rate[external]@%s@endpoint[%s]（该端点没有 "
-                            "external_prefix_cache_* 计数器）" % (plabel, endpoint_label))
+                    if scope == "external" and endpoint_label not in endpoints_missing_external:
+                        # 按端点去重：3 组 × 3 点 × 3 端点都写一条会把 notes 撑爆
+                        endpoints_missing_external.append(endpoint_label)
                     continue
                 add_metric(metrics, seen, {
                     "name": "hit_rate",
@@ -296,6 +296,10 @@ def build_metrics(events):
                     "labels": dict(labels_base, scope=scope, endpoint=endpoint_label),
                     "sample_size": queries,
                 }, missing_duplicates)
+    if endpoints_missing_external:
+        missing.append("hit_rate[external] 未上报的端点："
+                       + "、".join(endpoints_missing_external)
+                       + "（这些端点没有 external_prefix_cache_* 计数器，未上报而不是记 0）")
     if missing_duplicates:
         missing.append("键重复被丢弃的指标（name+statistic+labels 必须唯一，附录 A）："
                        + "; ".join(missing_duplicates[:6]))

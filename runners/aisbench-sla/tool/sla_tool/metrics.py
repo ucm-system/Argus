@@ -56,6 +56,11 @@ def normalize_endpoint(spec: str) -> str:
         raise ValueError(f"metrics 端点只支持 http/https：{spec!r}")
     if not parts.netloc:
         raise ValueError(f"metrics 端点缺少 host：{spec!r}")
+    if parts.username is not None or parts.password is not None:
+        # §12.4：凭据只走环境变量，不能进参数文件/日志/argv。本工具也没有给 metrics
+        # 端点做鉴权的参数——能塞凭据的地方就这一个 URL，所以直接拒。
+        raise ValueError("metrics 端点不支持带凭据（user:pass@host）；"
+                         "需要鉴权的端点暂不支持，请不要把凭据写进 URL")
     path = parts.path or DEFAULT_METRICS_PATH
     if path == "/":
         path = DEFAULT_METRICS_PATH
@@ -117,6 +122,22 @@ def parse_metrics(text: str) -> Dict[str, Dict[str, float]]:
     return result
 
 
+def endpoint_labels(pods: List[str]) -> Dict[str, str]:
+    """端点 → 展示标签（host:port）；同 host:port 不同 path 时后者带 path。
+
+    在抓取之前按给定顺序算好：否则同 host:port 的多个端点会共用一个键，
+    后抓到的覆盖先抓到的（逐端点命中率会少一个）。"""
+    labels: Dict[str, str] = {}
+    used = set()
+    for spec in pods:
+        label = endpoint_label(spec)
+        if label in used:
+            label = endpoint_label(spec, with_path=True)
+        used.add(label)
+        labels[spec] = label
+    return labels
+
+
 def snapshot_pods(pods: List[str], timeout: float = 10.0,
                   retries: int = 1) -> Dict[str, Dict[str, Dict[str, float]]]:
     """→ {端点标签: {engine: counters}}；抓取失败的端点记为 {}。
@@ -128,8 +149,9 @@ def snapshot_pods(pods: List[str], timeout: float = 10.0,
     最终在报告里以「指标未取到」而非空白呈现。
     """
     result: Dict[str, Dict[str, Dict[str, float]]] = {}
+    labels = endpoint_labels(pods)
     for pod in pods:
-        label = endpoint_label(pod)
+        label = labels[pod]
         last_error = ""
         for attempt in range(retries + 1):
             try:

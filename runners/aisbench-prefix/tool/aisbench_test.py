@@ -236,13 +236,26 @@ def modify_aisbench_api(concurrency, output_len, request_rate_param=None):
         os.path.join(cfg_dir, "vllm_api_chat_temp.py")
     )
 
-def _fetch_pod_metrics(endpoint):
+def _endpoint_labels(endpoints):
+    """端点 → 展示标签（host:port）；同 host:port 不同 path 时后者带 path。
+
+    在并发抓取**之前**按给定顺序算好：否则标签取决于线程完成顺序，同一份输入
+    两次跑可能得到不同的 labels.endpoint（报告/result.json 不稳定）。"""
+    labels, used = {}, set()
+    for endpoint in endpoints:
+        label = endpoint_label(endpoint)
+        if label in used:
+            label = endpoint_label(endpoint, with_path=True)
+        used.add(label)
+        labels[endpoint] = label
+    return labels
+
+def _fetch_pod_metrics(endpoint, label):
     """抓一个 metrics 端点的计数器；返回 (端点, 标签, queries, queries_ext, hits, hits_ext)。
 
     端点是**完整 URL 或 host:port**（见 cal_prefix_hit_rate.normalize_metrics_endpoint）；
     标签取 host:port，供报告里按端点分开展示（URL 太长，放表头会撑爆）。
     """
-    label = endpoint_label(endpoint)
     query_token, query_external = get_prefix_queries_total(endpoint)
     hit_token, hit_external = get_prefix_hits_total(endpoint)
     return endpoint, label, query_token, query_external, hit_token, hit_external
@@ -252,15 +265,12 @@ def get_pod_metrics_info(endpoints):
 
     字典以**端点**为键（同一 host:port 不同路径也能区分），labels 给展示用标签。"""
     query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = {}, {}, {}, {}
-    labels = {}
+    labels = _endpoint_labels(endpoints)
     with ThreadPoolExecutor(max_workers=max(1, len(endpoints))) as executor:
-        futures = [executor.submit(_fetch_pod_metrics, endpoint) for endpoint in endpoints]
+        futures = [executor.submit(_fetch_pod_metrics, endpoint, labels[endpoint])
+                   for endpoint in endpoints]
         for future in as_completed(futures):
             endpoint, label, q_n, q_e, h_n, h_e = future.result()
-            # 同一 host:port 给了多个路径时，标签带上路径避免两列同名
-            if label in labels.values():
-                label = endpoint_label(endpoint, with_path=True)
-            labels[endpoint] = label
             query_tokens[endpoint] = q_n
             query_tokens_external[endpoint] = q_e
             hit_tokens[endpoint] = h_n

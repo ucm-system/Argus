@@ -308,6 +308,39 @@ class SummarizeTests(unittest.TestCase):
         self.assertTrue([m for m in self.metrics_by(data, "hit_rate")
                          if m["labels"].get("endpoint")])
 
+    def test_endpoint_table_uses_full_phase_only(self):
+        """端点表只能取 full 阶段：点目录里同时有 prefix（预热）与 full 两条 hit 时，
+        旧实现取第一条 → 表里显示预热命中率，与上表 full 值对不上。"""
+        import copy
+        def hit_event(phase, hits, queries):
+            return {
+                "kind": "hit", "phase": phase, "concurrency": "8",
+                "external_available": False,
+                "rows": [
+                    {"level": "pod", "scope": "10.3.4.1:8090", "endpoint": "10.3.4.1:8090",
+                     "hbm_hits": hits, "hbm_queries": queries,
+                     "external_hits": 0, "external_queries": 0, "external_available": False},
+                    {"level": "pod", "scope": "10.3.4.2:8091", "endpoint": "10.3.4.2:8091",
+                     "hbm_hits": hits, "hbm_queries": queries,
+                     "external_hits": 0, "external_queries": 0, "external_available": False},
+                    {"level": "all", "scope": "ALL_PODS",
+                     "hbm_hits": hits * 2, "hbm_queries": queries * 2,
+                     "external_hits": 0, "external_queries": 0, "external_available": False},
+                ],
+                "skipped_pods": [], "reason": "",
+            }
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            hit_event("prefix", 30, 90),      # 33.33%
+            hit_event("full", 700, 1000),     # 70%
+        ])
+        run_summarize(self.root)
+        doc = open(os.path.join(self.root, "result.html"), encoding="utf-8").read()
+        section = doc[doc.index("按 metrics 端点"):]
+        self.assertIn("70", section)
+        self.assertNotIn("33.33", section)
+
     def test_metric_keys_are_unique(self):
         """平台侧硬规则：`name+statistic+labels` 在同一 result.json 内必须唯一，
         否则整个 Task 判 RESULT_INVALID（kind 真跑就是这么翻车的）。

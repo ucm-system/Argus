@@ -429,6 +429,7 @@ prepare_group() {
     [ -n "${item}" ] || continue
     case "${item}" in
       *[[:space:]]*) param_error "g=${G} metrics_info 的每一项不能含空白，收到：${item}" ;;
+      *@*) param_error "g=${G} metrics_info 不支持带凭据的 URL（user:pass@host）：凭据只走环境变量（§12.4），且本 Runner 暂不支持给 metrics 端点鉴权" ;;
       http://*|https://*) ;;
       *:*) ;;   # host:port 或 host:port/path
       *) param_error "g=${G} metrics_info 需要 http(s):// 开头的 URL 或 host:port，收到：${item}" ;;

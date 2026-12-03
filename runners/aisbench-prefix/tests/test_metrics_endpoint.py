@@ -77,6 +77,15 @@ class EndpointNormalizeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hit.normalize_metrics_endpoint(bad)
 
+    def test_credentials_in_url_are_rejected(self):
+        # §12.4：凭据只走环境变量。metrics URL 是本 Runner 唯一能塞凭据的地方，
+        # 一旦允许 userinfo，它就会进日志/result.json（SLA 还进 argv）。
+        for bad in ("http://user:pass@10.3.4.1:8090/metrics",
+                    "http://user@10.3.4.1:8090/metrics",
+                    "user:pass@10.3.4.1:8090"):
+            with self.assertRaises(ValueError):
+                hit.normalize_metrics_endpoint(bad)
+
     def test_label(self):
         self.assertEqual(hit.endpoint_label("http://10.3.4.1:8090/metrics"), "10.3.4.1:8090")
         self.assertEqual(hit.endpoint_label("http://10.3.4.1:8090/custom/metrics", with_path=True),
