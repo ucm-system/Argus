@@ -51,9 +51,11 @@ test('集群：Volcano 不可用给人类说明，排队 Runner 不显示 seq', 
 
 test('文档与 API：新结果路径可见，旧 Attempt 只作为历史兼容', async ({ page }) => {
   await page.goto('/docs')
+  await expect(page.locator('main')).toContainText('GET /tasks/{id}/attempts/{n}/runners/{seq}/logs')
+  await expect(page.locator('main')).toContainText('当前 MCP 内部走历史兼容端点')
   await page.getByTestId('doc-toc-results').click()
   await expect(page.getByRole('heading', { name: '查看结果与日志' })).toBeVisible()
-  await expect(page.locator('main')).toContainText('result/<Runner 名>/result.*')
+  await expect(page.locator('main')).toContainText('result/<Runner 名-短哈希>/result.*')
   await expect(page.locator('main')).toContainText('新 Task')
   await expect(page.locator('main')).not.toContainText('没有发布 `argus` CLI')
 

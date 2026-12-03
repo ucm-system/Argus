@@ -50,7 +50,7 @@ const SECTIONS: DocSection[] = [
 | \`argus_clean_task\` | \`POST /tasks/{task_id}/clean\`（\`?attempt=\`） | 泄漏重放（§9.3）；幂等 |
 | \`argus_list_runners\` | \`GET /runners\` | \`role\` / \`orphaned\` 过滤 |
 | \`argus_get_report\` | \`GET /tasks/{task_id}/report[.md]\` | \`format=json|markdown\` |
-| \`argus_get_logs\` | \`GET /tasks/{id}/runners/{seq}/logs\` | 返回 \`text\` + \`next_offset\` |
+| \`argus_get_logs\` | \`GET /tasks/{id}/attempts/{n}/runners/{seq}/logs\` | 当前 MCP 内部走历史兼容端点；返回 \`text\` + \`next_offset\`，新集成使用 Task 级 Runner 路径 |
 | \`argus_list_artifacts\` | \`GET /tasks/{id}/artifacts\` 或 runner 级 | Task 级 / runner 级二选一 |
 | \`argus_get_file\` | \`GET /tasks/{id}/files?path=\` | 返回摘要（path/size/sha256/前 2KB），不塞二进制 |
 | \`argus_queue_status\` | \`GET /queue-status\` | 三视图不可相加 |
@@ -130,10 +130,10 @@ curl -sS -X POST "$ARGUS/api/v1/tasks?dry_run=true"   -H "Authorization: Bearer 
 新 Task 不再生成 \`attempts/1/runners/2\` 这样的用户目录。zip 顶层直接提供：
 
 \`\`\`text
-result/<Runner 名>/result.*
-input/<Runner 名>/params.*
-logs/runners/<Runner 名>.log
-exports/<Runner 名>.exports.env
+result/<Runner 名-短哈希>/result.*
+input/<Runner 名-短哈希>/params.*
+logs/runners/<Runner 名-短哈希>.log
+exports/<Runner 名-短哈希>.exports.env
 \`\`\`
 
 旧 Task 的 \`attempts/...\` 目录与 attempt 级 API 仅用于历史兼容。需要再跑一次时，用“修改并重新提交”生成**新 Task**，不会覆盖原结果。`,
@@ -165,7 +165,7 @@ Manifest 里 \`runners[].input\` 是**输入原文**：平台按 Runner 的 \`in
 | 变量 | 含义 |
 |---|---|
 | \`AG_TASK_ID\` | 本次 Task 的 ID（\`t-YYYYMMDD-XXXX\`） |
-| \`AG_ATTEMPT\` | 内部兼容字段，当前固定为 1；不再对应用户目录层级 |
+| \`AG_ATTEMPT\` | 历史兼容的执行次数：新 Task 为 1，旧 retry API 创建的记录可能递增；不参与新 Task 的用户目录层级 |
 | \`AG_RUNNER_SEQ\` | 当前 runner 执行序 |
 | \`AG_PARAMS_FILE\` | 输入文件在容器内的路径 |
 | \`AG_OUTPUT_DIR\` | 产物输出目录（默认 \`/workspace/output\`） |
