@@ -260,7 +260,7 @@ func TestIT_SubmitValidationsAndAccept(t *testing.T) {
 		if !strings.HasPrefix(inputRef, "input/") || strings.Contains(inputRef, "attempts/") {
 			t.Fatalf("runners[%d].input_ref 应使用 D-87 可读布局: %v", i, rr["input_ref"])
 		}
-		want := inputRef + "/params.jsonl"
+		want := strings.TrimSuffix(inputRef, "/") + "/params.jsonl"
 		if got, _ := rr["input_file"].(string); got != want {
 			t.Fatalf("runners[%d].input_file 应为 %s: %v", i, want, rr["input_file"])
 		}
