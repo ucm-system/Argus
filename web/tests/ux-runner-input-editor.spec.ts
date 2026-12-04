@@ -139,6 +139,14 @@ test('六种参数类型写回真实 JSON 类型，并区分 false、0、空字�
   expect(value).toEqual({ dataset: '', enabled: false, ratio: 0, config: { x: 1 }, tags: [0, false], note: '' })
   expect(Object.hasOwn(value, 'note')).toBe(true)
 
+  // 布尔“未填写”必须回到字段缺失，而不是写入空字符串。
+  const enabled = form.getByTestId('runner-structured-input-1-field-enabled')
+  await enabled.selectOption('')
+  expect(Object.hasOwn(JSON.parse(await raw.inputValue()), 'enabled')).toBe(false)
+  await expect(form.getByText('缺少必填字段 enabled')).toBeVisible()
+  await enabled.selectOption('false')
+  expect(JSON.parse(await raw.inputValue()).enabled).toBe(false)
+
   await form.getByTestId('runner-structured-input-1-field-ratio').fill('9007199254740993')
   expect(await raw.inputValue()).toContain('"ratio":9007199254740993')
   await form.getByTestId('runner-structured-input-1-field-ratio').fill('0')

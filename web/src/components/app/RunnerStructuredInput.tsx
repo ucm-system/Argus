@@ -125,6 +125,11 @@ export function RunnerStructuredInput({
   }
 
   const writeField = (record: JsonlRecordNode, param: RunnerParameter, raw: string) => {
+    // 布尔的“未填写”是字段缺失，不是空字符串；required 仍显示，表格可选列也保留。
+    if (param.type === 'boolean' && raw === '') {
+      removeField(record, param)
+      return
+    }
     const key = fieldKey(record.id, param.name)
     setDrafts((previous) => ({ ...previous, [key]: raw }))
     let nextValue: unknown = raw
