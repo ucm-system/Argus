@@ -94,17 +94,28 @@ func sessionKey(taskID string, attemptNo int) string {
 	return taskID + "/" + itoa(attemptNo)
 }
 
-// Ensure 确保该 (task, attempt) 的采集会话在跑（幂等；已在跑则 no-op）。
-// deploySeq 是 deploy runner 执行行号：日志落 its 产物目录 attempts/<n>/runners/<seq>/logs/。
-func (m *Manager) Ensure(taskID string, attemptNo, deploySeq int) {
+// Ensure 确保该 (task, attempt) 的采集会话在跑（幂等；已在跑且目录一致则 no-op）。
+// deploySeq 是 deploy runner 执行行号。artifactName 非空时日志落可读布局的产物目录
+// runners/<deploy_runner>/logs/（§7.2，调用方传 artifactpath.NameForLayout 的结果）；
+// 为空（旧 Task / 旧 attempt）时落 attempts/<n>/runners/<deploySeq>/logs/。
+//
+// 同一 (task, attempt) 已有会话但目录不同时，停掉旧会话再按新目录重起：读取端
+// （/deploy/logs）按 deploy 行定位目录，会话若停在旧目录，日志写了也读不到。
+func (m *Manager) Ensure(taskID string, attemptNo, deploySeq int, artifactName ...string) {
 	if !m.Enabled() {
 		return
 	}
+	logsDir := joinLogsDir(m.opts.StorageRoot, taskID, attemptNo, deploySeq, artifactName...)
 	key := sessionKey(taskID, attemptNo)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.sessions[key]; ok {
-		return
+	if old, ok := m.sessions[key]; ok {
+		if old.logsDir == logsDir {
+			return
+		}
+		m.opts.Logf("logcollect: session %s relocated: %s -> %s", key, old.logsDir, logsDir)
+		delete(m.sessions, key)
+		old.shutdown("deploy runner directory changed")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &session{
@@ -112,7 +123,7 @@ func (m *Manager) Ensure(taskID string, attemptNo, deploySeq int) {
 		taskID:    taskID,
 		attemptNo: attemptNo,
 		deploySeq: deploySeq,
-		logsDir:   joinLogsDir(m.opts.StorageRoot, taskID, attemptNo, deploySeq),
+		logsDir:   logsDir,
 		ctx:       ctx,
 		cancel:    cancel,
 		done:      make(chan struct{}),
@@ -198,6 +209,12 @@ func (s *session) run() {
 		}
 		if !s.isResolved() {
 			s.tryResolve()
+			if s.isResolved() {
+				// 刚拿到定位键：立即发现一轮，不等满一个重新发现周期（否则首批 Pod
+				// 要晚一个周期才开始跟）。
+				s.rediscover()
+				since = 0
+			}
 		} else if since >= rediscoverTicks {
 			s.rediscover()
 			since = 0

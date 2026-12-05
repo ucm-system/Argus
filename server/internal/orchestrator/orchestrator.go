@@ -265,6 +265,9 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	}
 	// 启动即做一轮维护：重启后立刻回收孤儿/终态残留 Job（execution §6.3）。
 	s.MaintenanceOnce(ctx)
+	// 启动即恢复采集：未终态的部署 Task 重开采集会话。只靠对账节拍（默认 30s）太晚——重启后
+	// 几秒内 clean 就跑完的取消路径会整段漏采，日志最后停在上个进程留下的 shutting down 标记。
+	s.reconcileCollectors(ctx)
 
 	for {
 		select {
@@ -340,7 +343,8 @@ func (s *Scheduler) scanCleanupRequired(ctx context.Context) {
 // AdvanceOnce 是一轮"任务级推进"（调度器与对账共用）：
 //
 //  1. queued Task → running（BeginPipeline）并置第一个 pending runner 为 queued（C-5.4 初始）；
-//  2. cancelling Task 的收口（settleCancel：推进 clean / 落 canceled，C-6.1）。
+//  2. 执行"已请求取消"的 runner（删 Job → 落 canceled，C-6.1 第 2 步）；
+//  3. cancelling Task 的收口（settleCancel：推进 clean / 落 canceled，C-6.1 第 4 步）。
 func (s *Scheduler) AdvanceOnce(ctx context.Context) error {
 	tasks, _, err := s.st.Tasks.List(ctx, nil, store.TaskFilter{
 		Statuses: []string{string(domain.TaskQueued)},
@@ -354,10 +358,31 @@ func (s *Scheduler) AdvanceOnce(ctx context.Context) error {
 			s.logf("orchestrator: begin task %s: %v", tasks[i].ID, err)
 		}
 	}
+	// 先执行"已请求取消"的 runner，再收口 cancelling 的 Task：收口会按"还有没有可推进的
+	// runner"决定是否直接落 canceled，Job 的删除必须先于这一步发生。
+	s.cancelRequestedRunners(ctx)
 	if err := s.settleCancelling(ctx); err != nil {
 		s.logf("orchestrator: settle cancelling: %v", err)
 	}
 	return nil
+}
+
+// cancelRequestedRunners 停掉 cancelling 的 Task 下仍在执行的**非 clean** runner：删 Job 并把执行
+// 记录落 canceled（C-6.1 第 2 步）。clean 不在其中——它负责回收服务，只能等它跑完。
+//
+// POST /tasks/{id}/cancel 只落取消意图（Task → cancelling + runner.cancel_requested），真正停掉
+// Job 的是这里。之前没有这一步：进行中的 Job 从不被删除，会一直跑到自己结束（现网表现为
+// "取消后 deploy Job 仍挂着、最后落成 failed 而不是 canceled"）。放在每轮推进里，API 与
+// controller 分开部署、或落意图后进程重启，都能在下一次推进时接上。
+func (s *Scheduler) cancelRequestedRunners(ctx context.Context) {
+	runs, err := s.st.RunnerRuns.CancelPendingRuns(ctx, nil, s.cfg.MaxCandidates)
+	if err != nil {
+		s.logf("orchestrator: WARN list cancel-requested runners: %v", err)
+		return
+	}
+	for i := range runs {
+		s.cancelActiveRunner(ctx, runs[i].Key())
+	}
 }
 
 // beginTask 处理 queued 的 Task：queued → running，随后把当前 attempt 的第一个
@@ -497,7 +522,9 @@ func (s *Scheduler) launchClaimed(ctx context.Context, k domain.RunnerKey, rr *s
 	if rr.Role == domain.RoleDeploy {
 		// 部署 POD 日志采集（§7.2）：deploy 行 Job 启动即起会话；
 		// 会话自等 deploy-state.json 的 namespace/label_selector 出现再发现 Pod。
-		s.ensureDeployCollector(k.TaskID, k.AttemptNo, k.Seq)
+		// 日志目录跟随本行的产物目录（可读布局 runners/<deploy_runner>/logs/）。
+		s.ensureDeployCollector(k.TaskID, k.AttemptNo, k.Seq,
+			artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 		go func() {
 			for _, d := range []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond} {
 				select {
@@ -666,20 +693,29 @@ func (s *Scheduler) finishFailed(ctx context.Context, k domain.RunnerKey, f doma
 }
 
 // postFinish 是 FinishRunnerRun 之后的编排动作（全部幂等）：
+//   - deploy 行终态 → 归档终态 deploy-state.json（成败皆归档：失败时是带原因的最后一份快照）；
+//   - clean 行终态 或 Task 终态 → 停止部署 POD 日志采集（§7.2 的停止时机）；
 //   - abort_task 触发 → 排程 service-clean（store 只传播 SKIPPED，clean 由本层放行，C-5.5/C-5.7）；
-//   - Task 全终态且处于 cancelling → 落 canceled（C-6.1）；
-//   - Task 全终态（正常收尾）→ 异步删 Job（GC 兜底）。
+//   - Task 全终态且处于 cancelling → 落 canceled（C-6.1）。
 func (s *Scheduler) postFinish(ctx context.Context, k domain.RunnerKey, out *store.RunnerFinishResult, rr *store.RunnerRun) {
 	if out == nil {
 		return
 	}
-	// deploy runner 终态时补一次 deploy-state.json 归档（终态快照）：
-	// 周期对账（30s tick）只采样 RUNNING 状态，短部署（数十秒）会整段错过，
-	// 不补归档则 /deploy 的状态轨迹与 Pod 快照为空（deploy-check 断言依赖）。
+	// 失败路径的调用方只带 key（finishFailed）：按 key 补取执行行——终态归档与采集
+	// 停止都取决于"刚结束的是哪一行"，不能因为失败就当成没有这一行。
+	if rr == nil && (s.collector != nil || s.cfg.StorageRoot != "") {
+		if got, err := s.st.RunnerRuns.Get(ctx, nil, k); err == nil {
+			rr = got
+		}
+	}
 	if rr != nil && rr.Role == domain.RoleDeploy {
+		// deploy runner 终态时补一次 deploy-state.json 归档（终态快照）：
+		// 周期对账只采样 RUNNING 状态，短部署（数十秒）会整段错过，
+		// 不补归档则 /deploy 的状态轨迹与 Pod 快照为空（deploy-check 断言依赖）。
 		s.archiveOneDeployState(ctx, rr)
 	}
-	// 部署 POD 日志采集的停止时机（§7.2/§8.6）：clean 完成或 Task 终态。
+	// 部署 POD 日志采集的停止时机（§7.2/§8.6）：clean 完成（成败皆算完成）或 Task 终态。
+	// 不是 deploy 成功即停，也不是测试结束即停——服务要活到 clean 才回收。
 	if s.collector != nil {
 		switch {
 		case rr != nil && rr.Role == domain.RoleClean:
@@ -889,7 +925,7 @@ func (s *Scheduler) reconcileWatches(ctx context.Context) {
 }
 
 // archiveDeployStates 把 RUNNING 的 service-deploy 产出的 deploy-state.json 归档
-// （attempts/<n>/deploy-state.json 副本 + tasks.deploy 增量合并 + deploy.state_changed 事件）。
+// （副本 + tasks.deploy 增量合并 + deploy.state_changed 事件）。
 func (s *Scheduler) archiveDeployStates(ctx context.Context) {
 	if s.cfg.StorageRoot == "" {
 		return
@@ -904,6 +940,42 @@ func (s *Scheduler) archiveDeployStates(ctx context.Context) {
 			continue
 		}
 		s.archiveOneDeployState(ctx, rr)
+	}
+	s.backfillDeployStates(ctx)
+}
+
+// backfillDeployStates 补采"deploy 行已终态、该 attempt 却还没有归档引用"的部署 Task。
+//
+// 终态归档正常由 postFinish 在 deploy 行退出时完成，但有两条路径会漏：取消时 deploy 行
+// 被直接落 canceled（不经 postFinish）、runner 退出与归档之间 argusd 重启。漏掉的后果是
+// /deploy 的 pods[] 与状态轨迹停留在最后一次周期采样（极短部署则整段为空）。
+// 只补未终态 Task（数量有界）；runner 还没写出文件时下一轮再试。
+func (s *Scheduler) backfillDeployStates(ctx context.Context) {
+	tasks, _, err := s.st.Tasks.List(ctx, nil, store.TaskFilter{
+		Statuses: []string{string(domain.TaskRunning), string(domain.TaskCancelling)},
+		Limit:    s.cfg.MaxCandidates,
+	})
+	if err != nil {
+		return
+	}
+	for i := range tasks {
+		t := &tasks[i]
+		if len(t.Deploy) == 0 {
+			continue // 外接模式（无部署）
+		}
+		att, err := s.st.Attempts.Get(ctx, nil, t.ID, t.CurrentAttempt)
+		if err != nil || (att.DeployStateRef != nil && *att.DeployStateRef != "") {
+			continue
+		}
+		runs, err := s.st.RunnerRuns.ListByAttempt(ctx, nil, t.ID, t.CurrentAttempt)
+		if err != nil {
+			continue
+		}
+		for j := range runs {
+			if rr := &runs[j]; rr.Role == domain.RoleDeploy && domain.RunnerStatus(rr.Status).IsTerminal() {
+				s.archiveOneDeployState(ctx, rr)
+			}
+		}
 	}
 }
 
@@ -920,10 +992,8 @@ func (s *Scheduler) archiveOneDeployState(ctx context.Context, rr *store.RunnerR
 		s.logf("orchestrator: WARN deploy_state parse %s: %v", src, err)
 		return
 	}
-	ref := "deploy-state.json"
-	if artifactName == "" {
-		ref = fmt.Sprintf("attempts/%d/deploy-state.json", rr.AttemptNo)
-	}
+	// 归档副本位置与读取端（/deploy）共用同一个定义（artifactpath.DeployStateRef）。
+	ref := artifactpath.DeployStateRef(rr.AttemptNo, artifactName)
 	// 归档副本（temp + rename 原子落盘，产物直落 NFS）。
 	dst := s.taskDir(rr.TaskID) + "/" + ref
 	if err := osWriteFileAtomic(dst, raw); err != nil {
@@ -965,15 +1035,13 @@ func (s *Scheduler) releaseStaleLeases(ctx context.Context) {
 // ---- 取消（C-6.1）----------------------------------------------------------
 
 // CancelTask 取消 Task：store.CancelTask 落 cancelling + 批量 SKIPPED（传播到 clean 为止）
-// + cancel_requested；本层异步删活跃 Job → runner 落 canceled → 推进 clean。
+// + cancel_requested；本层停掉进行中的非 clean Job → runner 落 canceled → 推进 clean。
 func (s *Scheduler) CancelTask(ctx context.Context, taskID, actor string) error {
-	active, err := s.st.CancelTask(ctx, taskID, actor)
-	if err != nil {
+	if _, err := s.st.CancelTask(ctx, taskID, actor); err != nil {
 		return err
 	}
-	for _, k := range active {
-		s.cancelActiveRunner(ctx, k)
-	}
+	// 与 controller 每轮推进的收口同一条路径：只停非 clean 行，clean 留给调度器跑完。
+	s.cancelRequestedRunners(ctx)
 	return s.settleCancel(ctx, taskID)
 }
 
@@ -1006,6 +1074,14 @@ func (s *Scheduler) settleCancel(ctx context.Context, taskID string) error {
 	runs, err := s.st.RunnerRuns.ListByAttempt(ctx, nil, taskID, t.CurrentAttempt)
 	if err != nil {
 		return err
+	}
+	// 有仍在执行的行：等它的 Watch 回调收口，这里不能落 canceled。此时只可能是 clean——非 clean
+	// 行由 cancelRequestedRunners 先行停掉；clean 负责回收服务，必须跑完。若在此落 Task 终态，
+	// effectCloseActive 会把它改写成 canceled，服务 Pod 日志也会在 clean 结束前停止采集。
+	for _, rr := range runs {
+		if rr.Status == string(domain.RunnerPreparing) || rr.Status == string(domain.RunnerRunning) {
+			return nil
+		}
 	}
 	// 已 queued 的交给调度器；找第一个 pending（effects 保证只可能是 clean）。
 	for _, rr := range runs {
