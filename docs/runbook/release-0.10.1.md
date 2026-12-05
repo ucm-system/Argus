@@ -8,9 +8,9 @@
 
 | 镜像 | index digest |
 |---|---|
-| `ghcr.io/ucm-system/argus-server:0.10.1` | `sha256:PENDING-BACKFILL` |
-| `ghcr.io/ucm-system/argus-web:0.10.1` | `sha256:PENDING-BACKFILL` |
-| `ghcr.io/ucm-system/argus-mock-llm:0.10.1` | `sha256:PENDING-BACKFILL`（上游 GPT-Zero，`mock-llm-upstream.ref` 钉版，本版无变化） |
+| `ghcr.io/ucm-system/argus-server:0.10.1` | `sha256:729afe3987761fa4d3f3f035f1fded25eec4a6f0182f03b275b6e9e77dd104e3` |
+| `ghcr.io/ucm-system/argus-web:0.10.1` | `sha256:5b835c57926cccb4c6d06a94dd737ca19a02c6deffa2d605c9c4ccf78b2acda1` |
+| `ghcr.io/ucm-system/argus-mock-llm:0.10.1` | `sha256:3a23684e64b3368b06ae40fcf3ce73fa59b791864497be5e6e2892df5481ec18`（上游 GPT-Zero，`mock-llm-upstream.ref` 钉版，本版无变化） |
 
 ### Runner 镜像（与平台版本**两套号**）
 
