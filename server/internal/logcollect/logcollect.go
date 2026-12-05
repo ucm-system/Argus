@@ -107,14 +107,21 @@ func (m *Manager) Ensure(taskID string, attemptNo, deploySeq int, artifactName .
 	}
 	logsDir := joinLogsDir(m.opts.StorageRoot, taskID, attemptNo, deploySeq, artifactName...)
 	key := sessionKey(taskID, attemptNo)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if old, ok := m.sessions[key]; ok {
+	for {
+		m.mu.Lock()
+		old, ok := m.sessions[key]
+		if !ok {
+			break // 持锁创建并登记新会话（见下）
+		}
 		if old.logsDir == logsDir {
+			m.mu.Unlock()
 			return
 		}
 		m.opts.Logf("logcollect: session %s relocated: %s -> %s", key, old.logsDir, logsDir)
+		// 与 Stop 同样的次序：先摘下会话、放锁，再等它退出——不拿着管理器锁阻塞别的
+		// Ensure / Stop / StopAll。放锁期间若被并发 Ensure 抢先登记，回到循环头重新比对。
 		delete(m.sessions, key)
+		m.mu.Unlock()
 		old.shutdown("deploy runner directory changed")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -136,6 +143,7 @@ func (m *Manager) Ensure(taskID string, attemptNo, deploySeq int, artifactName .
 		s.run()
 	}()
 	m.opts.Logf("logcollect: session started task=%s attempt=%d deploy_seq=%d", taskID, attemptNo, deploySeq)
+	m.mu.Unlock()
 }
 
 // Stop 停掉该 (task, attempt) 的会话并阻塞到它退出；退出前给每个仍在跟的文件补

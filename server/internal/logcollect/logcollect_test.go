@@ -613,3 +613,50 @@ func TestEnsureRelocatesOnDirChange(t *testing.T) {
 		t.Fatalf("重起后的会话应响应 Stop: %s", readLogFile(t, logB))
 	}
 }
+
+// TestEnsureConcurrentRelocate：目录不同的 Ensure 并发调用（派发与对账同时触发）时，会话替换
+// 不死锁、不泄漏——结束后一次 Stop 就能让 Wait 返回（有泄漏的会话则永远不会退出）。
+func TestEnsureConcurrentRelocate(t *testing.T) {
+	src := newFakeSource()
+	m, root := newTestManager(t, src)
+	const taskID = "t-cc"
+	state := deployStateDoc{Namespace: "argus-svc", ReleaseName: "arg-cc", LabelSelector: "helm-release-name=arg-cc"}
+	for _, name := range []string{"genet-deploy-a", "genet-deploy-b"} {
+		seedDeployStateIn(t, filepath.Join(root, taskID, filepath.FromSlash(artifactpath.RunnerDir(name))), state)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		name := "genet-deploy-a"
+		if i%2 == 1 {
+			name = "genet-deploy-b"
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.Ensure(taskID, 1, 1, name)
+		}()
+	}
+	ensured := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(ensured)
+	}()
+	select {
+	case <-ensured:
+	case <-time.After(15 * time.Second):
+		t.Fatal("并发 Ensure 未在 15s 内结束（疑似死锁）")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		m.Stop(taskID, 1, "test end")
+		m.Wait()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Stop + Wait 未在 15s 内结束（会话泄漏或死锁）")
+	}
+}
