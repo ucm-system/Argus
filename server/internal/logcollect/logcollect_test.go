@@ -549,11 +549,14 @@ func TestReadableLayout(t *testing.T) {
 
 	logsDir := filepath.Join(runnerDir, "logs")
 	live := filepath.Join(logsDir, "arg-x-mock-llm-aaa.log")
-	waitForDump(t, 3*time.Second, "pod log in readable layout", filepath.Join(logsDir, PodsJSONName), func() bool {
-		return fileContains(live, "readable-line")
+	podsJSON := filepath.Join(logsDir, PodsJSONName)
+	// 日志行与 pods.json 由采集器的不同步骤写出（pods.json 在发现之后原子写），两个都要等到，
+	// 否则断言会与落盘竞争。
+	waitForDump(t, 5*time.Second, "pod log and pods.json in readable layout", podsJSON, func() bool {
+		return fileContains(live, "readable-line") && fileContains(podsJSON, "arg-x-mock-llm-aaa")
 	})
 	// pods.json 与日志同目录，读取端约定（文件名归并）能列出这个 Pod。
-	if !fileContains(filepath.Join(logsDir, PodsJSONName), "arg-x-mock-llm-aaa") {
+	if !fileContains(podsJSON, "arg-x-mock-llm-aaa") {
 		t.Fatalf("pods.json 未落在可读布局目录 %s", logsDir)
 	}
 	if pods := listDeployPodsCompat(logsDir); len(pods) != 1 || pods[0] != "arg-x-mock-llm-aaa" {

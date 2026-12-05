@@ -795,3 +795,29 @@ func TestIT_CancelPendingRuns(t *testing.T) {
 		t.Fatalf("运行中的 clean 不应被列为待停：got=%v err=%v", got, err)
 	}
 }
+
+// TestIT_TaskStatusSince：取消收口的兜底窗口（02 R7）以"任务进入 cancelling"的状态事件为起点——
+// 取消之前没有这条记录，取消之后的时间落在取消操作前后之间。
+func TestIT_TaskStatusSince(t *testing.T) {
+	s := newITStore(t)
+	ctx := context.Background()
+	task, runners := itTask(t, time.Now())
+	if _, _, err := s.SubmitTask(ctx, SubmitParams{Task: task, Runners: runners, Actor: "it"}); err != nil {
+		t.Fatalf("SubmitTask: %v", err)
+	}
+	if since, ok, err := s.TaskStatusSince(ctx, nil, task.ID, string(domain.TaskCancelling)); err != nil || ok {
+		t.Fatalf("取消前不应有进入 cancelling 的事件：since=%v ok=%v err=%v", since, ok, err)
+	}
+
+	before := time.Now()
+	if _, err := s.CancelTask(ctx, task.ID, "it"); err != nil {
+		t.Fatalf("CancelTask: %v", err)
+	}
+	since, ok, err := s.TaskStatusSince(ctx, nil, task.ID, string(domain.TaskCancelling))
+	if err != nil || !ok {
+		t.Fatalf("取消后应能取到进入 cancelling 的时间：ok=%v err=%v", ok, err)
+	}
+	if since.Before(before.Add(-time.Second)) || since.After(time.Now().Add(time.Second)) {
+		t.Fatalf("进入 cancelling 的时间 %v 应在取消操作前后之间（%v 起）", since, before)
+	}
+}

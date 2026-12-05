@@ -51,6 +51,9 @@ const (
 	DefaultDeploySampleInterval = 5 * time.Second
 	// DefaultMaxCandidates 是单轮候选上限（C-4.2 LIMIT 50）。
 	DefaultMaxCandidates = 50
+	// DefaultCancelSettleTimeout 是取消收口的兜底窗口（02 R7"2min 兜底"）：进入 cancelling 起超过
+	// 这么久仍未收口，就不再等在执行的 clean，停掉它并落 canceled。
+	DefaultCancelSettleTimeout = 2 * time.Minute
 	// cleanupScanLimit 是单轮 clean 兜底对账扫描的行数上限。
 	cleanupScanLimit = 100
 	// AttemptLogFileName 是 runner 日志落盘的目标文件名（API 的 logs 端点直接读它）。
@@ -96,6 +99,9 @@ type Config struct {
 	// DeploySampleInterval 是 deploy-state.json 采样周期（默认 5s，DefaultDeploySampleInterval；
 	// 仅在有 RUNNING 的 service-deploy 时才产生实际归档动作，§9.2）。
 	DeploySampleInterval time.Duration
+	// CancelSettleTimeout 是取消收口的兜底窗口（默认 2m，DefaultCancelSettleTimeout）：
+	// 进入 cancelling 起超过这么久仍未收口，就不再等在执行的 clean。
+	CancelSettleTimeout time.Duration
 	// LogSegmentMaxBytes 是部署 POD 日志的单文件滚段阈值（§7.2：200MiB 默认，
 	// config.AG_LOG_SEGMENT_MAX_BYTES 投影；collector 关闭时无效果）。
 	LogSegmentMaxBytes int64
@@ -146,6 +152,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.DeploySampleInterval <= 0 {
 		c.DeploySampleInterval = DefaultDeploySampleInterval
+	}
+	if c.CancelSettleTimeout <= 0 {
+		c.CancelSettleTimeout = DefaultCancelSettleTimeout
 	}
 	if c.LogSegmentMaxBytes <= 0 {
 		c.LogSegmentMaxBytes = logcollect.DefaultSegmentMaxBytes
@@ -1078,9 +1087,15 @@ func (s *Scheduler) settleCancel(ctx context.Context, taskID string) error {
 	// 有仍在执行的行：等它的 Watch 回调收口，这里不能落 canceled。此时只可能是 clean——非 clean
 	// 行由 cancelRequestedRunners 先行停掉；clean 负责回收服务，必须跑完。若在此落 Task 终态，
 	// effectCloseActive 会把它改写成 canceled，服务 Pod 日志也会在 clean 结束前停止采集。
-	for _, rr := range runs {
-		if rr.Status == string(domain.RunnerPreparing) || rr.Status == string(domain.RunnerRunning) {
+	if active := activeRuns(runs); len(active) > 0 {
+		if !s.cancelSettleExpired(ctx, taskID) {
 			return nil
+		}
+		// 02 R7 的兜底：等不下去了。先停掉剩余的 Job（不留还在跑的 clean），再落终态。
+		s.logf("orchestrator: task %s cancelling beyond %s: stop waiting for clean and settle",
+			taskID, s.cfg.CancelSettleTimeout)
+		for i := range active {
+			s.cancelActiveRunner(ctx, active[i].Key())
 		}
 	}
 	// 已 queued 的交给调度器；找第一个 pending（effects 保证只可能是 clean）。
@@ -1109,6 +1124,28 @@ func (s *Scheduler) settleCancel(ctx context.Context, taskID string) error {
 	s.stopDeployCollector(taskID, t.CurrentAttempt, "task canceled")
 	s.logf("orchestrator: task %s canceled (nothing left to clean)", taskID)
 	return nil
+}
+
+// activeRuns 挑出仍在执行（preparing / running）的执行记录。
+func activeRuns(runs []store.RunnerRun) []store.RunnerRun {
+	var out []store.RunnerRun
+	for _, rr := range runs {
+		if rr.Status == string(domain.RunnerPreparing) || rr.Status == string(domain.RunnerRunning) {
+			out = append(out, rr)
+		}
+	}
+	return out
+}
+
+// cancelSettleExpired 报告 Task 处于 cancelling 是否已超过兜底窗口（CancelSettleTimeout）。
+// 起点取任务进入 cancelling 的状态事件；取不到时不按超时处理（交给 clean 自身的执行时限）。
+func (s *Scheduler) cancelSettleExpired(ctx context.Context, taskID string) bool {
+	since, ok, err := s.st.TaskStatusSince(ctx, nil, taskID, string(domain.TaskCancelling))
+	if err != nil {
+		s.logf("orchestrator: WARN task %s cancelling since: %v", taskID, err)
+		return false
+	}
+	return ok && s.now().Sub(since) >= s.cfg.CancelSettleTimeout
 }
 
 // settleCancelling 对账兜底：扫描 cancelling 的 Task 并收口（Job 删除可能在上个进程里丢了）。

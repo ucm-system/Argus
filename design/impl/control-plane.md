@@ -763,6 +763,8 @@ v1 的"`POST /runs`（Run）+ `POST /tasks`（独立 Task，合成占位 Run）"
 4. 收口：已 `queued` 的交给调度器，`pending` 的（只可能是 clean）置 `queued`；还有 `preparing/running` 的行时**等待其结束**，
    此时只可能是 clean。没有可推进、也没有在执行的行（外接模式无 clean / clean 已终态）→ Task 落 `canceled`。
    不能在 clean 运行期间抢先落终态：`effectCloseActive` 会把它改写成 `canceled`，服务 Pod 日志也会在 clean 结束前停止采集。
+   等待有上限（02 R7 的兜底）：自 Task 进入 `cancelling` 的状态事件起超过兜底窗口（默认 2 分钟）仍未收口，就不再等——
+   停掉剩余的 Job（含 clean）后落 `canceled`，避免 Genet 不可达、验证循环空转等情况让 Task 长时间停在 `cancelling`。
    service-clean 执行完成（幂等，自身失败只记 `cleanup_failed` 不改终态）→ Task 落 `canceled`。取消尽力而为但不阻塞：clean 重试若干次仍失败则落终态并进入 §9.3 重放清单，不悬挂在 `cancelling`。
 
 ### C-6.2 取消单个 runner

@@ -307,17 +307,22 @@ func collectWaitStoppedMarker(t *testing.T, podLog, marker string) string {
 
 // newCollectScheduler 起一个"argusd 进程"：Run 只用它的启停语义（启动推进、退出时停采集），
 // 推进与对账由用例显式驱动（各 ticker 拉到 1h，避免后台节拍干扰断言）。
-// 返回的 stop 等价于进程退出：停 Watch、停采集并等待收尾。
-func newCollectScheduler(t *testing.T, st *store.Store, src *collectSource, root string, exec ports.Executor) (*orchestrator.Scheduler, func()) {
+// tune 可调整个别配置（如缩短取消收口的兜底窗口）。返回的 stop 等价于进程退出：停 Watch、停采集并等待收尾。
+func newCollectScheduler(t *testing.T, st *store.Store, src *collectSource, root string, exec ports.Executor,
+	tune ...func(*orchestrator.Config)) (*orchestrator.Scheduler, func()) {
 	t.Helper()
+	cfg := orchestrator.Config{
+		Namespace: "argus", StorageRoot: root,
+		DispatchInterval: time.Hour, WatchdogInterval: time.Hour, ReconcileInterval: time.Hour,
+		GCInterval: time.Hour, DeploySampleInterval: time.Hour,
+	}
+	for _, f := range tune {
+		f(&cfg)
+	}
 	orch, err := orchestrator.New(orchestrator.Options{
 		Store: st, Machines: store.NewMachines(st, nil), Executor: exec, PodLogs: src,
-		Config: orchestrator.Config{
-			Namespace: "argus", StorageRoot: root,
-			DispatchInterval: time.Hour, WatchdogInterval: time.Hour, ReconcileInterval: time.Hour,
-			GCInterval: time.Hour, DeploySampleInterval: time.Hour,
-		},
-		Logf: t.Logf,
+		Config: cfg,
+		Logf:   t.Logf,
 	})
 	if err != nil {
 		t.Fatalf("orchestrator.New: %v", err)
@@ -584,6 +589,65 @@ func TestIT_CancelWhileCleanRunningWaitsForClean(t *testing.T) {
 		t.Fatalf("clean 完成后 Task = %s，应为 canceled", tk.Status)
 	}
 	collectAssertFrozen(t, src, podLog)
+}
+
+// TestIT_CancelSettleFallbackStopsLongClean：clean 迟迟不结束（例如 Genet 不可达、验证循环空转）时，
+// 取消收口不能无限等——进入 cancelling 超过兜底窗口（02 R7，默认 2 分钟）就停掉 clean 并落 canceled。
+// 窗口在用例里调短，不等真实的 2 分钟。
+func TestIT_CancelSettleFallbackStopsLongClean(t *testing.T) {
+	srv, st, src, root := newCollectEnv(t)
+	ctx := context.Background()
+
+	const window = 500 * time.Millisecond
+	exec := &cancelSpyExecutor{}
+	orch, _ := newCollectScheduler(t, st, src, root, exec, func(c *orchestrator.Config) {
+		c.CancelSettleTimeout = window
+	})
+	taskID, podLog := startCollectedDeploy(t, srv, st, src, root, orch)
+	deploy := collectRun(t, st, taskID, domain.RoleDeploy)
+
+	// deploy 失败 → clean 运行中；此时取消，clean 一直不结束。
+	if err := orch.JobFinished(ctx, collectOutcomeOf(deploy.JobID, "failed", 1)); err != nil {
+		t.Fatalf("deploy JobFinished(failed): %v", err)
+	}
+	if err := orch.DispatchOnce(ctx); err != nil {
+		t.Fatalf("DispatchOnce(clean): %v", err)
+	}
+	clean := collectRun(t, st, taskID, domain.RoleClean)
+	if clean.Status != string(domain.RunnerRunning) {
+		t.Fatalf("clean 行 = %s，应为 running", clean.Status)
+	}
+	res := srv.do(t, http.MethodPost, "/api/v1/tasks/"+taskID+"/cancel", "")
+	if res.Code != http.StatusAccepted {
+		t.Fatalf("取消应 202: %d %s", res.Code, res.Body.String())
+	}
+
+	// 兜底窗口内：照常等 clean。
+	if err := orch.AdvanceOnce(ctx); err != nil {
+		t.Fatalf("AdvanceOnce(in window): %v", err)
+	}
+	if tk, _ := st.Tasks.Get(ctx, nil, taskID); tk.Status != string(domain.TaskCancelling) {
+		t.Fatalf("兜底窗口内 Task = %s，应保持 cancelling 等 clean", tk.Status)
+	}
+
+	// 超过窗口：不再等——clean 的 Job 被删除、执行记录落 canceled、Task 落 canceled、采集停止。
+	time.Sleep(window + 150*time.Millisecond)
+	if err := orch.AdvanceOnce(ctx); err != nil {
+		t.Fatalf("AdvanceOnce(after window): %v", err)
+	}
+	if tk, _ := st.Tasks.Get(ctx, nil, taskID); tk.Status != string(domain.TaskCanceled) {
+		t.Fatalf("超过兜底窗口后 Task = %s，应落 canceled", tk.Status)
+	}
+	if rr := collectRun(t, st, taskID, domain.RoleClean); rr.Status != string(domain.RunnerCanceled) {
+		t.Fatalf("超过兜底窗口后 clean 行 = %s，应为 canceled", rr.Status)
+	}
+	if !exec.wasCancelled(clean.JobID) {
+		t.Fatalf("兜底收口应删除仍在运行的 clean Job（%s）", clean.JobID)
+	}
+	content := collectWaitStoppedMarker(t, podLog, "--- [collection stopped: task canceled at ")
+	if !strings.Contains(content, "collection stopped: task canceled") {
+		t.Fatalf("兜底收口后应以 task canceled 停止采集：\n%s", content)
+	}
 }
 
 // TestIT_DeployLogsEmptyReasonsAndContainers 覆盖 /deploy/logs 读取端的两处修复：
