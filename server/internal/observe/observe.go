@@ -25,11 +25,11 @@ var ErrNotFound = errors.New("observe: 对象不存在")
 
 // 双源各自的取值来源标签（openapi DeviceSources）。
 const (
-	SourceGenetQueue   = "genet_queue"
-	SourceK8sAlloc     = "k8s_node_allocatable"
-	SourceK8sMinusReq  = "k8s_node_allocatable_minus_requests"
-	SourceK8sRequests  = "k8s_node_requests"
-	SourceUnknown      = "unknown"
+	SourceGenetQueue  = "genet_queue"
+	SourceK8sAlloc    = "k8s_node_allocatable"
+	SourceK8sMinusReq = "k8s_node_allocatable_minus_requests"
+	SourceK8sRequests = "k8s_node_requests"
+	SourceUnknown     = "unknown"
 )
 
 // SourceState 是观测双源之一的对外状态（与 genet.SourceState 同形，避免上层
