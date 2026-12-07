@@ -190,7 +190,7 @@ parameters:
     type: string
     required: false
     default: "90%"
-    description: "前缀重复率，支持 90% 或 0.9。默认 90%；决定每条请求有多少比例的 token 可以命中 KV cache。"
+    description: "每条请求开头多大比例的 token 想直接复用缓存里现成的计算。填 90、90% 或 0.9 都表示 90%；决定每条请求有多少比例的 token 可以命中 KV cache。默认 90%。"
 
   - name: seed
     type: integer

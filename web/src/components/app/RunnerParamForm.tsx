@@ -189,7 +189,7 @@ export function RunnerParamForm({
                 ref={p.name === anchorName ? anchorRef : undefined}
                 value={values[p.name] ?? ''}
                 onChange={(e) => setField(p.name, e.target.value)}
-                placeholder={copy?.placeholder ?? (p.type === 'integer' || p.type === 'number' ? String(p.default ?? '') : '')}
+                placeholder={copy?.placeholder ?? paramPlaceholder(p)}
               />
             </Field>
           )
@@ -231,4 +231,10 @@ function parseValues(raw: string, parameters: RunnerParameter[]): Record<string,
 function firstSentence(text?: string): string {
   if (!text) return ''
   return (text.split(/[；。]/)[0] ?? '').trim()
+}
+
+/** placeholder 优先用 runner.yaml 的 example（issue #233：`90%` 这种填写格式直接摆出来），没有再回退数字参数的缺省。 */
+function paramPlaceholder(p: RunnerParameter): string {
+  if (p.example != null && p.example !== '') return p.example
+  return p.type === 'integer' || p.type === 'number' ? String(p.default ?? '') : ''
 }
