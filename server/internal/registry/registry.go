@@ -668,10 +668,10 @@ type mountYAML struct {
 }
 
 type paramYAML struct {
-	Name        string `yaml:"name"`
-	Type        string `yaml:"type"`
-	Required    bool   `yaml:"required"`
-	Default     string `yaml:"default"`
+	Name     string `yaml:"name"`
+	Type     string `yaml:"type"`
+	Required bool   `yaml:"required"`
+	Default  string `yaml:"default"`
 	// Example 用 any 接：runner.yaml 里的示例值有标量也有数组（concurrency: [8,16,32]），
 	// 直接声明 string 会让数组形态的 runner.yaml 解析报错；归一见 formatExample。
 	Example     any    `yaml:"example"`
@@ -770,7 +770,7 @@ func parseWithBuiltin(raw []byte, builtin bool) (domain.RunnerSpec, error) {
 		spec.Parameters = append(spec.Parameters, domain.Param{
 			Name: strings.TrimSpace(p.Name), Type: strings.TrimSpace(p.Type),
 			Required: p.Required, Default: p.Default,
-			Example: formatExample(p.Example),
+			Example:    formatExample(p.Example),
 			EnumSource: strings.TrimSpace(p.EnumSource), Description: p.Description,
 		})
 	}
