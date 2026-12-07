@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CircleHelp, Plus, Trash2 } from 'lucide-react'
+import * as PopoverPrimitive from '@radix-ui/react-popover'
 import {
   isInteger,
   isLosslessNumber,
@@ -13,7 +14,6 @@ import { Button } from '@/components/ui/button'
 import { Input, Label, Select, Textarea } from '@/components/ui/input'
 import { MarkdownView } from '@/components/ui/markdown-view'
 import { Table, TableWrap, TBody, TD, TH, THead, TR } from '@/components/ui/table'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/shadcn/tooltip'
 import type { InputIssue } from '@/lib/input-validate'
 import {
   addJsonlRecord,
@@ -294,7 +294,6 @@ export function RunnerStructuredInput({
   )
 
   return (
-    <TooltipProvider delayDuration={150}>
     <div
       className={cn('overflow-hidden rounded-lg border border-line bg-surface', layout === 'table' && 'flex min-h-0 flex-1 flex-col')}
       data-testid={testId}
@@ -491,36 +490,41 @@ export function RunnerStructuredInput({
       </div>
       )}
     </div>
-    </TooltipProvider>
   )
 }
 
 function ParamHelp({ name, text }: { name: string; text: string }) {
+  // 说明是整段 markdown，塞进反色单行 tooltip（黑底）既难看又截行——用浅色 Popover
+  // 面板（点击开合，读长文稳定），与下拉浮层同一套 surface 视觉。
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={`查看参数 ${name} 说明`}
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50"
+    <PopoverPrimitive.Root>
+      <PopoverPrimitive.Trigger
+        type="button"
+        aria-label={`查看参数 ${name} 说明`}
+        className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <CircleHelp className="size-3.5" aria-hidden />
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          side="top"
+          align="start"
+          sideOffset={6}
+          className="z-50 w-96 max-w-[calc(100vw-2rem)] animate-fade-in rounded-md border border-line bg-surface p-3 shadow-md"
         >
-          <CircleHelp className="size-3.5" aria-hidden />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="top" align="start" sideOffset={6} className="max-w-sm">
-        {/* description 是 runner.yaml 里的 markdown（**强调**、`代码`）；紧凑排版渲染，
-            没写说明时给占位句。 */}
-        {text ? (
-          <MarkdownView compact source={text} />
-        ) : (
-          <span className="whitespace-pre-wrap leading-[18px]">Runner 未提供参数说明</span>
-        )}
-      </TooltipContent>
-    </Tooltip>
+          <div className="mb-1.5 font-mono text-2xs text-fg-3">{name}</div>
+          {text ? (
+            <MarkdownView compact source={text} />
+          ) : (
+            <p className="text-xs leading-[18px] text-fg-3">Runner 未提供参数说明</p>
+          )}
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
   )
 }
 
-/** 参数名与控件同行；说明通过问号 Tooltip 展示，错误才占额外一行。 */
+/** 参数名与控件同行；说明通过问号 Popover 展示，错误才占额外一行。 */
 function CompactParamField({
   id,
   name,
