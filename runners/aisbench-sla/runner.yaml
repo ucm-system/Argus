@@ -101,11 +101,9 @@ parameters:
     type: string
     required: true
     description: |
-      ais_bench 的「工作根」（run.sh 会往它下面写
-      ais_bench/benchmark/configs/models/vllm_api/vllm_api_chat_temp.py 与数据集目录），必须可写。
-      平台上它**必填、且没有可用的默认值**：平台不会注入它，镜像里也没有可写的固定目录
-      （根文件系统只读，只有 /workspace/output 与 /tmp 可写），所以别指望省略它。
-      推荐值 `/tmp/aisbench-ws`（目录不存在时 run.sh 会 mkdir -p）。
+      给 ais_bench 写配置和数据集的**可写目录**（必填，平台没有默认值——容器根文件系统只读，
+      只有 /workspace/output 与 /tmp 可写，所以别指望省略它）。推荐 `/tmp/aisbench-ws`
+      （目录不存在时 run.sh 会 mkdir -p）。
       目录不可创建/不可写时本 Runner 直接 `failed` + `error.code=RUNNER_NONZERO_EXIT`，
       message 里写明「容器内请用 /tmp 下的路径」——不会再打一行 log 硬着头皮跑。
       **不要写 /benchmark**：官方镜像里它是 ais_bench 源码根、属 root 0755，平台 Job 又是
@@ -155,13 +153,13 @@ parameters:
     type: integer
     required: false
     default: 1
-    description: "二分收敛容差（并发数）。默认 1；区间宽度 <= max(tolerance, lo//8) 时停止二分。"
+    description: "搜索收尾的粗细：两个相邻可行并发之间差多少以内就停止收敛（不再继续二分定位）。默认 1（并发精度到 1）；想跑得更快可以放宽到 4~8。"
 
   - name: max_bisect
     type: integer
     required: false
     default: 5
-    description: "二分最大迭代次数。默认 5；0 表示只做阶梯不二分。"
+    description: "阶梯探测之后最多再做几轮二分。默认 5；0 = 只跑倍增阶梯、不二分（更快，但并发上限定位更粗）。"
 
   - name: request_rate
     type: number

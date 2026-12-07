@@ -11,6 +11,7 @@ import {
 import type { RunnerParameter } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input, Label, Select, Textarea } from '@/components/ui/input'
+import { MarkdownView } from '@/components/ui/markdown-view'
 import { Table, TableWrap, TBody, TD, TH, THead, TR } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/shadcn/tooltip'
 import type { InputIssue } from '@/lib/input-validate'
@@ -506,8 +507,14 @@ function ParamHelp({ name, text }: { name: string; text: string }) {
           <CircleHelp className="size-3.5" aria-hidden />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="top" align="start" sideOffset={6} className="max-w-sm whitespace-pre-wrap leading-[18px]">
-        {text || 'Runner 未提供参数说明'}
+      <TooltipContent side="top" align="start" sideOffset={6} className="max-w-sm">
+        {/* description 是 runner.yaml 里的 markdown（**强调**、`代码`）；紧凑排版渲染，
+            没写说明时给占位句。 */}
+        {text ? (
+          <MarkdownView compact source={text} />
+        ) : (
+          <span className="whitespace-pre-wrap leading-[18px]">Runner 未提供参数说明</span>
+        )}
       </TooltipContent>
     </Tooltip>
   )
@@ -660,13 +667,13 @@ function validateFieldDraft(param: RunnerParameter, raw: string): string | undef
 
 function parameterHint(param: RunnerParameter): string {
   // 完整 description（issue #233：「支持 90% 或 0.9」这类填写格式写在句子里，
-  // 截成第一句就没人看得见了）；markdown 加粗符号在纯文本 tooltip 里去掉。
-  const description = (param.description ?? '').replace(/\*\*/g, '').trim()
+  // 截成第一句就没人看得见了）。markdown 由 ParamHelp 里的 MarkdownView 渲染。
+  const description = (param.description ?? '').trim()
   const parts: string[] = []
   if (description) parts.push(description)
   if (param.example != null && param.example !== '') parts.push(`例 ${param.example}`)
   if (param.default != null) parts.push(`缺省 ${formatDefault(param.default)}，不填写则不提交此字段`)
-  return parts.join('\n')
+  return parts.join('\n\n')
 }
 
 /** placeholder 优先用 runner.yaml 的 example（`90%` / `[8,16,32]`），没有再回退「缺省 x」。 */

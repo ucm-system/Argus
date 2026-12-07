@@ -227,10 +227,11 @@ function parseValues(raw: string, parameters: RunnerParameter[]): Record<string,
   return values
 }
 
-/** description 的第一句（按 ；/。切）：hint 只留一句，整段语义归抽屉里的「参数与详情」。 */
+/** description 的第一句（按 ；/。切）：hint 只留一句，单行小字不渲染 markdown（剥掉 **、` 记号），
+    完整语义（含渲染好的 markdown）在抽屉「参数与详情」里。 */
 function firstSentence(text?: string): string {
   if (!text) return ''
-  return (text.split(/[；。]/)[0] ?? '').trim()
+  return (text.split(/[；。]/)[0] ?? '').replace(/\*\*|`/g, '').trim()
 }
 
 /** placeholder 优先用 runner.yaml 的 example（issue #233：`90%` 这种填写格式直接摆出来），没有再回退数字参数的缺省。 */
