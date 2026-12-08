@@ -3,6 +3,13 @@
 // 为什么要复制：Vite 只能打包 root（web/）内的资源，而契约的**唯一来源**在 server/ 下。
 // 复制过来的是一份"单向投影"：手改会在下次 predev/prebuild 被覆盖，所以页面永远和契约一致。
 //
+// 同步出三份产物（都不入库，见 .gitignore）：
+//   1. src/generated/openapi.yaml  —— /api 页解析用（`?raw` import）
+//   2. public/openapi.yaml         —— `/openapi.yaml` 下载链接（DocsPage 与 Agent 入口）
+//      以前这份是**入库的手抄副本**，没有任何东西保证它跟契约一致；现在同样由本脚本生成。
+//   3. src/generated/spec-meta.ts  —— 从契约里抽出的常量（操作数、Task 名上限），
+//      页面不再硬编码"73 operations"和 `NAME_MAX_RUNES = 200`。
+//
 // 来源按顺序找，找到第一个就用：
 //   1. $TESTPLANE_OPENAPI           显式指定（CI / 特殊布局）
 //   2. ../server/api/openapi.yaml   本地开发（仓库里直接跑）
@@ -14,11 +21,13 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parse as parseYaml } from 'yaml'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const webRoot = resolve(here, '..')
 const targetDir = join(webRoot, 'src/generated')
 const target = join(targetDir, 'openapi.yaml')
+const publicTarget = join(webRoot, 'public/openapi.yaml')
 
 /** @type {Array<{ path: string, label: string, fallback?: boolean }>} */
 const CANDIDATES = [
@@ -58,6 +67,9 @@ if (found.fallback) {
 } else {
   mkdirSync(targetDir, { recursive: true })
   copyFileSync(found.path, target)
+  // `/openapi.yaml` 下载链接也用同一份字节（Vite 构建时把 public/ 原样拷进 dist）
+  mkdirSync(dirname(publicTarget), { recursive: true })
+  copyFileSync(found.path, publicTarget)
 
   // 顺手写一个"别手改"的说明，避免有人以为这玩意儿该提交
   writeFileSync(
@@ -71,7 +83,37 @@ if (found.fallback) {
     'utf8',
   )
 
+  // 从契约里抽常量：页面不再硬编码"73 operations"和 Task 名上限 200
+  const spec = parseYaml(readFileSync(target, 'utf8')) ?? {}
+  const methods = new Set(['get', 'post', 'put', 'patch', 'delete'])
+  const operations = Object.values(spec.paths ?? {}).reduce(
+    (sum, item) => sum + Object.keys(item ?? {}).filter((key) => methods.has(key)).length,
+    0,
+  )
+  const taskNameMaxLength = spec.components?.schemas?.Task?.properties?.name?.maxLength
+  if (!Number.isInteger(taskNameMaxLength)) {
+    console.error('[sync-spec] 契约里找不到 components.schemas.Task.properties.name.maxLength —— 无法生成 spec-meta.ts')
+    process.exit(1)
+  }
+  writeFileSync(
+    join(targetDir, 'spec-meta.ts'),
+    [
+      '// 由 `scripts/sync-spec.mjs` 从 server/api/openapi.yaml 生成，不要手改。',
+      '/** 契约里的常量：页面用它们代替硬编码，契约一改这里自动跟着变。 */',
+      'export const SPEC_META = {',
+      `  /** paths 下的操作总数 */`,
+      `  operations: ${operations},`,
+      `  /** Task 名上限（D-58）：components.schemas.Task.properties.name.maxLength */`,
+      `  taskNameMaxLength: ${taskNameMaxLength},`,
+      '} as const',
+      '',
+    ].join('\n'),
+    'utf8',
+  )
+
   const kb = (statSync(target).size / 1024).toFixed(1)
-  const ops = (readFileSync(target, 'utf8').match(/^ {4}(get|post|put|patch|delete):/gm) ?? []).length
-  console.log(`[sync-spec] ${relative(webRoot, target)} ← ${found.label} (${kb} KB, ${ops} 个操作)`)
+  console.log(
+    `[sync-spec] ${relative(webRoot, target)} + ${relative(webRoot, publicTarget)} + spec-meta.ts ` +
+      `← ${found.label} (${kb} KB, ${operations} 个操作, Task 名上限 ${taskNameMaxLength})`,
+  )
 }

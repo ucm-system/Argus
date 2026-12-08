@@ -34,6 +34,7 @@ import {
 } from '@/lib/jsonl-records'
 import { validateJsonlInput, validateYamlInput, formatJsonl, type InputIssue } from '@/lib/input-validate'
 import { humanSeconds } from '@/lib/error-copy'
+import { SPEC_META } from '@/generated/spec-meta'
 import { cn } from '@/lib/utils'
 
 /**
@@ -89,8 +90,12 @@ function newKey(): string {
   return `r${draftKey}`
 }
 
-/** D-58：name 类字段上限按 **rune**（中文名 200 个字算 200，不是 600）。 */
-const NAME_MAX_RUNES = 200
+/**
+ * D-58：name 类字段上限按 **rune**（中文名 200 个字算 200，不是 600）。
+ * 数值来自契约（`components.schemas.Task.properties.name.maxLength`），由 sync-spec 生成到
+ * `src/generated/spec-meta.ts`——以前这里是硬编码的 200，契约改了前端不会跟着变。
+ */
+const NAME_MAX_RUNES = SPEC_META.taskNameMaxLength
 
 function runeLength(value: string): number {
   return [...value].length
