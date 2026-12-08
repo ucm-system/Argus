@@ -292,24 +292,41 @@ export async function http(path: string, init: HttpInit = {}): Promise<Response>
   return sent.res
 }
 
-/** JSON 响应；204 / 空体返回 undefined。 */
+/** 读响应体；期间到期（controller 已 abort）一律报 REQUEST_TIMEOUT——只在这一步判定，
+ *  免得把「响应不是合法 JSON」也改写成可重试的超时。 */
+async function readBody(sent: Sent): Promise<string> {
+  try {
+    return sent.res.status === 204 ? '' : await sent.res.text()
+  } catch (e) {
+    if (sent.timedOut()) {
+      throw new ApiClientError(0, { code: 'REQUEST_TIMEOUT', message: '响应体传输超时', retryable: true })
+    }
+    throw e
+  }
+}
+
+/**
+ * JSON 响应。**空体是异常**（204 或空文本都抛 `RESULT_INVALID`）。
+ *
+ * 以前这里对空体返回 `undefined as T`：调用方按 `Promise<X>` 写、拿到的却是 undefined，
+ * 页面要么渲染成没有错误也没有重试的空白（Task 详情遇到 200 空体时），要么在
+ * `created.token` 这类地方直接崩在渲染期。
+ *
+ * 契约里需要返回对象的端点都声明了响应体（连 DELETE 也是 200 + schema），唯一合法的空体是
+ * `DELETE /admin/shared-mounts/{name}` → 204，它走 `requestVoid`。
+ */
 export async function request<T>(path: string, init: HttpInit = {}): Promise<T> {
   const sent = await send(path, init)
   try {
     const res = sent.res
-    if (res.status === 204) return undefined as T
-    let text: string
-    try {
-      text = await res.text()
-    } catch (e) {
-      // 读 body 期间到期：controller 已经 abort，res.text() 抛 AbortError。
-      // 只在这一步判定 timedOut——包住整段的话，"响应不是合法 JSON" 会被改写成可重试的超时。
-      if (sent.timedOut()) {
-        throw new ApiClientError(0, { code: 'REQUEST_TIMEOUT', message: '响应体传输超时', retryable: true })
-      }
-      throw e
+    const text = await readBody(sent)
+    if (!text) {
+      throw new ApiClientError(res.status, {
+        code: 'RESULT_INVALID',
+        message: '接口返回了空响应体',
+        retryable: true,
+      })
     }
-    if (!text) return undefined as T
     try {
       return JSON.parse(text) as T
     } catch {
@@ -325,20 +342,22 @@ export async function request<T>(path: string, init: HttpInit = {}): Promise<T> 
   }
 }
 
+/** 不需要响应体的请求（204 / 空体合法）：把 body 消费掉，避免连接挂起。 */
+export async function requestVoid(path: string, init: HttpInit = {}): Promise<void> {
+  const sent = await send(path, init)
+  try {
+    await sent.res.text().catch(() => '')
+  } finally {
+    sent.finish()
+  }
+}
+
 /** 文本响应（日志 `text/plain`）。 */
 export async function requestText(path: string, init: HttpInit = {}): Promise<LogText> {
   const sent = await send(path, init)
   try {
     const res = sent.res
-    let text: string
-    try {
-      text = await res.text()
-    } catch (e) {
-      if (sent.timedOut()) {
-        throw new ApiClientError(0, { code: 'REQUEST_TIMEOUT', message: '响应体传输超时', retryable: true })
-      }
-      throw e
-    }
+    const text = await readBody(sent)
     const offset = Number(res.headers.get('X-Log-Offset') ?? '')
     return {
       text,
