@@ -13,6 +13,14 @@ import { expect, test, type Page } from '@playwright/test'
 
 test.describe.configure({ mode: 'serial' })
 
+// 这些用例依赖 Vite dev server 的运行时模块路径：`import('/src/api/mock.ts')` 与拦截
+// `/src/pages/*.tsx`。对着已构建的 dist（PLAYWRIGHT_BASE_URL 的 embed 形态）跑时路径不存在，
+// 所以先探一下——不要用环境变量判断，那样会把"本地用 dev server 跑"的情况也误跳过。
+test.beforeEach(async ({ request }) => {
+  const probe = await request.get('/src/api/mock.ts').catch(() => null)
+  test.skip(!probe || !probe.ok(), '依赖 Vite dev server 的运行时模块路径（/src/...）')
+})
+
 /** 覆盖 mockApi 的某个方法，让它抛错（模拟一次失败的请求） */
 async function failMock(page: Page, method: 'listClusters' | 'getDashboardStats'): Promise<void> {
   await page.evaluate(async (name) => {
@@ -66,4 +74,50 @@ test('③ 概览刷新失败：保留上一份 KPI，不退回 0 / —', async (
   await expect(page.locator('main [role="alert"]').first()).toBeVisible()
   await expect(kpis).not.toContainText('—')
   expect(await kpis.innerText()).toBe(before)
+})
+
+test('④ 换了查询（deps 变化）后失败：不保留上一个查询的数据', async ({ page }) => {
+  // 回归：useAsync 出错保留旧数据后，deps 变化（这里=换 Runner）时曾把上一个 Runner 的
+  // 结果文件留在新 Runner 的结果页签里，还带着指向不存在文件的链接。
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/tasks/t-20261105-0003')
+
+  // 先找一个确实有结果的 Runner（行内文案「有结果」），否则这条用例没有意义
+  const withResult = page.locator('[data-testid^="runner-nav-"]', { hasText: '有结果' }).first()
+  await expect(withResult).toBeVisible({ timeout: 20_000 })
+  const goodSeq = Number((await withResult.getAttribute('data-testid'))!.replace('runner-nav-', ''))
+  await withResult.click()
+  await page.getByRole('tab', { name: '结果' }).click()
+  await expect(page.locator('[data-testid="task-result-render"]')).toBeVisible({ timeout: 20_000 })
+
+  // 让**其它** Runner 的 artifacts 请求失败
+  await page.evaluate(async (good) => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as {
+      mockApi: { listRunnerArtifacts: (taskId: string, seq: number) => Promise<unknown> }
+    }
+    const original = mod.mockApi.listRunnerArtifacts.bind(mod.mockApi)
+    mod.mockApi.listRunnerArtifacts = async (taskId, seq) => {
+      if (seq !== good) throw new Error('模拟请求失败')
+      return original(taskId, seq)
+    }
+  }, goodSeq)
+
+  // 换到另一个 Runner：deps 变了，失败时不能留着上一个 Runner 的结果
+  const others = page.locator('[data-testid^="runner-nav-"]')
+  const count = await others.count()
+  for (let i = 0; i < count; i += 1) {
+    const nav = others.nth(i)
+    const seq = Number((await nav.getAttribute('data-testid'))!.replace('runner-nav-', ''))
+    if (seq !== goodSeq) {
+      await nav.click()
+      break
+    }
+  }
+
+  await expect(page.locator('main [role="alert"]').first()).toBeVisible()
+  // 换 Runner 后页签可能回到默认：再点一次「结果」
+  await page.getByRole('tab', { name: '结果' }).click()
+  // 结果区必须是空的（"没有结果文件"），而不是上一个 Runner 的 result.html / csv
+  await expect(page.getByText('没有结果文件')).toBeVisible()
+  await expect(page.locator('[data-testid="result-html-frame"]')).toHaveCount(0)
 })

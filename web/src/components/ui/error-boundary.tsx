@@ -12,11 +12,28 @@ import { Button } from './button'
  *
  * 只兜渲染错误：数据请求的失败仍由 `useAsync` / `ErrorState` 那条路径处理。
  */
-export class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+export class ErrorBoundary extends Component<
+  { children: ReactNode; resetKeys?: readonly unknown[] },
+  { error: Error | null }
+> {
   state: { error: Error | null } = { error: null }
 
   static getDerivedStateFromError(error: Error) {
     return { error }
+  }
+
+  /**
+   * `resetKeys` 变了就清掉错误态——**不重挂子树**。
+   * AppShell 传 `pathname`：`/tasks/:id` ↔ `/tasks/:id/file` 是同一条路由（不能重挂详情页，
+   * #176），但文件弹窗的 chunk 加载失败不应该在关掉弹窗后还把整页换成错误卡。
+   */
+  componentDidUpdate(prevProps: { resetKeys?: readonly unknown[] }) {
+    const prev = prevProps.resetKeys
+    const next = this.props.resetKeys
+    if (!this.state.error || !next) return
+    if (prev?.length !== next.length || next.some((key, index) => !Object.is(key, prev?.[index]))) {
+      this.setState({ error: null })
+    }
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {

@@ -30,17 +30,27 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
   const [nonce, setNonce] = useState(0)
   const loaderRef = useRef(loader)
   loaderRef.current = loader
+  /** 上一轮 effect 的 deps：用来区分「同一查询的刷新」与「换了查询」。 */
+  const prevDepsRef = useRef<readonly unknown[] | null>(null)
 
   useEffect(() => {
     let alive = true
+    const previousDeps = prevDepsRef.current
+    const depsChanged =
+      previousDeps === null ||
+      previousDeps.length !== deps.length ||
+      deps.some((dep, index) => !Object.is(dep, previousDeps[index]))
+    prevDepsRef.current = deps
     setState((prev) => ({ data: prev.data, error: null, loading: true }))
     loaderRef.current().then(
       (data) => {
         if (alive) setState({ data, error: null, loading: false })
       },
       (error: unknown) => {
-        // 出错保留上一份数据：页面靠 `data`/`error` 同时非空区分「刷新失败」与「首次加载失败」
-        if (alive) setState((prev) => ({ data: prev.data, error: toApiError(error), loading: false }))
+        // 出错保留上一份数据——但**只在同一个查询的刷新**时：deps 变了就是换了查询，
+        // 把上一个查询的数据留在新查询的错误旁边会骗人（Task 详情切 Runner 失败时，
+        // 会把上一个 Runner 的结果文件显示在新 Runner 的结果页签里）。
+        if (alive) setState((prev) => ({ data: depsChanged ? null : prev.data, error: toApiError(error), loading: false }))
       },
     )
     return () => {

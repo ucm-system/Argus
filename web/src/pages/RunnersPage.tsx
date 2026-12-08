@@ -146,8 +146,9 @@ export function RunnersPage() {
         {runners.loading && list.length === 0 ? (
           <TableSkeleton rows={4} cols={8} />
         ) : groups.length === 0 ? (
-          /* 首次加载失败时上面已经有错误条，别再谎报「目录里还没有 Runner」 */
-          runners.error ? null : (
+          /* 首次加载失败（完全没有数据）时上面已经有错误条，别再谎报「目录里还没有 Runner」；
+             已有数据时刷新失败仍显示空态 */
+          runners.error && !runners.data ? null : (
           <EmptyState
             title={query ? `没有匹配「${query}」的 Runner` : roleFilter === 'all' ? '目录里还没有 Runner' : `没有${ROLE_LABEL[roleFilter]}角色的 Runner`}
             description={

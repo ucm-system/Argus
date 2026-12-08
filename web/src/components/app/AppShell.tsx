@@ -72,7 +72,7 @@ export function AppShell() {
                 }
               >
                 {/* 单页渲染抛错 / lazy chunk 加载失败：只换掉这一块，外壳与侧栏不连坐（否则整页白屏） */}
-                <ErrorBoundary>
+                <ErrorBoundary resetKeys={[pathname]}>
                   <Outlet />
                 </ErrorBoundary>
               </Suspense>
