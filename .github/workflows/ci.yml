@@ -128,6 +128,13 @@ jobs:
         # pnpm 12 默认开 supply-chain 策略（minimumReleaseAge）：锁文件里较新的包会被判红。
         # 锁文件就是构建输入，来源可信 —— 与 Dockerfile 里的取值保持一致。
         run: pnpm install --frozen-lockfile --config.minimumReleaseAge=0
+      # public/openapi.yaml 是入库的下载副本（`/openapi.yaml` 链接），由 scripts/sync-spec.mjs
+      # 从 server/api/openapi.yaml 生成：这里重新生成一次，契约改了却没同步副本就红。
+      - name: 契约副本必须与 server/api/openapi.yaml 同步
+        working-directory: web
+        run: |
+          node scripts/sync-spec.mjs
+          git diff --exit-code -- public/openapi.yaml
       - name: typecheck + build
         working-directory: web
         run: pnpm build
@@ -135,8 +142,9 @@ jobs:
         working-directory: web
         run: pnpm exec playwright install --with-deps chromium
       # mock 模式的用例不依赖后端（真后端用例按条件 skip）。
-      # PR 门禁只跑快档（38 条 / ~1.5m：主流程冒烟 + 角色矩阵 + 请求契约 + 提交写路径 + 深链/命令面板 + 版面纪律），
-      # 全量 158 条回归移到 web-regression.yml（每日夜间 + main push + 手动），不再阻塞每个 PR。
+      # PR 门禁只跑快档（清单以 package.json 的 test:fast 为准：主流程冒烟 + 角色矩阵 + 请求契约 +
+      # 提交写路径 + 深链/命令面板 + 版面纪律 + 外壳结构不变量），
+      # 全量回归移到 web-regression.yml（每日夜间 + main push + 手动），不再阻塞每个 PR。
       - name: playwright（快档门禁）
         working-directory: web
         run: pnpm run test:fast
