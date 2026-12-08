@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CircleHelp, Plus, Trash2 } from 'lucide-react'
-import * as PopoverPrimitive from '@radix-ui/react-popover'
+import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import {
   isInteger,
   isLosslessNumber,
@@ -494,38 +494,42 @@ export function RunnerStructuredInput({
 }
 
 function ParamHelp({ name, text }: { name: string; text: string }) {
-  // 说明是整段 markdown，塞进反色单行 tooltip（黑底）既难看又截行——用浅色 Popover
-  // 面板（点击开合，读长文稳定），与下拉浮层同一套 surface 视觉。
+  // 说明是整段 markdown，塞进反色单行 tooltip（黑底）既难看又截行——保留浅色面板
+  // （与下拉浮层同一套 surface 视觉），只把**触发方式**从「点击开合」改成「悬停 / 聚焦即开」
+  // （用户 2026-12-08）：Radix Tooltip 自带悬停 + 聚焦 + Esc 关闭 + 指针移进面板保持打开，
+  // 触屏上按下即开；delayDuration 200ms 避免鼠标横扫一排参数时连环弹。
   return (
-    <PopoverPrimitive.Root>
-      <PopoverPrimitive.Trigger
-        type="button"
-        aria-label={`查看参数 ${name} 说明`}
-        className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50"
-      >
-        <CircleHelp className="size-3.5" aria-hidden />
-      </PopoverPrimitive.Trigger>
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
-          side="top"
-          align="start"
-          sideOffset={6}
-          data-testid="param-help-popover"
-          className="z-50 w-96 max-w-[calc(100vw-2rem)] animate-fade-in rounded-md border border-line bg-surface p-3 shadow-md"
+    <TooltipPrimitive.Provider delayDuration={200}>
+      <TooltipPrimitive.Root>
+        <TooltipPrimitive.Trigger
+          type="button"
+          aria-label={`查看参数 ${name} 说明`}
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          <div className="mb-1.5 font-mono text-2xs text-fg-3">{name}</div>
-          {text ? (
-            <MarkdownView compact source={text} />
-          ) : (
-            <p className="text-xs leading-[18px] text-fg-3">Runner 未提供参数说明</p>
-          )}
-        </PopoverPrimitive.Content>
-      </PopoverPrimitive.Portal>
-    </PopoverPrimitive.Root>
+          <CircleHelp className="size-3.5" aria-hidden />
+        </TooltipPrimitive.Trigger>
+        <TooltipPrimitive.Portal>
+          <TooltipPrimitive.Content
+            side="top"
+            align="start"
+            sideOffset={6}
+            data-testid="param-help-popover"
+            className="z-50 w-96 max-w-[calc(100vw-2rem)] animate-fade-in rounded-md border border-line bg-surface p-3 shadow-md"
+          >
+            <div className="mb-1.5 font-mono text-2xs text-fg-3">{name}</div>
+            {text ? (
+              <MarkdownView compact source={text} />
+            ) : (
+              <p className="text-xs leading-[18px] text-fg-3">Runner 未提供参数说明</p>
+            )}
+          </TooltipPrimitive.Content>
+        </TooltipPrimitive.Portal>
+      </TooltipPrimitive.Root>
+    </TooltipPrimitive.Provider>
   )
 }
 
-/** 参数名与控件同行；说明通过问号 Popover 展示，错误才占额外一行。 */
+/** 参数名与控件同行；说明通过问号悬停面板展示，错误才占额外一行。 */
 function CompactParamField({
   id,
   name,
