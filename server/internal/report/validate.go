@@ -243,7 +243,7 @@ func (v *Validator) classifyDeployStateFailure(k domain.RunnerKey,
 		Detail: map[string]any{
 			"exit_code": *exitCode, "deploy_phase": ds.Phase,
 			"deploy_reason": ds.Failure.Reason,
-			"task_id": k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
+			"task_id":       k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
 		},
 		Retryable: domain.Retryable(code),
 	}
