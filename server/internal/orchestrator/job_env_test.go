@@ -13,8 +13,8 @@ import (
 func TestRenderRunnerEnvRunnerEnvPrecedence(t *testing.T) {
 	s := &Scheduler{} // StorageRoot 为空：跳过 exports 读取，直接测合并序
 	taskEnv, _ := json.Marshal(map[string]string{
-		"COMMON":        "from-task",
-		"TASK_ONLY":     "task",
+		"COMMON":    "from-task",
+		"TASK_ONLY": "task",
 	})
 	runnerEnv, _ := json.Marshal(map[string]string{
 		"COMMON":      "from-runner",
