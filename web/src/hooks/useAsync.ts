@@ -43,7 +43,19 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
     const token = ++runRef.current
     inFlightRef.current = token
     setState((prev) => ({ data: prev.data, error: null, loading: true }))
-    loaderRef.current().then(
+    let promise: Promise<T>
+    try {
+      promise = loaderRef.current()
+    } catch (error) {
+      // loader 同步抛错：effect 体内抛出会让 cleanup 永远注册不上，inFlight 永远停在 token，
+      // 之后每次 reload() 都被吞掉——页面再也刷不出来。这里就地落成错误态并释放 inFlight。
+      if (alive) setState((prev) => ({ data: prev.data, error: toApiError(error), loading: false }))
+      if (inFlightRef.current === token) inFlightRef.current = null
+      return () => {
+        alive = false
+      }
+    }
+    promise.then(
       (data) => {
         if (alive) setState({ data, error: null, loading: false })
       },
@@ -61,6 +73,8 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
     return () => {
       alive = false
       if (inFlightRef.current === token) inFlightRef.current = null
+      // 这一轮被 cleanup（deps 变了）：挂着的"待补跑"属于旧查询，不能留给下一个请求去兑现
+      pendingReloadRef.current = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce])

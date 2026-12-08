@@ -216,12 +216,15 @@ async function send(path: string, init: HttpInit = {}): Promise<Sent> {
         }, timeoutMs)
       : null
   const external = init.signal
+  const onExternalAbort = () => controller.abort(external?.reason)
   if (external) {
     if (external.aborted) controller.abort(external.reason)
-    else external.addEventListener('abort', () => controller.abort(external.reason), { once: true })
+    else external.addEventListener('abort', onExternalAbort, { once: true })
   }
+  /** 收尾：清期限定时器 + 摘掉外部 signal 的监听（不摘的话，复用同一个 controller 时每个请求泄漏一个） */
   const finish = () => {
     if (timer) clearTimeout(timer)
+    if (external) external.removeEventListener('abort', onExternalAbort)
   }
   const timeoutError = () =>
     new ApiClientError(0, {
@@ -244,10 +247,19 @@ async function send(path: string, init: HttpInit = {}): Promise<Sent> {
   }
 
   if (!res.ok) {
-    // 401：OIDC 部署跳登录（dev 部署什么都不做 —— 后端 dev 模式没有 /auth/*）；403 交给页面按 FORBIDDEN 呈现
-    if (res.status === 401) handleUnauthorized()
-    const text = await res.text().catch(() => '')
-    let body: unknown = null
+    try {
+      // 401：OIDC 部署跳登录（dev 部署什么都不做 —— 后端 dev 模式没有 /auth/*）；403 交给页面按 FORBIDDEN 呈现
+      if (res.status === 401) handleUnauthorized()
+      let text: string
+      try {
+        text = await res.text()
+      } catch (e) {
+        // 读错误体期间到期：controller 已 abort，res.text() 抛 AbortError——不能吞成空串，
+        // 否则一个慢的错误响应会被报成"按状态码推导的错"（retryable: false），正是本 PR 要消灭的那类
+        if (timedOut) throw timeoutError()
+        throw e
+      }
+      let body: unknown = null
     if (text) {
       try {
         body = JSON.parse(text)
@@ -255,21 +267,25 @@ async function send(path: string, init: HttpInit = {}): Promise<Sent> {
         body = { message: text.slice(0, 300) }
       }
     }
-    const error = normalizeErrorBody(res.status, body)
-    // 报告未生成时后端用 `404 + Retry-After` 提示多久后再试（C-7.2 / 07 §5.4）：
-    // 把它折进 detail，页面只面对 ApiErrorBody 也能拿到秒数，不用另开一条错误通道。
-    const retryAfter = Number(res.headers.get('Retry-After') ?? '')
-    if (Number.isFinite(retryAfter) && retryAfter > 0) {
-      error.detail = { ...(error.detail ?? {}), retry_after_seconds: Math.round(retryAfter) }
+      const error = normalizeErrorBody(res.status, body)
+      // 报告未生成时后端用 `404 + Retry-After` 提示多久后再试（C-7.2 / 07 §5.4）：
+      // 把它折进 detail，页面只面对 ApiErrorBody 也能拿到秒数，不用另开一条错误通道。
+      const retryAfter = Number(res.headers.get('Retry-After') ?? '')
+      if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        error.detail = { ...(error.detail ?? {}), retry_after_seconds: Math.round(retryAfter) }
+      }
+      const traceId = res.headers.get('X-Request-Id')
+      throw new ApiClientError(res.status, traceId && !error.trace_id ? { ...error, trace_id: traceId } : error)
+    } finally {
+      // 这条路径以前漏了 finish()：每个 4xx/5xx 都会留一个 30s 定时器 + 已消费的 Response
+      finish()
     }
-    const traceId = res.headers.get('X-Request-Id')
-    throw new ApiClientError(res.status, traceId && !error.trace_id ? { ...error, trace_id: traceId } : error)
   }
 
   return { res, finish, timedOut: () => timedOut }
 }
 
-/** 发请求并返回 Response（期限只覆盖到响应头；读 body 的调用方请直接用 `send`）。 */
+/** 发请求并返回 Response；期限只覆盖到响应头——读 body 的 `request` / `requestText` 走内部的 `send`。 */
 export async function http(path: string, init: HttpInit = {}): Promise<Response> {
   const sent = await send(path, init)
   sent.finish()
@@ -282,7 +298,17 @@ export async function request<T>(path: string, init: HttpInit = {}): Promise<T> 
   try {
     const res = sent.res
     if (res.status === 204) return undefined as T
-    const text = await res.text()
+    let text: string
+    try {
+      text = await res.text()
+    } catch (e) {
+      // 读 body 期间到期：controller 已经 abort，res.text() 抛 AbortError。
+      // 只在这一步判定 timedOut——包住整段的话，"响应不是合法 JSON" 会被改写成可重试的超时。
+      if (sent.timedOut()) {
+        throw new ApiClientError(0, { code: 'REQUEST_TIMEOUT', message: '响应体传输超时', retryable: true })
+      }
+      throw e
+    }
     if (!text) return undefined as T
     try {
       return JSON.parse(text) as T
@@ -294,16 +320,6 @@ export async function request<T>(path: string, init: HttpInit = {}): Promise<T> 
         retryable: false,
       })
     }
-  } catch (e) {
-    // 读 body 期间到期：controller 已经 abort，res.text() 抛 AbortError
-    if (sent.timedOut()) {
-      throw new ApiClientError(0, {
-        code: 'REQUEST_TIMEOUT',
-        message: '响应体传输超时',
-        retryable: true,
-      })
-    }
-    throw e
   } finally {
     sent.finish()
   }
@@ -314,18 +330,21 @@ export async function requestText(path: string, init: HttpInit = {}): Promise<Lo
   const sent = await send(path, init)
   try {
     const res = sent.res
-    const text = await res.text()
+    let text: string
+    try {
+      text = await res.text()
+    } catch (e) {
+      if (sent.timedOut()) {
+        throw new ApiClientError(0, { code: 'REQUEST_TIMEOUT', message: '响应体传输超时', retryable: true })
+      }
+      throw e
+    }
     const offset = Number(res.headers.get('X-Log-Offset') ?? '')
     return {
       text,
       ...(Number.isFinite(offset) ? { offset } : {}),
       coverage: res.headers.get('X-Log-Coverage'),
     }
-  } catch (e) {
-    if (sent.timedOut()) {
-      throw new ApiClientError(0, { code: 'REQUEST_TIMEOUT', message: '响应体传输超时', retryable: true })
-    }
-    throw e
   } finally {
     sent.finish()
   }

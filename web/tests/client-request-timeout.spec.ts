@@ -89,3 +89,30 @@ test('③ reload 在请求在飞时合并成一轮（不叠发、也不丢）', 
   // 1（首发）+ 1（合并后补跑）——不是 3
   expect(calls).toBe(2)
 })
+
+test('④ 读错误体期间到期：报 REQUEST_TIMEOUT，而不是按状态码推导的错', async ({ page }) => {
+  await page.goto('/')
+
+  const result = await page.evaluate(async () => {
+    const client = (await import('/src/api/client.ts')) as {
+      request: <T>(path: string, init?: RequestInit & { timeoutMs?: number }) => Promise<T>
+    }
+    const original = window.fetch
+    // 500 + 永不结束的 body：以前 `res.text().catch(() => '')` 会把到期吞成空串，
+    // 调用方拿到的是按状态码推导的错误（retryable: false），等于"没有出口"
+    window.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const stream = new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')))
+        },
+      })
+      return new Response(stream, { status: 500, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof window.fetch
+    const codeOf = (e: unknown) => (e as { code?: string }).code ?? String(e)
+    const out = await client.request('/x', { timeoutMs: 150 }).then(() => 'resolved', codeOf)
+    window.fetch = original
+    return out
+  })
+
+  expect(result).toBe('REQUEST_TIMEOUT')
+})
