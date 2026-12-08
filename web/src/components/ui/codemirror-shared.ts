@@ -95,13 +95,13 @@ export function createErrorMarkers(prefix: EditorPrefix) {
   return { setDiag, diagField, errorDecorations, errorGutter }
 }
 
-export const INDENT = '  '
+const INDENT = '  '
 
 /**
  * Tab 一律插 **2 个空格**（YAML 的缩进不允许 Tab；JSONL 里 Tab 同样不该出现在记录内）；
  * 有选区时整段右移。
  */
-export function insertIndent(view: EditorView): boolean {
+function insertIndent(view: EditorView): boolean {
   const { state } = view
   const changes: Array<{ from: number; to: number; insert: string }> = []
   for (const range of state.selection.ranges) {
