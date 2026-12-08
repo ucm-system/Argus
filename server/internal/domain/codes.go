@@ -60,6 +60,8 @@ const (
 	IssueCodeInputNotObject = "INPUT_NOT_OBJECT"         // jsonl 行不是 JSON 对象
 	IssueCodeInputTooLarge  = "INPUT_TOO_LARGE"          // 单行/总量超限（C-8.4 防滥用）
 	IssueCodeExportInvalid  = "EXPORT_INVALID"           // exports.env 词法不合格
+	IssueCodeInvalidEnvName = "INVALID_ENV_NAME"         // runner 级 env 键非法（issue #246）
+	IssueCodeReservedEnvPrefix = "RESERVED_ENV_PREFIX"   // runner 级 env 用了平台保留的 AG_ 前缀（issue #246）
 	IssueCodeDeployService  = "DEPLOY_SERVICE_EXCLUSIVE" // deploy XOR service（§10.1）
 	IssueCodeOnFailure      = "ON_FAILURE_WEAKENED"      // Manifest 弱化 Runner 声明（§7.3）
 	IssueCodeEnvMissing     = "ENV_MISSING"
