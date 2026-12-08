@@ -252,7 +252,9 @@ Pod 首次 `Running` 与终态各读一次 `containerStatuses[].imageID`（形�
 
 ## 5 超时与取消
 ### 5.1 两层超时，平台权威
-`activeDeadlineSeconds = timeout_seconds + 60` 只保证"不会无限占资源"，60s 缓冲避免与平台判定同时触发、日志被抢断。**权威是平台 watchdog**：每 10s 扫 `running`（以及超过 10 分钟仍 `preparing` 的）执行记录，`now - started_at > timeout_seconds` → 终态 `FAILED(RUNNER_TIMEOUT)`。service-deploy 的部署总窗口同理（时限 = `AG_DEPLOY_TIMEOUT`，默认 72h，超窗 `DEPLOY_BLOCKED`）。顺序恒定：先落库终态，再 `Cancel`——Job 自己到点只是被 K8s 杀掉，写不了 `RUNNER_TIMEOUT`，也不会收尾 `pods.json` 与日志流。渲染期校验 `timeout_seconds` ∈ (0, 86400]（§12.7）。
+`activeDeadlineSeconds = timeout_seconds + 60` 只保证"不会无限占资源"，60s 缓冲避免与平台判定同时触发、日志被抢断。**权威是平台 watchdog**：每 10s 扫 `running`（以及超过 10 分钟仍 `preparing` 的）执行记录，`now - started_at > timeout_seconds` → 终态 `FAILED(RUNNER_TIMEOUT)`。顺序恒定：先落库终态，再 `Cancel`——Job 自己到点只是被 K8s 杀掉，写不了 `RUNNER_TIMEOUT`，也不会收尾 `pods.json` 与日志流。渲染期校验 `timeout_seconds` ∈ (0, 86400]（§12.7）。
+
+**role=deploy 走部署总窗口（K-6）**：deploy 行的 `timeout_seconds` 受列 CHECK 限制只能 ≤24h（03 §4.2），所以**部署窗口（`AG_DEPLOY_TIMEOUT`，默认 72h，配置范围 [1h,168h]）不占本列**，而是按 role 生效于三处——① watchdog 的到期判定（`started_at + 窗口`）、② deploy Job 的 `activeDeadlineSeconds`（= 窗口 + 60s；渲染门禁对 role=deploy 放宽到 7d 上界）、③ 注入 runner 的 `AG_DEPLOY_TIMEOUT`（**秒**）。三处用同一个数，平台与 runner 的窗口不会各说一套；超窗按 §9.3「超窗」归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（可重试 → Task `service_unavailable`）。`task_runners.timeout_seconds` 仍是冻结的 24h 上限值，API / 报告里看到的这个数**不代表 deploy 的实际窗口**（落库 detail 用 `timeout_seconds`=生效窗口、`runner_timeout_seconds`=行冻结值）。
 
 ### 5.2 取消 = 置标记 + 删 Job + 等 Pod 消失
 1. control-plane 置 `cancel_requested_at` 并记 `canceled-by`。

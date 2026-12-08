@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/ucm-system/testplane/server/internal/artifactpath"
@@ -178,8 +179,22 @@ func (s *Scheduler) buildJobSpec(ctx context.Context, rr *store.RunnerRun, jobID
 		OutputDir:            outputDir,
 		InputDir:             inputDir,
 		StoragePVC:           s.cfg.StoragePVC,
-		TimeoutSeconds:       rr.TimeoutSeconds,
+		TimeoutSeconds:       s.jobTimeoutSeconds(rr),
 	}, nil
+}
+
+// jobTimeoutSeconds 是渲染 Job 时用的执行时限：role=deploy 用**部署总窗口**
+// （AG_DEPLOY_TIMEOUT 投影，默认 72h，K-6），其余用该行冻结的 timeout_seconds。
+// deploy 行的 timeout_seconds 受列 CHECK 限制只能 ≤24h（03 §4.2），而 K8s 侧
+// activeDeadlineSeconds 必须与平台 watchdog 同一个窗口，否则 Job 会先被 K8s 杀掉、
+// 窗口实际到不了 72h。
+func (s *Scheduler) jobTimeoutSeconds(rr *store.RunnerRun) int {
+	if rr.Role == domain.RoleDeploy {
+		if w := s.deployWindowSeconds(); w > 0 {
+			return w
+		}
+	}
+	return rr.TimeoutSeconds
 }
 
 // effectiveSharedMounts 解析本次渲染实际生效的平台级共享挂载（D-65）：
@@ -319,6 +334,16 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 		}
 		if s.cfg.GenetBaseURL != "" {
 			put("AG_GENET_BASE_URL", s.cfg.GenetBaseURL)
+		}
+	}
+	// 7. 部署总窗口（K-6 / §9.3「超窗」）：role=deploy 注入 AG_DEPLOY_TIMEOUT（**秒**——
+	// runner 侧按整数秒读，缺省 259200）。平台 watchdog 与 Job activeDeadlineSeconds 用的是
+	// 同一个窗口（Config.DeployTimeout），runner 自判只是兜底；不注入的话 runner 只能读
+	// 自己的硬编码缺省，operator 改配置不生效。先到者胜：Task env / runner 级 env 显式给了
+	// 就不覆盖。
+	if rr.Role == domain.RoleDeploy {
+		if w := s.deployWindowSeconds(); w > 0 {
+			put("AG_DEPLOY_TIMEOUT", strconv.Itoa(w))
 		}
 	}
 
