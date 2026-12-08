@@ -68,10 +68,31 @@ export function Field({ label, hint, error, required, className, children, htmlF
   // （点 label 能聚焦、读屏与 Playwright 的 getByLabel 都能用）
   const autoId = useId()
   const controlId = htmlFor ?? autoId
-  const control =
-    label && isValidElement(children) && (children as ReactElement<{ id?: string }>).props.id == null
-      ? cloneElement(children as ReactElement<{ id?: string }>, { id: controlId })
-      : children
+  const errorId = `${autoId}-error`
+  const childProps = (isValidElement(children) ? (children as ReactElement<Record<string, unknown>>).props : {}) as {
+    id?: string
+    'aria-describedby'?: string
+    'aria-invalid'?: unknown
+  }
+  /**
+   * 有错误时把错误文案与控件**关联**（`aria-describedby` + `aria-invalid`）：
+   * 以前全站没有任何字段做这件事——读屏用户 Tab 到出错的输入框只听到"invalid entry"，
+   * 听不到原因（旁边的 `role="alert"` 只在挂载时播报一次，等用户走到字段时早没了）。
+   * 调用方自己写过的 `aria-invalid` / `aria-describedby` 不会被覆盖（后者是拼接）。
+   */
+  const control = isValidElement(children)
+    ? cloneElement(children as ReactElement<Record<string, unknown>>, {
+        ...(label && childProps.id == null ? { id: controlId } : {}),
+        ...(error
+          ? {
+              'aria-describedby': childProps['aria-describedby']
+                ? `${childProps['aria-describedby']} ${errorId}`
+                : errorId,
+              ...(childProps['aria-invalid'] === undefined ? { 'aria-invalid': true } : {}),
+            }
+          : {}),
+      })
+    : children
 
   return (
     <div className={cn('flex flex-col gap-1.5', className)}>
@@ -83,7 +104,7 @@ export function Field({ label, hint, error, required, className, children, htmlF
       ) : null}
       {control}
       {error ? (
-        <p role="alert" className="text-xs text-danger-text">
+        <p id={errorId} role="alert" className="text-xs text-danger-text">
           {error}
         </p>
       ) : hint ? (
