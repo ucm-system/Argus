@@ -163,3 +163,22 @@ test('C3 runner 时间线节点可聚焦并用键盘打开 runner 日志面板',
   await page.getByRole('tab', { name: '日志', exact: true }).click()
   await expect(page.getByRole('log').first()).toBeVisible()
 })
+
+test('⑬ 抽屉开着时 Ctrl/⌘+K 不叠一层（CommandMenu 的模态守卫）', async ({ page }) => {
+  // CommandMenu 用 `[role="dialog"][aria-modal="true"]` 判断"已有别的模态开着"；
+  // Radix 1.3.1 自己不设 aria-modal，抽屉必须显式写上，否则 Ctrl+K 会叠在抽屉上再开一层。
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/runners')
+
+  const trigger = page.getByRole('button', { name: /查看 .* 详情/ }).first()
+  await expect(trigger).toBeVisible({ timeout: 20_000 })
+  await trigger.click()
+
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toBeVisible()
+  await expect(drawer).toHaveAttribute('aria-modal', 'true')
+
+  await page.keyboard.press('ControlOrMeta+k')
+  await page.waitForTimeout(400)
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+})

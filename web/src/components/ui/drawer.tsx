@@ -36,7 +36,7 @@ const DRAWER_SIZE: Record<'md' | 'lg' | 'xl', string> = {
  * 叠着 Dialog 时按一次 Esc 会把两层一起关掉。Radix 把这些都兜住了：
  * 焦点陷阱 + 打开时移入 + 关闭时回到触发元素 + 背景 aria-hidden + Esc 只作用于最上层 + 滚动锁。
  *
- * 面板**不加 `outline-none`**：Radix 打开时会把焦点放到面板上，键盘用户需要看得见焦点在哪
+ * 面板**不加 `outline-none`**：打开时焦点落在面板上（与 dialog.tsx 一致），键盘用户需要看得见焦点在哪
  * （鼠标打开时 `:focus-visible` 不匹配，不会多出一圈框）。
  */
 export function Drawer({
@@ -52,6 +52,7 @@ export function Drawer({
 }: DrawerProps) {
   const titleId = useId()
   const descriptionId = useId()
+  const contentRef = useRef<HTMLDivElement | null>(null)
   /**
    * 打开前的焦点元素。Radix Dialog 关闭时默认把焦点还给 `DialogTrigger`——而这个抽屉是
    * 完全受控的、触发按钮在别的组件里（表格行 / 拓扑表），没有 Trigger 可还，焦点就掉回 `<body>`。
@@ -69,15 +70,28 @@ export function Drawer({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 animate-fade-in bg-foreground/40" />
         <DialogPrimitive.Content
+          ref={contentRef}
+          tabIndex={-1}
+          /* 显式写出来：Radix 1.3.1 不设 aria-modal（它靠 hideOthers 给背景加 aria-hidden），
+             但 CommandMenu 的"已有别的模态开着就别抢"守卫是按 `[role="dialog"][aria-modal="true"]` 查的
+             ——不写这一条，抽屉开着时 Ctrl/⌘+K 会叠在抽屉上再开一层。 */
+          aria-modal="true"
           aria-labelledby={titleId}
           aria-describedby={description ? descriptionId : undefined}
-          onOpenAutoFocus={() => {
+          onOpenAutoFocus={(event) => {
             previouslyFocusedRef.current = document.activeElement as HTMLElement | null
+            // 与 dialog.tsx 一致：焦点落在面板上，而不是右上角「关闭」（Radix 默认聚焦第一个可聚焦元素）
+            event.preventDefault()
+            contentRef.current?.focus({ preventScroll: true })
           }}
           onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            previouslyFocusedRef.current?.focus()
+            const target = previouslyFocusedRef.current
             previouslyFocusedRef.current = null
+            // 触发元素可能已经卸载（列表刷新 / 行被删）：对已摘除的节点 focus() 是静默 no-op，
+            // 焦点会掉回 <body>——那就别 preventDefault，交给 Radix 自己处理
+            if (!target || !target.isConnected) return
+            event.preventDefault()
+            target.focus()
           }}
           className={cn(
             'fixed inset-y-0 z-50 flex w-full flex-col bg-surface shadow-overlay',
