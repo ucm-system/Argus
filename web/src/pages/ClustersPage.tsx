@@ -145,7 +145,9 @@ export function ClustersPage() {
         {data.loading && clusters.length === 0 ? (
           <TableSkeleton rows={2} cols={5} />
         ) : clusters.length === 0 ? (
-          <EmptyState title="还没有登记集群" description="由 admin 登记后显示。" />
+          /* 首次加载就失败时上面已经有 ErrorState：别再谎报「还没有登记集群」。
+             刷新失败会保留旧数据（useAsync），走不到这个分支。 */
+          data.error ? null : <EmptyState title="还没有登记集群" description="由 admin 登记后显示。" />
         ) : (
           <TableWrap>
             <Table>
