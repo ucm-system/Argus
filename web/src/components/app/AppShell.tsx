@@ -4,6 +4,7 @@ import { AppSidebar } from '@/components/app/AppSidebar'
 import { CommandMenuProvider } from '@/components/app/CommandMenu'
 import { SiteHeader } from '@/components/app/SiteHeader'
 import { SidebarInset, SidebarProvider } from '@/components/ui/shadcn/sidebar'
+import { ErrorBoundary } from '@/components/ui/error-boundary'
 
 /**
  * 控制台外壳（shadcn `dashboard-01` 骨架）：
@@ -54,7 +55,10 @@ export function AppShell() {
         <SidebarInset>
           <SiteHeader />
 
-          <main id="main" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+          {/* tabIndex=-1：「跳到主内容」跳过来时焦点真的落在内容区（否则浏览器只移动顺序焦点起点，
+              activeElement 还是 body，下一次 Tab 又回到侧栏——跳链等于没跳）。
+              不给焦点环：这是一整块内容区域，一圈框只会是噪音。 */}
+          <main id="main" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto outline-none">
             {/* 内容封顶居中（对齐 design/prototype/shadcn-ux-reference 的 .container: 1380px）：
                 宽屏不再横向铺满，信息密度回到 shadcn dashboard 的舒适区。
                 按 pathname 作 key + 150ms 淡入：换页时内容"落定"而不是硬切；
@@ -70,7 +74,10 @@ export function AppShell() {
                   </div>
                 }
               >
-                <Outlet />
+                {/* 单页渲染抛错 / lazy chunk 加载失败：只换掉这一块，外壳与侧栏不连坐（否则整页白屏） */}
+                <ErrorBoundary resetKeys={[pathname]}>
+                  <Outlet />
+                </ErrorBoundary>
               </Suspense>
 
               {/* ≤1024px 时右栏被收成两列：页面把右栏内容 portal 到这里（主内容底部的可展开区块），
