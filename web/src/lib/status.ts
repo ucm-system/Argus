@@ -81,26 +81,6 @@ export function isTerminalTask(status: string): boolean {
 
 /* ---------------------------------------------------------------- 进度口径（#114） */
 
-/** Task 投影里的 runner 计数摘要（列表项与详情共用）。 */
-export type RunnerCountsLike = {
-  total: number
-  succeeded: number
-  failed: number
-  pending?: number
-  running?: number
-  skipped?: number
-  canceled?: number
-}
-
-/**
- * 已结束（已执行完毕）的 runner 数 = succeeded + failed + skipped + canceled。
- * 这是「执行进度」的分子（#114）：与领域状态机的终态一一对应，详情页与列表同口径。
- */
-export function endedCount(counts: RunnerCountsLike | null | undefined): number {
-  if (!counts) return 0
-  return counts.succeeded + counts.failed + (counts.skipped ?? 0) + (counts.canceled ?? 0)
-}
-
 /** 事件类型 → 中文（事件时间线用；07 §7 / §12.6 的 v2 集合）。 */
 export const EVENT_TYPE_CN: Record<string, string> = {
   submitted: 'Task 提交',

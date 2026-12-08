@@ -11,12 +11,6 @@
  */
 export type ArtifactGroupKey = 'deploy' | 'tests' | 'reports'
 
-export interface ArtifactGroupDef {
-  key: ArtifactGroupKey
-  label: string
-  description: string
-}
-
 /** `path` 是 task 目录相对路径；显示时原样（已不含 task 前缀）。 */
 export function relativeArtifactPath(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\.?\//, '')
