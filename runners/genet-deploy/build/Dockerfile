@@ -1,6 +1,6 @@
 # Argus 内置 Runner: service-deploy —— 镜像构建定义
 #
-# 只提供最小运行依赖：bash / curl / jq / CA 证书（与 Genet OpenAPI 交互只需这些）。
+# 最小运行依赖：bash / curl / jq / CA 证书 + values-check（Go 编译的 values 预检解析器，见多阶段段）。
 # 平台调用唯一入口 /runner/run.sh（ARCHITECTURE §5.2，runner.yaml 的 entry 数组指向它）。
 #
 # 构建上下文 = Runner 目录（不是本文件所在目录）：
