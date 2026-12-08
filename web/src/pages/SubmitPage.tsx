@@ -1470,7 +1470,7 @@ export function SubmitPage() {
                         setEnvRows((prev) => prev.map((item, i) => (i === index ? { ...item, value: e.target.value } : item)))
                       }
                     />
-                    <Button size="sm" variant="ghost" aria-label="删除该环境变量" onClick={() => removeKeyValueRow('env', index)}>
+                    <Button size="sm" variant="ghost" className="justify-self-start" aria-label="删除该环境变量" onClick={() => removeKeyValueRow('env', index)}>
                       <Trash2 className="size-3.5" aria-hidden />
                     </Button>
                   </div>
@@ -1493,7 +1493,7 @@ export function SubmitPage() {
                         setSecretRows((prev) => prev.map((item, i) => (i === index ? { ...item, value: e.target.value } : item)))
                       }
                     />
-                    <Button size="sm" variant="ghost" aria-label="删除该凭据引用" onClick={() => removeKeyValueRow('secret', index)}>
+                    <Button size="sm" variant="ghost" className="justify-self-start" aria-label="删除该凭据引用" onClick={() => removeKeyValueRow('secret', index)}>
                       <Trash2 className="size-3.5" aria-hidden />
                     </Button>
                   </div>
