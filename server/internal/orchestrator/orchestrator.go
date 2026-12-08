@@ -1066,21 +1066,25 @@ func (s *Scheduler) archiveOneDeployState(ctx context.Context, rr *store.RunnerR
 	if err != nil || len(raw) == 0 {
 		return // runner 还没写第一份快照：下轮再读
 	}
-	// 解析失败的快照不判失败、下轮重读（C-5.3.2：runner 原子改写，读到的是完整快照）。
-	var doc domain.DeployDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		s.logf("orchestrator: WARN deploy_state parse %s: %v", src, err)
-		return
-	}
 	// 归档副本位置与读取端（/deploy）共用同一个定义（artifactpath.DeployStateRef）。
 	ref := artifactpath.DeployStateRef(rr.AttemptNo, artifactName)
-	// 归档副本（temp + rename 原子落盘，产物直落 NFS）。
+	// 归档副本（temp + rename 原子落盘，产物直落 NFS）**无条件先落**：`/deploy` 的 pods[]
+	// 与 `/deploy/logs` 的"部署已记录 N 个 Pod"证据都读它，不能被下面的结构校验挡住。
 	dst := s.taskDir(rr.TaskID) + "/" + ref
 	if err := osWriteFileAtomic(dst, raw); err != nil {
 		s.logf("orchestrator: WARN deploy_state archive %s: %v", dst, err)
 		return
 	}
-	if err := s.st.RecordDeployState(ctx, rr.TaskID, rr.AttemptNo, ref, doc); err != nil {
+	// DB 摘要走 deploystate 的解析 + 投影（Parse 含五值 phase 枚举与字段校验）：坏快照
+	// 不判 runner 失败、下轮重读（C-5.3.2 / §9.5），只是这一轮不合并进 tasks.deploy。
+	// 投影保证 failure 带 detail.reason 与附录 D 的 retryable——此前这里直接
+	// json.Unmarshal 成 DeployDoc，reason 被丢掉、retryable 恒 false。
+	ds, perr := deploystate.Parse(raw)
+	if perr != nil {
+		s.logf("orchestrator: WARN deploy_state parse %s: %v", src, perr)
+		return
+	}
+	if err := s.st.RecordDeployState(ctx, rr.TaskID, rr.AttemptNo, ref, ds.Project(ref)); err != nil {
 		s.logf("orchestrator: WARN deploy_state record %s: %v", rr.TaskID, err)
 	}
 }
