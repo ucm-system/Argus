@@ -106,9 +106,11 @@ export function ApiPage() {
   /** 契约文本（按需加载的独立 chunk）；null = 还没到 */
   const [specSource, setSpecSource] = useState<string | null>(null)
   const [specError, setSpecError] = useState<string | null>(null)
+  const [reloadToken, setReloadToken] = useState(0)
 
   useEffect(() => {
     let alive = true
+    setSpecError(null)
     import('@/generated/openapi.yaml?raw')
       .then((mod) => {
         if (alive) setSpecSource(mod.default)
@@ -119,7 +121,7 @@ export function ApiPage() {
     return () => {
       alive = false
     }
-  }, [])
+  }, [reloadToken])
 
   const { operations, info } = useMemo(() => {
     if (specSource == null) return { operations: [] as Operation[], info: {} as { title?: string; version?: string } }
@@ -165,7 +167,11 @@ export function ApiPage() {
         <CardHeader
           tone="primary"
           title="API 参考"
-          sub={`${info.title ?? 'openapi.yaml'}${info.version ? ` · v${info.version}` : ''}`}
+          sub={
+            specSource == null && !specError
+              ? '正在加载契约…'
+              : `${info.title ?? 'openapi.yaml'}${info.version ? ` · v${info.version}` : ''}`
+          }
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
@@ -195,7 +201,10 @@ export function ApiPage() {
           }
         />
         <CardBody className="flex flex-wrap items-center gap-3 text-xs text-fg-3">
-          <span data-testid="api-endpoint-count">共 {operations.length} 个端点</span>
+          {/* 契约还没到时不能显示「共 0 个端点」——那是把加载态说成空结果 */}
+          <span data-testid="api-endpoint-count">
+            {specSource == null && !specError ? '正在加载 openapi.yaml…' : `共 ${operations.length} 个端点`}
+          </span>
           <span aria-hidden>·</span>
           <span>
             {groups.length} 个分组
@@ -211,9 +220,14 @@ export function ApiPage() {
           <CardBody>
             {/* 契约还没到 / 加载失败时别闪「没有匹配的端点」——那会把加载态说成空结果 */}
             {specError ? (
-              <p className="py-8 text-center text-sm text-danger-text" data-testid="api-spec-error">
-                契约加载失败：{specError}
-              </p>
+              <div className="flex flex-col items-center gap-3 py-8">
+                <p className="text-center text-sm text-danger-text" data-testid="api-spec-error">
+                  契约加载失败：{specError}
+                </p>
+                <Button size="sm" variant="secondary" onClick={() => setReloadToken((token) => token + 1)}>
+                  重试
+                </Button>
+              </div>
             ) : specSource == null ? (
               <p className="py-8 text-center text-sm text-fg-3" data-testid="api-spec-loading">
                 正在加载 openapi.yaml…
