@@ -25,9 +25,23 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
   const [nonce, setNonce] = useState(0)
   const loaderRef = useRef(loader)
   loaderRef.current = loader
+  /**
+   * 正在跑的那一轮的令牌（null = 空闲），以及"在飞期间又有人要 reload"的标记。
+   *
+   * `reload()` 在有请求在飞时**不叠一轮**，只记一笔、等这轮落地后补跑：
+   *  - 轮询周期短于响应时间时，旧的 effect 会被 cleanup（alive=false），响应全部被丢弃，
+   *    `loading` 永远停在 true——页面就永远停在骨架屏；
+   *  - 直接丢弃又会吞掉"变更后刷新列表"这类调用（新建完点刷新，列表不更新）。
+   * 所以是**合并**而不是忽略。
+   */
+  const inFlightRef = useRef<number | null>(null)
+  const pendingReloadRef = useRef(false)
+  const runRef = useRef(0)
 
   useEffect(() => {
     let alive = true
+    const token = ++runRef.current
+    inFlightRef.current = token
     setState((prev) => ({ data: prev.data, error: null, loading: true }))
     loaderRef.current().then(
       (data) => {
@@ -36,14 +50,28 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
       (error: unknown) => {
         if (alive) setState({ data: null, error: toApiError(error), loading: false })
       },
-    )
+    ).finally(() => {
+      if (inFlightRef.current !== token) return
+      inFlightRef.current = null
+      if (pendingReloadRef.current && alive) {
+        pendingReloadRef.current = false
+        setNonce((n) => n + 1)
+      }
+    })
     return () => {
       alive = false
+      if (inFlightRef.current === token) inFlightRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce])
 
-  const reload = useCallback(() => setNonce((n) => n + 1), [])
+  const reload = useCallback(() => {
+    if (inFlightRef.current !== null) {
+      pendingReloadRef.current = true
+      return
+    }
+    setNonce((n) => n + 1)
+  }, [])
 
   return { ...state, reload }
 }

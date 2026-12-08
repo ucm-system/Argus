@@ -182,13 +182,53 @@ function baseHeaders(extra?: HeadersInit, method = 'GET'): Headers {
   return headers
 }
 
-/** 发请求并返回 Response；非 2xx 一律抛 ApiClientError。 */
-export async function http(path: string, init: RequestInit = {}): Promise<Response> {
+/** 单个请求的默认期限：后端卡住时不能让页面永远停在骨架屏（`loading: true` 没有出口）。 */
+export const REQUEST_TIMEOUT_MS = 30_000
+
+export interface HttpInit extends RequestInit {
+  /** 覆盖默认期限（毫秒）；`0` = 不设期限（调用方自己管 signal） */
+  timeoutMs?: number
+}
+
+type Sent = { res: Response; finish: () => void; timedOut: () => boolean }
+
+/**
+ * 发请求并返回 Response（**期限未结束**）：非 2xx 一律抛 ApiClientError。
+ *
+ * 期限覆盖「响应头 + 响应体」——所以 `finish()` 要等调用方读完 body 再调（`request` /
+ * `requestText` 都在 finally 里调）。只覆盖响应头的话，卡在 body 传输上的请求照样没有出口。
+ */
+async function send(path: string, init: HttpInit = {}): Promise<Sent> {
   const method = (init.method ?? 'GET').toUpperCase()
   const headers = baseHeaders(init.headers, method)
   if (init.body != null && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
+
+  const timeoutMs = init.timeoutMs ?? REQUEST_TIMEOUT_MS
+  const controller = new AbortController()
+  let timedOut = false
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+  const external = init.signal
+  if (external) {
+    if (external.aborted) controller.abort(external.reason)
+    else external.addEventListener('abort', () => controller.abort(external.reason), { once: true })
+  }
+  const finish = () => {
+    if (timer) clearTimeout(timer)
+  }
+  const timeoutError = () =>
+    new ApiClientError(0, {
+      code: 'REQUEST_TIMEOUT',
+      message: `请求超过 ${Math.max(1, Math.round(timeoutMs / 1000))} 秒没有响应`,
+      retryable: true,
+    })
 
   let res: Response
   try {
@@ -196,9 +236,11 @@ export async function http(path: string, init: RequestInit = {}): Promise<Respon
       ...init,
       headers,
       credentials: 'same-origin',
+      signal: controller.signal,
     })
   } catch (e) {
-    throw new ApiClientError(0, toApiError(e))
+    finish()
+    throw timedOut ? timeoutError() : new ApiClientError(0, toApiError(e))
   }
 
   if (!res.ok) {
@@ -224,36 +266,68 @@ export async function http(path: string, init: RequestInit = {}): Promise<Respon
     throw new ApiClientError(res.status, traceId && !error.trace_id ? { ...error, trace_id: traceId } : error)
   }
 
-  return res
+  return { res, finish, timedOut: () => timedOut }
+}
+
+/** 发请求并返回 Response（期限只覆盖到响应头；读 body 的调用方请直接用 `send`）。 */
+export async function http(path: string, init: HttpInit = {}): Promise<Response> {
+  const sent = await send(path, init)
+  sent.finish()
+  return sent.res
 }
 
 /** JSON 响应；204 / 空体返回 undefined。 */
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await http(path, init)
-  if (res.status === 204) return undefined as T
-  const text = await res.text()
-  if (!text) return undefined as T
+export async function request<T>(path: string, init: HttpInit = {}): Promise<T> {
+  const sent = await send(path, init)
   try {
-    return JSON.parse(text) as T
-  } catch {
-    throw new ApiClientError(res.status, {
-      code: 'RESULT_INVALID',
-      message: '响应不是合法 JSON',
-      detail: { body: text.slice(0, 300) },
-      retryable: false,
-    })
+    const res = sent.res
+    if (res.status === 204) return undefined as T
+    const text = await res.text()
+    if (!text) return undefined as T
+    try {
+      return JSON.parse(text) as T
+    } catch {
+      throw new ApiClientError(res.status, {
+        code: 'RESULT_INVALID',
+        message: '响应不是合法 JSON',
+        detail: { body: text.slice(0, 300) },
+        retryable: false,
+      })
+    }
+  } catch (e) {
+    // 读 body 期间到期：controller 已经 abort，res.text() 抛 AbortError
+    if (sent.timedOut()) {
+      throw new ApiClientError(0, {
+        code: 'REQUEST_TIMEOUT',
+        message: '响应体传输超时',
+        retryable: true,
+      })
+    }
+    throw e
+  } finally {
+    sent.finish()
   }
 }
 
 /** 文本响应（日志 `text/plain`）。 */
-export async function requestText(path: string, init: RequestInit = {}): Promise<LogText> {
-  const res = await http(path, init)
-  const text = await res.text()
-  const offset = Number(res.headers.get('X-Log-Offset') ?? '')
-  return {
-    text,
-    ...(Number.isFinite(offset) ? { offset } : {}),
-    coverage: res.headers.get('X-Log-Coverage'),
+export async function requestText(path: string, init: HttpInit = {}): Promise<LogText> {
+  const sent = await send(path, init)
+  try {
+    const res = sent.res
+    const text = await res.text()
+    const offset = Number(res.headers.get('X-Log-Offset') ?? '')
+    return {
+      text,
+      ...(Number.isFinite(offset) ? { offset } : {}),
+      coverage: res.headers.get('X-Log-Coverage'),
+    }
+  } catch (e) {
+    if (sent.timedOut()) {
+      throw new ApiClientError(0, { code: 'REQUEST_TIMEOUT', message: '响应体传输超时', retryable: true })
+    }
+    throw e
+  } finally {
+    sent.finish()
   }
 }
 
