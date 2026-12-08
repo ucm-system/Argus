@@ -205,6 +205,13 @@ export function DeployLogsPanel({
   }, [pods, pod, podProp])
 
   /**
+   * 当前流键的**最新值镜像**（task/attempt/pod）。异步回调里读不到重渲染后的 `selectedPod`，
+   * 「加载更多」要靠它判断"我这次请求回来时，用户是不是已经切走了"。
+   */
+  const streamKeyRef = useRef<string | null>(null)
+  streamKeyRef.current = selectedPod == null ? null : `${taskId}/${attempt ?? 1}/${selectedPod}`
+
+  /**
    * 当前 Pod 的容器日志流。权威来源是 `/deploy/logs` 的 `pods[].containers`（服务端按落盘文件与
    * 采集器快照给出，默认容器 `name: ''` 排第一；日志尚未落盘的容器也在内）。
    * 响应还没到或服务端没给时，退回已返回 entry 的 container；都没有就按默认容器（`<pod>.log`）
@@ -418,14 +425,21 @@ export function DeployLogsPanel({
 
   const loadMore = async () => {
     if (!selectedPod) return
+    const pod = selectedPod
+    const streamAtStart = `${taskId}/${attempt ?? 1}/${pod}`
     setLoadingMore(true)
     setMoreError(null)
     try {
       const next = await api.getTaskDeployLogs(taskId, {
-        attempt, pod: selectedPod, ...containerParam(container), offset: cursorRef.current,
+        attempt, pod, ...containerParam(container), offset: cursorRef.current,
       })
+      // 期间切了 Pod / Task：这次「加载更多」属于旧流，丢弃——否则会把旧 Pod 的内容写回新流
+      if (streamKeyRef.current !== streamAtStart) return
       cursorRef.current = Math.max(cursorRef.current, cursorOf(next.entries))
-      setData((previous) =>
+      // 与轮询**同一条提交路径**（putData）：只 setData 不更新 dataRef 的话，下一拍轮询会用
+      // 旧快照重建 data，刚加载的行被冲掉——而 cursor 已经前进，不会再拉回来（丢日志）。
+      const previous = dataRef.current
+      putData(
         previous
           ? {
               ...previous,
@@ -435,9 +449,11 @@ export function DeployLogsPanel({
               next_offset: next.next_offset,
             }
           : toView(next),
+        pod,
       )
     } catch (e) {
-      setMoreError(e instanceof Error ? e.message : String(e))
+      const err = toApiError(e)
+      setMoreError(`${err.code}：${err.message}`)
     } finally {
       setLoadingMore(false)
     }
