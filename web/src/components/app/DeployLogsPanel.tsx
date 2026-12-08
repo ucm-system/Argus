@@ -205,11 +205,17 @@ export function DeployLogsPanel({
   }, [pods, pod, podProp])
 
   /**
-   * 当前流键的**最新值镜像**（task/attempt/pod）。异步回调里读不到重渲染后的 `selectedPod`，
-   * 「加载更多」要靠它判断"我这次请求回来时，用户是不是已经切走了"。
+   * 当前流键的**最新值镜像**。异步回调里读不到重渲染后的值，「加载更多」要靠它判断
+   * "我这次请求回来时，用户是不是已经切走了"。
+   *
+   * 键必须覆盖首屏 effect 的**全部** deps（task/attempt/pod/container/tailLatest）：它们任一变化都会
+   * 把 `cursorRef` 重置为 0。只带 task/attempt/pod 的话——在容器 A 点「加载更多」、切到容器 B、
+   * A 的响应才回来——守卫会放行，于是把 B 的游标推到没拉过的行后面（永久丢行），还会把 A 的
+   * entry 追加进 B 的流（`appendEntries` 只按 pod:offset 去重，分不出来）。
    */
   const streamKeyRef = useRef<string | null>(null)
-  streamKeyRef.current = selectedPod == null ? null : `${taskId}/${attempt ?? 1}/${selectedPod}`
+  streamKeyRef.current =
+    selectedPod == null ? null : `${taskId}/${attempt ?? 1}/${selectedPod}/${container ?? ''}/${tailLatest ? 'tail' : 'full'}`
 
   /**
    * 当前 Pod 的容器日志流。权威来源是 `/deploy/logs` 的 `pods[].containers`（服务端按落盘文件与
@@ -426,7 +432,7 @@ export function DeployLogsPanel({
   const loadMore = async () => {
     if (!selectedPod) return
     const pod = selectedPod
-    const streamAtStart = `${taskId}/${attempt ?? 1}/${pod}`
+    const streamAtStart = `${taskId}/${attempt ?? 1}/${pod}/${container ?? ''}/${tailLatest ? 'tail' : 'full'}`
     setLoadingMore(true)
     setMoreError(null)
     try {
@@ -452,6 +458,8 @@ export function DeployLogsPanel({
         pod,
       )
     } catch (e) {
+      // 成功路径有流键守卫，失败路径同样要有：否则旧流的错误会写到新流的「加载更多」那一行
+      if (streamKeyRef.current !== streamAtStart) return
       const err = toApiError(e)
       setMoreError(`${err.code}：${err.message}`)
     } finally {
