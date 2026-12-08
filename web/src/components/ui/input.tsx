@@ -75,6 +75,15 @@ export function Field({ label, hint, error, required, className, children, htmlF
     'aria-invalid'?: unknown
   }
   /**
+   * child 是**布局容器**（div / span 之类）时不注入：把 `aria-describedby` / `aria-invalid`
+   * 挂到没有角色的容器上，读屏不会暴露，AT 还会忽略 `aria-invalid`——只是凭空多两个假属性。
+   * （SubmitPage 的「Task 名称」就是 `<Field>` 包一个 `<div id="task-name-row">` 再包 `<Input>`。）
+   * 真正的控件（input/select/textarea）与会把 rest 透传给 DOM 的自有组件照常注入。
+   */
+  const childType = isValidElement(children) ? (children as ReactElement).type : null
+  const isLayoutWrapper =
+    typeof childType === 'string' && !['input', 'select', 'textarea'].includes(childType)
+  /**
    * 有错误时把错误文案与控件**关联**（`aria-describedby` + `aria-invalid`）：
    * 以前全站没有任何字段做这件事——读屏用户 Tab 到出错的输入框只听到"invalid entry"，
    * 听不到原因（旁边的 `role="alert"` 只在挂载时播报一次，等用户走到字段时早没了）。
@@ -83,7 +92,7 @@ export function Field({ label, hint, error, required, className, children, htmlF
   const control = isValidElement(children)
     ? cloneElement(children as ReactElement<Record<string, unknown>>, {
         ...(label && childProps.id == null ? { id: controlId } : {}),
-        ...(error
+        ...(error && !isLayoutWrapper
           ? {
               'aria-describedby': childProps['aria-describedby']
                 ? `${childProps['aria-describedby']} ${errorId}`
