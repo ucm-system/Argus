@@ -20,12 +20,15 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
+    "noUncheckedSideEffectImports": true,
 
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     }
   },
-  /* 用例会 import `../src/...`（如 jsonl-records.spec.ts），所以两个都要 */
-  "include": ["tests", "playwright.config.ts", "src"]
+  /* 只 include 用例本身：被 import 的 `../src/...`（如 jsonl-records.spec.ts）仍会被检查，
+     但不再把整个 src 当成"带 Node 全局的第二个程序"再编一遍（那会让 src 里合法的
+     `const t: number = setTimeout(...)` 在 tests 项目里失败）。 */
+  "include": ["tests", "playwright.config.ts"]
 }
