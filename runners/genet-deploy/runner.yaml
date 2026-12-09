@@ -12,8 +12,8 @@
 #   · 内容哈希 = sha256(normalize(runner.yaml) + "\0" + normalize(entry 脚本))[:16]，
 #     normalize 只做 CRLF→LF。核对：DB `select name,version,content_sha from runners;`
 #
-# 版本说明：v1.0.9 = 官方 1.0.8 的等价副本，只加注释 / 换 Harbor 镜像 / 扩写
-#   description 与 placeholder。行为与 1.0.8 完全一致（含 issue #244 的 values 预检）。
+# 版本说明：v1.0.9 = 官方 1.0.8 的等价副本，只加注释 / 扩写 description 与 placeholder。
+#   行为与 1.0.8 完全一致（含 issue #244 的 values 预检）；image 仍是 CI 发布的默认引用。
 #
 # 部署描述（values）怎么写：直接读下面 description 的「写 values 的要点」，示例见
 #   项目 genet-values/examples/（4 种带卡形态，全部实测跑通）。
@@ -105,10 +105,10 @@ entry: ["/runner/run.sh"]
 # --params-file > $AG_PARAMS_FILE > /workspace/input/params.yaml），并要求 parameters 为空。
 input_format: yaml
 
-# image: runner 容器镜像（集群拉不到 ghcr 就用 Harbor；tag 取本文件 version）。
-# CI/release 仍会产 ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.9；现场可用 Helm
-# AG_RUNNER_IMAGE_* 改写本引用，不改 yaml。
-image: registry.dev.huawei.com/flash_stor/argus-runner-genet-deploy:1.0.9
+# image: runner 容器镜像 —— **CI / release 发布的默认引用**（tag = 本文件 version）。
+# 集群拉不到 ghcr 时**不要改这里**：用 Helm values 换仓库（runners.imagePrefixMap /
+# runners.imageOverrides / AG_RUNNER_IMAGE_*）——那条路径不参与内容哈希，也不会撞版本钉。
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.9
 
 # resources: 只发 HTTP 轮询，不碰加速卡。
 resources:
