@@ -1177,6 +1177,7 @@ export function SubmitPage() {
                       lintPos={lintPos}
                       position={deployParse.pos}
                       errorMessage={deployParse.error}
+                      runner={deployRunnerObj}
                     />
                   ) : (
                     <DeployYamlInput

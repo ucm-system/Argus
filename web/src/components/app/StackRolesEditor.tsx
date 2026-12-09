@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/ui/toast'
 import { Input, Select, Textarea } from '@/components/ui/input'
 import { ParamHelp } from '@/components/app/param-field-shared'
 import { StackFieldTree } from '@/components/app/StackFieldTree'
@@ -12,6 +13,7 @@ import {
   ROLE_FIELD_COPY,
   SERVING_PODS_OPTIONS,
 } from '@/components/app/stack-field-copy'
+import { ROLE_FILL_KEYS, type StackExample } from '@/components/app/stack-guidance'
 import type { StackRole, YamlChange, YamlPath } from '@/lib/yaml-doc'
 
 /**
@@ -47,13 +49,17 @@ export function StackRolesEditor({
   values,
   commit,
   testId,
+  example,
 }: {
   roles: StackRole[]
   /** 顶层值（改名时要同步 gang / service.role / monitoring.roles 里的引用） */
   values: Record<string, unknown>
   commit: (changes: YamlChange[]) => void
   testId: string
+  /** runner.yaml placeholder 解析出的示例（示例值与「按示例补全」的数据来源） */
+  example: StackExample | null
 }) {
+  const toast = useToast()
   const [selected, setSelected] = useState(0)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [newPort, setNewPort] = useState('')
@@ -108,6 +114,34 @@ export function StackRolesEditor({
     const service = isPlainObject(values['service']) ? values['service'] : {}
     if (service['role'] === oldName) {
       changes.push({ path: ['service', 'role'], value: nextName })
+    }
+    commit(changes)
+  }
+
+  const exampleRole = example?.role ?? null
+  const exampleText = (key: string): string | undefined => {
+    const value = exampleRole?.[key]
+    if (value === undefined || value === null) return undefined
+    if (typeof value === 'string') return value.includes('\n') ? value.split('\n')[0] + ' …' : value
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+    return undefined
+  }
+  const examplePorts = example?.ports ?? []
+  const resourceKeySuggestions = [...new Set([...(example?.resourceKeys ?? []), ...RESOURCE_KEY_SUGGESTIONS])]
+
+  /** 按示例补全**当前角色缺失**的键（已填的不覆盖）。 */
+  const fillFromExample = (target: StackRole) => {
+    if (!exampleRole) return
+    const changes: YamlChange[] = []
+    for (const key of ROLE_FILL_KEYS) {
+      if (target[key] !== undefined && target[key] !== null && target[key] !== '') continue
+      const value = exampleRole[key]
+      if (value === undefined) continue
+      changes.push({ path: rolePath(key), value })
+    }
+    if (changes.length === 0) {
+      toast({ title: '这个角色已经填全了', description: '示例里没有可补的字段', tone: 'ok' })
+      return
     }
     commit(changes)
   }
@@ -173,7 +207,7 @@ export function StackRolesEditor({
             }}
           >
             <option value="">常用键…</option>
-            {RESOURCE_KEY_SUGGESTIONS.map((key) => (
+            {resourceKeySuggestions.map((key) => (
               <option key={key} value={key}>{key}</option>
             ))}
           </Select>
@@ -260,6 +294,17 @@ export function StackRolesEditor({
         >
           删除角色
         </Button>
+        {exampleRole ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            data-testid={`${testId}-fill-from-example`}
+            title="用 runner.yaml 里实测跑通的示例值补全这个角色**还没填**的字段（已填的不覆盖）"
+            onClick={() => fillFromExample(role)}
+          >
+            按示例补全这个角色
+          </Button>
+        ) : null}
       </div>
 
       <div className="flex flex-col gap-3 rounded-md border border-line p-3">
@@ -289,7 +334,7 @@ export function StackRolesEditor({
               aria-label="镜像"
               data-testid={`${testId}-field-image`}
               value={String(role['image'] ?? '')}
-              placeholder={copy('image').placeholder}
+              placeholder={exampleText('image') ?? copy('image').placeholder}
               onChange={(event) => commit([{ path: rolePath('image'), value: event.target.value }])}
             />
             <Button size="sm" variant="ghost" data-testid={`${testId}-pick-image`} onClick={() => setPickerOpen(true)}>
@@ -310,7 +355,7 @@ export function StackRolesEditor({
                 aria-label={copy(key).label}
                 data-testid={`${testId}-field-${key}`}
                 inputMode="numeric"
-                placeholder={copy(key).placeholder}
+                placeholder={exampleText(key) ?? copy(key).placeholder}
                 value={role[key] === undefined || role[key] === null ? '' : String(role[key])}
                 onChange={(event) => {
                   const raw = event.target.value.trim()
@@ -383,7 +428,7 @@ export function StackRolesEditor({
               aria-label="新端口"
               className="w-32"
               inputMode="numeric"
-              placeholder={copy('http').placeholder}
+              placeholder={examplePorts.length > 0 ? String(examplePorts[0]) : copy('http').placeholder}
               value={newPort}
               onChange={(event) => setNewPort(event.target.value)}
             />
@@ -464,7 +509,7 @@ export function StackRolesEditor({
             <Input
               aria-label="启动脚本路径"
               data-testid={`${testId}-field-script`}
-              placeholder={copy('script').placeholder}
+              placeholder={exampleText('script') ?? copy('script').placeholder}
               value={typeof script === 'string' ? script : ''}
               onChange={(event) => commit([{ path: rolePath('script'), value: event.target.value }])}
             />

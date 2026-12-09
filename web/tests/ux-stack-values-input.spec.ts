@@ -134,3 +134,54 @@ test('结构化模式可展开为大窗编辑', async ({ page }) => {
   await page.getByTestId('expanded-deploy-stack-collapse').click()
   await expect(page.getByTestId('stack-values-input')).toBeVisible()
 })
+
+test('指引：runner.yaml 的 description 渲染成「怎么填」面板，placeholder 提供示例值', async ({ page }) => {
+  await openSubmit(page)
+  await fillDeployYaml(page, PLACEHOLDER)
+  await page.getByTestId('deploy-input-mode').getByRole('button', { name: '结构化' }).click()
+
+  // 「怎么填」面板来自 runner.yaml 的 description，默认展开（不知道怎么填时先看它）
+  const guide = page.getByTestId('stack-values-input-guide')
+  await expect(guide).toBeVisible()
+  await expect(guide).toContainText('Genet')
+
+  // 字段占位来自 runner.yaml 的 placeholder（mock fixture 的示例镜像 / 队列）
+  await expect(page.getByTestId('stack-values-input-roles-field-image')).toHaveAttribute(
+    'placeholder',
+    /vllm|registry/,
+  )
+})
+
+test('按示例补全角色：只补没填的字段', async ({ page }) => {
+  await openSubmit(page)
+  await fillDeployYaml(page, 'roles:\n  - name: engine\n')
+  await page.getByTestId('deploy-input-mode').getByRole('button', { name: '结构化' }).click()
+
+  await page.getByTestId('stack-values-input-roles-fill-from-example').click()
+  const raw = page.getByTestId('stack-values-input-value')
+  await expect(raw).toHaveValue(/image:/)
+  await expect(raw).toHaveValue(/name: engine/)
+})
+
+test('提交前提示：缺 service.role / 缺端口 / 缺队列时提醒，但不拦截提交', async ({ page }) => {
+  await openSubmit(page)
+  await fillDeployYaml(page, 'roles:\n  - name: engine\n')
+  await page.getByTestId('deploy-input-mode').getByRole('button', { name: '结构化' }).click()
+
+  const hints = page.getByTestId('stack-values-input-hints')
+  await expect(hints).toContainText('service.role')
+  await expect(hints).toContainText('http.ports')
+  await expect(hints).toContainText('environment.queue')
+  await expect(page.getByTestId('submit-task')).toBeEnabled()
+})
+
+test('从部署 YAML 库选择：列出条目并把原文填进 deploy.input', async ({ page }) => {
+  await openSubmit(page)
+  await page.getByTestId('deploy-open-library').click()
+  await expect(page.getByTestId('deploy-yaml-library-picker')).toBeVisible()
+  await page.getByTestId('deploy-yaml-entry-1-pick').click()
+
+  // 填的是库里的原文（mock 条目：service.role=engine + roles[0].http.ports=[8000]）
+  await expect(page.getByLabel('部署描述 YAML')).toContainText('role: engine')
+  await expect(page.getByLabel('部署描述 YAML')).toContainText('ports: [8000]')
+})
