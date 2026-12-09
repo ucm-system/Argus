@@ -199,6 +199,11 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/tasks/{task_id}/runners/{seq}/skip", s.handleSkipTaskRunner)
 			r.Post("/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}/skip", s.handleSkipAttemptRunner)
 			r.Get("/secrets", s.handleListSecretRefs)
+			// 部署 YAML 库写操作（D-89，07 §5.8）：条目元数据可改、版本只增不改、删除=归档。
+			r.Post("/deploy-yamls", s.handleCreateDeployYaml)
+			r.Patch("/deploy-yamls/{entry_id}", s.handleUpdateDeployYaml)
+			r.Post("/deploy-yamls/{entry_id}/versions", s.handleCreateDeployYamlVersion)
+			r.Delete("/deploy-yamls/{entry_id}", s.handleArchiveDeployYaml)
 		})
 
 		// 管理面（07 §5.4）：全部要求 admin。写操作同事务/事后写 audit_log（C-10）。
@@ -262,6 +267,11 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/models", s.handleListModels)
 		r.Get("/queue-status", s.handleQueueStatus)
 		r.Get("/shared-mounts", s.handleListSharedMounts)
+
+		// 部署 YAML 库读操作（D-89，07 §5.8）：viewer+；写操作在上面的 operator 组。
+		r.Get("/deploy-yamls", s.handleListDeployYamls)
+		r.Get("/deploy-yamls/{entry_id}", s.handleGetDeployYaml)
+		r.Get("/deploy-yamls/{entry_id}/versions/{version}", s.handleGetDeployYamlVersion)
 
 		// 观测层（只读，viewer+；降级返回 200，观测指南 §4）。
 		r.Get("/pool", s.handlePool)
