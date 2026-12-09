@@ -111,11 +111,13 @@ func TestIT_DeployStateArchiveKeepsCopyWhenParseRejects(t *testing.T) {
 		t.Fatalf("归档副本应原样保留快照，得到 %s", got)
 	}
 	// 枚举外的 phase 不能写进 tasks.deploy……
-	if _, raw := taskDeployDoc(t, st, taskID); strings.Contains(raw, `"phase":"running"`) {
+	doc, raw := taskDeployDoc(t, st, taskID)
+	if strings.Contains(raw, `"phase":"running"`) || doc.Phase == "running" {
 		t.Fatalf("解析不过的快照不应把非法 phase 写进 tasks.deploy：%s", raw)
 	}
 	// ……但合法标量要照常前进（否则 DB 会永久冻在上一个有效快照）。
-	if _, raw := taskDeployDoc(t, st, taskID); !strings.Contains(raw, `"pod_count":1`) {
+	// 断言解析后的字段而不是原始字符串：存储层序列化带空格（`"pod_count": 1`）。
+	if doc.PodCount == nil || *doc.PodCount != 1 {
 		t.Fatalf("坏快照的合法摘要（pod_count=1）应走宽松解析合并进 tasks.deploy：%s", raw)
 	}
 }
