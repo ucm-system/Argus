@@ -261,14 +261,14 @@ type RunnerSpec struct {
 	// 非空时必须是注册表中 role=clean 的 runner 名——提交时按它注入 clean 行
 	//（无声明 = 无 clean 阶段，如 existing-deploy）；clean 配对由 runner 自己声明，
 	// 平台不感知具体 runner 名（deploy/clean 解耦裁决）。
-	CleanRunner string            `json:"clean_runner,omitempty" yaml:"clean_runner"`
-	OnFailure   string            `json:"on_failure" yaml:"on_failure"`
-	Entry       []string          `json:"entry" yaml:"entry"`               // exec form 数组（§5.2）
-	InputFormat string            `json:"input_format" yaml:"input_format"` // jsonl | yaml | text
+	CleanRunner string   `json:"clean_runner,omitempty" yaml:"clean_runner"`
+	OnFailure   string   `json:"on_failure" yaml:"on_failure"`
+	Entry       []string `json:"entry" yaml:"entry"`               // exec form 数组（§5.2）
+	InputFormat string   `json:"input_format" yaml:"input_format"` // jsonl | yaml | text
 	// InputView 是 YAML runner 对 Web 结构化视图的声明（D-90，可选；仅 input_format=yaml）。
 	// 非空时必须在白名单内（domain.InputViews）；平台只透传，不解析输入语义。
 	InputView   string            `json:"input_view,omitempty" yaml:"input_view"`
-	Image       string            `json:"image" yaml:"image"`               // 镜像引用，tag 或 digest
+	Image       string            `json:"image" yaml:"image"` // 镜像引用，tag 或 digest
 	Resources   ResourceRequest   `json:"resources" yaml:"resources"`
 	Concurrency ConcurrencyPolicy `json:"concurrency,omitempty" yaml:"concurrency"`
 	Mounts      []MountSpec       `json:"mounts,omitempty" yaml:"mounts"`
