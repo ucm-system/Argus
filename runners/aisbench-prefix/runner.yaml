@@ -1,5 +1,5 @@
 name: aisbench-prefix
-version: 0.2.9
+version: 0.3.0
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench（ais_bench）压被测推理服务，量**前缀缓存场景**下的延迟与吞吐，并按目标服务
@@ -112,12 +112,12 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.2.9
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.0
 
 resources:
   # 内存按数据集规模给：ais_bench 进程内 tokenize（list[int] ≈36B/token + 原文 ≈4B/token，
   # 多进程分发再放大）+ 镜像基线（torch/transformers/tokenizer）~1.5Gi。
-  # 经验公式：memory ≥ 1.5Gi + Σ各组(input_len × data_num) × 150B——示例的 131072×128
+  # 经验公式：memory ≥ 1.5Gi + max各组(input_len × data_num) × 150B——示例的 131072×128
   # 一组就 ≈ 3.9Gi → 8Gi 稳；多组实验按各组累加（数据集逐组生成、峰值取最大组）。
   # shm 是 memory-backed 卷（tmpfs），用量计入容器内存 limit、不是额外内存：
   # DataLoader/多进程 IPC 2Gi 足够——真缺内存时调 memory，不是调 shm。

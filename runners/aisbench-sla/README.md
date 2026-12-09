@@ -72,7 +72,7 @@ max_probes >= 8                  # 阶梯 + 二分至少需要这么多点
 |---|---|---|---|
 | 2048 × 64（默认） | ≈13 万 | ~1.7Gi | 8Gi 稳 |
 | 128000 × 64 | ≈820 万 | ~2.8Gi | 8Gi 稳 |
-| 128000 × 160 | ≈2050 万 | ~4.6Gi | 8Gi 稳（旧 2Gi 配置下实测 OOMKilled） |
+| 128000 × 160 | ≈2050 万 | ~4.6Gi（按公式：1.5Gi + 2050万 × 150B ≈ 4.4Gi，向上取整留余量） | 8Gi 稳（旧 2Gi 配置下实测 OOMKilled） |
 
 内存不足的**现场特征**（真机实证）：full 阶段日志里 `Task [...]` 之后一行 `Killed`（SIGKILL），
 主进程继续走完并打印 `Inference tasks completed`，汇总器随后报
@@ -674,3 +674,4 @@ bash runners/aisbench-sla/tests/smoke.sh
 > 那次跑的 mock 是 vendored 的 `tool/tests/mock_vllm.py`（集群内一个 Deployment + Service），
 > 不是仓库里的 `tools/mock-llm`——后者没有 `/metrics`，算不出命中率。夹具清单没有进仓库（放在被
 > gitignore 的 `.data/` 下）。
+> **shm 不足时的现象是 SIGBUS，不是 OOMKilled**：`/dev/shm` 是 memory-backed 卷，写满时 mmap 写入会直接 SIGBUS（进程崩在共享内存写入处），而**不会**被 cgroup OOM killer 杀掉——两者在 `kubectl describe pod` 里的表现完全不同。排查 DataLoader / 多进程 IPC 崩溃时先看这个。
