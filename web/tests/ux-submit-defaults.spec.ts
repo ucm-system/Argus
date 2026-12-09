@@ -260,7 +260,8 @@ test('⑦ 未匹配路由与 /404 是同一个 404 组件，带两个可用动�
   await expect(notFound).not.toHaveAttribute('role', 'main')
   await expect(notFound).toHaveAttribute('aria-labelledby', 'not-found-title')
   await expect(page.locator('main')).toHaveCount(1)
-  await expect(notFound.getByRole('heading', { level: 1 })).toContainText('404')
+  // 全页唯一的 h1 是面包屑的当前页名；404 页自己的大标题是 h2
+  await expect(notFound.getByRole('heading', { level: 2 })).toContainText('404')
   await expect(notFound).toContainText('这个地址没有对应的页面')
 
   // 两个按钮：回到概览 / 打开最近 Run 列表
@@ -304,7 +305,7 @@ test('⑦ 404 主视觉是图片（webp，装饰性 alt 为空）；没有残留
   // 图片解码是异步的：轮询到 naturalWidth>0 再断言，别和浏览器解码时序赛跑
   await expect
     .poll(
-      () => art.evaluate((el) => (el.complete ? el.naturalWidth : 0)),
+      () => art.evaluate((el) => ((el as HTMLImageElement).complete ? (el as HTMLImageElement).naturalWidth : 0)),
       { timeout: 10_000, intervals: [200] },
     )
     .toBeGreaterThan(0)
