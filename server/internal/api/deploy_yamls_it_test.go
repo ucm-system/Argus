@@ -142,8 +142,16 @@ func TestDeployYamls_LifecycleAndAudit(t *testing.T) {
 
 	// 审计：四个写动作各记一条 ok。
 	var actions []string
+	sawVersion := false
 	for _, a := range e.auditRows(store.AuditFilter{ObjectType: objectTypeDeployYamlEntry, ObjectID: id}) {
 		actions = append(actions, a.Action)
+		// 追加版本的审计要能回答「加的是第几版」（版本号在事务里才确定）。
+		if a.Action == actionDeployYamlVersionAdded {
+			var detail map[string]any
+			if err := json.Unmarshal(a.Detail, &detail); err == nil && detail["version"] == float64(2) {
+				sawVersion = true
+			}
+		}
 	}
 	joined := strings.Join(actions, ",")
 	for _, want := range []string{
@@ -153,6 +161,9 @@ func TestDeployYamls_LifecycleAndAudit(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("审计缺 %s（实际 %s）", want, joined)
 		}
+	}
+	if !sawVersion {
+		t.Fatal("deploy_yaml_version_added 审计应带 version=2")
 	}
 }
 
@@ -173,6 +184,8 @@ func TestDeployYamls_Validation(t *testing.T) {
 			strings.Repeat("a", 100*1024+1)), "yaml", "INPUT_TOO_LARGE"},
 		{"note 超长", fmt.Sprintf(`{"model":"m4","framework":"vllm-ascend","ucm":"v0.20.0","machine_type":"A2","yaml":"service: {role: engine}","note":%q}`,
 			strings.Repeat("n", 501)), "note", "TOO_LONG"},
+		{"model 超 200 字节", fmt.Sprintf(`{"model":%q,"framework":"vllm-ascend","ucm":"v0.20.0","machine_type":"A2","yaml":"service: {role: engine}"}`,
+			strings.Repeat("m", 201)), "model", "TOO_LONG"},
 	}
 	for _, c := range cases {
 		rec := e.do(http.MethodPost, "/api/v1/deploy-yamls", c.body, "ops")
@@ -216,6 +229,27 @@ func TestDeployYamls_Validation(t *testing.T) {
 	// 路径参数非法。
 	rec = e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/versions/abc", "", "ops")
 	requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+
+	// PATCH 只改元数据：请求体带 yaml / note / version 一律 400（不能静默忽略后回 200）。
+	for _, body := range []string{`{"yaml":"service: {role: engine}"}`, `{"note":"x"}`, `{"version":2}`} {
+		rec = e.do(http.MethodPatch, "/api/v1/deploy-yamls/"+id, body, "ops")
+		body := requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+		issues, _ := detailOf(t, body)["issues"].([]any)
+		ok := false
+		for _, it := range issues {
+			if m, _ := it.(map[string]any); m["code"] == "UNSUPPORTED" {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Fatalf("PATCH %s 应 400 UNSUPPORTED: %v", body, issues)
+		}
+	}
+	// 元数据确实没被动过。
+	rec = e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id, "", "ops")
+	if got := requireStatus(t, rec, http.StatusOK)["entry"].(map[string]any); got["latest_version"] != float64(1) {
+		t.Fatalf("PATCH 被拒后版本不应变化: %v", got)
+	}
 }
 
 // TestDeployYamls_RBAC 钉住 07 §2.3：读 viewer+、写 operator+（oidc 环境，dev 恒 admin 验不了）。

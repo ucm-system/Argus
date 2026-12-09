@@ -2617,6 +2617,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -2655,8 +2657,9 @@ paths:
       operationId: updateDeployYaml
       summary: 修改条目元数据（operator+）
       description: |
-        D-89。只改元数据；省略的字段保留旧值。**yaml 版本不可改**——要换 yaml 请追加新版本。
-        写审计 `deploy_yaml_updated`。
+        D-89。只改元数据；省略的字段保留旧值。**yaml 版本不可改**——要换 yaml 请追加新版本：
+        请求体里出现 `yaml` / `note` / `version` 一律 400（`detail.issues[].code = UNSUPPORTED`），
+        绝不静默忽略后回 200。写审计 `deploy_yaml_updated`。
       tags: [deploy-yamls]
       parameters:
         - name: entry_id
@@ -2690,6 +2693,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalError'
     delete:
@@ -2764,6 +2769,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '500':
           $ref: '#/components/responses/InternalError'
 

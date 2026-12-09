@@ -1,5 +1,5 @@
 // Package api 是 HTTP 边界：路由、中间件、鉴权、错误映射、SSE（v2：/api/v1 全表对齐
-// server/api/openapi.yaml 的 51 路径 / 59 operations）。
+// server/api/openapi.yaml 的 67 路径 / 80 operations）。
 //
 // 规则（05 §3.1）：api 只做鉴权、校验、读写投影；不直接调 executor、不写 SQL，
 // 状态推进一律通过 store 门面 / 编排层出口。所有业务端点在 /api/v1 下（07 §1），
@@ -159,7 +159,7 @@ func New(d Deps) *Server {
 	return s
 }
 
-// Handler 组装路由（server/api/openapi.yaml 的 59 operations）。
+// Handler 组装路由（server/api/openapi.yaml 的 80 operations）。
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(s.middlewareRequestID)

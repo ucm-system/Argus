@@ -10,6 +10,7 @@
  *    管道严格串行（service-deploy? → precheck → tests → service-clean?，D-70）、
  *    `result_ref` 可空（产物三选一 D-74）、没有 args / retry / cleanup.policy。
  */
+import { parse as parseYaml } from 'yaml'
 import { ApiClientError, getCurrentUser } from './client'
 import type { Api, LogOptions } from './contract'
 import type {
@@ -180,6 +181,8 @@ function notFound(what: string): never {
 interface MockDeployYaml {
   entry: DeployYamlEntry
   versions: DeployYamlVersion[]
+  /** 归档（软删）：列表不再返回、详情 404，但行与版本保留——序号因此**不复用**（与后端同口径）。 */
+  archived?: boolean
 }
 
 /** mock 用的 sha256 占位：只保证形状（64 位 hex）且随内容变化，真值由服务端算。 */
@@ -217,8 +220,19 @@ function validateDeployYamlWrite(meta: Partial<Record<'model' | 'framework' | 'u
     else if (byteLength(value) > 200) issues.push({ path, code: 'TOO_LONG', message: `${path} 不得超过 200 字节` })
   }
   if (yaml !== null) {
-    if (!yaml.trim()) issues.push({ path: 'yaml', code: 'REQUIRED', message: 'yaml 不能为空' })
-    else if (byteLength(yaml) > 100 * 1024) issues.push({ path: 'yaml', code: 'INPUT_TOO_LARGE', message: 'yaml 超过 100 KiB 上限' })
+    if (!yaml.trim()) {
+      issues.push({ path: 'yaml', code: 'REQUIRED', message: 'yaml 不能为空' })
+    } else if (byteLength(yaml) > 100 * 1024) {
+      issues.push({ path: 'yaml', code: 'INPUT_TOO_LARGE', message: 'yaml 超过 100 KiB 上限' })
+    } else {
+      // 语法级校验（与服务端 domain.ValidateYAMLInput 同一口径：能解析即可，语义不解析）
+      try {
+        parseYaml(yaml)
+      } catch (e) {
+        const line = (e as { linePos?: Array<{ line: number }> }).linePos?.[0]?.line
+        issues.push({ path: 'yaml', code: 'INPUT_SYNTAX', message: `yaml 语法错误：${(e as Error).message}`, line })
+      }
+    }
   }
   if (note && byteLength(note) > 500) issues.push({ path: 'note', code: 'TOO_LONG', message: 'note 不得超过 500 字节' })
   return issues
@@ -3344,12 +3358,12 @@ export const mockApi: Api = {
 
   async listDeployYamls(): Promise<DeployYamlEntry[]> {
     await delay(90)
-    return clone(state.deployYamls.map((item) => item.entry))
+    return clone(state.deployYamls.filter((item) => !item.archived).map((item) => item.entry))
   },
 
   async getDeployYaml(entryId: string): Promise<DeployYamlDetail> {
     await delay(90)
-    const item = state.deployYamls.find((row) => row.entry.id === entryId)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
     if (!item) notFound(`部署 YAML 条目 ${entryId}`)
     // 详情只回版本元数据（不含 yaml 正文），与后端同口径
     return clone({
@@ -3368,7 +3382,7 @@ export const mockApi: Api = {
 
   async getDeployYamlVersion(entryId: string, version: number): Promise<DeployYamlVersion> {
     await delay(90)
-    const item = state.deployYamls.find((row) => row.entry.id === entryId)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
     if (!item) notFound(`部署 YAML 条目 ${entryId}`)
     const found = item.versions.find((v) => v.version === version)
     if (!found) notFound(`部署 YAML 版本 ${entryId}@${version}`)
@@ -3380,7 +3394,7 @@ export const mockApi: Api = {
     const issues = validateDeployYamlWrite(body, body.yaml ?? '', body.note)
     if (issues.length > 0) throw deployYamlValidation(issues)
     const now = nowIso()
-    // 稳定序号：取当前最大值 +1（归档不回收）
+    // 稳定序号：取**全部行**（含已归档）的最大值 +1 —— 归档不重排、不复用（与后端 MAX(seq) 同口径）
     const seq = state.deployYamls.reduce((max, item) => Math.max(max, item.entry.seq), 0) + 1
     const id = `dye_mock_${seq}_${Math.random().toString(16).slice(2, 8)}`
     const actor = getCurrentUser()
@@ -3418,7 +3432,7 @@ export const mockApi: Api = {
 
   async updateDeployYaml(entryId: string, body: DeployYamlUpdateRequest): Promise<DeployYamlEntry> {
     await delay(160)
-    const item = state.deployYamls.find((row) => row.entry.id === entryId)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
     if (!item) notFound(`部署 YAML 条目 ${entryId}`)
     const merged = {
       model: body.model ?? item.entry.model,
@@ -3441,7 +3455,7 @@ export const mockApi: Api = {
 
   async createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
     await delay(160)
-    const item = state.deployYamls.find((row) => row.entry.id === entryId)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
     if (!item) notFound(`部署 YAML 条目 ${entryId}`)
     const issues = validateDeployYamlWrite(item.entry, body.yaml ?? '', body.note)
     if (issues.length > 0) throw deployYamlValidation(issues)
@@ -3467,10 +3481,10 @@ export const mockApi: Api = {
 
   async archiveDeployYaml(entryId: string): Promise<void> {
     await delay(140)
-    const index = state.deployYamls.findIndex((row) => row.entry.id === entryId)
-    // 重复归档 404（契约）；归档是软删，mock 里直接移出列表即可
-    if (index < 0) notFound(`部署 YAML 条目 ${entryId}`)
-    state.deployYamls.splice(index, 1)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    // 重复归档 404（契约）；归档是**软删**：行与全部版本留在 state 里，序号因此不复用
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    item.archived = true
   },
 
   /**

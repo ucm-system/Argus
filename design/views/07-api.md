@@ -518,13 +518,14 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 | `GET` | `/deploy-yamls/{entry_id}` | 条目 + 全部版本元数据（不含 yaml 正文，带 `sha256` / `size_bytes`） |
 | `GET` | `/deploy-yamls/{entry_id}/versions/{version}` | 单版本全文（含 `yaml`，可直接当 `deploy.input` 用） |
 | `POST` | `/deploy-yamls` | 建条目并写入首版 yaml（v1） |
-| `PATCH` | `/deploy-yamls/{entry_id}` | 只改元数据（省略的字段保留旧值；yaml 不可改） |
+| `PATCH` | `/deploy-yamls/{entry_id}` | 只改元数据（省略的字段保留旧值；请求体带 `yaml` / `note` / `version` 一律 400，不静默忽略） |
 | `POST` | `/deploy-yamls/{entry_id}/versions` | 追加一个不可变的新版本 |
 | `DELETE` | `/deploy-yamls/{entry_id}` | 归档（软删）：列表不再返回，行与全部版本保留 |
 
 校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`model`, `framework`, `ucm`,
-`machine_type`, `yaml`, `note`}，`code` ∈ {`REQUIRED`, `INPUT_SYNTAX`（带 `line`）,
-`INPUT_TOO_LARGE`, `TOO_LONG`}；条目不存在或已归档 → 404 `NOT_FOUND`。
+`machine_type`, `yaml`, `note`}，`code` ∈ {`REQUIRED`, `INPUT_SYNTAX`（yaml 语法错误 / 控制字符，带 `line`）,
+`INPUT_TOO_LARGE`, `TOO_LONG`, `UNSUPPORTED`（PATCH 试图改 yaml / note / version）}；
+条目不存在或已归档 → 404 `NOT_FOUND`；请求体超过 1 MiB → 413。
 `seq` 是稳定序号：创建时取当前最大值 +1，归档不重排、不复用。
 
 ---

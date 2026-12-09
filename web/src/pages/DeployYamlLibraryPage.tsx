@@ -374,7 +374,10 @@ export function DeployYamlLibraryPage() {
         )}
       </Card>
 
+      {/* key 随条目换：useAsync 换 deps 时会保留上一条的 data，直接改 URL 的 ?open=A→B
+          会拿 A 的 latest_version 去请求 B 的版本（404 且不再重选）——换 key 强制重挂。 */}
       <DeployYamlDrawer
+        key={openId ?? 'closed'}
         entryId={openId}
         onClose={() => setOpenId(null)}
         onSubmitTask={(entryId, version) =>
@@ -556,6 +559,8 @@ function DeployYamlDrawer({
   const [versionError, setVersionError] = useState<ApiErrorBody | null>(null)
   const [loadingVersion, setLoadingVersion] = useState(false)
   const requested = useRef<number | null>(null)
+  /** 请求序号：只认最后一次版本请求的响应（防乱序）。 */
+  const requestSeq = useRef(0)
 
   const versions = detail.data?.versions ?? []
   const entry = detail.data?.entry ?? null
@@ -566,6 +571,7 @@ function DeployYamlDrawer({
     setVersionData(null)
     setVersionError(null)
     requested.current = null
+    requestSeq.current += 1 // 让上一个条目还在飞的响应作废
   }, [entryId])
 
   useEffect(() => {
@@ -579,13 +585,23 @@ function DeployYamlDrawer({
     if (!entryId || version === null) return
     if (requested.current === version) return
     requested.current = version
+    // 换版本就把旧原文清掉：否则切版本期间会显示**上一个版本**的 yaml（标题却写着新版本号）。
+    setVersionData(null)
     setLoadingVersion(true)
     setVersionError(null)
+    const token = ++requestSeq.current
     api
       .getDeployYamlVersion(entryId, version)
-      .then((v) => setVersionData(v))
-      .catch((e: unknown) => setVersionError(toApiError(e)))
-      .finally(() => setLoadingVersion(false))
+      .then((v) => {
+        // 连点 v1 → v2 → v1 时响应可能乱序：只认最后一次请求。
+        if (token === requestSeq.current) setVersionData(v)
+      })
+      .catch((e: unknown) => {
+        if (token === requestSeq.current) setVersionError(toApiError(e))
+      })
+      .finally(() => {
+        if (token === requestSeq.current) setLoadingVersion(false)
+      })
   }, [entryId, version])
 
   const versionOptions = useMemo(
@@ -645,7 +661,8 @@ function DeployYamlDrawer({
 
           {versionError ? <ErrorState error={versionError} compact /> : null}
           {loadingVersion && !versionData ? <TableSkeleton rows={6} cols={1} /> : null}
-          {versionData?.yaml !== undefined ? (
+          {/* 只渲染「当前选中版本」的原文：版本号必须与选择一致，绝不拿上一版的内容顶替 */}
+          {versionData && versionData.version === version && versionData.yaml !== undefined ? (
             <YamlEditor
               value={versionData.yaml}
               aria-label={`v${versionData.version} 部署 yaml`}

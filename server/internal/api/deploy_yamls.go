@@ -14,6 +14,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -132,14 +133,31 @@ type deployYamlVersionCreateRequest struct {
 // ---- 校验 -----------------------------------------------------------------
 
 // validateDeployYamlMeta 校验四个元数据字段（去首尾空白后非空、≤200 字节、无控制字符）。
+// issue code 按失败原因分：空 → REQUIRED、超长 → TOO_LONG、控制字符 → INPUT_SYNTAX（07 §5.8）。
 func validateDeployYamlMeta(model, framework, ucm, machineType string) []map[string]any {
 	var issues []map[string]any
 	check := func(path, v string) {
-		if _, ok := validAdminName(v, deployYamlFieldMaxLen); !ok {
+		trimmed := strings.TrimSpace(v)
+		switch {
+		case trimmed == "":
 			issues = append(issues, map[string]any{
-				"path": path, "code": domain.IssueCodeRequired,
-				"message": path + " 不能为空、不得超过 200 字节且不能含控制字符",
+				"path": path, "code": domain.IssueCodeRequired, "message": path + " 不能为空",
 			})
+		case len(trimmed) > deployYamlFieldMaxLen:
+			issues = append(issues, map[string]any{
+				"path": path, "code": domain.IssueCodeTooLong,
+				"message": path + " 不得超过 200 字节",
+			})
+		default:
+			for _, r := range trimmed {
+				if r < 0x20 || r == 0x7f {
+					issues = append(issues, map[string]any{
+						"path": path, "code": domain.IssueCodeInputSyntax,
+						"message": path + " 不能含控制字符",
+					})
+					return
+				}
+			}
 		}
 	}
 	check("model", model)
@@ -283,10 +301,10 @@ func (s *Server) handleCreateDeployYaml(w http.ResponseWriter, r *http.Request) 
 			"部署 YAML 条目校验失败", map[string]any{"issues": issues})
 		return
 	}
-	model, _ := validAdminName(req.Model, deployYamlFieldMaxLen)
-	framework, _ := validAdminName(req.Framework, deployYamlFieldMaxLen)
-	ucm, _ := validAdminName(req.UCM, deployYamlFieldMaxLen)
-	machineType, _ := validAdminName(req.MachineType, deployYamlFieldMaxLen)
+	model := strings.TrimSpace(req.Model)
+	framework := strings.TrimSpace(req.Framework)
+	ucm := strings.TrimSpace(req.UCM)
+	machineType := strings.TrimSpace(req.MachineType)
 
 	entry := &store.DeployYamlEntry{
 		// ID 先在 handler 生成：审计条目要按 entry_id 归属（否则创建审计挂不到对象上）。
@@ -325,7 +343,18 @@ func (s *Server) handleUpdateDeployYaml(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req deployYamlUpdateRequest
-	if !s.decodeAdminJSON(w, r, &req) {
+	raw, ok := s.decodeAdminJSONRaw(w, r, &req)
+	if !ok {
+		return
+	}
+	// yaml 版本不可改：请求体里带 yaml / note / version 一律 400（不能"静默忽略后回 200"——
+	// Agent 以为改成功了，其实什么都没发生）。要换 yaml 请 POST /versions。
+	if key := jsonHasAnyKey(raw, "yaml", "note", "version"); key != "" {
+		s.rejectValidation(w, r, actionDeployYamlUpdated, objectTypeDeployYamlEntry, id,
+			"部署 YAML 条目只允许改元数据", map[string]any{"issues": []map[string]any{{
+				"path": key, "code": domain.IssueCodeUnsupported,
+				"message": key + " 不可修改：yaml 版本追加式不可变，请 POST /deploy-yamls/{entry_id}/versions 追加新版本",
+			}}})
 		return
 	}
 	cur, err := s.st.DeployYamls.Get(ctx, nil, id)
@@ -398,9 +427,19 @@ func (s *Server) handleCreateDeployYamlVersion(w http.ResponseWriter, r *http.Re
 		return
 	}
 	version := &store.DeployYamlVersion{EntryID: id, Yaml: req.Yaml, Note: req.Note, CreatedBy: Actor(ctx)}
-	err := s.st.InAuditedTx(ctx, s.auditEntry(r, actionDeployYamlVersionAdded, objectTypeDeployYamlEntry, id,
-		map[string]any{"size_bytes": len(req.Yaml)}), func(tx pgx.Tx) error {
-		return s.st.DeployYamls.AppendVersion(ctx, tx, version)
+	// 版本号在事务里才确定（latest_version + 1），所以审计条目也放进同一个事务里组装：
+	// 业务写成功 → 审计带上真实的 version / sha256；审计写失败 → 整体回滚（与 InAuditedTx 同一语义）。
+	err := s.st.InTx(ctx, func(tx pgx.Tx) error {
+		if err := s.st.DeployYamls.AppendVersion(ctx, tx, version); err != nil {
+			return err
+		}
+		if err := s.st.AppendAuditTx(ctx, tx, s.auditEntry(r, actionDeployYamlVersionAdded,
+			objectTypeDeployYamlEntry, id, map[string]any{
+				"version": version.Version, "sha256": version.SHA256, "size_bytes": len(req.Yaml),
+			})); err != nil {
+			return fmt.Errorf("api: 审计写入失败，业务变更已回滚: %w: %w", domain.ErrTx, err)
+		}
+		return nil
 	})
 	if err != nil {
 		s.failDeployYamlWrite(w, r, actionDeployYamlVersionAdded, id, err)
