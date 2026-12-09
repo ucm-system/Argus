@@ -289,7 +289,7 @@ UPDATE task_runners SET status = $new, error = $err, finished_at = now()
 |---|---|
 | `managed=true` 但 DB 无对应执行记录 | 立即删 Job |
 | 执行记录已终态且 Job 创建 > 1h | 删 Job（正常路径没删干净） |
-| 运行中且 `now - creationTimestamp > 25h` | 删 Job + 经 `ResultSink` 修状态为 `FAILED(RUNNER_TIMEOUT)` |
+| 运行中且 `now - creationTimestamp > 25h`（`role=deploy` 的 Job 用**部署总窗口** `AG_DEPLOY_TIMEOUT` + 1h 余量，K-6） | 删 Job + 经 `ResultSink` 修状态：`role=deploy` 按快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`，其余 `FAILED(RUNNER_TIMEOUT)` |
 | annotation `argus.io/hold-until` 未过期 | **跳过**（日志 follower 未收尾） |
 
 GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label 不符的一律不动（可能是人工调试）。**GC 不可能级联删除 Genet 管理的资源**：deploy/clean 对 Genet 资源无 ownerReferences（§2.3、D-72）。

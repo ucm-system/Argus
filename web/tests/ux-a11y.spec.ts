@@ -101,6 +101,94 @@ test('⑦ /testers?open= 直接打开抽屉，关闭后 URL 去掉该参数', as
   await expect(page).not.toHaveURL(/open=/)
 })
 
+test('⑨ 抽屉焦点陷阱：Tab 不进背景，Esc 关闭后焦点回到触发按钮', async ({ page }) => {
+  // 抽屉以前是手写 portal：只有 role=dialog + document 级 Esc，没有陷阱 / 初始焦点 / 焦点恢复，
+  // 背景也没设 inert——键盘用户 Tab 会走完整张背景页，关闭后焦点掉回 <body>。现在底层是 Radix Dialog。
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/runners')
+
+  const trigger = page.getByRole('button', { name: /查看 .* 详情/ }).first()
+  await expect(trigger).toBeVisible({ timeout: 20_000 })
+  // 打开后背景会被 aria-hidden，getByRole 就再也解析不到它了——先拿句柄
+  const triggerHandle = await trigger.elementHandle()
+  await trigger.click()
+
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toBeVisible()
+  // Radix 不设 aria-modal，而是把对话框之外的元素整体 aria-hidden（hideOthers，标在顶层元素上）——
+  // 背景对读屏不可达，比声明式 aria-modal 更可靠
+  expect(
+    await triggerHandle!.evaluate((el) => Boolean(el.closest('[aria-hidden="true"]'))),
+    '抽屉打开时背景（含触发按钮）应被 aria-hidden',
+  ).toBe(true)
+
+  expect(
+    await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]'))),
+    '打开抽屉后焦点应在抽屉内',
+  ).toBe(true)
+
+  for (let step = 1; step <= 8; step += 1) {
+    await page.keyboard.press('Tab')
+    const inside = await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')))
+    expect(inside, `第 ${step} 次 Tab 后焦点仍应在抽屉内`).toBe(true)
+  }
+
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+  await expect(trigger).toBeFocused()
+})
+
+test('⑩ 跳到主内容：焦点真的落在 <main> 上（不是只移动顺序焦点起点）', async ({ page }) => {
+  await page.goto('/')
+  const skip = page.getByRole('link', { name: '跳到主内容' })
+  await skip.focus()
+  await page.keyboard.press('Enter')
+
+  // <main> 没有 tabIndex 时，浏览器只移动"顺序焦点起点"，activeElement 还是 body——
+  // 下一次 Tab 又回到侧栏，跳链等于没跳
+  await expect
+    .poll(async () => page.evaluate(() => document.activeElement?.id ?? ''), { message: '焦点应落在 #main' })
+    .toBe('main')
+})
+
+test('⑪ 键盘打开弹窗：面板上的初始焦点看得见（有焦点环）', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/tasks/t-20261105-0005')
+
+  const trigger = page.getByTestId('cancel-task')
+  await expect(trigger).toBeVisible({ timeout: 20_000 })
+  await trigger.focus()
+  await page.keyboard.press('Enter') // 键盘打开 → 后续的程序化焦点匹配 :focus-visible
+  await expect(page.getByRole('dialog')).toBeVisible()
+
+  const outline = await page.evaluate(() => {
+    const el = document.activeElement
+    return el ? getComputedStyle(el).outlineStyle : 'none'
+  })
+  // 面板以前带 outline-none：键盘用户开弹窗看不到任何焦点指示
+  expect(outline, '初始焦点（面板）应有可见的焦点环').not.toBe('none')
+})
+
+test('⑫ 字段级错误与控件关联：aria-describedby 指向错误文案', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'admin'))
+  await page.goto('/admin')
+  await page.getByRole('tab', { name: /共享挂载/ }).click()
+  await page.getByTestId('new-mount').click()
+  await page.getByTestId('mount-name').fill('bad')
+  await page.getByTestId('mount-path').fill('models') // 没有 / 开头 → 字段级错误
+  await page.getByTestId('mount-claim').fill('bad-pvc')
+  await page.getByTestId('save-mount').click()
+
+  const pathInput = page.getByTestId('mount-path')
+  await expect(pathInput).toHaveAttribute('aria-invalid', 'true')
+  // 以前只有 aria-invalid：读屏用户 Tab 到这个字段只听到"invalid entry"，听不到原因
+  const describedBy = await pathInput.getAttribute('aria-describedby')
+  expect(describedBy, '出错字段应通过 aria-describedby 关联错误文案').toBeTruthy()
+  const message = await page.evaluate((id) => document.getElementById(id!)?.textContent ?? '', describedBy!.split(' ').pop())
+  expect(message).toContain('路径必须以 / 开头')
+})
+
 test('⑧ 900px 宽：没有右栏了，事件流在「执行细节」页签里照样可达', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 900 })
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
@@ -125,4 +213,23 @@ test('C3 runner 时间线节点可聚焦并用键盘打开 runner 日志面板',
   await expect(node).toHaveAttribute('aria-current', 'true')
   await page.getByRole('tab', { name: '日志', exact: true }).click()
   await expect(page.getByRole('log').first()).toBeVisible()
+})
+
+test('⑬ 抽屉开着时 Ctrl/⌘+K 不叠一层（CommandMenu 的模态守卫）', async ({ page }) => {
+  // CommandMenu 用 `[role="dialog"][aria-modal="true"]` 判断"已有别的模态开着"；
+  // Radix 1.3.1 自己不设 aria-modal，抽屉必须显式写上，否则 Ctrl+K 会叠在抽屉上再开一层。
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/runners')
+
+  const trigger = page.getByRole('button', { name: /查看 .* 详情/ }).first()
+  await expect(trigger).toBeVisible({ timeout: 20_000 })
+  await trigger.click()
+
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toBeVisible()
+  await expect(drawer).toHaveAttribute('aria-modal', 'true')
+
+  await page.keyboard.press('ControlOrMeta+k')
+  await page.waitForTimeout(400)
+  await expect(page.getByRole('dialog')).toHaveCount(1)
 })

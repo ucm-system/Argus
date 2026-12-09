@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { api } from '@/api'
 import type { Runner, RunnerRole } from '@/api/types'
 import { RunnerDrawer } from '@/components/app/RunnerDrawer'
+import { RUNNER_ROLE_LABEL } from '@/lib/roles'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardHeader } from '@/components/ui/card'
 import { Segmented } from '@/components/ui/segmented'
@@ -37,7 +38,6 @@ const ROLE_TONE: Record<RunnerRole, 'primary' | 'info' | 'warn' | 'muted'> = {
   test: 'muted',
 }
 
-const ROLE_LABEL: Record<RunnerRole, string> = { test: '测试', deploy: '部署', clean: '清理', pre_check: '就绪检查' }
 const FAILURE_LABEL: Record<Runner['on_failure'], string> = { continue: '继续后续', abort_task: '终止后续' }
 
 const ROLE_FILTERS: Array<{ value: 'all' | RunnerRole; label: string }> = [
@@ -137,21 +137,27 @@ export function RunnersPage() {
             </div>
           }
         />
+        {/* 刷新失败：保留已有列表，只加一条错误条（`useAsync` 出错不再清空 data） */}
         {runners.error ? (
           <div className="p-4">
             <ErrorState error={runners.error} onRetry={runners.reload} />
           </div>
-        ) : runners.loading && list.length === 0 ? (
+        ) : null}
+        {runners.loading && list.length === 0 ? (
           <TableSkeleton rows={4} cols={8} />
         ) : groups.length === 0 ? (
+          /* 首次加载失败（完全没有数据）时上面已经有错误条，别再谎报「目录里还没有 Runner」；
+             已有数据时刷新失败仍显示空态 */
+          runners.error && !runners.data ? null : (
           <EmptyState
-            title={query ? `没有匹配「${query}」的 Runner` : roleFilter === 'all' ? '目录里还没有 Runner' : `没有${ROLE_LABEL[roleFilter]}角色的 Runner`}
+            title={query ? `没有匹配「${query}」的 Runner` : roleFilter === 'all' ? '目录里还没有 Runner' : `没有${RUNNER_ROLE_LABEL[roleFilter]}角色的 Runner`}
             description={
               roleFilter === 'all'
                 ? '把 runner.yaml + entry 文件放进 runners/<name>/，平台重启后会自动发现。'
                 : '换一个角色筛选项看看；deploy / clean 角色只随平台内置。'
             }
           />
+          )
         ) : (
           <TableWrap>
             <Table>
@@ -230,7 +236,7 @@ export function RunnersPage() {
                       </TD>
                       <TD>
                         <Badge tone={ROLE_TONE[runner.role]} data-testid="runner-role">
-                          {ROLE_LABEL[runner.role]}
+                          {RUNNER_ROLE_LABEL[runner.role]}
                         </Badge>
                         {runner.clean_runner ? (
                           <span className="ml-2 text-2xs text-fg-3" data-testid="runner-clean-pair">
@@ -260,7 +266,7 @@ export function RunnersPage() {
                               {old.retired ? <span className="ml-1.5 text-2xs text-warn-text">已退役</span> : null}
                             </TD>
                             <TD>
-                              <Badge tone={ROLE_TONE[old.role]}>{ROLE_LABEL[old.role]}</Badge>
+                              <Badge tone={ROLE_TONE[old.role]}>{RUNNER_ROLE_LABEL[old.role]}</Badge>
                             </TD>
                             <TD className="text-xs text-fg-2">{FAILURE_LABEL[old.on_failure]}</TD>
                             <TD className="text-xs text-fg-2">{old.input_format}</TD>

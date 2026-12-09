@@ -643,7 +643,7 @@ deploy / clean 不可被用户引用或手动添加：`runners[].runner` 命中 
 **C-5.3.2 deploy-state.json 的平台侧读取与归档**
 
 - **读取**：controller 在 service-deploy `RUNNING` 期间周期（≈30s）读取其输出目录的 `deploy-state.json`（产物直落 NFS，无需进容器）；runner 每 ≈30s 原子改写（temp + rename），平台读到的是任意完整快照，解析失败不判失败、下轮重读。
-- **归档**：每次成功读取同步一份到 `deploy-state.json`（`attempts.deploy_state_ref`）；runner 终态后做最后一份归档。UI 的部署状态卡（`phase` / 水位 / 已等待时长 / Pod 清单）与 `deploy.state_changed` 事件都以该副本为数据源。
+- **归档**：每次成功读取同步一份到 `deploy-state.json`（`attempts.deploy_state_ref`）；runner 终态后做最后一份归档。UI 的部署状态卡（`phase` / 水位 / 已等待时长 / Pod 清单）与 `deploy.state_changed` 事件都以该副本为数据源。**归档副本无条件落盘**（`/deploy` 的 `pods[]` 与 `/deploy/logs` 的证据都读它），`tasks.deploy` 的摘要增量则经 `deploystate.Parse` + `Project` 投影后合并——结构校验不过的快照只落副本、不合并，下轮重读（§9.5）；投影的 `failure` 与 runner 记录落库共用 `deploystate.FailureFromState` 同一套口径（`detail.reason` + 附录 D 的 `retryable`），`namespace` / `release_name` 随快照刷新，提交冻结键（runner / version / input / spec_digest）不输出（03 §4.4）。
 - **归责文案**：`queued / accepted / deploying` 的切分是 runner 的启发式（Genet 无受理事件），UI 与排障手册标注"平台侧推断"（E-9 R3）。
 - **部署排队可见性（D-46）**：水位有、位次无；`deploy-state.json` 不含位次字段。
 - **`internal/genet` 适配层瘦化为 `internal/deploystate`**：deploy-state.json 的结构校验 + 归档 + 投影，**不再有任何 Genet HTTP 客户端**（v1 的 `ports.Deployer` Start/Poll/Cancel 取消）。genet-local（假 Genet）保留为本地联调后端，由 service-deploy runner 通过 env 指向（E-9.7）。
@@ -1023,7 +1023,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 | `AG_ATTEMPT_MAX` | `3` | 单 Task attempt 上限（重试拒绝超限，`ATTEMPT_EXHAUSTED`，§12.7） |
 | `AG_RUNNER_TIMEOUT` | `4h` | 默认 runner 超时（Manifest `runners[].timeout_seconds` 可覆盖） |
 | `AG_RUNNER_TIMEOUT_MAX` | `24h` | 覆盖上限 |
-| `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限；排队计入，K-6） |
+| `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限；排队计入，K-6）。**argusd 侧按 duration 解析**；平台注入 deploy Job 的同名 env 是**整数秒**（runner 侧 `env_int` 读），Task env / runner.yaml 里给这个键时必须写整数秒 |
 | `AG_RESULT_MAX_BYTES` | `100MiB` | `result.json` 技术上限（仅防 OOM；K-10 不设业务限制；html/csv 不受此限） |
 | `AG_ARTIFACT_MAX_BYTES` | `10GiB` | 单 attempt 产物配额 |
 | `AG_RUNNER_TMP_SIZE_LIMIT` | `20Gi` | Runner `/tmp` emptyDir 上限（D-86；K8s quantity，非法值渲染期拒绝；chart 顶层的 `tmpSizeLimit` 只作用于控制面 Pod 的 `/tmp`，与此无关） |

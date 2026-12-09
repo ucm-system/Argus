@@ -377,7 +377,7 @@ func buildScheduler(ctx context.Context, cfg *config.Config, st *store.Store,
 			ReconcileInterval:            cfg.ReconcileInterval,
 			LogSegmentMaxBytes:           cfg.LogSegmentMaxBytes,
 			GCEnabled:                    cfg.JobGCEnabled,
-			GCTick: (&gcTicker{st: st, exec: exec,
+			GCTick: (&gcTicker{st: st, exec: exec, deployWindow: cfg.DeployTimeout,
 				stale: func(ctx context.Context, taskID string, attemptNo, seq int) error {
 					return sched.MarkStaleRunnerTimeout(ctx, taskID, attemptNo, seq)
 				}}).Tick,

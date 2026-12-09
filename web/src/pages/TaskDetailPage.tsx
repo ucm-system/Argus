@@ -139,9 +139,22 @@ export function TaskDetailPage() {
     }
   }
 
-  if (task.error) {
+  /* 首次加载失败（没有任何数据可显示）才整块换成错误卡；刷新失败时保留页面，只加一条错误条 */
+  if (task.error && !detail) {
     if (task.error.code === 'NOT_FOUND') return <NotFoundPage title="Task 不存在或已被清理" description="Task 可能已过保留期被清理，或 ID 不存在。" />
     return <Card><CardHeader title="加载 Task 失败" /><CardBody><ErrorState error={task.error} onRetry={task.reload} /><Link to="/"><Button icon={<ArrowLeft className="size-3.5" aria-hidden />}>返回概览</Button></Link></CardBody></Card>
+  }
+  /* 200 但响应体为空（`request<T>` 对空体返回 undefined）：以前这里只剩一个页头，没有错误也没有重试 */
+  if (!detail && !task.loading) {
+    return (
+      <Card>
+        <CardHeader title="没有取到 Task 内容" />
+        <CardBody>
+          <ErrorState error={{ code: 'RESULT_INVALID', message: '接口没有返回 Task 内容（响应体为空）', retryable: true }} onRetry={task.reload} />
+          <Link to="/"><Button icon={<ArrowLeft className="size-3.5" aria-hidden />}>返回概览</Button></Link>
+        </CardBody>
+      </Card>
+    )
   }
 
   const displayName = detail?.name?.trim() || taskId
@@ -153,7 +166,8 @@ export function TaskDetailPage() {
       <div className="sticky top-0 z-20 -mx-7 -mt-7 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line-soft bg-background px-7 py-3 max-[768px]:-mx-4 max-[768px]:-mt-4 max-[768px]:px-4">
         <Link to="/" className="inline-flex h-8 shrink-0 items-center gap-1 text-xs text-fg-3 hover:text-fg"><ArrowLeft className="size-3.5" aria-hidden />概览</Link>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-          <h1 className={cn('min-w-0 truncate font-semibold leading-tight tracking-[-0.02em] text-fg', unnamed ? 'font-mono text-lg' : 'text-lg')} data-testid="task-title">{displayName}</h1>
+          {/* h2：全页唯一的 h1 是面包屑的当前页名（这里是 Task 名，语义上更具体） */}
+          <h2 className={cn('min-w-0 truncate font-semibold leading-tight tracking-[-0.02em] text-fg', unnamed ? 'font-mono text-lg' : 'text-lg')} data-testid="task-title">{displayName}</h2>
           {detail ? <TaskStatusBadge status={headerStatus ?? detail.status} /> : null}
           <span className="flex min-w-0 items-center gap-0.5"><span data-testid="task-id" className="truncate font-mono text-xs text-fg-3">{taskId}</span><CopyButton value={taskId} label="复制 Task ID" copiedLabel="已复制 Task ID" testId="copy-task-id" /></span>
         </div>
@@ -162,6 +176,8 @@ export function TaskDetailPage() {
       {detail ? <p className="-mt-3 text-xs text-fg-3">{detail.submitted_by} 提交于 {formatDateTime(detail.submitted_at)} · {terminal ? '耗时' : '已运行'} {formatDuration(runDuration(detail))}</p> : null}
       {!terminal && connection === 'reconnecting' ? <Banner tone="warn" title="连接断开，正在重连…" actions={<Button size="sm" variant="secondary" data-testid="reconnect-events" onClick={reconnect}>立即重试</Button>}>恢复后这条提示会自动消失。</Banner> : null}
       {actionError ? <ErrorState error={actionError} compact /> : null}
+      {/* 刷新失败：页面与事件流继续可用，只提示这次没拉到最新（`useAsync` 出错保留旧数据） */}
+      {task.error && detail ? <ErrorState error={task.error} onRetry={task.reload} compact /> : null}
       {task.loading && !detail ? <Card><CardBody className="flex flex-col gap-3"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-2/3" /><Skeleton className="h-3 w-1/2" /></CardBody></Card> : null}
       {detail ? (
         <TaskWorkspace

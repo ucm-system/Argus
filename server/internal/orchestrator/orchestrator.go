@@ -634,20 +634,35 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		//     产物不可信（可能是残留/半截），**不查产物**；
 		//  2. deploy 超窗（timeout 相位）：按最近一份 deploy-state 快照归类
 		//     DEPLOY_BLOCKED(detail.reason=timeout)（execution.md §9.3「超窗」）；
-		//  3. runner 自报失败码（#236 result.json / #253 deploy-state.json），仅在执行器
-		//     归因是"runner 自己非零退出"时才采纳——镜像拉取/挂载/Pod 异常等平台侧码
-		//     不能被产物内容覆盖；
+		//  3. runner 自报失败码（#236 result.json / #253 deploy-state.json）：平台侧异常终止
+		//     已由第 1 条（K8sReason）挡住；这里不再额外要求"执行器归因必须是 RUNNER_NONZERO_EXIT"
+		//     ——executor 在两处以 INTERNAL_ERROR 前缀开头（messageFor / reasonCodeFromPods），
+		//     带着那道闸门会把 runner 自报的码丢掉，等于收窄 #236。
 		//  4. 兜底：outcome 相位归因（failureFromOutcome）。
+		// role=deploy 且 K8s 判定是 deadline 杀掉：Job 的 activeDeadlineSeconds 到点时容器被
+		// SIGKILL，observe.go 看到的是 phase=failed / K8sReason=DeadlineExceeded，轮不到下面的
+		// phase=="timeout" 分支——先按快照收口成部署超窗。
+		if rr.Role == domain.RoleDeploy && o.K8sReason == "DeadlineExceeded" {
+			if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
+				return s.finishFailed(ctx, k, *f, exitCode)
+			}
+		}
 		if o.K8sReason == "" {
 			if o.Phase == "timeout" {
 				if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
 					return s.finishFailed(ctx, k, *f, exitCode)
 				}
-			} else if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" &&
-				executor.OutcomeCode(o) == domain.CodeRunnerNonzeroExit {
+			} else if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" {
 				dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 				if f := s.validator.ClassifyRunnerFailure(ctx, k, rr.Role, dir, o.ExitCode); f != nil {
 					return s.finishFailed(ctx, k, *f, exitCode)
+				}
+				// 产物里没有自报失败、部署也没做完：平台侧终止（Job deadline / Pod 被杀）——
+				// 按部署超窗收口，而不是 RUNNER_NONZERO_EXIT（不可重试 → Task failed）。
+				if rr.Role == domain.RoleDeploy {
+					if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
+						return s.finishFailed(ctx, k, *f, exitCode)
+					}
 				}
 			}
 		}
@@ -925,6 +940,17 @@ func (s *Scheduler) WatchdogOnce(ctx context.Context) error {
 		//（execution.md §9.3「超窗」；按 key 补取执行行才能读到产物目录里的快照）。
 		if rr, err := s.st.RunnerRuns.Get(ctx, nil, e.Key); err == nil {
 			if df := s.deployTimeoutFailure(rr, "watchdog"); df != nil {
+				// 只把**归类**换成部署超窗；#160 契约里的字段（timeout_seconds /
+				// platform_max_seconds / runner_seq / source）必须留着——openapi 3578-3582
+				// 就是按它们写的，整块替换会把"到点的时限"丢掉。
+				if df.Detail == nil {
+					df.Detail = map[string]any{}
+				}
+				for key, value := range f.Detail {
+					if _, ok := df.Detail[key]; !ok {
+						df.Detail[key] = value
+					}
+				}
 				f = *df
 			}
 		}
@@ -981,9 +1007,16 @@ func humanDuration(seconds int) string {
 // （先落库者胜），按幂等忽略。
 func (s *Scheduler) MarkStaleRunnerTimeout(ctx context.Context, taskID string, attemptNo, seq int) error {
 	k := domain.RunnerKey{TaskID: taskID, AttemptNo: attemptNo, Seq: seq}
+	// deploy 行按快照归类部署超窗（DEPLOY_BLOCKED → service_unavailable），
+	// 而不是 RUNNER_TIMEOUT → failed——否则 GC 兜底会把部署窗口的语义改掉。
+	if rr, err := s.st.RunnerRuns.Get(ctx, nil, k); err == nil {
+		if df := s.deployTimeoutFailure(rr, "gc"); df != nil {
+			return s.finishFailed(ctx, k, *df, nil)
+		}
+	}
 	return s.finishFailed(ctx, k, domain.Failure{
 		Code:      domain.CodeRunnerTimeout,
-		Message:   "runner job 卡死（运行中超过 GC 上限 25h），由 GC 修复为超时失败",
+		Message:   "runner job 卡死（运行中超过 GC 年龄上限），由 GC 修复为超时失败",
 		Retryable: true,
 		Detail:    map[string]any{"runner_seq": seq, "source": "gc"},
 	}, nil)
@@ -1088,19 +1121,30 @@ func (s *Scheduler) archiveOneDeployState(ctx context.Context, rr *store.RunnerR
 	if err != nil || len(raw) == 0 {
 		return // runner 还没写第一份快照：下轮再读
 	}
-	// 解析失败的快照不判失败、下轮重读（C-5.3.2：runner 原子改写，读到的是完整快照）。
-	var doc domain.DeployDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		s.logf("orchestrator: WARN deploy_state parse %s: %v", src, err)
-		return
-	}
 	// 归档副本位置与读取端（/deploy）共用同一个定义（artifactpath.DeployStateRef）。
 	ref := artifactpath.DeployStateRef(rr.AttemptNo, artifactName)
-	// 归档副本（temp + rename 原子落盘，产物直落 NFS）。
+	// 归档副本（temp + rename 原子落盘，产物直落 NFS）**无条件先落**：`/deploy` 的 pods[]
+	// 与 `/deploy/logs` 的"部署已记录 N 个 Pod"证据都读它，不能被下面的结构校验挡住。
 	dst := s.taskDir(rr.TaskID) + "/" + ref
 	if err := osWriteFileAtomic(dst, raw); err != nil {
 		s.logf("orchestrator: WARN deploy_state archive %s: %v", dst, err)
 		return
+	}
+	// DB 摘要走 deploystate 的解析 + 投影（Parse 含五值 phase 枚举与字段校验）。投影保证
+	// failure 带 detail.reason 与附录 D 的 retryable——此前这里直接 json.Unmarshal 成
+	// DeployDoc，reason 被丢掉、retryable 恒 false。
+	//
+	// **坏快照不冻结 DB**：runner 每轮都重写同一形状，下轮重读也未必能好（一个带点/连字符的
+	// exports key 就能让整场部署后续快照全部被拒），直接 return 会把 tasks.deploy 的
+	// phase/pod_count 与 deploy.state_changed 事件永久冻在上一个有效快照。所以严格校验只管
+	// failure 投影；摘要字段退化成宽松解析（phase 不在五值枚举里就不写这一项）。
+	ds, perr := deploystate.Parse(raw)
+	var doc domain.DeployDoc
+	if perr != nil {
+		s.logf("orchestrator: WARN deploy_state parse %s: %v（摘要走宽松解析）", src, perr)
+		doc = deploystate.LenientProject(raw, ref)
+	} else {
+		doc = ds.Project(ref)
 	}
 	if err := s.st.RecordDeployState(ctx, rr.TaskID, rr.AttemptNo, ref, doc); err != nil {
 		s.logf("orchestrator: WARN deploy_state record %s: %v", rr.TaskID, err)

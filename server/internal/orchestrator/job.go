@@ -322,7 +322,17 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 	}
 	put(EnvOutputDir, "/workspace/output")
 
-	// 6. Genet 接入点（§9.1、§12.4）：deploy/clean 解耦后的取值链（先到者胜）——
+	// 6. 部署总窗口（K-6 / §9.3「超窗」）：role=deploy 注入 AG_DEPLOY_TIMEOUT（**秒**——
+	// runner 侧按整数秒读，缺省 259200）。**必须排在 runner.yaml env.default 之前**：
+	// `put` 是先到者胜，而平台窗口是权威值——晚注入的话，某个 deploy runner 只要在
+	// runner.yaml 里给这个键写了 default，operator 改配置就静默失效。
+	if rr.Role == domain.RoleDeploy {
+		if w := s.deployWindowSeconds(); w > 0 {
+			put("AG_DEPLOY_TIMEOUT", strconv.Itoa(w))
+		}
+	}
+
+	// 7. Genet 接入点（§9.1、§12.4）：deploy/clean 解耦后的取值链（先到者胜）——
 	//    Task env > 上游 exports > runner.yaml env default（本 runnerDef.EnvDefaults，
 	//    如 mock-deploy 的 fake-genet 接入点）> 平台配置（AG_GENET_BASE_URL，兜底）。
 	//    平台自身不直连 Genet（D-70），这里只是把接入点透传给 deploy/clean 角色；
@@ -336,17 +346,6 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 			put("AG_GENET_BASE_URL", s.cfg.GenetBaseURL)
 		}
 	}
-	// 7. 部署总窗口（K-6 / §9.3「超窗」）：role=deploy 注入 AG_DEPLOY_TIMEOUT（**秒**——
-	// runner 侧按整数秒读，缺省 259200）。平台 watchdog 与 Job activeDeadlineSeconds 用的是
-	// 同一个窗口（Config.DeployTimeout），runner 自判只是兜底；不注入的话 runner 只能读
-	// 自己的硬编码缺省，operator 改配置不生效。先到者胜：Task env / runner 级 env 显式给了
-	// 就不覆盖。
-	if rr.Role == domain.RoleDeploy {
-		if w := s.deployWindowSeconds(); w > 0 {
-			put("AG_DEPLOY_TIMEOUT", strconv.Itoa(w))
-		}
-	}
-
 	return env, secretEnv, nil
 }
 

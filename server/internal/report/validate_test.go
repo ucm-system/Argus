@@ -318,6 +318,18 @@ func TestClassifyRunnerFailureDeployState(t *testing.T) {
 		t.Fatalf("detail.reason 应保留 runner 写的 reason，得到 %+v", f.Detail)
 	}
 
+	// 附录 D 里的**其它已知码**（如 CLEANUP_FAILED）原样采纳：不能因为 ErrorKind 只认
+	// DEPLOY_FAILED / DEPLOY_BLOCKED 就在 blocked 相位被改写成 DEPLOY_BLOCKED，
+	// 或在 ready/deploying 相位被丢成 nil → RUNNER_NONZERO_EXIT（审查指出）。
+	writeOut(t, dir, "deploy-state.json", deployState("CLEANUP_FAILED"))
+	f = v.ClassifyRunnerFailure(context.Background(), key(), domain.RoleClean, dir, &two)
+	if f == nil || f.Code != domain.CodeCleanupFailed {
+		t.Fatalf("CLEANUP_FAILED 应原样采纳（不被改写成 DEPLOY_BLOCKED），得到 %+v", f)
+	}
+	if f.Detail["reason"] != "invalid_values" {
+		t.Fatalf("detail.reason 应保留 runner 写的 reason，得到 %+v", f.Detail)
+	}
+
 	// 文件缺失 → nil（回退 outcome 相位归因，如 Pod 错误/超窗）。
 	if err := os.Remove(filepath.Join(dir, "deploy-state.json")); err != nil {
 		t.Fatal(err)
