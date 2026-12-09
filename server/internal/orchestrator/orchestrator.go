@@ -1086,16 +1086,23 @@ func (s *Scheduler) archiveOneDeployState(ctx context.Context, rr *store.RunnerR
 		s.logf("orchestrator: WARN deploy_state archive %s: %v", dst, err)
 		return
 	}
-	// DB 摘要走 deploystate 的解析 + 投影（Parse 含五值 phase 枚举与字段校验）：坏快照
-	// 不判 runner 失败、下轮重读（C-5.3.2 / §9.5），只是这一轮不合并进 tasks.deploy。
-	// 投影保证 failure 带 detail.reason 与附录 D 的 retryable——此前这里直接
-	// json.Unmarshal 成 DeployDoc，reason 被丢掉、retryable 恒 false。
+	// DB 摘要走 deploystate 的解析 + 投影（Parse 含五值 phase 枚举与字段校验）。投影保证
+	// failure 带 detail.reason 与附录 D 的 retryable——此前这里直接 json.Unmarshal 成
+	// DeployDoc，reason 被丢掉、retryable 恒 false。
+	//
+	// **坏快照不冻结 DB**：runner 每轮都重写同一形状，下轮重读也未必能好（一个带点/连字符的
+	// exports key 就能让整场部署后续快照全部被拒），直接 return 会把 tasks.deploy 的
+	// phase/pod_count 与 deploy.state_changed 事件永久冻在上一个有效快照。所以严格校验只管
+	// failure 投影；摘要字段退化成宽松解析（phase 不在五值枚举里就不写这一项）。
 	ds, perr := deploystate.Parse(raw)
+	var doc domain.DeployDoc
 	if perr != nil {
-		s.logf("orchestrator: WARN deploy_state parse %s: %v", src, perr)
-		return
+		s.logf("orchestrator: WARN deploy_state parse %s: %v（摘要走宽松解析）", src, perr)
+		doc = deploystate.LenientProject(raw, ref)
+	} else {
+		doc = ds.Project(ref)
 	}
-	if err := s.st.RecordDeployState(ctx, rr.TaskID, rr.AttemptNo, ref, ds.Project(ref)); err != nil {
+	if err := s.st.RecordDeployState(ctx, rr.TaskID, rr.AttemptNo, ref, doc); err != nil {
 		s.logf("orchestrator: WARN deploy_state record %s: %v", rr.TaskID, err)
 	}
 }

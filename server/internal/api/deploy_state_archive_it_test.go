@@ -80,8 +80,13 @@ func TestIT_DeployStateArchiveProjection(t *testing.T) {
 }
 
 // TestIT_DeployStateArchiveKeepsCopyWhenParseRejects：结构校验不过的快照（phase 不在
-// 五值枚举内）**不判 runner 失败、也不合并进 tasks.deploy**，但归档副本仍要落盘——
-// /deploy 的 pods[] 与 /deploy/logs 的证据都读它（§9.5「坏文件不判失败、下轮重读」）。
+// 五值枚举内）**不判 runner 失败**，归档副本仍要落盘（/deploy 的 pods[] 与 /deploy/logs
+// 的证据都读它，§9.5「坏文件不判失败」）；DB 摘要走**宽松解析**——只合并合法标量，
+// 不写枚举外的 phase、也不产出 failure（失败归类只走严格口径）。
+//
+// 为什么不能"坏快照就整轮不合并"：runner 每轮都重写同一形状，下轮重读也未必能好
+// （一个带点/连字符的 exports key 就能让整场部署后续快照全部被拒），那会把 tasks.deploy 的
+// phase/pod_count 与 deploy.state_changed 永久冻在上一个有效快照。
 func TestIT_DeployStateArchiveKeepsCopyWhenParseRejects(t *testing.T) {
 	srv, st, src, root := newCollectEnv(t)
 	orch := newFailureCodeScheduler(t, st, src, root)
@@ -105,8 +110,12 @@ func TestIT_DeployStateArchiveKeepsCopyWhenParseRejects(t *testing.T) {
 	if string(got) != bad {
 		t.Fatalf("归档副本应原样保留快照，得到 %s", got)
 	}
-	// 但不合并进 tasks.deploy：phase 不能被写成枚举外的值。
+	// 枚举外的 phase 不能写进 tasks.deploy……
 	if _, raw := taskDeployDoc(t, st, taskID); strings.Contains(raw, `"phase":"running"`) {
-		t.Fatalf("解析不过的快照不应合并进 tasks.deploy：%s", raw)
+		t.Fatalf("解析不过的快照不应把非法 phase 写进 tasks.deploy：%s", raw)
+	}
+	// ……但合法标量要照常前进（否则 DB 会永久冻在上一个有效快照）。
+	if _, raw := taskDeployDoc(t, st, taskID); !strings.Contains(raw, `"pod_count":1`) {
+		t.Fatalf("坏快照的合法摘要（pod_count=1）应走宽松解析合并进 tasks.deploy：%s", raw)
 	}
 }
