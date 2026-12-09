@@ -629,17 +629,17 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		//     产物不可信（可能是残留/半截），**不查产物**；
 		//  2. deploy 超窗（timeout 相位）：按最近一份 deploy-state 快照归类
 		//     DEPLOY_BLOCKED(detail.reason=timeout)（execution.md §9.3「超窗」）；
-		//  3. runner 自报失败码（#236 result.json / #253 deploy-state.json），仅在执行器
-		//     归因是"runner 自己非零退出"时才采纳——镜像拉取/挂载/Pod 异常等平台侧码
-		//     不能被产物内容覆盖；
+		//  3. runner 自报失败码（#236 result.json / #253 deploy-state.json）：平台侧异常终止
+		//     已由第 1 条（K8sReason）挡住；这里不再额外要求"执行器归因必须是 RUNNER_NONZERO_EXIT"
+		//     ——executor 在两处以 INTERNAL_ERROR 前缀开头（messageFor / reasonCodeFromPods），
+		//     带着那道闸门会把 runner 自报的码丢掉，等于收窄 #236。
 		//  4. 兜底：outcome 相位归因（failureFromOutcome）。
 		if o.K8sReason == "" {
 			if o.Phase == "timeout" {
 				if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
 					return s.finishFailed(ctx, k, *f, exitCode)
 				}
-			} else if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" &&
-				executor.OutcomeCode(o) == domain.CodeRunnerNonzeroExit {
+			} else if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" {
 				dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 				if f := s.validator.ClassifyRunnerFailure(ctx, k, rr.Role, dir, o.ExitCode); f != nil {
 					return s.finishFailed(ctx, k, *f, exitCode)
@@ -903,6 +903,17 @@ func (s *Scheduler) WatchdogOnce(ctx context.Context) error {
 		//（execution.md §9.3「超窗」；ExpiredRunnerRun 不带 role，按 key 补取执行行）。
 		if rr, err := s.st.RunnerRuns.Get(ctx, nil, e.Key); err == nil {
 			if df := s.deployTimeoutFailure(rr, "watchdog"); df != nil {
+				// 只把**归类**换成部署超窗；#160 契约里的字段（timeout_seconds /
+				// platform_max_seconds / runner_seq / source）必须留着——openapi 3578-3582
+				// 就是按它们写的，整块替换会把"到点的时限"丢掉。
+				if df.Detail == nil {
+					df.Detail = map[string]any{}
+				}
+				for key, value := range f.Detail {
+					if _, ok := df.Detail[key]; !ok {
+						df.Detail[key] = value
+					}
+				}
 				f = *df
 			}
 		}

@@ -231,6 +231,29 @@ func (v *Validator) classifyDeployStateFailure(k domain.RunnerKey,
 	if f == nil {
 		return nil
 	}
+	// #253 口径：runner 自报的码若是附录 D 已知码就**原样采纳**。FailureFromState 走
+	// ErrorKind()，而它只认 DEPLOY_FAILED / DEPLOY_BLOCKED——CLEANUP_FAILED /
+	// ENDPOINT_UNREACHABLE / PRECHECK_FAILED 这类已知码在 blocked 相位会被改写成
+	// DEPLOY_BLOCKED，在 ready/deploying 相位直接返回 nil（丢成 RUNNER_NONZERO_EXIT）。
+	if rf := ds.Failure; rf != nil && domain.KnownCode(rf.Code) {
+		msg := rf.Message
+		if msg == "" {
+			msg = ds.Reason
+		}
+		if msg == "" {
+			msg = "deploy failed: " + ds.Phase
+		}
+		reason := rf.Reason
+		if reason == "" {
+			reason = ds.ErrorKind()
+		}
+		f = &domain.Failure{
+			Code:      rf.Code,
+			Message:   msg,
+			Detail:    map[string]any{"reason": reason, "deploy_phase": ds.Phase},
+			Retryable: domain.Retryable(rf.Code),
+		}
+	}
 	f.Detail = mergeDetail(f.Detail, map[string]any{
 		"exit_code": *exitCode, "task_id": k.TaskID, "attempt_no": k.AttemptNo, "seq": k.Seq,
 	})
