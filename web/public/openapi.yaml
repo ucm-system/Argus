@@ -5777,6 +5777,16 @@ components:
           example: ["/runner/run.sh"]
         input_format:
           $ref: '#/components/schemas/InputFormat'
+        input_view:
+          type: string
+          enum: [uc-stack-v3]
+          description: |
+            YAML runner 对 Web 结构化视图的**声明**（D-90，可选；仅 `input_format: yaml`）。
+            声明后 Web 提交页为该 Runner 的输入原文挂载对应结构化视图（`uc-stack-v3` = uc-stack
+            角色列表 + 通用字段树），默认视图仍是原文 YAML，切换有解析护栏。
+            **只影响编辑方式**：不改变输入原文、不改变校验深度，平台不解析输入语义；
+            `input_format: jsonl|text` 声明此字段会被注册期拒绝。缺省 = 不挂载。
+          example: uc-stack-v3
         image:
           type: string
           description: 镜像引用（tag 或 digest 均可）；平台不解析、不限制形态（§5.6）
