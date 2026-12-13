@@ -16,6 +16,7 @@ import { Banner, ErrorState } from '@/components/ui/states'
 import { useToast } from '@/components/ui/toast'
 import { useIdentity } from '@/hooks/useIdentity'
 import { useAsync } from '@/hooks/useAsync'
+import { useUserNames } from '@/hooks/useUserNames'
 import { useTaskEvents } from '@/hooks/useTaskEvents'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { isTerminalTask } from '@/lib/status'
@@ -36,6 +37,7 @@ export function TaskDetailPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [live, setLive] = useState(true)
+  const { nameOf } = useUserNames()
   const { events, status, version, resyncToken, reconnect } = useTaskEvents(taskId, { live })
   const connection = connectionStateOf(status)
   const toast = useToast()
@@ -179,7 +181,18 @@ export function TaskDetailPage() {
           </div>
         ) : null}
       </div>
-      {detail ? <p className="-mt-3 text-xs text-fg-3">{detail.submitted_by} 提交于 {formatDateTime(detail.submitted_at)} · {terminal ? '耗时' : '已运行'} {formatDuration(runDuration(detail))}</p> : null}
+      {detail ? (
+        <p className="-mt-3 text-xs text-fg-3">
+          {/* issue #322：署名显示 姓名（工号）；姓名缺失回落 user:<工号> 原文 */}
+          {(() => {
+            const raw = detail.submitted_by
+            const name = nameOf(raw)
+            const bare = raw?.replace(/^user:/, '') ?? raw
+            return name !== raw && name !== bare ? `${name}（${bare}）` : bare
+          })()}{' '}
+          提交于 {formatDateTime(detail.submitted_at)} · {terminal ? '耗时' : '已运行'} {formatDuration(runDuration(detail))}
+        </p>
+      ) : null}
       {!terminal && connection === 'reconnecting' ? <Banner tone="warn" title="连接断开，正在重连…" actions={<Button size="sm" variant="secondary" data-testid="reconnect-events" onClick={reconnect}>立即重试</Button>}>恢复后这条提示会自动消失。</Banner> : null}
       {actionError ? <ErrorState error={actionError} compact /> : null}
       {/* 刷新失败：页面与事件流继续可用，只提示这次没拉到最新（`useAsync` 出错保留旧数据） */}

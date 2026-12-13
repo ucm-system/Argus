@@ -209,6 +209,7 @@ func (p *Provider) verifyToken(ctx context.Context, token string) (*Claims, rawC
 	out := &Claims{
 		Subject:   c.Subject,
 		Email:     c.Email,
+		Name:      displayFromRaw(raw), // 展示名（issue #322：name → preferred_username → email）
 		Groups:    groupsFrom(raw, "groups"),
 		Issuer:    c.Issuer,
 		Audience:  auds,
