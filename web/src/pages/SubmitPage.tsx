@@ -287,6 +287,18 @@ export function SubmitPage() {
    * 右栏说明针对**当前 runner**：点 runner 卡片 / 选 Runner / 添加 runner 都会把它设为当前。
    */
   const [activeKey, setActiveKey] = useState<string | null>(null)
+  /**
+   * 行内折叠（#267）：≥2 个 Runner 时每行可收起，收起态只留一行摘要（名称 / 所选 Runner / 输入是否已填）。
+   * 新增 Runner 时自动收起其余行——否则 7 个 Runner 各自摊开一张大编辑器，表单被撑到 2000px+。
+   * 1 个 Runner 时不出现折叠开关（不为单卡引入额外交互）。
+   */
+  const [collapsedKeys, setCollapsedKeys] = useState<string[]>([])
+  const collapsible = runnerDrafts.length >= 2
+  const isCollapsed = (key: string) => collapsible && collapsedKeys.includes(key)
+  const toggleCollapsed = (key: string) =>
+    setCollapsedKeys((prev) => (prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]))
+  /** 多 Runner 时单张编辑器不再独占 70vh：封顶 16rem，展开多张也还在一屏内 */
+  const runnerEditorMaxHeight = collapsible ? 'max-h-[min(70vh,16rem)]' : undefined
   const activeIndex = Math.max(
     0,
     runnerDrafts.findIndex((draft) => draft.key === (activeKey ?? runnerDrafts[0]?.key)),
@@ -724,6 +736,8 @@ export function SubmitPage() {
     const key = newKey()
     const nextIndex = runnerDrafts.length + 1
     setRunnerDrafts((prev) => [...prev, { key, name: '', runner: defaultRunner, input: '' }])
+    // #267：新增的这张是"正在编辑的那张"，其余收起成一行（内容与校验状态都保留）
+    setCollapsedKeys(runnerDrafts.map((draft) => draft.key))
     setActiveKey(key)
     window.requestAnimationFrame(() => {
       const row = document.querySelector<HTMLElement>(`[data-testid="runner-row-${nextIndex}"]`)
@@ -761,6 +775,7 @@ export function SubmitPage() {
     const removed = runnerDrafts[index]
     if (!removed) return
     setRunnerDrafts((prev) => prev.filter((item) => item.key !== removed.key))
+    setCollapsedKeys((prev) => prev.filter((key) => key !== removed.key))
     toast({
       title: `已删除 runner ${removed.name.trim() || `#${index + 1}`}`,
       tone: 'warn',
@@ -1360,6 +1375,8 @@ export function SubmitPage() {
 
           {runnerDrafts.map((draft, index) => {
             const resolvedRunner = runnerList.find((runner) => runner.name === (draft.runner || defaultRunner))
+            const collapsed = isCollapsed(draft.key)
+            const bodyId = `runner-body-${index + 1}`
             const nameIssue = issueFor(`task.runners[${index}].name`)
             return (
               <div
@@ -1376,8 +1393,40 @@ export function SubmitPage() {
                   <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-2 text-2xs text-fg-3">{index + 1}</span>
                   <span className="text-xs font-medium text-fg-2">Runner {index + 1}</span>
                   {issues.some((issue) => issue.path.startsWith(`task.runners[${index}]`)) ? <Badge tone="err">有校验问题</Badge> : null}
+                  {collapsible ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="-my-1"
+                      aria-expanded={!collapsed}
+                      aria-controls={bodyId}
+                      aria-label={`${collapsed ? '展开' : '收起'} runner ${index + 1} 行`}
+                      data-testid={`runner-collapse-${index + 1}`}
+                      icon={
+                        <ChevronDown
+                          className={cn('size-3.5 transition-transform duration-150', collapsed && '-rotate-90')}
+                          aria-hidden
+                        />
+                      }
+                      onClick={() => toggleCollapsed(draft.key)}
+                    >
+                      {collapsed ? '展开' : '收起'}
+                    </Button>
+                  ) : null}
                   <Button size="sm" variant="ghost" className="ml-auto -my-1" aria-label={`移除 runner ${index + 1}`} data-testid={`remove-runner-${index + 1}`} onClick={() => removeRunner(index)}>移除</Button>
                 </div>
+                {/* 收起态：一行摘要——名称 / 所选 Runner / 输入是否已填（"有校验问题"徽标仍在行首） */}
+                {collapsed ? (
+                  <p className="text-xs text-fg-3" data-testid={`runner-summary-${index + 1}`}>
+                    <span className="text-fg-2">{draft.name.trim() || '未命名'}</span>
+                    {' · '}
+                    {draft.runner || defaultRunner || '未选 Runner'}
+                    {' · '}
+                    {draft.input.trim() ? `输入已填 ${draft.input.split('\n').filter((line) => line.trim()).length} 行` : '输入未填'}
+                  </p>
+                ) : null}
+                {/* 折叠只藏不卸：内容、校验状态与字段引用都留着（错误摘要的"定位"仍能跳到这一行） */}
+                <div id={bodyId} hidden={collapsed}>
                 <div className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                   <Field label="Runner 名称">
                     <Input
@@ -1442,9 +1491,11 @@ export function SubmitPage() {
                       onValidate={() => validateDraftInput(draftIssues[draft.key] ?? [])}
                       onFormat={() => rewriteJsonl(draft)}
                       onFillExample={() => fillExample(draft, resolvedRunner.placeholder ?? '')}
+                      maxHeightClass={runnerEditorMaxHeight}
                     />
                   </Field>
                 ) : null}
+                </div>
               </div>
             )
           })}

@@ -28,6 +28,7 @@ export function RunnerInputEditor({
   onValidate,
   onFormat,
   onFillExample,
+  maxHeightClass,
 }: {
   runner: Runner
   value: string
@@ -42,6 +43,8 @@ export function RunnerInputEditor({
   onValidate: () => void
   onFormat: () => void
   onFillExample: () => void
+  /** 行内编辑器的封顶高度 class（#267：多 Runner 时收紧，避免单张编辑器独占 70vh）；不传 = 默认 `max-h-[70vh]` */
+  maxHeightClass?: string
 }) {
   const toast = useToast()
   const [expanded, setExpanded] = useState(false)
@@ -98,7 +101,7 @@ export function RunnerInputEditor({
         placeholder={runner.placeholder?.split('\n')[0] ?? '{"dataset":"/data/gsm8k.jsonl","limit":200}'}
         title={`${draftName.trim() || `runner ${index}`} 的输入`}
         error={issues[0] ? { line: issues[0].line } : null}
-        className={inDialog ? 'max-h-none' : undefined}
+        className={inDialog ? 'max-h-none' : maxHeightClass}
       />
     )
 
