@@ -59,7 +59,7 @@ type RunnerRunKey struct{ TaskID string; AttemptNo, Seq int } // 执行记录定
 | `image` | `containers[0].image` | 原样透传，不解析 tag/digest（§5.6） |
 | `command` | `containers[0].command` | **= `runner.yaml.entry`（exec form 数组）**，逐元素透传；显式写，不依赖镜像 ENTRYPOINT；平台**不追加任何动态 argv**（§5.2） |
 | `args` | 不渲染 | **恒为空数组（v2）**：业务输入走输入文件 + `AG_PARAMS_FILE`（D-66）；字段保留以维持结构稳定（附录 B） |
-| `env` | `containers[0].env` | 按 key 字典序合成（先到者胜）：`runners[].env`（runner 级，issue #246，优先于 task env）→ task `env` → 公共参数 `AG_SERVED_*`（C-8.5）→ 上游 exports → `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` + `TZ`、`HOME=/tmp`、CWD=`/tmp`（issue #245）由执行层强制注入/覆写 |
+| `env` | `containers[0].env` | 按 key 字典序合成（先到者胜）：`runners[].env`（runner 级，issue #246，优先于 task env）→ task `env` → 公共参数 `AG_SERVED_*`（C-8.5）→ 上游 exports → `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` + 任务身份 `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（issue #310 审计，恒注入；AG_ 前缀是平台保留键，提交期拒绝 task/runner env 使用，不可抢注）+ `TZ`、`HOME=/tmp`、CWD=`/tmp`（issue #245）由执行层强制注入/覆写 |
 | `secret_env[]` | `valueFrom.secretKeyRef` | 按 control-plane 的 `secret_refs` 记录（C-2.3）映射到目标 namespace 的 Secret 名与 key；引用名不参与推导，未知引用在提交期就被拒绝。**Genet Open API Key 也走本通道**（注入 deploy/clean runner，D-72） |
 | `resources.cpu/memory/gpu` | `requests` + `limits` | cpu/memory 两者相等（Guaranteed QoS，`limits_scale` 默认 1.0）；`gpu.count: 0` 不渲染，扩展资源必须 requests==limits |
 | `resources.shm` | `emptyDir{medium: Memory, sizeLimit}` 挂 `/dev/shm` | **卷不是算力**：不进 requests/limits（docker `--shm-size` 语义，附录 C）。缺省不渲染（K8s 默认 64Mi）；quantity 非法 → 渲染期 `ErrSpecInvalid`（与 cpu/memory 同策略）。`/dev/shm` 属平台保留挂载点（D-63 ⑤ 同规则） |
@@ -402,7 +402,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 ### 9.3 service-deploy 行为契约（deploy-state.json 是唯一状态出口）
 
-**输入**：`/workspace/input/params.yaml`（`input_format: yaml`，平台不解析语义）；env：`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_OUTPUT_DIR` + `secret_env`（Genet Open API Key、genet-local 地址等）。
+**输入**：`/workspace/input/params.yaml`（`input_format: yaml`，平台不解析语义）；env：`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_OUTPUT_DIR` + 任务身份 `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（issue #310 审计）+ `secret_env`（Genet Open API Key、genet-local 地址等）。
 
 > **展示/路由字段解析**（仅导出用，不改写透传内容）：顶层 `package_type` / `template_path` / `model` / `model_path`；
 > **roles 模板启发式**（新版 unified-cache-stack）：顶层键缺省时从 `roles[].files` 脚本体提取模型路径
@@ -415,7 +415,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 **行为序列**：
 
 1. 派生 `release_name = "arg-" + hex(sha256(task_id + ":" + attempt_no))[:12]`；
-2. `GET /api/open/helm/releases/{name}`：200 → 进入轮询（恢复场景）；404 → `POST /api/open/helm/uc-packages/{stack|pd}/releases`（`noWait=true`）；POST 400 且文案含 `already has protected metadata` → 视为已存在，回到 GET；
+2. `GET /api/open/helm/releases/{name}`：200 → 进入轮询（恢复场景）；404 → `POST /api/open/helm/uc-packages/{stack|pd}/releases`（`noWait=true`）；POST 400 且文案含 `already has protected metadata` → 视为已存在，回到 GET；**Genet namespace identity fence 类 5xx 退避重试**（5 次/~60s，issue #315A：同 namespace 并发提交被栅栏拒，~1s 即释放——旧版只轮询必变 `release_not_visible` 且真因被掩盖）；其它 5xx/超时不断定未创建，进轮询；`release_not_visible` 终态的 failure.message 必须带 POST 失败上下文；
 3. **轮询**（单飞；前 30s 每 1s，之后 5s 起指数退避上限 15s；单请求 10s；404 宽限 `accepted_at + 180s` 按时间窗）每次改写 `$AG_OUTPUT_DIR/deploy-state.json`（temp + rename，≈30s 一份保底）：
 
 ```json
@@ -425,6 +425,10 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
   "phase": "queued",                       // queued | accepted | deploying | ready | blocked（五值，D-46/D-47 沿用）
   "reason": "<PodGroup condition 原文>", "waited_seconds": 4210,
   "label_selector": "helm-release-name=arg-9f3a1c2b7d40",
+  "identity": { "task_id": "t-20261211-0001", "attempt": 1, "runner": "genet-deploy",
+                "submitted_by": "user:u1234567", "user_label": "u1234567" },  // 可选审计块（issue #310）
+  "model_path": "/mnt/model/X", "model_path_source": "spec_top_key",
+  "served_model_name": "",                 // 只读展示字段，任何 phase 都写（issue #315B）
   "pods": [{ "name": "...", "role": "engine", "node": "...", "restarts": 0, "ready": false }],
   "queue": { "phase": "Pending", "pending": 3, "inqueue": 1, "running": 2 },   // 无位次（D-46）
   "exports": null,
@@ -536,10 +540,10 @@ func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) 
 ## 10 Runner Registry
 | 项 | 默认 |
 |---|---|
-| 来源与触发 | 平台镜像内 `/app/runners`（Dockerfile `COPY runners/ /app/runners/`；`AG_RUNNERS_DIR` 仅开发/灰度覆盖）。**不做运行时更新**（K-3）：启动时扫描并校验一次，不提供同步 API；坏 `runner.yaml` 在 CI 就该被拦住，运行时校验失败则**拒绝启动**（fail fast） |
+| 来源与触发 | 平台镜像内 `/app/runners`（Dockerfile `COPY runners/ /app/runners/`；`AG_RUNNERS_DIR` 仅开发/灰度覆盖）。**不做运行时更新**（K-3）：启动时扫描并校验一次，不提供同步 API；坏 `runner.yaml` 在 CI 就该被拦住（runner.yml / release.yml 的 discover 阶段跑 `scripts/check-runner-image-tag.sh` 断言 image tag == version，issue #309），运行时**结构性**校验失败则**拒绝启动**（fail fast） |
 | 范围 | 只看 `runners/*/` 根的 `runner.yaml`；entry 文件由 `runner.yaml.entry` 指向（文件名不限，§5.2）。`build/`、`tests/`、`run-local.sh`、`.local/` 不参与（§5.5） |
 | 内置角色 | `service-deploy` / `service-clean` / `endpoint-probe` 随平台镜像同目录扫描（`role: deploy/clean` 仅允许出现在这三个内置目录，见下 #5）；用户目录声明这两个角色一律拒绝 |
-| 输出 | 启动时 `SyncDiff{added, unchanged, changed, removed}` + 逐条 `FieldError{path, message}`；**同版本不同内容 → 拒绝启动**（`RUNNER_VERSION_PINNED`，K-3） |
+| 输出 | 启动时 `SyncDiff{added, unchanged, changed, removed, conflicts}` + 逐条 `FieldError{path, message}`。**同版本不同内容分两路**（issue #309）：目录扫描发现 → **降级为 WARN + 保留库里/内存里上一份注册内容继续服务**（`diff.conflicts` 记录冲突 key，主进程打一条带定位提示的 WARN；一次内容改动不该造成平台级启动失败，现场 CrashLoop 下连修复动作都做不了）；管理面上传（`registerRaw`）→ 仍拒绝 `RUNNER_VERSION_PINNED`（显式写操作要响亮失败）。抬 version 或还原内容后重扫即恢复 |
 | 镜像引用 | `runner.yaml` 的 `image` 是 **CI 发布的默认引用**（`ghcr.io/<owner>/argus-runner-<name>:<version>`，05 §8）；部署侧可用 `AG_RUNNER_IMAGE_PREFIX_MAP`（整批换仓库前缀，最长前缀优先）与 `AG_RUNNER_IMAGE_OVERRIDES`（按 runner 名整体指定）改写——Helm values `runners.imagePrefixMap` / `runners.imageOverrides` 注入。改写**不参与 ContentSHA**：内网换仓库不 fork yaml、不升 version，两个部署对同一 `name@version` 的钉死判定一致 |
 
 | # | 校验项（不过即 `RUNNER_INVALID`，带字段路径） |

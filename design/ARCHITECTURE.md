@@ -303,7 +303,8 @@ Runner 必须自行完成从平台输入到具体命令的映射。**平台只�
 /workspace/input/params.jsonl（或 params.yaml，按 input_format；只读）
    ← 平台把提交的输入原文写入，并注入 AG_PARAMS_FILE 告知路径
 AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_TASK_ID / AG_RUNNER_SEQ / AG_ATTEMPT
-   ← 平台注入的环境变量（公共参数 + 元信息）
+   / AG_TASK_SUBMITTED_BY / AG_TASK_USER_LABEL（issue #310 审计：提交者原文 + 脱敏 label value）
+   ← 平台注入的环境变量（公共参数 + 元信息 + 任务身份）
 /workspace/output/（可写，= AG_OUTPUT_DIR）
    ← 唯一目录契约：产物三选一（test/pre_check，result.json/html/csv 至少其一）、exports.env（平台收割）、raw/、logs/
 ```

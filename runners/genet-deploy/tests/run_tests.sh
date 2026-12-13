@@ -21,6 +21,11 @@
 #   S17 锚点/别名       ：values-check ok=false → 回退启发式（issue #303）
 #   S19 锚点+声明 Ascend910：回退启发式必须 exit 0（回归 #306A 的静默 exit 1）
 #   S20 files 字面量 \n：YAML 双引号标量脚本体提取 MODEL_PATH（issue #306C）
+#   S21 identity 块     ：deploy-state 落盘 task/attempt/runner/submitted_by/user_label（issue #310）
+#   S22 资源上限体检    ：limits.memory 超阈值 + /dev/shm 超半 → WARN 不拦（issue #310）
+#   S23 栅栏 500 重试   ：Genet namespace identity fence → 退避重试后成功（issue #315A）
+#   S24 model_path 回显 ：失败终态也写 deploy-state.model_path（含来源），日志带值（issue #315B）
+#   S25 简易解析器      ：脚本体变量名无关（WEIGHTS）→ script_parse（docker；issue #315 增强）
 #
 # 每个 case 断言 deploy-state.json：
 #   1. python -c "import json;json.load(...)" 可解析（任务验收口径）；
@@ -507,6 +512,124 @@ run_deploy "${CASE}" "${LITNL_PARAMS}" "t-s20" "AG_DEPLOY_TIMEOUT=60"; RC=$?
 check_eq "S20: exit=0" "0" "${RC}"
 E="${RUN_OUT_DIR}/exports.env"
 check_eq "S20: AG_MODEL_PATH（字面量 \\n 脚本体提取）" "/mnt/model/X" "$(sed -n 's/^AG_MODEL_PATH=//p' "${E}" 2>/dev/null)"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S21 deploy-state identity 块（issue #310 审计）==============
+echo "-- S21 identity 块：task/attempt/runner/submitted_by/user_label 落盘可反查"
+CASE="s21"; start_stub "${CASE}" --ready-after 0
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s21" "AG_DEPLOY_TIMEOUT=60" \
+  "AG_TASK_SUBMITTED_BY=user:u1234567" "AG_TASK_USER_LABEL=u1234567"; RC=$?
+check_eq "S21: exit=0" "0" "${RC}"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S21: identity.task_id" "t-s21" "$(jf "$F" 'd["identity"]["task_id"]')"
+check_eq "S21: identity.attempt" "1" "$(jf "$F" 'd["identity"]["attempt"]')"
+check_eq "S21: identity.runner" "genet-deploy" "$(jf "$F" 'd["identity"]["runner"]')"
+check_eq "S21: identity.submitted_by（原文保留，审计用）" "user:u1234567" "$(jf "$F" 'd["identity"]["submitted_by"]')"
+check_eq "S21: identity.user_label（脱敏，可作 K8s label value）" "u1234567" "$(jf "$F" 'd["identity"]["user_label"]')"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S22 资源上限体检：warn-only 不拦（issue #310 诉求 4）==============
+echo "-- S22 limits.memory=512Gi 超阈值 + /dev/shm 超半 → 两条 WARN，部署照常"
+BIGMEM_PARAMS="${WORK}/params-bigmem.yaml"
+cat > "${BIGMEM_PARAMS}" <<'EOF'
+podDefaults:
+  resources:
+    limits:
+      memory: 512Gi
+      cpu: "32"
+roles:
+- name: engine
+  http:
+    ports:
+    - port: 8100
+  resources:
+    limits:
+      memory: 512Gi
+  volumes:
+  - name: dev-shm
+    emptyDir:
+      sizeLimit: 512Gi
+service:
+  role: engine
+  type: ClusterIP
+  port: 8100
+EOF
+CASE="s22"; start_stub "${CASE}" --ready-after 0
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${BIGMEM_PARAMS}" "t-s22" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S22: exit=0（warn-only，预检没有拦截权）" "0" "${RC}"
+check_eq "S22: 已发 POST（继续部署）" "1" "$(counter post_install)"
+check_contains "S22: limits.memory 超阈值 WARN" "limits.memory=512Gi 超过告警阈值" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S22: /dev/shm 超半 WARN" "超过 limits.memory 的一半" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S23 Genet namespace 栅栏 500 → 退避重试成功（issue #315A）==============
+echo "-- S23 前 2 次 POST 500（identity fence）→ 重试第 3 次成功（旧版必 404 beyond grace）"
+CASE="s23"; start_stub "${CASE}" --ready-after 0 --fence 2
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s23" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S23: exit=0（栅栏重试后部署成功）" "0" "${RC}"
+check_eq "S23: POST 恰好 3 次（2 次栅栏拒 + 1 次成功）" "3" "$(counter post_install)"
+check_contains "S23: 日志有栅栏重试记录" "栅栏拒绝" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S24 model_path 回显：失败终态也可见（issue #315B）==============
+echo "-- S24 release failed → deploy-state 仍带 model_path（含来源），日志带值"
+MPFAIL_PARAMS="${WORK}/params-mp-fail.yaml"
+cat > "${MPFAIL_PARAMS}" <<'EOF'
+replicaCount: 1
+model: Qwen3-32B
+model_path: /models/MP-Visibility-7B
+package_type: stack
+service:
+  role: mock-llm
+  type: ClusterIP
+  port: 18080
+EOF
+CASE="s24"; start_stub "${CASE}" --fail-after 2
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${MPFAIL_PARAMS}" "t-s24" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S24: exit=1（release failed，D-47 折叠）" "1" "${RC}"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S24: deploy-state.model_path（失败终态也写）" "/models/MP-Visibility-7B" "$(jf "$F" 'd["model_path"]')"
+check_eq "S24: model_path_source（顶层键，推荐写法）" "spec_top_key" "$(jf "$F" 'd["model_path_source"]')"
+check_contains "S24: 日志带 model_path 值" "model_path=/models/MP-Visibility-7B（来源=spec_top_key）" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
+stop_stub
+
+# ============== S25 简易解析器：变量名无关（issue #315 增强，docker-only）==============
+echo "-- S25 脚本体用 WEIGHTS 变量（不叫 MODEL_PATH）→ values-check 解析出真实路径"
+VARFREE_PARAMS="${WORK}/params-varfree.yaml"
+cat > "${VARFREE_PARAMS}" <<'EOF'
+roles:
+- name: engine
+  http:
+    ports:
+    - port: 8100
+  files:
+    /uc-stack/engine.sh: "#!/usr/bin/env bash\nset -euo pipefail\nWEIGHTS=/mnt/model/Qwen3-32B\nexec vllm serve \"$WEIGHTS\" --port 8100"
+service:
+  role: engine
+  type: ClusterIP
+  port: 8100
+EOF
+CASE="s25"; start_stub "${CASE}" --ready-after 0
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${VARFREE_PARAMS}" "t-s25" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S25: exit=0" "0" "${RC}"
+F="${RUN_OUT_DIR}/deploy-state.json"
+if [ "${MODE}" = "docker" ]; then
+  check_eq "S25(docker): model_path（变量名无关，赋值表+serve 引用解析）" "/mnt/model/Qwen3-32B" "$(jf "$F" 'd["model_path"]')"
+  check_eq "S25(docker): model_path_source=script_parse" "script_parse" "$(jf "$F" 'd["model_path_source"]')"
+else
+  check_eq "S25(native): 无 values-check → 启发式不认改名变量 → 空（记录在案，终极约定=顶层键）" \
+    "" "$(jf "$F" 'd["model_path"]')"
+fi
 assert_state "${CASE}" "ready" "none"
 stop_stub
 

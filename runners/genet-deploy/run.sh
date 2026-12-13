@@ -44,14 +44,16 @@
 # deploy-state.json 字段（与 deploystate.Parse 对齐）：release_name / namespace /
 # genet_status / endpoint_status / phase(五值) / reason / waited_seconds /
 # label_selector / values_digest(前向兼容扩展，Parse 放行未知字段) / pods[] /
-# queue{phase,pending,inqueue,running,position:null} / exports / failure。
+# queue{phase,pending,inqueue,running,position:null} / exports / identity(审计，
+# issue #310：task/attempt/runner/submitted_by/user_label) / model_path + model_path_source
+# + served_model_name(只读展示字段，issue #315B：任何 phase 都写) / failure。
 #
 # 日志只到 stdout 与 logs/deploy.log；凭据（GENET_API_KEY）绝不打印（§12.4 / K-5）。
 # 退出码：0 就绪；1 部署未就绪 / Genet 调用失败；2 参数或输入错误。
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.12"
+VERSION="1.0.15"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -95,18 +97,26 @@ write_state() {
   local phase="$1" reason="$2" fcode="${3:-}" freason="${4:-}" fmsg="${5:-}"
   local waited; waited="$(num "$(( $(date +%s) - START ))")"
   local tmp; tmp="$(mktemp "${STATE_FILE}.XXXXXX" 2>/dev/null)" || return 0
-  if jq -n \
+  # MSYS2_ARG_CONV_EXCL='*'：model_path 是路径形态的值（/models/...），Git Bash 会把
+  # jq.exe 的这类 argv 转成 Windows 路径（实测 /models/X → D:/Software/Git/models/X）。
+  # 仅此调用关闭转换；其余 jq 调用的 argv 不含路径形态值。Linux 下该变量无意义。
+  if MSYS2_ARG_CONV_EXCL='*' jq -n \
       --arg rn "$RELEASE_NAME" --arg ns "$NAMESPACE" \
       --arg gs "$GENET_STATUS" --arg es "$ENDPOINT_STATUS" \
       --arg ph "$phase" --arg reason "$reason" \
       --arg ls "$LABEL_SELECTOR" --arg vd "$VALUES_DIGEST" \
       --argjson waited "$waited" \
       --argjson pods "$PODS_JSON" --argjson queue "$QUEUE_JSON" \
-      --argjson exports "$EXPORTS_JSON" \
+      --argjson exports "$EXPORTS_JSON" --argjson identity "${IDENTITY_JSON:-null}" \
+      --arg mp "$(printf '%s' "${MODEL_PATH:-}" | tr -d '\r\n')" \
+      --arg mps "${MODEL_PATH_SOURCE:-}" \
+      --arg smn "$(printf '%s' "${SERVED_NAME:-}" | tr -d '\r\n')" \
       --arg fc "$fcode" --arg fr "$freason" --arg fm "$fmsg" \
       '{release_name:$rn, namespace:$ns, genet_status:$gs, endpoint_status:$es,
         phase:$ph, reason:$reason, waited_seconds:$waited, label_selector:$ls,
         values_digest:$vd, pods:$pods, queue:$queue, exports:$exports,
+        identity:$identity,
+        model_path:$mp, model_path_source:$mps, served_model_name:$smn,
         failure:(if $fc == "" then null else {code:$fc, reason:$fr, message:$fm} end)}' \
       > "$tmp" 2>>"${LOG}" && mv -f "$tmp" "$STATE_FILE"; then
     return 0
@@ -156,6 +166,15 @@ ATTEMPT="${AG_ATTEMPT:-1}"
 # releaseName（D-44，确定性）：与平台 domain.ReleaseName(taskID, attempt) 同式。
 RELEASE_NAME="arg-$(printf '%s' "${TASK_ID}:${ATTEMPT}" | sha256sum | cut -c1-12)"
 LABEL_SELECTOR="helm-release-name=${RELEASE_NAME}"
+
+# 身份块（issue #310 审计）：Pod 名前缀 = release_name（arg-<hash>），OOM/异常 Pod 反查
+# 任务与提交者靠它——映射随 deploy-state.json 落盘（NFS 持久），不再依赖「用户自己报」。
+# AG_TASK_SUBMITTED_BY 是提交者原文（user:u1234567），AG_TASK_USER_LABEL 是平台脱敏后的
+# K8s label value（':' 不合法、63 上限）；独立运行（无平台注入）回落 unknown。
+IDENTITY_JSON="$(jq -cn --arg tid "${TASK_ID}" --arg att "$(num "${ATTEMPT}")" \
+  --arg sb "${AG_TASK_SUBMITTED_BY:-}" --arg ul "${AG_TASK_USER_LABEL:-unknown}" \
+  '{task_id:$tid, attempt:($att|tonumber), runner:"genet-deploy", user_label:$ul}
+   + (if $sb == "" then {} else {submitted_by:$sb} end)')"
 
 # 输入文件三通道（§5.3）；部署描述是本 Runner 的必要业务输入 → 三通道皆无 = 退出 2。
 PARAMS_FILE=""
@@ -213,27 +232,21 @@ esac
 # 误杀比漏报贵，且绝不允许无输出的静默退出（#306A：1.0.11 的启发式回退路径曾被函数尾部
 # && 链 + set -e 打成静默 exit 1）。函数显式 return 0 收尾、调用点 || true 双保险；告警
 # 里的条件判断全部走 if 条件上下文，不依赖 && 链的返回值。
+# precheck_warn MSG —— 恒为告警继续（#306B：预检没有拦截权）。values 问题由 Genet 侧
+# 暴露：endpoint pending 节流告警（classify_release）与超窗收尾兜底。顶层定义，
+# values_precheck 与 values_resource_precheck 共用。
+precheck_warn() {
+  log "WARN: $1"
+}
+
 values_precheck() {
-  local f="$1" ptype="$2"
+  local f="$1" ptype="$2" vc="${3:-}"
 
-  # precheck_warn MSG —— 恒为告警继续（#306B）。values 问题由 Genet 侧暴露：
-  # endpoint pending 节流告警（classify_release）与超窗收尾兜底。
-  precheck_warn() {
-    log "WARN: $1"
-  }
-
-  # 精确路径：镜像里编译了 values-check（Go YAML 子集解析器，多阶段构建注入）。
-  # 行级启发式有确定性的误放行路径——service 块里嵌套的 annotations.role、脚本体
-  # （块标量）里的 role: 字样都会被误当「已声明 service.role」。解析不了的结构
-  # （ok=false）回退下方启发式，不会误杀。
-  local vc_bin
-  vc_bin="$(command -v values-check 2>/dev/null || true)"
-  if [ -z "${vc_bin}" ] && [ -x "/runner/values-check" ]; then
-    vc_bin="/runner/values-check"   # PATH 兜底：/runner 不在默认 PATH 里
-  fi
-  if [ -n "${vc_bin}" ]; then
-    local vc
-    vc="$("${vc_bin}" "${f}" 2>/dev/null || true)"
+  # 精确路径：vc 由调用方传入（顶层只跑一次 values-check，两处消费——本函数消费
+  # service/roles 事实，model_path 链消费 .model_path）。行级启发式有确定性的误放行
+  # 路径——service 块里嵌套的 annotations.role、脚本体（块标量）里的 role: 字样都会被
+  # 误当「已声明 service.role」。解析不了的结构（ok=false）回退下方启发式，不会误杀。
+  if [ -n "${vc}" ]; then
     if [ -n "${vc}" ] && printf '%s' "${vc}" | jq -e '(.ok == true)' >/dev/null 2>&1; then
       local svc_present roles_present
       svc_present="$(jq -r '.service_present' <<<"${vc}")"
@@ -295,10 +308,170 @@ values_precheck() {
   fi
   return 0   # #306A：函数显式收尾——返回值绝不表达 values 评价，只表达「预检跑完了」
 }
-values_precheck "${PARAMS_FILE}" "${PACKAGE_TYPE}" || true
+
+# bytes_of VALUE —— K8s 资源量 → 字节（Gi|G|Mi|M|Ki|K|Ti|T 后缀 + 纯数字，支持小数）。
+# 解析不了输出空（启发式容错，调用方判空跳过）。
+bytes_of() {
+  printf '%s\n' "$1" | awk '{
+    v = $1
+    if (v == "") exit 1
+    mult = 1
+    if (match(v, /[A-Za-z]+$/)) {
+      u = substr(v, RSTART); n = substr(v, 1, RSTART - 1)
+      if (u == "Ki" || u == "k") mult = 1024
+      else if (u == "Mi") mult = 1024 * 1024
+      else if (u == "Gi" || u == "g") mult = 1024 * 1024 * 1024
+      else if (u == "Ti") mult = 1024 * 1024 * 1024 * 1024
+      else if (u == "K") mult = 1000
+      else if (u == "M") mult = 1000 * 1000
+      else if (u == "G") mult = 1000 * 1000 * 1000
+      else if (u == "T") mult = 1000 * 1000 * 1000 * 1000
+      else exit 1
+    } else n = v
+    if (n !~ /^[0-9]+(\.[0-9]+)?$/) exit 1
+    printf "%.0f\n", n * mult
+  }' 2>/dev/null
+}
+
+# values_resource_precheck FILE —— 资源上限体检（issue #310 诉求 4，恒 warn-only）。
+# 现场事故：limits.memory=512Gi 而单 NUMA 只有 ~252Gi → Guaranteed Pod 拿 oom_score_adj
+# ≈-997 的保护，节点 global OOM 时内核只能杀系统守护进程（tuned/rsyslogd/runc 累计 700
+# 次），CSI CrashLoop、节点长时间不可用。runner 拿不到节点 allocatable（R7：一切经
+# Genet），阈值走 AG_DEPLOY_WARN_MEMORY_LIMIT（缺省 200Gi；设 0/off 关闭本体检）。
+# 两条启发式：① max(limits.memory) > 阈值；② /dev/shm 的 emptyDir sizeLimit >
+# limits.memory 的一半（shm 吃同一份 cgroup 内存）。硬拦不由本 runner 做——外部准入
+# （Genet/运维侧）若要拦请用独立机制，预检保持无拦截权（#306B 同口径）。
+values_resource_precheck() {
+  local f="$1"
+  local thresh="${AG_DEPLOY_WARN_MEMORY_LIMIT:-200Gi}"
+  case "${thresh}" in 0|off|OFF) return 0 ;; esac
+  local thresh_bytes
+  thresh_bytes="$(bytes_of "${thresh}")"
+  if [ -z "${thresh_bytes}" ]; then
+    log "WARN: AG_DEPLOY_WARN_MEMORY_LIMIT=${thresh} 解析失败（形如 200Gi / 200），跳过资源上限体检（issue #310）"
+    return 0
+  fi
+
+  # 行级启发式：limits: 块内的 memory: 值（flow 单行 `limits: {memory: …}` 也认）；
+  # volume 名含 shm 的 emptyDir sizeLimit。输出 MAX_MEM=<bytes> / MAX_MEM_RAW=<原文> /
+  # SHM_MEM=<bytes> / SHM_MEM_RAW=<原文>。注意 BEGIN 必须显式置 -1（awk 未初始化变量
+  # 是 0，会让首个缩进 memory 行被误收）；\047 是单引号的八进制转义（awk 正则内用，
+  # 避免在 shell 单引号字符串里嵌套引号）。
+  local awkout mem_max="" mem_raw="" shm_max="" shm_raw=""
+  awkout="$(awk '
+    BEGIN { lim = -1; shm = -1 }
+    function val(s) {                       # 取 "key: value" 的 value（剥引号与行内注释）
+      sub(/^[^:]*:[ \t]*/, "", s); sub(/[ \t]*#.*$/, "", s)
+      gsub(/"/, "", s); gsub(/\047/, "", s); gsub(/[ \t]+$/, "", s)
+      return s
+    }
+    function size(v,  mult, n, u) {         # K8s 资源量 → 字节数值；解析不了返回 -1
+      mult = 1; n = v
+      if (match(v, /[A-Za-z]+$/)) {
+        u = substr(v, RSTART); n = substr(v, 1, RSTART - 1)
+        if (u == "Ki" || u == "k") mult = 1024
+        else if (u == "Mi") mult = 1024 * 1024
+        else if (u == "Gi" || u == "g") mult = 1024 * 1024 * 1024
+        else if (u == "Ti") mult = 1024 * 1024 * 1024 * 1024
+        else if (u == "K") mult = 1000
+        else if (u == "M") mult = 1000 * 1000
+        else if (u == "G") mult = 1000 * 1000 * 1000
+        else if (u == "T") mult = 1000 * 1000 * 1000 * 1000
+        else return -1
+      }
+      if (n !~ /^[0-9]+(\.[0-9]+)?$/) return -1
+      return n * mult
+    }
+    {
+      ind = 0
+      while (substr($0, ind + 1, 1) == " ") ind++
+      c = substr($0, ind + 1, 1)
+      if (c == "" || c == "#") next
+      if ($0 ~ /^[ \t]*limits:[ \t]*$/) { lim = ind; next }
+      if (lim >= 0 && ind > lim && $0 ~ /^[ \t]*memory:[ \t]*/) {
+        v = val($0)
+        b = size(v)
+        if (b >= 0) print "MAX_MEM=" sprintf("%.0f", b), "MAX_MEM_RAW=" v
+      } else if (lim >= 0 && ind <= lim && $0 !~ /^[ \t]*limits:/) {
+        lim = -1
+      }
+      if ($0 ~ /limits:/ && $0 ~ /memory:/ && $0 ~ /\{/) {   # flow 形态 limits: {memory: …}
+        line = $0
+        if (match(line, /memory:[ \t]*[^,}]+/)) {
+          v = val("=" substr(line, RSTART, RLENGTH))
+          b = size(v)
+          if (b >= 0) print "MAX_MEM=" sprintf("%.0f", b), "MAX_MEM_RAW=" v
+        }
+      }
+      if ($0 ~ /^[ \t]*(- |name:).*shm/) { shm = ind; next }
+      if ($0 ~ /sizeLimit:/ && $0 ~ /shm/) {                  # flow 形态
+        v = val($0)
+        b = size(v)
+        if (b >= 0) print "SHM_MEM=" sprintf("%.0f", b), "SHM_MEM_RAW=" v
+      } else if (shm >= 0 && ind > shm && $0 ~ /^[ \t]*sizeLimit:[ \t]*/) {
+        v = val($0)
+        b = size(v)
+        if (b >= 0) print "SHM_MEM=" sprintf("%.0f", b), "SHM_MEM_RAW=" v
+      } else if (shm >= 0 && ind <= shm && $0 !~ /^[ \t]*(- |name:).*shm/) {
+        shm = -1
+      }
+    }
+  ' "${f}" 2>/dev/null || true)"
+  for raw in $(printf '%s\n' "${awkout}" | sed -n 's/^MAX_MEM=[0-9]* MAX_MEM_RAW=//p'); do
+    local b; b="$(bytes_of "${raw}")"
+    if [ -n "${b}" ] && { [ -z "${mem_max}" ] || [ "${b}" -gt "${mem_max}" ]; }; then
+      mem_max="${b}"; mem_raw="${raw}"
+    fi
+  done
+  for raw in $(printf '%s\n' "${awkout}" | sed -n 's/^SHM_MEM=[0-9]* SHM_MEM_RAW=//p'); do
+    local b; b="$(bytes_of "${raw}")"
+    if [ -n "${b}" ] && { [ -z "${shm_max}" ] || [ "${b}" -gt "${shm_max}" ]; }; then
+      shm_max="${b}"; shm_raw="${raw}"
+    fi
+  done
+
+  if [ -n "${mem_max}" ] && [ "${mem_max}" -gt "${thresh_bytes}" ]; then
+    precheck_warn "values 的 limits.memory=${mem_raw} 超过告警阈值 ${thresh}：Guaranteed Pod 会被 kubelet 保护（oom_score_adj≈-997），上限远超单 NUMA 容量时节点 global OOM 只能杀系统守护进程（现场 tuned/rsyslogd/runc 累计被杀 700 次，issue #310）。建议 ≤ 单 NUMA 容量（现场 ~252Gi），阈值可用 AG_DEPLOY_WARN_MEMORY_LIMIT 调整"
+  fi
+  if [ -n "${shm_max}" ] && [ -n "${mem_max}" ] && [ $(( shm_max * 2 )) -gt "${mem_max}" ]; then
+    precheck_warn "values 的 /dev/shm sizeLimit=${shm_raw} 超过 limits.memory 的一半：emptyDir 的 shm 吃同一份 cgroup 内存，叠加放大节点 OOM 风险（issue #310）。建议 sizeLimit ≤ limits.memory/2"
+  fi
+  return 0
+}
+values_resource_precheck "${PARAMS_FILE}" || true
+# values-check（Go YAML 子集解析器，镜像内多阶段构建编译；native 模式无二进制 → 空）。
+# 一次运行两处消费：values_precheck（service/roles 事实）+ model_path 简易解析器
+# （.model_path，issue #315 增强）。ok=false 时保留原值——values_precheck 据此打回退告警。
+VC_JSON=""
+vc_bin="$(command -v values-check 2>/dev/null || true)"
+if [ -z "${vc_bin}" ] && [ -x "/runner/values-check" ]; then
+  vc_bin="/runner/values-check"   # PATH 兜底：/runner 不在默认 PATH 里
+fi
+if [ -n "${vc_bin}" ]; then
+  VC_JSON="$("${vc_bin}" "${PARAMS_FILE}" 2>/dev/null || true)"
+fi
+values_precheck "${PARAMS_FILE}" "${PACKAGE_TYPE}" "${VC_JSON}" || true
+# 模型路径/服务名解析（只读展示字段，issue #315B：任何 phase 都写进 deploy-state，
+# 失败时也能看到「当时解析成了什么」；MODEL_PATH_SOURCE 记录来源，枚举：
+# spec_top_key（顶层 model_path 键＝终极约定，最高优先级）| script_parse（values-check
+# 简易解析器，变量名无关）| script_body | serve_first | mount_infer | 空=未解析到）。
+MODEL_PATH_SOURCE=""
 SPEC_MODEL="$(sed -n -E 's/^model(_name|Name)?[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\2/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
 MODEL_PATH="$(sed -n -E 's/^model_path[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\1/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
 [ -n "${MODEL_PATH}" ] || MODEL_PATH="$(sed -n -E 's/^modelPath[[:space:]]*:[[:space:]]*([^#]*)[[:space:]]*#?.*$/\1/p' "${PARAMS_FILE}" | head -n 1 | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/^["'"'"']//; s/["'"'"']$//')"
+if [ -n "${MODEL_PATH}" ]; then MODEL_PATH_SOURCE="spec_top_key"; fi
+
+# ② values-check 简易解析器（变量名无关，issue #315 增强）：解析脚本体赋值表 + serve
+# 命令引用——变量叫什么都行（WEIGHTS/CKPT/…），沿「实际被加载的路径」命中。顶层
+# model_path 键是终极约定（最高优先级，见上一步）；这里缺省安全降级，解析不了再落到
+# 下方 M1/M2 行级启发式与挂载推断。
+if [ -z "${MODEL_PATH}" ] && printf '%s' "${VC_JSON}" | jq -e '(.ok == true)' >/dev/null 2>&1; then
+  VC_MP="$(MSYS2_ARG_CONV_EXCL='*' jq -r '.model_path // ""' <<<"${VC_JSON}")"
+  if [ -n "${VC_MP}" ]; then
+    MODEL_PATH="${VC_MP}"
+    MODEL_PATH_SOURCE="script_parse"
+  fi
+fi
 
 # roles 模板（unified-cache-stack 新版）启发式提取：模型路径/服务名以 shell 形态藏在
 # roles[].files 的脚本体里（如 MODEL_PATH="/mnt/model/X" 与 --served-model-name glm）。
@@ -324,7 +497,7 @@ SCRIPT_MODEL_PATH="$(grep -m1 -E '(^|[;[:space:]])(export[[:space:]]+)?MODEL_PAT
   || true )"
 if [ -z "${MODEL_PATH}" ] && [ -n "${SCRIPT_MODEL_PATH}" ]; then
   MODEL_PATH="${SCRIPT_MODEL_PATH}"
-  log "model_path 来源：roles 脚本体 MODEL_PATH= 赋值（启发式，原样导出）"
+  MODEL_PATH_SOURCE="script_body"
 fi
 SERVED_NAME="$(grep -m1 -E '(^|[;&[:space:]])--served-model-name[= ]' "${HEUR_FILE}" 2>/dev/null | head -n 1 \
   | sed -E "s/.*--served-model-name[= ][[:space:]]*//; s/\\\\//g; s/[\"']//g; s/[[:space:]].*\$//" \
@@ -342,11 +515,30 @@ if [ -z "${MODEL_PATH}" ]; then
     '$MODEL_PATH'|'${MODEL_PATH}')
       if [ -n "${SCRIPT_MODEL_PATH}" ]; then
         MODEL_PATH="${SCRIPT_MODEL_PATH}"
-        log "model_path 来源：vllm serve \$MODEL_PATH → 脚本赋值（启发式）"
+        MODEL_PATH_SOURCE="script_body"
       fi ;;
     *'$'*) : ;;   # 解析不了的其它变量引用：宁缺勿错（保持为空）
-    *) MODEL_PATH="${SERVE_MODEL}"; log "model_path 来源：vllm serve 首参（启发式）" ;;
+    *) MODEL_PATH="${SERVE_MODEL}"; MODEL_PATH_SOURCE="serve_first" ;;
   esac
+fi
+
+# 兜底（issue #315B4）：deploy Job 已挂载 /mnt/model（共享挂载）。MODEL_PATH 为空且
+# 该目录下恰好只有一个子目录 → 采用它（救「忘了写 model_path」的绝大多数场景）；
+# 多目录时宁缺勿错——选错路径会让下游 tokenizer 加载到无关权重，比缺路径更糟。
+if [ -z "${MODEL_PATH}" ] && [ -d /mnt/model ]; then
+  SUBS="$(find /mnt/model -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 5 || true)"
+  if [ "$(printf '%s\n' "${SUBS}" | grep -c . || true)" = "1" ]; then
+    MODEL_PATH="${SUBS}"
+    MODEL_PATH_SOURCE="mount_infer"
+    log "WARN: model_path 未解析 → /mnt/model 下恰好一个子目录，采用（issue #315B；推荐在 values 顶层显式写 model_path）"
+  fi
+fi
+
+# model_path 回显（issue #315B1）：日志带值——旧版只打来源不打值，现场体感是「没解析出来」。
+if [ -n "${MODEL_PATH}" ]; then
+  log "model_path=${MODEL_PATH}（来源=${MODEL_PATH_SOURCE}）"
+else
+  log "WARN: model_path 未解析到（顶层 model_path 键与 roles 脚本体启发式皆未命中，来源=空）；下游需要时请显式传 AG_MODEL_PATH"
 fi
 
 VALUES_DIGEST="$(sha256sum "${PARAMS_FILE}" | cut -c1-16)"
@@ -390,6 +582,56 @@ genet_err_msg() {
 }
 
 curl_err_msg() { head -c 200 "${RAW}/curl-error.txt" 2>/dev/null | tr '\r\n' '  ' || true; }
+
+# log2 MSG —— 写日志文件 + **stderr**。在命令替换子 shell 里必须用它（log 走 stdout 会
+# 被 `VAR="$(fn)"` 捕获污染返回值——post_release 的重试日志曾把返回的 HTTP code 拼成
+# 「202（  ）<日志全文>」，外层 case 全部失配）。
+log2() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "${LOG}" >&2; }
+
+# post_err_context —— 读最近一次 POST 失败的上下文（文件传递：post_release 在命令替换
+# 子 shell 里执行，改父级变量传不出来；同 curl_rc 的坑）。
+post_err_context() { cat "${RAW}/post-err.txt" 2>/dev/null || printf ''; }
+
+# post_release —— POST /api/open/helm/uc-packages/{type}/releases 一次（返回 HTTP code）；
+# 对 Genet namespace identity fence 类 5xx 做退避重试（issue #315A）。
+# 现场：两个任务 73ms 内先后 POST 同一 namespace → 栅栏只放一个 fresh reservation，
+# 第二个 500；栅栏 ~1s 即释放，**重试一次就能成功**。旧行为「不断定未创建、只轮询」
+# 会白白轮询一个永远不会存在的 release，180s 宽限窗用尽后报 release_not_visible，
+# 真正的 500 原因只在日志里（failure.message 是 404，排查极易误判成「Genet 没收到请求」）。
+# 重试预算 5 次 / 总 ~60s（2+8+18+32，指数退避），远小于宽限窗缺省 180s；其它 5xx / 000 保持
+# 「不断定未创建、只轮询」语义（202 后台异步，R-G:320）。最后失败的原因写入
+# ${RAW}/post-err.txt（子 shell 传不出变量），终态 failure.message 经 post_err_context 带上。
+post_release() {
+  local attempt=0 code msg w
+  while :; do
+    code="$(genet_request POST "/api/open/helm/uc-packages/${PACKAGE_TYPE}/releases" "${RAW}/post-body.json")"
+    case "${code}" in
+      5*)
+        msg="$(genet_err_msg)"
+        if printf '%s' "${msg}" | grep -qiE 'fresh Helm reservation|identity fence|already has a .*reservation'; then
+          attempt=$(( attempt + 1 ))
+          if [ "${attempt}" -ge 5 ]; then
+            printf '%s' "HTTP ${code}（栅栏重试 ${attempt} 次仍拒绝）: ${msg}" > "${RAW}/post-err.txt"
+            log2 "POST ${code}（Genet namespace 栅栏）重试 ${attempt} 次仍拒绝 → 不断定未创建，进入轮询（issue #315A）"
+            printf '%s' "${code}"
+            return 0
+          fi
+          w=$(( attempt * attempt * 2 ))   # 2s/8s/18s/32s —— 指数退避，总预算内
+          log2 "POST ${code}（Genet namespace 栅栏拒绝：${msg}）→ ${w}s 后重试（${attempt}/5，issue #315A）"
+          sleep "${w}" &
+          wait $! || true
+          continue
+        fi
+        printf '%s' "HTTP ${code}: ${msg}" > "${RAW}/post-err.txt"
+        printf '%s' "${code}"
+        return 0 ;;
+      *)
+        printf '' > "${RAW}/post-err.txt"
+        printf '%s' "${code}"
+        return 0 ;;
+    esac
+  done
+}
 
 # 轮询间隔：窗口到期前允许的剩余睡眠
 window_left() { local l=$(( WINDOW - $(date +%s) + START )); [ "${l}" -lt 0 ] && l=0; printf '%s' "${l}"; }
@@ -457,7 +699,9 @@ write_exports() { # $1=url $2=model $3=model_path
     fi
     printf 'AG_DEPLOY_REF=%s\n' "${ref}"
   } > "${OUT}/exports.env"
-  EXPORTS_JSON="$(jq -n --arg u "${url}" --arg m "${model}" --arg p "${mpath}" --arg r "${ref}" \
+  # MSYS2_ARG_CONV_EXCL：mpath（AG_MODEL_PATH）是路径形态值，Git Bash 会转换 jq.exe 的
+  # argv（同 write_state 的注释）；Linux 下该变量无意义。
+  EXPORTS_JSON="$(MSYS2_ARG_CONV_EXCL='*' jq -n --arg u "${url}" --arg m "${model}" --arg p "${mpath}" --arg r "${ref}" \
     '{AG_SERVED_URL:$u, AG_SERVED_MODEL_NAME:$m, AG_DEPLOY_REF:$r}
      + (if $p == "" then {} else {AG_MODEL_PATH:$p} end)')" || EXPORTS_JSON="null"
   log "exports：AG_SERVED_URL=${url} AG_SERVED_MODEL_NAME=${model} AG_MODEL_PATH=${mpath:-<未解析>} AG_DEPLOY_REF=${ref}"
@@ -588,7 +832,7 @@ while :; do
           '{releaseName:$rn, noWait:true, values:$values}
            + (if $tp != "" then {templatePath:$tp} else {} end)' \
           > "${RAW}/post-body.json" 2>/dev/null || { log "POST body 构造失败"; exit 2; }
-        CODE="$(genet_request POST "/api/open/helm/uc-packages/${PACKAGE_TYPE}/releases" "${RAW}/post-body.json")"
+        CODE="$(post_release)"
         case "${CODE}" in
           202)
             NAMESPACE="$(jq -r '(.namespace // "") | tostring' "${RAW}/body.json" 2>/dev/null || printf '')"
@@ -670,8 +914,11 @@ while :; do
         if [ -n "${ACCEPTED_AT}" ] && [ "$(( $(date +%s) - ACCEPTED_AT ))" -le "${GRACE}" ]; then
           set_phase accepted "release not yet visible (GET 404 within ${GRACE}s grace, §9.3)"
         else
-          finish 1 blocked "release 不可见：GET 404 超出宽限窗 ${GRACE}s（受理于 ${ACCEPTED_AT}；releaseName=${RELEASE_NAME}）" \
-            DEPLOY_FAILED release_not_visible "GET /api/open/helm/releases/${RELEASE_NAME} 404 beyond ${GRACE}s grace after acceptance"
+          # issue #315A：真实原因必须进 failure.message——POST 被栅栏/5xx 拒过时，
+          # 「404 beyond grace」只是表象，不带 POST 上下文极易误判成「Genet 没收到请求」。
+          POST_ERR_CONTEXT="$(post_err_context)"
+          finish 1 blocked "release 不可见：GET 404 超出宽限窗 ${GRACE}s（受理于 ${ACCEPTED_AT}；releaseName=${RELEASE_NAME}）${POST_ERR_CONTEXT:+；POST 曾失败：${POST_ERR_CONTEXT}}" \
+            DEPLOY_FAILED release_not_visible "GET /api/open/helm/releases/${RELEASE_NAME} 404 beyond ${GRACE}s grace after acceptance${POST_ERR_CONTEXT:+; post failed: ${POST_ERR_CONTEXT}}"
         fi
         ;;
       401|403)
