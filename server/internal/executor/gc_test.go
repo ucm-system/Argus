@@ -457,3 +457,53 @@ func TestStaleRunningAgeFor(t *testing.T) {
 		t.Fatalf("无标签时退回 25h，得到 %v", got)
 	}
 }
+
+// issue #319：managed 裸 Pod（无 job-name——文档推荐的调试姿势 `kubectl run
+// --labels=argus.io/managed=true …` 跑完就是这个形态）过去被无条件跳过，终态后永久
+// 残留（现场 dsrun5 留了 2d17h）。回收口径：终态 + 满 GCTerminalAge 双条件才删；
+// Running/未满龄保留；无标签对象不碰但计数（运维该手工清多少）。
+func TestCollectGarbageBareManagedPods(t *testing.T) {
+	barePod := func(name string, phase corev1.PodPhase, age time.Duration) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: "argus",
+				CreationTimestamp: metav1.NewTime(time.Now().Add(-age)),
+				Labels:            map[string]string{LabelManaged: "true"},
+			},
+			Status: corev1.PodStatus{Phase: phase},
+		}
+	}
+	old := barePod("argus-bare-done-2h", corev1.PodSucceeded, 2*time.Hour)
+	young := barePod("argus-bare-done-5m", corev1.PodSucceeded, 5*time.Minute)
+	running := barePod("argus-bare-running", corev1.PodRunning, 2*time.Hour)
+	unlabeled := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ucmck-manual", Namespace: "argus",
+			CreationTimestamp: metav1.NewTime(time.Now().Add(-48 * time.Hour)),
+			// 无任何标签：selector 看不见，GC 原则上不越权。
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+	ex, cs := gcExecutor(t, old, young, running, unlabeled)
+	report, err := ex.CollectGarbage(context.Background(), GCOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedPods != 1 {
+		t.Fatalf("deleted pods = %d, want 1（只回收终态满龄的裸 Pod）", report.DeletedPods)
+	}
+	if report.KeptBarePods != 2 {
+		t.Fatalf("kept bare pods = %d, want 2（未满龄 + Running）", report.KeptBarePods)
+	}
+	if report.UnlabeledTerminalPods != 1 {
+		t.Fatalf("unlabeled terminal = %d, want 1（只计数不越权）", report.UnlabeledTerminalPods)
+	}
+	if _, err := cs.CoreV1().Pods("argus").Get(context.Background(), old.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("终态满龄裸 Pod 应被回收: %v", err)
+	}
+	for _, keep := range []string{young.Name, running.Name, unlabeled.Name} {
+		if _, err := cs.CoreV1().Pods("argus").Get(context.Background(), keep, metav1.GetOptions{}); err != nil {
+			t.Fatalf("%s 应保留: %v", keep, err)
+		}
+	}
+}
