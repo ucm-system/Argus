@@ -45,7 +45,7 @@ class Store:
         self.args = args
         self.lock = threading.Lock()
         self.releases = {}   # name -> dict(created_at, ready_at, fail_at, delete_at)
-        self.counters = {"get_release": 0, "post_install": 0, "delete": 0, "get_pods": 0, "get_queue": 0}
+        self.counters = {"get_release": 0, "post_install": 0, "delete": 0, "get_pods": 0, "get_queue": 0, "fence_reject": 0}
         for name in args.preinstall or []:
             self.releases[name] = {
                 "created_at": time.time(),
@@ -202,6 +202,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"message": "releaseName is required"})
         if not REL_RE.match(name):
             return self._json(400, {"message": f"releaseName {name!r} must match {REL_RE.pattern}"})
+        # --fence N（issue #315A）：前 N 次 POST 返回 Genet namespace identity fence 500
+        #（现场原文，含 "Helmet" 错拼），模拟同 namespace 并发提交被栅栏拒；此后正常。
+        with s.lock:
+            s.counters["fence_reject"] = s.counters.get("fence_reject", 0)
+            if s.args.fence > s.counters["fence_reject"]:
+                s.counters["fence_reject"] += 1
+                return self._json(500, {"message":
+                    "Helmet release metadata namespace identity fence failed: "
+                    f'namespace "{s.args.namespace}" already has a fresh Helm reservation pending'})
         values = body.get("values")
         template_path = body.get("templatePath")
         template_id = body.get("templateId")
@@ -265,6 +274,7 @@ def main():
     ap.add_argument("--delayed-visible", type=float, default=0.0)
     ap.add_argument("--delete-pending", type=float, default=0.0)
     ap.add_argument("--pods-500", action="store_true")
+    ap.add_argument("--fence", type=int, default=0)   # 前 N 次 POST 返回 500 栅栏拒绝（issue #315A）
     ap.add_argument("--preinstall", action="append", default=[])
     args = ap.parse_args()
 

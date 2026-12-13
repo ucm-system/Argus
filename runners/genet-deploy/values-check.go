@@ -658,6 +658,10 @@ type facts struct {
 	HasEngineLikeRole      bool        `json:"has_engine_like_role"`
 	PodDefaultsAccelerator bool        `json:"pod_defaults_accelerator_declared"`
 	Roles                  []roleFacts `json:"roles,omitempty"`
+	// ModelPath 是从 roles[].files 脚本体解析出的模型路径（issue #310/#315B 的简易解析器，
+	// 变量名无关：建赋值表 → 解析 serve 命令首参/行内变量引用 → 落到绝对路径）。
+	// 空 = 没解析到（顶层 model_path 键由 run.sh 直读，优先级更高）。
+	ModelPath string `json:"model_path,omitempty"`
 }
 
 // subtreeHasKey 递归检查子树里是否存在某个键（含自身）。
@@ -744,7 +748,297 @@ func extractFacts(raw string) *facts {
 			f.PodDefaultsAccelerator = subtreeHasKey(res, "huawei.com/Ascend910")
 		}
 	}
+
+	f.ModelPath = extractModelPath(root)
 	return f
+}
+
+// ---- model_path 简易解析器（issue #315 的增强，变量名无关）-------------------------
+//
+// 现场的模型路径以 shell 形态藏在 roles[].files 的脚本体里。旧启发式只会认
+// `MODEL_PATH=` 这个名字；这里做一个受限的 shell 解析器：
+//   1. 收集赋值（可带 export 前缀）建变量表，值做 ${VAR}/$VAR 引用展开（两轮，够链式）；
+//   2. 找 serve 命令行（vllm serve …，含 `\` 续行拼接），取首参/行内变量引用，
+//      经变量表解析出**实际被加载的路径**——变量叫什么都行；
+//   3. 兜底：赋值表里「恰好一个」形态像绝对路径的值（无空格、多级目录）→ 采用；
+//      多个不同值时优先名字含 model/weight/ckpt 的，仍不唯一则宁缺勿错。
+// 解析不了返回空串（run.sh 保持原启发式/挂载推断的降级链）。
+
+// collectScripts 从树上收集所有像 shell 脚本的标量文本（files: 的值是常态；
+// 兜底也收含 vllm serve 的长标量，防 files 以外的挂载形态）。
+func collectScripts(n *node, out *[]string) {
+	if n == nil {
+		return
+	}
+	switch n.kind {
+	case kindScalar:
+		s := n.scalar
+		if len(s) >= 40 && (strings.Contains(s, "\n") || strings.Contains(s, `\n`) || strings.Contains(s, "vllm serve")) {
+			*out = append(*out, s)
+		}
+	case kindMap:
+		for _, v := range n.vals {
+			collectScripts(v, out)
+		}
+	case kindSeq:
+		for _, item := range n.items {
+			collectScripts(item, out)
+		}
+	}
+}
+
+// scriptLines 把脚本体折成逻辑行：字面量 \n（YAML 双引号标量）与真实换行都算行界，
+// 以 `\` 结尾的行与下一行拼接（serve 命令的续行形态）。
+func scriptLines(s string) []string {
+	s = strings.ReplaceAll(s, `\n`, "\n")
+	raw := strings.Split(s, "\n")
+	var out []string
+	for i := 0; i < len(raw); i++ {
+		line := strings.TrimSpace(raw[i])
+		for line != "" && strings.HasSuffix(line, `\`) && i+1 < len(raw) {
+			line = strings.TrimSuffix(line, `\`) + " " + strings.TrimSpace(raw[i+1])
+			i++
+		}
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// stripAssign 解析一行赋值：返回变量名与原始值；非赋值行返回 false。
+func stripAssign(line string) (name, value string, ok bool) {
+	s := strings.TrimSpace(line)
+	s = strings.TrimPrefix(s, "export ")
+	if s == "" || !isIdentByte(s[0]) {
+		return "", "", false
+	}
+	eq := strings.IndexByte(s, '=')
+	if eq <= 0 {
+		return "", "", false
+	}
+	name = s[:eq]
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !isIdentByte(c) && !(i > 0 && (c >= '0' && c <= '9')) {
+			return "", "", false
+		}
+	}
+	value = strings.TrimSpace(s[eq+1:])
+	return name, value, true
+}
+
+func isIdentByte(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// cleanValue 剥引号与行内注释（# 前须有空白，避免误伤路径里的 #——路径里不该有，
+// 但保守处理：只在未加引号的值上剥注释）。
+func cleanValue(v string) string {
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+		inner := v[1 : len(v)-1]
+		if v[0] == '"' {
+			inner = strings.ReplaceAll(inner, `\"`, `"`)
+		}
+		return inner
+	}
+	if i := strings.Index(v, " #"); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(v)
+}
+
+// expandRefs 把 s 里的 ${VAR}/$VAR 用表值展开（两轮足够现场出现的链式赋值）；
+// 未定义的引用原样保留（解析不出来就别瞎猜）。
+func expandRefs(s string, vars map[string]string) string {
+	for pass := 0; pass < 2; pass++ {
+		var b strings.Builder
+		for i := 0; i < len(s); i++ {
+			if s[i] != '$' {
+				b.WriteByte(s[i])
+				continue
+			}
+			if i+1 < len(s) && s[i+1] == '{' {
+				end := strings.IndexByte(s[i+2:], '}')
+				if end >= 0 {
+					name := s[i+2 : i+2+end]
+					if v, ok := vars[name]; ok {
+						b.WriteString(v)
+					} else {
+						b.WriteString(s[i : i+end+3])
+					}
+					i += end + 2
+					continue
+				}
+			}
+			j := i + 1
+			for j < len(s) && (isIdentByte(s[j]) || (s[j] >= '0' && s[j] <= '9')) {
+				j++
+			}
+			if j > i+1 {
+				if v, ok := vars[s[i+1:j]]; ok {
+					b.WriteString(v)
+				} else {
+					b.WriteString(s[i:j])
+				}
+				i = j - 1
+				continue
+			}
+			b.WriteByte('$')
+		}
+		s = b.String()
+	}
+	return s
+}
+
+// looksLikePath 判断一个（已展开的）值是否形态像模型路径：绝对路径、无空白、多级。
+func looksLikePath(v string) bool {
+	if len(v) == 0 || v[0] != '/' || strings.ContainsAny(v, " \t\n") {
+		return false
+	}
+	return strings.Count(v, "/") >= 2
+}
+
+// extractModelPath 从 values 树里解析模型路径；解析不了返回空。
+func extractModelPath(root *node) string {
+	var scripts []string
+	collectScripts(root, &scripts)
+
+	for _, script := range scripts {
+		lines := scriptLines(script)
+
+		// 1. 赋值表（原始值 + 展开值两份：展开值供路径判定，原始值供引用展开）。
+		vars := map[string]string{} // 名 → 展开后
+		raws := map[string]string{} // 名 → 清洗后未展开（展开时防自引用死循环）
+		order := []string{}         // 声明序（兜底多候选时按序取）
+		var serveLine string
+		for _, ln := range lines {
+			if serveLine == "" && (strings.Contains(ln, "vllm serve") || strings.Contains(ln, "sglang serve")) {
+				serveLine = ln
+			}
+			name, value, ok := stripAssign(ln)
+			if !ok {
+				continue
+			}
+			cleaned := cleanValue(value)
+			if _, dup := raws[name]; !dup {
+				order = append(order, name)
+			}
+			raws[name] = cleaned
+		}
+		for _, name := range order {
+			vars[name] = expandRefs(raws[name], raws)
+		}
+
+		// 2. serve 命令行：首参或行内任意变量引用，展开后形态像路径 → 采用。
+		if serveLine != "" {
+			// 首参（serve 后第一个 token）。
+			if i := strings.Index(serveLine, "serve"); i >= 0 {
+				rest := strings.TrimSpace(serveLine[i+len("serve"):])
+				if tok := firstToken(rest); tok != "" {
+					if v := resolveToken(tok, vars); looksLikePath(v) {
+						return v
+					}
+				}
+			}
+			// 行内其余 $VAR 引用（--model $W、--tokenizer $T 之类）。
+			for _, name := range varNamesIn(serveLine) {
+				if v, ok := vars[name]; ok && looksLikePath(v) {
+					return v
+				}
+			}
+		}
+
+		// 3. 兜底：赋值表里形态像路径的值。唯一 → 采用；多个 → 名字含
+		//    model/weight/ckpt 的优先，仍不唯一则宁缺勿错。
+		var candidates []string
+		for _, name := range order {
+			if looksLikePath(vars[name]) {
+				candidates = append(candidates, vars[name])
+			}
+		}
+		distinct := map[string]bool{}
+		var uniq []string
+		for _, c := range candidates {
+			if !distinct[c] {
+				distinct[c] = true
+				uniq = append(uniq, c)
+			}
+		}
+		if len(uniq) == 1 {
+			return uniq[0]
+		}
+		if len(uniq) > 1 {
+			for _, c := range uniq {
+				for _, name := range order {
+					if vars[name] == c && nameHintMatches(name) {
+						return c
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func nameHintMatches(name string) bool {
+	ln := strings.ToLower(name)
+	return strings.Contains(ln, "model") || strings.Contains(ln, "weight") ||
+		strings.Contains(ln, "ckpt") || strings.Contains(ln, "checkpoint")
+}
+
+func firstToken(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, " \t"); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
+// resolveToken 解析 serve 首参：剥引号；$VAR/${VAR} 查表；字面量原样。
+func resolveToken(tok string, vars map[string]string) string {
+	tok = strings.Trim(tok, `"'`)
+	if strings.HasPrefix(tok, "$") {
+		name := strings.TrimPrefix(strings.TrimPrefix(tok, "$"), "{")
+		name = strings.TrimSuffix(name, "}")
+		return vars[name]
+	}
+	return tok
+}
+
+// varNamesIn 收集一行里的所有 $VAR/${VAR} 名（去重，按出现序）。
+func varNamesIn(line string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for i := 0; i < len(line); i++ {
+		if line[i] != '$' {
+			continue
+		}
+		var name string
+		if i+1 < len(line) && line[i+1] == '{' {
+			end := strings.IndexByte(line[i+2:], '}')
+			if end < 0 {
+				continue
+			}
+			name = line[i+2 : i+2+end]
+			i += end + 2
+		} else {
+			j := i + 1
+			for j < len(line) && (isIdentByte(line[j]) || (line[j] >= '0' && line[j] <= '9')) {
+				j++
+			}
+			if j == i+1 {
+				continue
+			}
+			name = line[i+1 : j]
+			i = j - 1
+		}
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // ---- 入口 ----
