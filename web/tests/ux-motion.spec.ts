@@ -24,40 +24,46 @@ test('① 命令面板关闭时有退场动画，随后真正卸载', async ({ p
   const panel = page.locator('[data-command-menu]')
   await expect(panel).toBeVisible()
 
-  await page.keyboard.press('Escape')
-  await page.waitForFunction(
-    () => document.querySelector('[data-command-menu]')?.getAttribute('data-state') === 'closed',
-    undefined,
-    { timeout: 5_000 },
-  )
-
-  const exiting = await panel.evaluate((node) => {
-    const style = getComputedStyle(node)
-    return { name: style.animationName, duration: style.animationDuration }
+  /* 退场窗口只有 150ms：从 Node 侧轮询容易错过（CI 上尤其）。改成**先在页内挂一个按帧采样器**，
+     它在节点变成 closed 的那一帧记下动画名与时长，节点消失后自然停。 */
+  await page.evaluate(() => {
+    const store = window as Window & { __exitSample?: { name: string; duration: string } | null }
+    store.__exitSample = null
+    const tick = () => {
+      const node = document.querySelector('[data-command-menu]')
+      if (!node) return
+      if (node.getAttribute('data-state') === 'closed' && !store.__exitSample) {
+        const style = getComputedStyle(node)
+        store.__exitSample = { name: style.animationName, duration: style.animationDuration }
+      }
+      window.requestAnimationFrame(tick)
+    }
+    window.requestAnimationFrame(tick)
   })
-  expect(exiting.name).not.toBe('none')
-  expect(exiting.duration).not.toBe('0s')
+
+  await page.keyboard.press('Escape')
   // 动画播完必须真的卸载：不能留一个看不见的节点常驻 DOM
   await expect(panel).toHaveCount(0)
+
+  const exiting = await page.evaluate(() => (window as Window & { __exitSample?: { name: string; duration: string } | null }).__exitSample ?? null)
+  expect(exiting, '关闭过程中应有一帧处于 data-state=closed').not.toBeNull()
+  expect(exiting?.name).not.toBe('none')
+  expect(exiting?.duration).not.toBe('0s')
 })
 
-test('② prefers-reduced-motion：退场被压到 0，节点照常卸载', async ({ page }) => {
+test('② prefers-reduced-motion：动画被压到 0（直接看到终态），节点照常卸载', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('/')
   await page.keyboard.press('Control+k')
   const panel = page.locator('[data-command-menu]')
   await expect(panel).toBeVisible()
 
-  await page.keyboard.press('Escape')
-  await page.waitForFunction(
-    () => document.querySelector('[data-command-menu]')?.getAttribute('data-state') === 'closed',
-    undefined,
-    { timeout: 5_000 },
-  )
-
+  // 打开态就能量到：全局 reduced-motion 把动画时长压到 ~0，用户直接看到终态（不播入场）
   const duration = await panel.evaluate((node) => getComputedStyle(node).animationDuration)
   const ms = duration.endsWith('ms') ? Number.parseFloat(duration) : Number.parseFloat(duration) * 1000
   expect(ms).toBeLessThanOrEqual(1)
+
+  await page.keyboard.press('Escape')
   await expect(panel).toHaveCount(0)
 })
 
