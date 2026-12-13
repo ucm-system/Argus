@@ -234,7 +234,8 @@ paths:
       summary: 当前用户与角色
       description: |
         07 §2.4 认证端点表、C-8.2：`GET /me` 返回 `{user, role}`。本实例另带两个非核心字段：
-        `csrf_token`（UI 写操作双提交用，Bearer 调用方可忽略）与 `groups`（身份源里的组）。
+        `csrf_token`（UI 写操作双提交用，Bearer 调用方可忽略）与 `groups`（身份源里的组）；
+        以及 `display_name`（issue #322：IdP 展示名，只用于 UI，缺失回落工号）。
       tags: [auth]
       responses:
         '200':
@@ -246,6 +247,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/users:
+    get:
+      operationId: listUsers
+      summary: 用户展示名目录（提交人列/筛选下拉显示姓名用）
+      description: |
+        issue #322：只做展示，不参与鉴权——身份仍是工号（RBAC / AG_ADMIN_USERS /
+        AG_ROLE_MAP 不读本目录）。默认全量（行数量级 = 组织内用过 Argus 的人数）；
+        `?subs=` 逗号分隔可限定。只回 sub + display_name，不回 email（避免 PII 面扩大）。
+        不做历史回填：老任务提交人等当事人下次登录自然补齐。
+      tags: [auth]
+      parameters:
+        - name: subs
+          in: query
+          required: false
+          description: 逗号分隔的工号列表（限定返回）；缺省全量
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 展示名目录
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserDirectory'
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
@@ -5708,6 +5743,32 @@ components:
           items:
             type: string
           description: 身份源里的组；组到角色的映射在服务端配置（`groups:role`），不硬编码
+        display_name:
+          type: string
+          description: |
+            IdP 展示名（issue #322：只用于 UI——右上角、提交人列、署名；身份仍用工号，
+            RBAC/白名单不匹配本字段）。仅在 IdP 给了姓名且 ≠ subject 时出现（omitempty）；
+            缺失时 UI 回落 `user:<subject>` 原文。
+
+    UserDirectory:
+      type: object
+      description: '`GET /api/v1/users` 的应答（issue #322）：展示名目录（提交人列/筛选
+        下拉显示别人的姓名）。只回 sub + display_name，不回 email（避免 PII 面扩大）；
+        身份仍用工号，本目录不参与鉴权。'
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [sub, display_name]
+            properties:
+              sub:
+                type: string
+                description: "IdP subject（工号，与 tasks.submitted_by 去掉 user: 前缀后同值）"
+              display_name:
+                type: string
+                description: IdP 给的姓名
 
     TokenCreateRequest:
       type: object

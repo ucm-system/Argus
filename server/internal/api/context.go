@@ -20,6 +20,7 @@ const (
 	ctxKeyEmail
 	ctxKeyGroups
 	ctxKeyVia
+	ctxKeyDisplayName
 )
 
 // WithIdentityFull 注入完整身份（oidc 模式用：含 email/groups/凭据来源）。
@@ -28,6 +29,20 @@ func WithIdentityFull(ctx context.Context, user, role, email string, groups []st
 	ctx = context.WithValue(ctx, ctxKeyEmail, email)
 	ctx = context.WithValue(ctx, ctxKeyGroups, groups)
 	return context.WithValue(ctx, ctxKeyVia, via)
+}
+
+// WithDisplayName 注入展示名（issue #322：IdP 姓名，只用于 UI；缺失/独立运行为空，
+// UI 回落工号）。
+func WithDisplayName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, ctxKeyDisplayName, name)
+}
+
+// DisplayName 取当前用户展示名（dev/未登录过 IdP 的用户为空）。
+func DisplayName(ctx context.Context) string {
+	if v, ok := ctx.Value(ctxKeyDisplayName).(string); ok {
+		return v
+	}
+	return ""
 }
 
 // Email 取当前用户邮箱（dev 模式为空）。

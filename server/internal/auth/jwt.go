@@ -29,6 +29,20 @@ type jwtClaims struct {
 // rawClaims 保留任意 claim，便于按 AG_OIDC_ROLE_CLAIM 取 groups（含数组/字符串两种形态）。
 type rawClaims map[string]any
 
+// oidcDisplayFallbacks 是展示名的字段顺序（issue #322：与 oauth2 同一套口径，
+// name → preferred_username → email）。
+var oidcDisplayFallbacks = []string{"name", "preferred_username", "email"}
+
+// displayFromRaw 按 oidcDisplayFallbacks 从原始 claims 取展示名。
+func displayFromRaw(raw rawClaims) string {
+	for _, key := range oidcDisplayFallbacks {
+		if v := fieldString(raw, key); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // jwks 是 JWKS 文档（只取 RSA 签名 key）。
 type jwks struct {
 	Keys []jwk `json:"keys"`

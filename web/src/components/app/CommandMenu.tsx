@@ -7,6 +7,7 @@ import type { Runner, Task } from '@/api/types'
 import { TaskStatusDot } from '@/components/app/StatusBadge'
 import { useExitPresence } from '@/hooks/use-exit-presence'
 import { useIdentity } from '@/hooks/useIdentity'
+import { useUserNames } from '@/hooks/useUserNames'
 import { hasRole, type Role } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 
@@ -170,6 +171,7 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
   const q = query.trim().toLowerCase()
   const match = useCallback((text: string) => !q || text.toLowerCase().includes(q), [q])
 
+  const { nameOf } = useUserNames()
   const groups = useMemo<CommandGroup[]>(() => {
     const result: CommandGroup[] = []
 
@@ -186,13 +188,13 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
       })
     }
     for (const task of tasks) {
-      if (!match(`${task.name} ${task.id} ${task.submitted_by}`)) continue
+      if (!match(`${task.name} ${task.id} ${task.submitted_by} ${nameOf(task.submitted_by)}`)) continue
       taskItems.push({
         id: `task:${task.id}`,
         label: task.name || task.id,
         hint: task.id,
         status: task.status,
-        keywords: `${task.name} ${task.id} ${task.submitted_by}`,
+        keywords: `${task.name} ${task.id} ${task.submitted_by} ${nameOf(task.submitted_by)}`,
         run: () => navigate(`/tasks/${encodeURIComponent(task.id)}`),
       })
     }
@@ -229,7 +231,7 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
       if (runnerItems.length > 0) result.push({ label: 'Runner', items: runnerItems })
     }
     return result
-  }, [auth, match, navigate, pathname, q, query, runners, tasks])
+  }, [auth, match, nameOf, navigate, pathname, q, query, runners, tasks])
 
   const flat = useMemo(() => groups.flatMap((group) => group.items), [groups])
 
