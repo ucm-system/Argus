@@ -528,6 +528,10 @@ check_eq "S21: identity.attempt" "1" "$(jf "$F" 'd["identity"]["attempt"]')"
 check_eq "S21: identity.runner" "genet-deploy" "$(jf "$F" 'd["identity"]["runner"]')"
 check_eq "S21: identity.submitted_by（原文保留，审计用）" "user:u1234567" "$(jf "$F" 'd["identity"]["submitted_by"]')"
 check_eq "S21: identity.user_label（脱敏，可作 K8s label value）" "u1234567" "$(jf "$F" 'd["identity"]["user_label"]')"
+# userName 进 podName（issue #310 终极落地）：提交者片段进 release 名 → Genet 派生的
+# 工作负载/Pod 名前缀自带提交者；hash 前缀不变（与 relname 同式，幂等键语义不变）。
+check_eq "S21: release_name 带用户片段" "$(relname t-s21 1)-u1234567" "$(jf "$F" 'd["release_name"]')"
+check_contains "S21: label_selector 带用户片段" "-u1234567" "$(jf "$F" 'd["label_selector"]')"
 assert_state "${CASE}" "ready" "none"
 stop_stub
 

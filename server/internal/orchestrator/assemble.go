@@ -786,11 +786,14 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 	if m.Task.Deploy != nil && deploySpec != nil {
 		sum := sha256.Sum256([]byte(m.Task.Deploy.Input))
 		p.DeployDoc = &domain.DeployDoc{
-			Runner:      deploySpec.Name,
-			Version:     deploySpec.Version,
-			Input:       m.Task.Deploy.Input,
-			SpecDigest:  hex.EncodeToString(sum[:]),
-			ReleaseName: domain.ReleaseName(taskID, 1),
+			Runner:     deploySpec.Name,
+			Version:    deploySpec.Version,
+			Input:      m.Task.Deploy.Input,
+			SpecDigest: hex.EncodeToString(sum[:]),
+			// 提交者片段进 release 名（issue #310：userName 合法进 podName）。这是
+			// attempt 1 的预览值——runner 按 D-44 同式逐 attempt 派生，快照随执行刷新
+			//（deploystate.Project 注释），FindTaskIDByReleaseName 读刷新后的值。
+			ReleaseName: domain.ReleaseNameWithUser(taskID, 1, actor),
 		}
 		if raw, err := json.Marshal(p.DeployDoc); err == nil {
 			t.Deploy = raw
