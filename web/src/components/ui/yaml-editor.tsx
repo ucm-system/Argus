@@ -45,7 +45,7 @@ export interface YamlEditorProps {
   showLineNumbers?: boolean
   /** 顶部工具条标题（缺省用 aria-label）；样式对齐 shadcn `InputGroup`：`block-start` 工具条 + `block-end` 提示条 */
   title?: string
-  /** 底部提示行右侧文案（例如「2 空格缩进 · Ctrl/⌘+Enter 提交」） */
+  /** 底部提示行右侧文案（只写真实存在的交互，例如「2 空格缩进」；没有实现的快捷键不要写进提示） */
   hint?: string
   /** YAML 解析错误位置：给了就把该行/该列标成错误并滚过去 */
   error?: YamlEditorError | null

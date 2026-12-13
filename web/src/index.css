@@ -352,12 +352,14 @@
   }
 
   /* 标题统一收字距（shadcn 的 tracking-tight = -0.025em）：
-     不靠每个组件各写一遍 tracking-*，保证整站标题节奏一致。 */
+     不靠每个组件各写一遍 tracking-*，保证整站标题节奏一致。
+     `text-wrap: balance` 让多行标题在中文里不出现"末行只剩一个字"的孤字。 */
   h1,
   h2,
   h3,
   h4 {
     letter-spacing: -0.025em;
+    text-wrap: balance;
   }
 
   /* 焦点环兜底：组件自己用 `focus-visible:ring-[3px]` 覆盖掉这层 outline；

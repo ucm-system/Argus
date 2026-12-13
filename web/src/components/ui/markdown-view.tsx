@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
  * 选 `react-markdown` 的理由：默认**不渲染原始 HTML**（不引入 `dangerouslySetInnerHTML`），
  * 也就不需要再挂 DOMPurify；`remark-gfm` 只补表格/删除线/任务列表这几样报告里真会用到的。
  *
- * 尺寸按 shadcn 的排版习惯：正文 14px、标题 `tracking-tight`、段落 `leading-[16px]`，
+ * 尺寸按 shadcn 的排版习惯：正文 14px、标题 `tracking-tight`、段落 24px 行高（中文长文要留呼吸），
  * 表格沿用仓里的 `border-line` 发丝线。颜色只管语义（`text-fg` / `muted-foreground`），
  * 不顺带把 markdown 里的 HTML class 当样式通道。
  */
@@ -26,7 +26,7 @@ export function MarkdownView({
 }) {
   const prose = compact
     ? [
-        'text-xs leading-[18px] text-fg-2',
+        'text-xs leading-[20px] text-fg-2',
         '[&_p]:my-1 [&_p]:text-fg-2',
         '[&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:my-1 [&_ol]:list-decimal [&_ol]:pl-4',
         '[&_li]:my-0.5',
@@ -41,7 +41,8 @@ export function MarkdownView({
         '[&_hr]:my-2 [&_hr]:border-line',
       ]
     : [
-        'max-h-[32rem] overflow-auto text-sm leading-[16px] text-fg-2',
+        /* 长文（文档页 / report.md）用 24px 行高：14px 正文配 16px 行高时中文段落挤成一坨 */
+        'max-h-[32rem] overflow-auto text-sm leading-[24px] text-fg-2',
         '[&_h1]:mb-2 [&_h1]:mt-4 [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:tracking-tight [&_h1]:text-fg',
         '[&_h2]:mb-2 [&_h2]:mt-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:tracking-tight [&_h2]:text-fg',
         '[&_h3]:mb-1.5 [&_h3]:mt-3 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-fg',

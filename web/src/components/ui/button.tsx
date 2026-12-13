@@ -10,6 +10,7 @@ type Size = 'sm' | 'md'
  *  - 高度：md = h-9（36）/ sm = h-8（32），**可点面积都 ≥32px**；
  *  - 字：text-sm font-medium（md）/ text-xs（sm）；
  *  - hover **只动颜色**（`/90` 或 `bg-accent`），不缩放、不加阴影（shadcn 没有 `active:scale`）；
+ *    按下（`:active`）比 hover 再深一档，同样只动颜色——按钮"被按下去"要有回应；
  *  - 焦点：`ring-[3px] ring-ring/50` + `border-ring`（全站统一）；
  *  - 禁用：`pointer-events-none opacity-50`；
  *  - 图标：尺寸由组件兜底（16px），调用点只写 `data-icon="inline-start|inline-end"`。
@@ -26,14 +27,14 @@ type Size = 'sm' | 'md'
 const VARIANTS: Record<Variant, string> = {
   // 主按钮 = 行动强调色（蓝）：链接 / 选中 / 焦点环 / 主按钮同源，一屏只有一个
   primary:
-    'border border-primary bg-primary text-primary-fg shadow-xs hover:bg-primary/90 hover:border-primary/90',
+    'border border-primary bg-primary text-primary-fg shadow-xs hover:bg-primary/90 hover:border-primary/90 active:bg-primary/80 active:border-primary/80',
   secondary:
-    'border border-line bg-surface text-fg-2 shadow-xs hover:bg-line-soft hover:text-fg',
-  ghost: 'border border-transparent text-fg-2 hover:bg-line-soft hover:text-fg',
-  danger: 'border border-danger bg-danger text-danger-fg shadow-xs hover:bg-danger/90',
+    'border border-line bg-surface text-fg-2 shadow-xs hover:bg-line-soft hover:text-fg active:bg-surface-3',
+  ghost: 'border border-transparent text-fg-2 hover:bg-line-soft hover:text-fg active:bg-surface-3',
+  danger: 'border border-danger bg-danger text-danger-fg shadow-xs hover:bg-danger/90 active:bg-danger/80',
   // 红描边：破坏性但需要先确认的动作（取消 Task）——要像按钮，但不是一屏里那个实心主按钮
-  dangerOutline: 'border border-danger/40 bg-surface text-danger-text shadow-xs hover:border-danger/60 hover:bg-danger-weak',
-  dangerGhost: 'border border-transparent text-danger-text hover:bg-danger-weak',
+  dangerOutline: 'border border-danger/40 bg-surface text-danger-text shadow-xs hover:border-danger/60 hover:bg-danger-weak active:border-danger active:bg-danger-chip',
+  dangerGhost: 'border border-transparent text-danger-text hover:bg-danger-weak active:bg-danger-chip',
 }
 
 const SIZES: Record<Size, string> = {

@@ -310,7 +310,7 @@ export function DeployYamlLibraryPage() {
                         type="button"
                         onClick={() => setOpenId(entry.id)}
                         aria-label={`查看 ${entry.model} 的部署 yaml`}
-                        className="group block text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                        className="group flex min-h-8 w-full items-center text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                       >
                         <span className="text-sm font-medium text-fg group-hover:text-primary-text group-hover:underline">
                           {entry.model}
