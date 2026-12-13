@@ -130,12 +130,20 @@ func run() error {
 		ImageOverrides: cfg.RunnerImageOverrides,
 	})
 	runnersDir := resolveRunnersDir(cfg.RunnersDir, logger)
-	if _, err := reg.Load(ctx, runnersDir); err != nil {
-		// K-3：注册表有错 → 拒绝启动（只有 controller 角色需要强校验）。
+	regDiff, err := reg.Load(ctx, runnersDir)
+	if err != nil {
+		// K-3：注册表**结构性**错误 → 拒绝启动（只有 controller 角色需要强校验）。
 		if cfg.Role.RunsController() {
 			return fmt.Errorf("Runner 注册表校验失败（%s）: %w", runnersDir, err)
 		}
 		logger.Warn("Runner 注册表校验失败，api 继续启动", "err", err, "dir", runnersDir)
+	}
+	// issue #309：同版本不同内容的冲突在 Scan 内降级（保留原注册内容继续服务），
+	// 这里补一条带定位提示的 WARN——冲突条目实际生效的镜像以库里注册的为准。
+	if len(regDiff.Conflicts) > 0 {
+		logger.Warn("Runner 注册表存在同版本内容冲突（保留原注册内容继续服务）",
+			"conflicts", regDiff.Conflicts, "dir", runnersDir,
+			"hint", "抬高 runner.yaml version 或还原内容后重扫；排障先核对 runners 表 version 与 image tag 是否一致（issue #309）")
 	}
 	logger.Info("Runner 注册表就绪", "dir", runnersDir, "count", reg.Len())
 

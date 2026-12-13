@@ -330,18 +330,63 @@ func TestScanRegistersAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestScanRefusesSameVersionDifferentContent(t *testing.T) {
+func TestScanDegradesSameVersionDifferentContent(t *testing.T) {
+	// issue #309：同版本不同内容**不再拒绝启动**——降级为 WARN + 保留原注册内容
+	//（一次内容改动不该造成平台级 CrashLoop，现场连修复动作都做不了）。
 	root := t.TempDir()
 	writeRunnerDir(t, root, "my-runner", validManifest)
 	reg := New(NewMemoryStore(), Options{})
 	if _, err := reg.Scan(context.Background(), root); err != nil {
 		t.Fatalf("Scan#1: %v", err)
 	}
-	// 改内容不改版本 → 拒绝。
+	// 改内容不改版本 → 不报错，冲突进 diff.Conflicts，注册表继续服务原内容。
 	writeRunnerDir(t, root, "my-runner", strings.Replace(validManifest, "cpu: \"1\"", "cpu: \"2\"", 1))
-	_, err := reg.Scan(context.Background(), root)
-	if err == nil || !errorIs(err, ErrVersionPinned) {
-		t.Fatalf("err = %v, want ErrVersionPinned", err)
+	diff, err := reg.Scan(context.Background(), root)
+	if err != nil {
+		t.Fatalf("Scan#2: %v（pinned 冲突应降级，issue #309）", err)
+	}
+	if len(diff.Conflicts) != 1 || diff.Conflicts[0] != "my-runner@1.2.3" {
+		t.Fatalf("diff.Conflicts = %+v", diff.Conflicts)
+	}
+	spec, err := reg.Resolve(context.Background(), "my-runner", "")
+	if err != nil {
+		t.Fatalf("Resolve: %v（冲突条目应保留原注册内容）", err)
+	}
+	if spec.Key() != "my-runner@1.2.3" {
+		t.Errorf("spec = %s", spec.Key())
+	}
+}
+
+func TestScanStoreConflictKeepsStoredRegistration(t *testing.T) {
+	// #309 现场形态：库里的 1.0.12（旧内容）vs ConfigMap 盘上的 1.0.12（新内容）。
+	// 新进程 Load → 冲突降级 → 继续解析**库里那份**（任务照常提交，WARN 提示运维）。
+	root := t.TempDir()
+	writeRunnerDir(t, root, "my-runner", validManifest)
+	store := NewMemoryStore()
+	reg1 := New(store, Options{})
+	if _, err := reg1.Scan(context.Background(), root); err != nil {
+		t.Fatalf("Scan#1: %v", err)
+	}
+	// 盘上内容变化（模拟 ConfigMap 改动），新注册表进程从同一 store 启动。
+	writeRunnerDir(t, root, "my-runner", strings.Replace(validManifest, "cpu: \"1\"", "cpu: \"2\"", 1))
+	reg2 := New(store, Options{})
+	diff, err := reg2.Load(context.Background(), root)
+	if err != nil {
+		t.Fatalf("Load: %v（库 vs 盘冲突应降级，issue #309）", err)
+	}
+	if len(diff.Conflicts) != 1 || diff.Conflicts[0] != "my-runner@1.2.3" {
+		t.Fatalf("diff.Conflicts = %+v", diff.Conflicts)
+	}
+	spec, err := reg2.Resolve(context.Background(), "my-runner", "")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if spec.Key() != "my-runner@1.2.3" {
+		t.Errorf("spec = %s", spec.Key())
+	}
+	// 冲突条目不进 removed/orphaned 分支：目录仍在，原注册保持启用。
+	if len(diff.Removed) != 0 {
+		t.Errorf("diff.Removed = %+v（冲突条目不应被标 orphaned）", diff.Removed)
 	}
 }
 

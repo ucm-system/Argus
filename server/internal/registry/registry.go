@@ -178,6 +178,7 @@ type Options struct {
 	// Logf 是可选的日志钩子（nil 即静默）。
 	Logf func(format string, args ...any)
 	// AllowContentChange 仅测试使用：允许同版本不同内容（生产必须 false）。
+	// 生产路径的冲突处理见 Scan 的 ErrVersionPinned 降级分支（WARN + 保留原内容，#309）。
 	AllowContentChange bool
 	// ImagePrefixMap 重写内置 Runner 镜像的**仓库前缀**（内网镜像代理场景）：
 	// key 是被替换的前缀（如 `ghcr.io/ucm-system/`），value 是替换后的前缀
@@ -247,10 +248,16 @@ type SyncDiff struct {
 	Unchanged []string `json:"unchanged"`
 	Changed   []string `json:"changed"`
 	Removed   []string `json:"removed"`
+	// Conflicts（issue #309）：本次扫描里「同版本不同内容」被降级处理的 key。
+	// 这些条目**保留库里/内存里上一份注册内容继续服务**（不注册盘上新内容、不标
+	// orphaned），调用方据此 WARN 告警；抬 version 或还原内容后重扫即恢复。
+	Conflicts []string `json:"conflicts,omitempty"`
 }
 
 // Registry 是 Runner 注册表。内存快照服务于热路径（Resolve/List），
-// 持久化通过 Store 完成；启动扫描失败即拒绝启动（K-3：不做运行时更新）。
+// 持久化通过 Store 完成。K-3：不做运行时更新——结构性校验错误（坏 yaml、name 不符、
+// clean_runner 配对断裂）启动即拒绝；「同版本不同内容」降级为 WARN + 保留原注册内容
+// （issue #309：一次内容改动不该造成平台级启动失败）。
 type Registry struct {
 	mu      sync.RWMutex
 	records map[string]Record // key = name@version
@@ -321,9 +328,20 @@ func (r *Registry) Scan(ctx context.Context, dir string) (SyncDiff, error) {
 	for _, k := range keys {
 		rec := found[k]
 		if err := r.apply(ctx, rec, &diff); err != nil {
+			// issue #309：同版本不同内容**不再拦死整个 argusd 启动**——一次内容改动
+			//（哪怕只改 ConfigMap 里 runner.yaml 的一个注释）曾让平台整体 CrashLoop，
+			// 现场连修复动作都做不了。降级为 WARN：保留库里/内存里上一份注册内容继续
+			// 服务（不注册盘上新内容；目录仍在 → 不进 removed/orphaned 分支），冲突
+			// key 列进 diff.Conflicts 供调用方告警。其余校验错误维持 K-3 fail fast。
+			if errors.Is(err, ErrVersionPinned) {
+				r.opts.Logf("registry: WARN %v（保留原注册内容继续服务；抬高 version 或还原内容后重扫，issue #309）", err)
+				diff.Conflicts = append(diff.Conflicts, k)
+				continue
+			}
 			return diff, err
 		}
 	}
+	sort.Strings(diff.Conflicts)
 
 	// 目录里消失的只标记 orphaned，不自动删（§5.6.1）。
 	//

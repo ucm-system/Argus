@@ -536,10 +536,10 @@ func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) 
 ## 10 Runner Registry
 | 项 | 默认 |
 |---|---|
-| 来源与触发 | 平台镜像内 `/app/runners`（Dockerfile `COPY runners/ /app/runners/`；`AG_RUNNERS_DIR` 仅开发/灰度覆盖）。**不做运行时更新**（K-3）：启动时扫描并校验一次，不提供同步 API；坏 `runner.yaml` 在 CI 就该被拦住，运行时校验失败则**拒绝启动**（fail fast） |
+| 来源与触发 | 平台镜像内 `/app/runners`（Dockerfile `COPY runners/ /app/runners/`；`AG_RUNNERS_DIR` 仅开发/灰度覆盖）。**不做运行时更新**（K-3）：启动时扫描并校验一次，不提供同步 API；坏 `runner.yaml` 在 CI 就该被拦住（runner.yml / release.yml 的 discover 阶段跑 `scripts/check-runner-image-tag.sh` 断言 image tag == version，issue #309），运行时**结构性**校验失败则**拒绝启动**（fail fast） |
 | 范围 | 只看 `runners/*/` 根的 `runner.yaml`；entry 文件由 `runner.yaml.entry` 指向（文件名不限，§5.2）。`build/`、`tests/`、`run-local.sh`、`.local/` 不参与（§5.5） |
 | 内置角色 | `service-deploy` / `service-clean` / `endpoint-probe` 随平台镜像同目录扫描（`role: deploy/clean` 仅允许出现在这三个内置目录，见下 #5）；用户目录声明这两个角色一律拒绝 |
-| 输出 | 启动时 `SyncDiff{added, unchanged, changed, removed}` + 逐条 `FieldError{path, message}`；**同版本不同内容 → 拒绝启动**（`RUNNER_VERSION_PINNED`，K-3） |
+| 输出 | 启动时 `SyncDiff{added, unchanged, changed, removed, conflicts}` + 逐条 `FieldError{path, message}`。**同版本不同内容分两路**（issue #309）：目录扫描发现 → **降级为 WARN + 保留库里/内存里上一份注册内容继续服务**（`diff.conflicts` 记录冲突 key，主进程打一条带定位提示的 WARN；一次内容改动不该造成平台级启动失败，现场 CrashLoop 下连修复动作都做不了）；管理面上传（`registerRaw`）→ 仍拒绝 `RUNNER_VERSION_PINNED`（显式写操作要响亮失败）。抬 version 或还原内容后重扫即恢复 |
 | 镜像引用 | `runner.yaml` 的 `image` 是 **CI 发布的默认引用**（`ghcr.io/<owner>/argus-runner-<name>:<version>`，05 §8）；部署侧可用 `AG_RUNNER_IMAGE_PREFIX_MAP`（整批换仓库前缀，最长前缀优先）与 `AG_RUNNER_IMAGE_OVERRIDES`（按 runner 名整体指定）改写——Helm values `runners.imagePrefixMap` / `runners.imageOverrides` 注入。改写**不参与 ContentSHA**：内网换仓库不 fork yaml、不升 version，两个部署对同一 `name@version` 的钉死判定一致 |
 
 | # | 校验项（不过即 `RUNNER_INVALID`，带字段路径） |

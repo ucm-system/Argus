@@ -81,6 +81,11 @@ jobs:
       merge_matrix: ${{ steps.list.outputs.merge_matrix }}
     steps:
       - uses: actions/checkout@v4
+      # issue #309：发版构建 tag 取 version、注册镜像取 runner.yaml image，两条线
+      # 互不校验——构建出来的镜像是对的、DB 注册的却是旧的，修复「静默不生效」。
+      # 带病清单在这里响亮失败，不许进构建矩阵。
+      - name: 一致性断言：runner.yaml image tag == version
+        run: bash scripts/check-runner-image-tag.sh
       - id: list
         name: 生成发布矩阵（平台 3 件 + 全部 Runner × 双架构）
         run: |

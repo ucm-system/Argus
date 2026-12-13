@@ -53,7 +53,10 @@ description: Argus 发版流程——chart 版本三件套、tag 触发一条流
    `ghcr.io/ucm-system/argus-runner-<name>:<version>` 且带 index digest。禁止
    `agentx@1.0.19` 这种散文简写、禁止只列平台镜像不列 Runner（v0.6.0 翻车点）。
 2. **Runner 版本一律取 `runner.yaml.version`**，不许跟平台 tag 套号（v0.2.0 教训：
-   `argus-runner-*:0.2.0` 装的是 endpoint-probe 1.0.3）。
+   `argus-runner-*:0.2.0` 装的是 endpoint-probe 1.0.3）。runbook 的「Runner 版本变化」表
+   **带上 image tag 列**（issue #309：现场按 version 以为镜像也对齐了，实际注册的
+   `image:` 行还是旧 tag；发布 CI 的 `scripts/check-runner-image-tag.sh` 已断言
+   image tag == version，runbook 表是给现场人工复核的第二道）。
 3. **清单里的 digest 是本次 run 的实测值**（平台与 Runner 都由 release.yml 构建产出，
    机器事实，不许手改）。
 4. **正文自包含**：四段是主体，不能一句「完整说明见 docs/runbook/…」把正文挂到
