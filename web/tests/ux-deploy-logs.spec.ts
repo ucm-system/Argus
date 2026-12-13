@@ -77,7 +77,7 @@ test('落盘缺失：下载 404 显示还没落盘，不弹红色错误', async 
     mod.mockApi.downloadFile = async () => { throw new client.ApiClientError(404, { code: 'NOT_FOUND', message: 'not on disk', retryable: false }) }
   })
   await page.getByTestId('download-deploy-log').click()
-  await expect(page.getByTestId('deploy-log-download-notice')).toHaveText('该 Pod 的日志还没落盘（可能刚创建）')
+  await expect(page.getByTestId('deploy-log-download-notice')).toHaveText('该 Pod 的日志还没写入磁盘（可能刚创建）')
   await expect(page.getByTestId('deploy-log-download-error')).toHaveCount(0)
 })
 

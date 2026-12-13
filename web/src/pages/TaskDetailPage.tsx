@@ -173,7 +173,13 @@ export function TaskDetailPage() {
           {detail ? <TaskStatusBadge status={headerStatus ?? detail.status} /> : null}
           <span className="flex min-w-0 items-center gap-0.5"><span data-testid="task-id" className="truncate font-mono text-xs text-fg-3">{taskId}</span><CopyButton value={taskId} label="复制 Task ID" copiedLabel="已复制 Task ID" testId="copy-task-id" /></span>
         </div>
-        {detail && !terminal ? <Button variant="dangerOutline" size="sm" data-testid="cancel-task" disabled={Boolean(blocked)} title={blocked ?? undefined} onClick={() => setConfirmOpen(true)}>取消 Task</Button> : null}
+        {detail && !terminal ? (
+          <div className="flex items-center gap-2">
+            <Button variant="dangerOutline" size="sm" data-testid="cancel-task" disabled={Boolean(blocked)} title={blocked ?? undefined} onClick={() => setConfirmOpen(true)}>取消 Task</Button>
+            {/* 禁用按钮的 title 鼠标读不到（disabled:pointer-events-none）：原因要看得见 */}
+            {blocked ? <span className="text-2xs text-fg-3">{blocked}</span> : null}
+          </div>
+        ) : null}
       </div>
       {detail ? (
         <p className="-mt-3 text-xs text-fg-3">

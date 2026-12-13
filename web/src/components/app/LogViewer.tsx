@@ -75,6 +75,7 @@ export function LogViewer({
   pending = null,
   expandTitle,
   expandDescription,
+  endedLabel,
 }: {
   text: string
   loading?: boolean
@@ -84,6 +85,8 @@ export function LogViewer({
   live?: boolean
   /** Task 已到终态：明确告诉用户日志不再更新 */
   ended?: boolean
+  /** 「不再更新」的措辞：缺省说 Task；只有当前 Runner 结束时由调用方换成 Runner 口径 */
+  endedLabel?: string
   lastUpdatedAt?: number | null
   appended?: number
   onRetry?: () => void
@@ -145,7 +148,7 @@ export function LogViewer({
 
   const dialogDescription = expandDescription ?? ([
     coverage ? `覆盖 ${coverage}` : null,
-    live ? '实时追加中' : ended ? 'Task 已结束，日志不再更新' : null,
+    live ? '实时追加中' : ended ? (endedLabel ?? 'Task 已结束，日志不再更新') : null,
   ].filter(Boolean).join(' · ') || undefined)
 
   const panel = (
@@ -155,6 +158,7 @@ export function LogViewer({
         source={source}
         live={live}
         ended={ended}
+        endedLabel={endedLabel}
         coverage={coverage}
         lastUpdatedAt={lastUpdatedAt}
         appended={appended}

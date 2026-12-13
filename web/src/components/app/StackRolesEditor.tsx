@@ -299,7 +299,7 @@ export function StackRolesEditor({
             size="sm"
             variant="ghost"
             data-testid={`${testId}-fill-from-example`}
-            title="用 runner.yaml 里实测跑通的示例值补全这个角色**还没填**的字段（已填的不覆盖）"
+            title="用 runner.yaml 里实测跑通的示例值补全这个角色还没填的字段（已填的不覆盖）"
             onClick={() => fillFromExample(role)}
           >
             按示例补全这个角色

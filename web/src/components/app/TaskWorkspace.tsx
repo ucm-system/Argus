@@ -123,7 +123,7 @@ export function TaskWorkspace({
           <div className="min-w-0 flex-1 basis-80">
             <h2 className="text-base font-semibold">{summary.title}</h2>
             <p className="mt-1 text-xs text-fg-2">{summary.description}</p>
-            <p className="mt-2 text-xs text-fg-3">
+            <p className="mt-2 text-xs tabular-nums text-fg-3">
               已结束 {(task.runner_counts?.succeeded ?? 0) + (task.runner_counts?.failed ?? 0) + (task.runner_counts?.skipped ?? 0) + (task.runner_counts?.canceled ?? 0)} / {task.runner_counts?.total ?? task.runners.length}
               {' · '}成功 {task.runner_counts?.succeeded ?? 0}
               {(task.runner_counts?.failed ?? 0) > 0 ? ` · 失败 ${task.runner_counts?.failed}` : ''}
@@ -140,6 +140,8 @@ export function TaskWorkspace({
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" data-testid="download-bundle" icon={<Download className="size-3.5" aria-hidden />} onClick={() => void downloadBundle()}>打包下载</Button>
             {terminal ? <Button variant="secondary" data-testid="retry-task" disabled={Boolean(resubmitBlocked)} title={resubmitBlocked ?? '回填参数，修改后生成新 Task'} onClick={onResubmit}>修改并重新提交</Button> : null}
+            {/* 禁用时 title 读不到：把原因显示出来 */}
+            {terminal && resubmitBlocked ? <span className="self-center text-2xs text-fg-3">{resubmitBlocked}</span> : null}
           </div>
         </CardBody>
       </Card>
@@ -185,6 +187,7 @@ export function TaskWorkspace({
                   <RunnerStatusBadge status={runner.status} />
                   <h2 className="text-base font-semibold">{runner.name}</h2>
                   {canSkip ? <Button size="sm" variant="ghost" data-testid="skip-runner" disabled={Boolean(skipBlocked)} title={skipBlocked ?? '跳过当前 Runner'} onClick={() => onSkip(runner)}>跳过</Button> : null}
+                  {canSkip && skipBlocked ? <span className="text-2xs text-fg-3">{skipBlocked}</span> : null}
                 </div>
                 <p className="mt-1 text-xs text-fg-3">{RUNNER_ROLE_LABEL[runner.role]} · <span className="font-mono">{runner.runner_name}@{runner.runner_version}</span> · {runnerDuration(runner)}</p>
               </div>

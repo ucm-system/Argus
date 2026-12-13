@@ -35,6 +35,7 @@ export function LogToolbar({
   /** 展开为大窗（issue #190 讨论补充）：给了 onToggleExpand 就渲染展开/收起按钮 */
   expanded = false,
   onToggleExpand,
+  endedLabel = 'Task 已结束，日志不再更新',
   children,
   className,
 }: {
@@ -42,8 +43,9 @@ export function LogToolbar({
   /** 日志文件：显示名 + 可选的查看器链接（给了就渲染成 ↗ 链接） */
   source?: { label: string; href?: string | null; testId?: string }
   live?: boolean
-  /** Task 已到终态：明确告诉用户日志不再更新 */
+  /** 日志不再更新的说明：默认「Task 已结束…」；只是当前 Runner 结束时由调用方换成 Runner 口径 */
   ended?: boolean
+  endedLabel?: string
   coverage?: string | null
   lastUpdatedAt?: number | null
   appended?: number
@@ -87,7 +89,7 @@ export function LogToolbar({
             追加中
           </span>
         ) : null}
-        {ended ? <span data-testid={`${testIdPrefix}-ended`}>Task 已结束，日志不再更新</span> : null}
+        {ended ? <span data-testid={`${testIdPrefix}-ended`}>{endedLabel}</span> : null}
         {coverage ? <span className="font-mono">覆盖 {coverage}</span> : null}
         {lastUpdatedAt != null && !ended ? (
           <span data-testid={`${testIdPrefix}-last-updated`} className="font-mono tabular-nums">
