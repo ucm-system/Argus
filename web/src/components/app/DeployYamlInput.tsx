@@ -32,7 +32,7 @@ export function DeployYamlInput({
         onChange={onChange}
         rows={inDialog ? 14 : 4}
         aria-label="部署描述 YAML"
-        title="deploy.input"
+        title="部署描述"
         error={lintPos}
         className={inDialog ? 'max-h-none' : undefined}
         onExpand={inDialog ? undefined : () => setExpanded(true)}
@@ -54,7 +54,7 @@ export function DeployYamlInput({
       onClose={closeDialog}
       size="xl"
       initialFocus="panel"
-      title="deploy.input"
+      title="部署描述"
       description="部署描述 YAML · 展开编辑 · 内容实时同步到服务来源草稿"
     >
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">{editor(true)}</div>

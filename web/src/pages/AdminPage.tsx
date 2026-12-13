@@ -98,7 +98,7 @@ function ProfilesTab() {
     <Card>
       <CardHeader
         tone="primary"
-        title="执行环境（Execution Profiles）"
+        title="执行环境"
         actions={
           <Button
             size="sm"

@@ -236,3 +236,10 @@ design/prototype/
 ├── screenshots/            # 10 张渲染截图
 └── README.md
 ```
+
+## 历史快照说明（2026-12-13）
+
+`screenshots/ux-final-*.png` 是 2026-11-26 那轮 UX 改造（#119）留下的**历史快照**，与当前控制台不再一致
+（例如仍显示后来被 #198 移除的详情页蓝色主动作、以及已取消的「结果 / 执行细节」双页签）。
+它们只作为当时的设计记录保留，**不要拿来做现状对照**；现状以 `docs/demo/20–29 ux-*.png`（每次 UI 改动重跑）
+与 `web/tests/ui-audit.mjs` / `layout-audit.mjs` 的实测结果为准。

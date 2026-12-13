@@ -6,9 +6,10 @@
  * 把设计规格写成可执行的规则，逐条在真实渲染结果上量。
  *
  * 三条口径（票 #72 定的）：
- *   1. 排版：正文/次要/标题的字号只落在标尺上（11/12/13.5/14/16/18/20/24/30），
+ *   1. 排版：正文/次要/标题的字号只落在标尺上（12/13.5/14/16/18/20/24/30），
  *      禁止 13/15/17 这类"半档"字号；≥16px 的标题必须 tracking-tight（负字距）。
  *      12 = --text-2xs、13.5 = --text-xs（index.css 刻意为之：中文小字号可读性），都不是半档。
+ *      11px 档已废（#117），渲染或源码里再出现就是 P0。
  *   2. 颜色：业务组件源码里**不得出现裸 hex / rgb( / oklch(**，状态色只走语义 token；
  *      抽样算文本对比度，正文 ≥ 4.5:1，大字（≥24px 或 ≥18.66px 粗体）≥ 3:1。
  *   3. 细节：可点元素 ≥32px 高（兜底 ≥24px）、焦点环存在且统一、圆角只出现在 token 派生值上、
@@ -50,13 +51,15 @@ const REPORT = join(
   PHASE === 'before' ? `ui-audit-report-before-${THEME}.md` : `ui-audit-report-${THEME}.md`,
 )
 
-/** 设计标尺（token 派生，见 src/index.css 的 --text-*）：11/12 = 2xs，13.5 = xs（中文可读性）。 */
-const FONT_SCALE = [11, 12, 13.5, 14, 16, 18, 20, 24, 30]
+/** 设计标尺（token 派生，见 src/index.css 的 --text-*）：12 = 2xs、13.5 = xs（中文可读性）；11px 档已废（#117）。 */
+const FONT_SCALE = [12, 13.5, 14, 16, 18, 20, 24, 30]
 /** ≥30px 视为展示级（404 插画那种大数字），不参与半档判定。 */
 const DISPLAY_MIN = 30
 /** 业务代码里禁止出现的颜色字面量（语义 token 之外的一切）。
  *  hex 前置断言排除"纯数字"命中：`#116` / `#111` 是 issue 号不是色值（真色值几乎必含 a-f）。 */
 const COLOR_LITERAL = /(#(?![0-9]+\b)[0-9a-fA-F]{3,8}\b|\brgba?\(|\boklch\()/
+/** Tailwind 调色板类：深色档下会露馅（`bg-white` / `text-white` 不随主题翻转），必须走语义 token。 */
+const PALETTE_CLASS = /\b(?:bg|text|border|ring|from|via|to)-(?:white|black)(?:\/\d{1,3})?\b/
 /** 允许例外：品牌 SVG 插画需要真实颜色。（CodeMirror 主题已经全部走 token，不再需要豁免。） */
 const COLOR_ALLOW_FILES = new Set([
   'src/components/app/Wordmark.tsx',
@@ -105,9 +108,18 @@ function staticChecks() {
       const at = `${relPath}:${index + 1}`
       const trimmed = line.trim()
 
+      // 注释行不查：// 开头、块注释的续行（* 开头）与块注释的收尾行（*/ 结尾）
+      const isComment =
+        trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*') || trimmed.endsWith('*/')
+
       // --- 颜色字面量 ---
-      if (!allowColor && COLOR_LITERAL.test(line) && !trimmed.startsWith('//') && !trimmed.startsWith('*')) {
+      if (!allowColor && COLOR_LITERAL.test(line) && !isComment) {
         add('P0', '颜色：业务组件出现裸色值', at, trimmed.slice(0, 120))
+      }
+
+      // --- Tailwind 调色板类 ---
+      if (!allowColor && PALETTE_CLASS.test(line) && !isComment) {
+        add('P0', '颜色：业务组件出现 Tailwind 调色板类', at, trimmed.slice(0, 120))
       }
 
       // --- 半档字号：text-[Npx] 里 N 不在标尺上且 < 30 ---

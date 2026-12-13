@@ -633,7 +633,7 @@ function DeployYamlDrawer({
             >
               用此 YAML 提交 Task
             </Button>
-            <span className="text-2xs text-fg-3">跳到提交页并预填 deploy.input（可继续修改）</span>
+            <span className="text-2xs text-fg-3">跳到提交页并预填部署描述（可继续修改）</span>
           </div>
         ) : undefined
       }
