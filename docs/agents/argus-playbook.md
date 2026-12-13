@@ -210,6 +210,22 @@ done
 `attempts[]`（attempt 聚合行）与最新 attempt 的 `runners[]`（每个 runner 的状态、`status_reason` /
 `waiting_reason`、`error`）——进度汇报与失败定位都用它，不必再查列表。
 
+### 排障口诀：「修复没生效」先对版本三件套（issue #309）
+
+Runner 失败表现为 `RUNNER_NONZERO_EXIT`、且 Pod 日志停在旧版本的已知 BUG 处时，先按顺序
+核对**三条线是否自洽**，任一对不上就不要再往 values / 解析器方向查：
+
+1. `GET /api/v1/runners/<name>` 的 `version` 与该版本注册的 `image` tag 后缀是否一致
+   （发版漏抬 `runner.yaml` 的 `image:` 行会让 version 与 image 各说各话——1.0.12 实拉
+   1.0.11 镜像，`#306` 的修复看起来「无效」）；
+2. Job 的实际容器镜像：
+   `kubectl get job <job> -o jsonpath='{.spec.template.spec.containers[0].image}'`；
+3. ConfigMap 里挂给 runner 的 entry 脚本 `VERSION=` 与上述两者是否同版。
+
+现场绕过：用 `runners.imageOverrides` 按 runner 名钉正确镜像（内容指纹不变）。**不要**直接
+改 ConfigMap 里的 `runner.yaml` 换 image——同版本内容变更曾让 argusd 整体 CrashLoop；该
+冲突现已降级为 WARN + 保留原注册内容（#309），但仍应通过抬 version 修复。
+
 ### 方式 B：SSE（推荐长等待）
 
 ```bash

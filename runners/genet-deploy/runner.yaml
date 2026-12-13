@@ -19,6 +19,9 @@
 #   仍是原文透传，语义预检仍在 values-check；平台不解析 values。
 #   v1.0.11 = values 预检误杀修复（issue #303）：values-check 支持与父键同列的无缩进块序列，
 #   锚点/别名与未消费结构返回 ok=false（不再静默截断）；预检默认改为 warn-only。
+#   v1.0.13 = 发布打包修复（issue #309）：1.0.12 的 image tag 没随 version 抬（:1.0.11），
+#   注册表按 image 行拉镜像 → 修复静默不生效。CI 加 image tag == version 一致性断言；
+#   同版本不同内容的注册表冲突降级 WARN，不再拦死 argusd 启动。
 #   v1.0.12 = 预检恒为 warn-only（issue #306）：删除 AG_DEPLOY_PRECHECK=block 与 finish 路径，
 #   修复启发式回退被 set -e 打成静默 exit 1（函数尾部 && 链 + 无 return 0）；模型路径启发式
 #   支持字面量 \n 脚本体与引号包裹形态，解析不到不导出空 AG_MODEL_PATH；POST body 改走
@@ -28,7 +31,7 @@
 #   项目 genet-values/examples/（4 种带卡形态，全部实测跑通）。
 # =============================================================================
 name: genet-deploy
-version: 1.0.12
+version: 1.0.13
 display_name: Genet 服务部署（内置）
 
 # description：注册表里展示给人/Agent 看的说明。也是「写 values 的要点」的唯一权威副本，
@@ -127,7 +130,7 @@ input_view: uc-stack-v3
 # image: runner 容器镜像 —— **CI / release 发布的默认引用**（tag = 本文件 version）。
 # 集群拉不到 ghcr 时**不要改这里**：用 Helm values 换仓库（runners.imagePrefixMap /
 # runners.imageOverrides / AG_RUNNER_IMAGE_*）——那条路径不参与内容哈希，也不会撞版本钉。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.11
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.13
 
 # resources: 只发 HTTP 轮询，不碰加速卡。
 resources:

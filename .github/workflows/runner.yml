@@ -63,6 +63,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0     # 变更集对比要完整历史
+      # issue #309：构建 tag 取 version、注册镜像取 image，两条线互不校验——1.0.12
+      # 的 image 行漏抬让「修复静默不生效」。这里先拦一次（release.yml discover 同）。
+      - name: 一致性断言：runner.yaml image tag == version
+        run: bash scripts/check-runner-image-tag.sh
       - id: list
         name: 解析变更集 + runner.yaml（version / entry）→ 矩阵
         run: |
