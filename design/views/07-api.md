@@ -136,7 +136,8 @@ Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作�
 | `GET` | `/auth/login?return=<path>` | 302 到 IdP（oidc：PKCE；oauth2：无 nonce/PKCE）；`return` 仅允许站内相对路径 |
 | `GET` | `/auth/callback` | 换取会话，Set-Cookie，302 回 `return`（两种模式共用 state 校验） |
 | `POST` | `/auth/logout` | 清会话 |
-| `GET` | `/me` | `{user, role, csrf_token, groups}` |
+| `GET` | `/me` | `{user, role, csrf_token, groups, display_name}`（issue #322：display_name 是 IdP 展示名，只用于 UI——右上角/提交人列/署名；身份仍用工号，RBAC/白名单不匹配本字段，缺失回落 `user:<工号>`） |
+| `GET` | `/api/v1/users?subs=a,b` | 展示名目录（issue #322，viewer+）：`{items:[{sub, display_name}]}`——提交人列/筛选下拉显示别人的姓名；只回 sub + display_name，不回 email（避免 PII 面扩大）；**不参与鉴权**（AG_ADMIN_USERS / AG_ROLE_MAP 仍只匹配工号）；默认全量，`subs` 逗号分隔可限定；不做历史回填（老任务提交人等当事人下次登录自然补齐） |
 
 ### 2.5 访问令牌 PAT（D-83）
 
