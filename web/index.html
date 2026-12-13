@@ -4,8 +4,24 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/argus-favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light" />
     <title>Argus</title>
+    <script>
+      /* 主题必须在首帧前定下来（design/impl/web-and-delivery.md §5）：先看持久化偏好，
+         没有再退到系统偏好——否则深色用户会先看到一帧白屏。
+         逻辑与 src/hooks/use-theme.tsx 一致（同一个 localStorage 键 `argus:theme`），改一处要改两处。
+         这段是内联脚本：将来启用严格 CSP 时需要给它 hash/nonce，或外置成同源脚本。 */
+      (function () {
+        try {
+          var pref = window.localStorage.getItem('argus:theme')
+          var dark =
+            pref === 'dark' || (pref !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          document.documentElement.classList.toggle('dark', dark)
+          document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+        } catch (error) {
+          /* 隐私模式下 localStorage 可能抛：退化成浅色即可 */
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

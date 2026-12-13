@@ -25,6 +25,7 @@
  *   PLAYWRIGHT_BASE_URL=http://127.0.0.1:5173 node tests/ui-audit.mjs
  *   UI_AUDIT_PHASE=before node tests/ui-audit.mjs      # 改前基线：截图进 before/，报告写 ui-audit-report-before.md
  *   UI_AUDIT_PHASE=after  node tests/ui-audit.mjs      # 改后复核：截图进 after/，报告写 ui-audit-report.md
+ *   UI_AUDIT_THEME=dark node tests/ui-audit.mjs        # 深色档（design/impl/web-and-delivery.md §5）：两档各跑一遍
  *
  * 默认打 mock（dev server 用 VITE_USE_MOCK=1 起）；打真实例就把 PLAYWRIGHT_BASE_URL 指过去。
  * 依赖只有 @playwright/test（浏览器用系统 Chrome，不额外下载）。
@@ -39,12 +40,14 @@ import { fileURLToPath } from 'node:url'
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..') // web/
 const BASE = (process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:5173').replace(/\/$/, '')
 const PHASE = process.env.UI_AUDIT_PHASE === 'before' ? 'before' : 'after'
-const OUT_DIR = join(ROOT, '.data', 'ui-audit', PHASE)
+/** 主题档位：浅色 / 深色各跑一遍（对比度、字号、焦点环、阴影都是"两档都要过"） */
+const THEME = process.env.UI_AUDIT_THEME === 'dark' ? 'dark' : 'light'
+const OUT_DIR = join(ROOT, '.data', 'ui-audit', PHASE, THEME)
 const REPORT = join(
   ROOT,
   '.data',
   'ui-audit',
-  PHASE === 'before' ? 'ui-audit-report-before.md' : 'ui-audit-report.md',
+  PHASE === 'before' ? `ui-audit-report-before-${THEME}.md` : `ui-audit-report-${THEME}.md`,
 )
 
 /** 设计标尺（token 派生，见 src/index.css 的 --text-*）：11/12 = 2xs，13.5 = xs（中文可读性）。 */
@@ -435,7 +438,9 @@ async function main() {
   staticChecks()
 
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome', headless: true })
-  const context = await browser.newContext()
+  // 主题档位：系统偏好与持久化偏好都固定成同一档（index.html 的 pre-paint 脚本与 useTheme 读同一个键）
+  const context = await browser.newContext({ colorScheme: THEME })
+  await context.addInitScript((value) => window.localStorage.setItem('argus:theme', value), THEME)
   const page = await context.newPage()
   page.setDefaultTimeout(30_000)
 
@@ -477,7 +482,7 @@ async function main() {
       await page
         .screenshot({ path: join(OUT_DIR, shotName), fullPage: true, animations: 'disabled', caret: 'hide' })
         .catch(() => {})
-      shots.push({ page: entry.name, viewport: viewport.tag, file: join(PHASE, shotName) })
+      shots.push({ page: entry.name, viewport: viewport.tag, file: join(PHASE, THEME, shotName) })
 
       // 度量只在主视口做，避免同一问题被三档重复计数
       if (viewport.tag === '1440') {
@@ -646,13 +651,13 @@ async function main() {
   const lines = []
   lines.push('# UI 规范审计报告')
   lines.push('')
-  lines.push(`> 生成方式：\`node web/tests/ui-audit.mjs\`（阶段 **${PHASE}**）`)
+  lines.push(`> 生成方式：\`node web/tests/ui-audit.mjs\`（阶段 **${PHASE}** · 主题 **${THEME}**）`)
   lines.push(`> 目标：${BASE} · 视口 ${VIEWPORTS.map((v) => v.tag).join(' / ')} · 页面 ${PAGES.length} 个`)
-  lines.push(`> 截图：\`web/.data/ui-audit/${PHASE}/\` 共 ${shots.length} 张`)
+  lines.push(`> 截图：\`web/.data/ui-audit/${PHASE}/${THEME}/\` 共 ${shots.length} 张`)
   lines.push(
     PHASE === 'before'
       ? '> 这是**改前基线**：P0 允许存在，用于告诉精修"改哪些"。'
-      : '> 改前基线见 `web/.data/ui-audit/ui-audit-report-before.md`（`UI_AUDIT_PHASE=before` 生成）。',
+      : `> 改前基线见 \`web/.data/ui-audit/ui-audit-report-before-${THEME}.md\`（\`UI_AUDIT_PHASE=before\` 生成）；另一档主题用 \`UI_AUDIT_THEME=${THEME === 'dark' ? 'light' : 'dark'}\` 跑。`,
   )
   lines.push('')
   lines.push('## 结论')
@@ -719,7 +724,7 @@ async function main() {
   )
 
   const p0 = bySeverity.P0.length
-  console.log(`\n[ui-audit:${PHASE}] 目标 ${BASE}`)
+  console.log(`\n[ui-audit:${PHASE}:${THEME}] 目标 ${BASE}`)
   console.log(`  P0=${p0}  P1=${bySeverity.P1.length}  P2=${bySeverity.P2.length}  截图=${shots.length}`)
   console.log(`  报告 ${rel(REPORT)}`)
   if (p0) {

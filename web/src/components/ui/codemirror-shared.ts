@@ -138,16 +138,18 @@ export function createEditorTheme(prefix: EditorPrefix) {
       color: 'var(--color-fg)',
     },
     '&.cm-focused': { outline: 'none' },
-    '.cm-scroller': { fontFamily: 'var(--font-mono)', overflow: 'auto' },
+    '.cm-scroller': { fontFamily: 'var(--font-mono)', overflow: 'auto', backgroundColor: 'var(--color-surface)' },
     '.cm-content': { padding: '8px 0', caretColor: 'var(--color-fg)' },
     '.cm-line': { padding: '0 10px' },
-    '.cm-gutters': {
+    /* gutter / 行号同样会被 @uiw 主题自带的底色盖掉（深色主题给的是偏蓝的深灰），
+       用同一招收回令牌 */
+    '&.cm-editor .cm-gutters': {
       backgroundColor: 'var(--color-surface-3)',
       color: 'var(--color-fg-3)',
       border: 'none',
       borderRight: '1px solid var(--color-line-soft)',
     },
-    '.cm-lineNumbers .cm-gutterElement': { padding: '0 6px 0 8px', minWidth: '24px', fontSize: '12px' },
+    '&.cm-editor .cm-lineNumbers .cm-gutterElement': { padding: '0 6px 0 8px', minWidth: '24px', fontSize: '12px' },
     [`.cm-${prefix}-error-gutter`]: { width: '14px' },
     [`.cm-${prefix}-error-gutter .cm-gutterElement`]: { display: 'grid', placeItems: 'center', padding: 0 },
     [`.cm-${prefix}-error-dot`]: { color: 'var(--color-danger)', fontSize: '9px', lineHeight: '1.7' },
@@ -157,5 +159,12 @@ export function createEditorTheme(prefix: EditorPrefix) {
       textUnderlineOffset: '2px',
     },
     '.cm-placeholder': { color: 'var(--color-fg-3)' },
+    /* `@uiw` 的 light / dark 主题也作用在 `.cm-editor` 上（同特异性、注入更晚），
+       它自带的白底 / 深灰底会盖掉上面的透明底。`&.cm-editor` 多一个类名、specificity 高一档，
+       让底色与文字始终跟仓库令牌走（两档主题都不靠 @uiw 的自带底色）。 */
+    '&.cm-editor': {
+      backgroundColor: 'var(--color-surface)',
+      color: 'var(--color-fg)',
+    },
   })
 }
