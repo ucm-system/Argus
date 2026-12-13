@@ -54,7 +54,7 @@ test('① 0 个测试 runner：允许提交（D-77，只验证服务能否启动
   await expect(validate).toBeEnabled()
   await validate.click()
   await expect(page.getByTestId('form-error-summary')).toHaveCount(0)
-  await expect(page.getByText('dry-run 通过')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('配置校验通过')).toBeVisible({ timeout: 15_000 })
 })
 
 test('② 删掉最后一个 runner：提交始终可用；撤销恢复原行', async ({ page }) => {

@@ -72,7 +72,7 @@ const SECTIONS: DocSection[] = [
           argus_list_artifacts { task_id } → argus_get_file { task_id, path }
 \`\`\`
 
-红线：提交不幂等（D-37）；runner 没有自己的重试（FAILED 是终态，D-69）。需要再跑一次时，修改配置并提交**新 Task**，原 Task 与结果保留。带 \`attempts\` 的 API 仅用于历史记录兼容（D-87）。`,
+提交不幂等；runner 没有自己的重试（FAILED 是终态）。需要再跑一次时，修改配置并提交**新 Task**，原 Task 与结果保留。带 \`attempts\` 的 API 仅用于历史记录兼容。`,
   },
   {
     id: 'quickstart',
@@ -111,7 +111,7 @@ curl -sS -X POST "$ARGUS/api/v1/tasks?dry_run=true"   -H "Authorization: Bearer 
 ### 3. 正式提交
 
 把 \`?dry_run=true\` 去掉即可，返回 \`202\` + \`{task, runners[]}\`（含注入的 service-deploy / precheck / service-clean 的最终执行序）。
-平台不做幂等（D-37）：同一个 Manifest 提交两次就是两个 Task（要避免重复先查 \`GET /api/v1/tasks?submitter=…\`）。`,
+平台不做幂等：同一个 Manifest 提交两次就是两个 Task（要避免重复先查 \`GET /api/v1/tasks?submitter=…\`）。`,
   },
   {
     id: 'results',
@@ -157,7 +157,7 @@ runners/<name>/
 Manifest 里 \`runners[].input\` 是**输入原文**：平台按 Runner 的 \`input_format\` 做
 词法/结构校验（jsonl 校验字段类型 + required，报错带行号），原样落盘为
 \`input/<runner>/params.jsonl|yaml\`，并经 **\`AG_PARAMS_FILE\`** 注入路径 ——
-**argv 恒空**（D-66），入口脚本自己读文件。
+**argv 恒空**，入口脚本自己读文件。
 
 \`yaml\` / \`text\` 格式只做语法校验，语义完全归 Runner（此时 \`parameters\` 必须为 \`[]\`）。
 
@@ -175,7 +175,7 @@ Manifest 里 \`runners[].input\` 是**输入原文**：平台按 Runner 的 \`in
 
 ### 产物写在哪
 
-产物写到 **\`/workspace/output\`**，三选一（D-74）：\`result.json\` / \`result.html\` / \`result.csv\` 至少其一，
+产物写到 **\`/workspace/output\`**，三选一：\`result.json\` / \`result.html\` / \`result.csv\` 至少其一，
 **不强求 result.json**。result.json 是附录 A **schema 2.0**（必填 \`schema_version\`/\`task_id\`/\`attempt_no\`/\`runner_seq\`/\`runner\`/\`status\`/\`metrics\`），
 指标必须带 \`unit\` 与 \`statistic\`，多组参数靠 \`labels\` 区分。
 
@@ -207,17 +207,17 @@ Runner 的 \`version\` 是 Task 引用的一部分（\`name@version\`）。改�
     id: 'status-semantics',
     title: '状态语义',
     design: { label: 'design/ARCHITECTURE.md §7', href: `${REPO}/design/ARCHITECTURE.md` },
-    body: `界面上最重要的区分：**跳过 ≠ 失败**（D-06）。
+    body: `界面上最重要的区分：**跳过 ≠ 失败**。
 
 | runner 状态 | 含义 | 影响成功率 |
 |---|---|---|
-| \`succeeded\` | 跑完且通过 | ✅ 计入成功 |
-| \`failed\` | 跑完但没通过（终态，没有重试回路，D-69） | ❌ 计入失败 |
+| \`succeeded\` | 跑完且通过 | ✓ 计入成功 |
+| \`failed\` | 跑完但没通过（终态，没有重试回路） | ✗ 计入失败 |
 | \`skipped\` | **没跑**（前序失败 \`on_failure: abort_task\` 或取消；必带 reason） | 不计入 |
 | \`canceled\` | 人主动取消 | 不计入 |
 
 - Task 终态集合：\`succeeded\` / \`failed\` / \`service_unavailable\` / \`canceled\`；
-  **没有** \`completed_with_errors\`（v1 语义并入 \`failed\`，D-73），也**没有** deploying / testing / cleanup 平台阶段（部署就是管道第一个 runner，拆除就是最后一个）；
+  **没有** \`completed_with_errors\`（v1 语义并入 \`failed\`），也**没有** deploying / testing / cleanup 平台阶段（部署就是管道第一个 runner，拆除就是最后一个）；
 - \`canceled\` 与其他终态一样是**终态**，不会自己再动；取消后 service-clean 仍会执行（finally 语义）；
 - 页面上所有状态都由服务端推送（SSE \`/tasks/{id}/events\`），UI 只读，不做乐观更新。`,
   },

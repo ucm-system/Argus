@@ -259,6 +259,8 @@ export function DeployYamlLibraryPage() {
               >
                 新建条目
               </Button>
+              {/* 禁用时 title 读不到：把原因显示出来 */}
+              {blocked ? <span className="text-2xs text-fg-3">{blocked}</span> : null}
             </div>
           }
         />
