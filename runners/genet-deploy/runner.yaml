@@ -32,6 +32,9 @@
 #   （model_path/model_path_source/served_model_name），日志带值，/mnt/model 单子目录
 #   兜底推断。values-check 升级为简易 shell 解析器：脚本体赋值表 + serve 命令引用解析，
 #   变量名无关（WEIGHTS/CKPT/… 都能沿「实际被加载的路径」命中）。
+#   v1.0.16 = userName 进 podName（issue #310 终极落地）：release 名追加提交者片段
+#   （arg-<hash>-<脱敏片段，截 16>）——Genet 由 release 派生工作负载名，Pod 名前缀自带
+#   提交者，OOM 归因无需 Genet 支持 labels；hash 前缀不变（幂等键语义不变）。
 #   v1.0.12 = 预检恒为 warn-only（issue #306）：删除 AG_DEPLOY_PRECHECK=block 与 finish 路径，
 #   修复启发式回退被 set -e 打成静默 exit 1（函数尾部 && 链 + 无 return 0）；模型路径启发式
 #   支持字面量 \n 脚本体与引号包裹形态，解析不到不导出空 AG_MODEL_PATH；POST body 改走
@@ -41,7 +44,7 @@
 #   项目 genet-values/examples/（4 种带卡形态，全部实测跑通）。
 # =============================================================================
 name: genet-deploy
-version: 1.0.15
+version: 1.0.16
 display_name: Genet 服务部署（内置）
 
 # description：注册表里展示给人/Agent 看的说明。也是「写 values 的要点」的唯一权威副本，
@@ -156,7 +159,7 @@ input_view: uc-stack-v3
 # image: runner 容器镜像 —— **CI / release 发布的默认引用**（tag = 本文件 version）。
 # 集群拉不到 ghcr 时**不要改这里**：用 Helm values 换仓库（runners.imagePrefixMap /
 # runners.imageOverrides / AG_RUNNER_IMAGE_*）——那条路径不参与内容哈希，也不会撞版本钉。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.15
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.16
 
 # resources: 只发 HTTP 轮询，不碰加速卡。
 resources:
