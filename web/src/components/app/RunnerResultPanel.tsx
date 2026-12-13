@@ -115,7 +115,7 @@ function TextResult({ taskId, artifact, format }: { taskId: string; artifact: Ar
         sandbox=""
         srcDoc={loaded.data}
         title={artifact.path}
-        className="h-[42rem] w-full rounded-md border border-line bg-white"
+        className="h-[42rem] w-full rounded-md border border-line bg-embed"
       />
     )
   }

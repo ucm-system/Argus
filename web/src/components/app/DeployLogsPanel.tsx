@@ -68,7 +68,7 @@ function LogBlock({ entry }: { entry: DeployLogEntry }) {
               markerTone
                 ? cn(
                     // 分隔行：黄/红字 + 上下发丝线；不染底不加圆角（黑底上的圆角色块像不可点的告警卡）
-                    'my-1 border-y border-white/10 py-0.5 text-center text-xs',
+                    'my-1 border-y border-terminal-fg/10 py-0.5 text-center text-xs',
                     markerTone === 'warn' && 'text-log-warn',
                     markerTone === 'danger' && 'text-log-error',
                     markerTone === 'neutral' && 'text-log-muted',
@@ -660,23 +660,23 @@ export function DeployLogsPanel({
               key={`${gap.pod}-${gap.from}`}
               className="my-1 flex items-center gap-3 text-center font-mono text-xs text-log-warn"
             >
-              <span className="h-px flex-1 bg-white/10" aria-hidden />
+              <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
               <span>
                 ⚠ 此处不连续：{gap.reason}（{formatGapTime(gap.from)} → {formatGapTime(gap.to)}，Pod {gap.pod}）
               </span>
-              <span className="h-px flex-1 bg-white/10" aria-hidden />
+              <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
             </p>
           ))}
         </div>
 
         {data.truncated ? (
-          <div className="flex items-center justify-end gap-2 border-t border-white/10 px-3 py-2">
+          <div className="flex items-center justify-end gap-2 border-t border-terminal-fg/10 px-3 py-2">
             {moreError ? <span className="mr-auto text-xs text-log-error">{moreError}</span> : null}
             <Button
               size="sm"
               variant="ghost"
               data-testid="deploy-log-load-more"
-              className="text-log-time hover:bg-white/10 hover:text-white"
+              className="text-log-time hover:bg-terminal-fg/10 hover:text-terminal-fg"
               loading={loadingMore}
               onClick={() => void loadMore()}
             >

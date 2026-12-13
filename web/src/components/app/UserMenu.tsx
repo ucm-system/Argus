@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, KeyRound, RefreshCw, UserRound } from 'lucide-react'
+import { Check, ChevronDown, KeyRound, Monitor, Moon, RefreshCw, Sun, UserRound } from 'lucide-react'
 import { api, USE_MOCK } from '@/api'
 import { toApiError } from '@/api/client'
 import { roleTone } from '@/api/auth'
@@ -12,8 +12,16 @@ import { useToast } from '@/components/ui/toast'
 import { GrotBotAvatar } from '@/components/app/GrotBotAvatar'
 import { useIdentity } from '@/hooks/useIdentity'
 import { useExitPresence } from '@/hooks/use-exit-presence'
+import { useTheme, type ThemePreference } from '@/hooks/use-theme'
 import { useUserNames } from '@/hooks/useUserNames'
 import { cn } from '@/lib/utils'
+
+/** 外观三选一（design/impl/web-and-delivery.md §5：入口在用户菜单，默认跟随系统）。 */
+const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string; icon: React.ReactNode }> = [
+  { value: 'light', label: '浅色', icon: <Sun className="size-3.5" aria-hidden /> },
+  { value: 'dark', label: '深色', icon: <Moon className="size-3.5" aria-hidden /> },
+  { value: 'system', label: '跟随系统', icon: <Monitor className="size-3.5" aria-hidden /> },
+]
 
 export function RoleBadge({ role, className }: { role: string | null | undefined; className?: string }) {
   if (!role) return null
@@ -72,6 +80,7 @@ export function UserMenu() {
   const [draft, setDraft] = useState(subject)
   const [refreshing, setRefreshing] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  const { preference, setPreference } = useTheme()
   /** 手写下拉也有退场：关闭后节点多留 150ms 播完淡出，期间 inert（不可 Tab、不被读屏念） */
   const shouldRender = useExitPresence(open)
 
@@ -214,6 +223,28 @@ export function UserMenu() {
               切换 dev 身份
             </MenuItem>
           )}
+          <div className="my-1 h-px bg-line-soft" />
+          {/* 外观：选中项用对勾标记（不只靠颜色）；切换后菜单不关，方便来回比较 */}
+          <div role="group" aria-label="外观" className="flex flex-col">
+            <p className="px-2 py-1 text-2xs text-fg-3">外观</p>
+            {THEME_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="menuitemradio"
+                aria-checked={preference === option.value}
+                data-testid={`theme-option-${option.value}`}
+                onClick={() => setPreference(option.value)}
+                className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-fg-2 transition-colors hover:bg-surface-2 hover:text-fg"
+              >
+                {option.icon}
+                {option.label}
+                {preference === option.value ? (
+                  <Check className="ml-auto size-3.5 text-primary-text" aria-hidden />
+                ) : null}
+              </button>
+            ))}
+          </div>
         </div>
       ) : null}
 

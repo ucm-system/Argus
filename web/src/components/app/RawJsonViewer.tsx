@@ -1,5 +1,6 @@
 import CodeMirror, { EditorView } from '@uiw/react-codemirror'
 import { json } from '@codemirror/lang-json'
+import { useTheme } from '@/hooks/use-theme'
 
 /**
  * 只读 JSON 预览（PoolPanel 抽屉里的「Genet 原始 JSON」）。
@@ -13,13 +14,15 @@ const BASIC_SETUP = { lineNumbers: true, foldGutter: true, highlightActiveLine: 
 const EXTENSIONS = [json(), EditorView.lineWrapping]
 
 export default function RawJsonViewer({ value }: { value: string }) {
+  /* 语法高亮的 token 配色跟着主题走：浅色主题的 token 颜色在深底上读不清（反之亦然） */
+  const { isDark } = useTheme()
   return (
     <CodeMirror
       value={value}
       readOnly
       editable={false}
       extensions={EXTENSIONS}
-      theme="light"
+      theme={isDark ? 'dark' : 'light'}
       basicSetup={BASIC_SETUP}
       height="280px"
     />

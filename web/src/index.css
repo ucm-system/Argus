@@ -148,6 +148,7 @@
   --color-warn-text: oklch(0.555 0.163 48.998); /* amber-700，4.8:1 */
 
   --color-danger: oklch(0.577 0.245 27.325); /* red-600：4.76:1，文字与按钮底都能用 */
+  --color-danger-fg: oklch(0.985 0 0); /* 破坏性实心按钮上的文字（深色档翻成深字） */
   --color-danger-weak: oklch(0.971 0.013 17.38); /* red-50 */
   --color-danger-chip: oklch(0.936 0.032 17.717); /* red-100 */
   --color-danger-text: oklch(0.505 0.213 27.518); /* red-700，6.4:1 */
@@ -160,6 +161,11 @@
   --color-log-ok: oklch(0.845 0.143 164.978); /* emerald-300 */
   --color-log-time: oklch(0.869 0.022 252.894); /* slate-300 */
   --color-log-muted: oklch(0.704 0.04 256.788); /* slate-400 */
+
+  /* 日志终端里的前景（分隔线 / hover 底 / 工具条文字）：两档主题都是深色终端，不随主题翻转 */
+  --color-terminal-fg: oklch(0.985 0 0);
+  /* 嵌入的第三方内容（HTML 报告 / iframe 预览）一律浅底：内容自带配色，容器不该跟着主题翻 */
+  --color-embed: oklch(1 0 0);
 
   /* ---------- 阴影：只有两级 ---------- */
   --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.05);
@@ -227,6 +233,91 @@
       opacity: 0;
     }
   }
+}
+
+/* `dark:` 变体跟着 `.dark` 类走（Tailwind v4 默认跟系统偏好，与本仓的"类名即真相"不一致）。
+   业务组件**不写** `dark:` 分支——语义令牌在 `.dark` 下换值就够了（见下方深色档）。 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ---------------------------------------------------------------------------
+   深色档：同一套令牌名在 `.dark` 下的另一组值（design/impl/web-and-delivery.md §5）。
+   语义不变，只是"浅底深字"换成"深底浅字"；品牌蓝与语义色提亮到 400 档，
+   实心按钮上的字（`-fg`）跟着翻成深色，所以按钮内部对比度反而更高。
+   灰阶的 oklch L 对应 Y = L³，下面每条弱化文字都在最深的面（card 0.185）上 ≥ 4.5:1。
+   --------------------------------------------------------------------------- */
+.dark {
+  color-scheme: dark;
+
+  /* 中性阶：页底比卡片更深一档（与浅色档"页底略灰、卡片纯白"同构） */
+  --color-background: oklch(0.185 0 0);
+  --color-canvas: oklch(0.135 0 0);
+  --color-foreground: oklch(0.97 0 0);
+  --color-card: oklch(0.185 0 0);
+  --color-card-foreground: oklch(0.97 0 0);
+  --color-popover: oklch(0.21 0 0);
+  --color-popover-foreground: oklch(0.97 0 0);
+  --color-muted: oklch(0.24 0 0);
+  --color-muted-foreground: oklch(0.7 0 0);
+  --color-secondary: oklch(0.26 0 0);
+  --color-secondary-foreground: oklch(0.97 0 0);
+  --color-accent: oklch(0.26 0 0);
+  --color-accent-foreground: oklch(0.97 0 0);
+  --color-border: oklch(1 0 0 / 0.12);
+  --color-input: oklch(1 0 0 / 0.16);
+  --color-surface-3: oklch(0.29 0 0);
+  --color-line-soft: oklch(1 0 0 / 0.06);
+  --color-line-strong: oklch(0.42 0 0);
+
+  /* 文字：fg-3（弱化文字）在最深的面（card 0.185）上约 7:1，在 surface-3 上约 5.3:1 */
+  --color-fg: oklch(0.97 0 0);
+  --color-fg-2: oklch(0.82 0 0);
+  --color-fg-3: oklch(0.7 0 0);
+  --color-fg-4: oklch(0.55 0 0);
+  /* 墨色只给 toast 面与框架：深色档里它反过来是浅底深字 */
+  --color-ink: oklch(0.92 0 0);
+  --color-ink-fg: oklch(0.145 0 0);
+
+  /* 品牌蓝 = blue-400：深底上约 7:1；实心按钮改用深字（约 7.8:1） */
+  --color-primary: oklch(0.707 0.165 254.624);
+  --color-primary-fg: oklch(0.145 0 0);
+  --color-primary-weak: oklch(0.26 0.05 258);
+  --color-primary-chip: oklch(0.33 0.08 258);
+  --color-primary-text: oklch(0.8 0.1 255);
+  --color-ring: var(--color-primary);
+
+  --color-success: oklch(0.765 0.177 163.223); /* emerald-400 */
+  --color-success-weak: oklch(0.26 0.05 165);
+  --color-success-chip: oklch(0.33 0.07 165);
+  --color-success-text: oklch(0.84 0.13 165);
+
+  --color-warn: oklch(0.828 0.189 84.429); /* amber-400 */
+  --color-warn-weak: oklch(0.27 0.05 85);
+  --color-warn-chip: oklch(0.34 0.08 85);
+  --color-warn-text: oklch(0.88 0.15 92);
+
+  --color-danger: oklch(0.704 0.191 22.216); /* red-400 */
+  --color-danger-fg: oklch(0.145 0 0);
+  --color-danger-weak: oklch(0.27 0.06 20);
+  --color-danger-chip: oklch(0.34 0.09 20);
+  --color-danger-text: oklch(0.82 0.12 20);
+  --color-destructive-foreground: var(--color-danger-fg);
+
+  /* 侧栏与图表 */
+  --color-sidebar: oklch(0.16 0 0);
+  --color-sidebar-foreground: oklch(0.97 0 0);
+  --color-sidebar-border: oklch(1 0 0 / 0.12);
+  --color-sidebar-ring: var(--color-primary);
+  --color-chart-1: oklch(0.707 0.165 254.624);
+  --color-chart-2: oklch(0.765 0.177 163.223);
+  --color-chart-3: oklch(0.828 0.189 84.429);
+  --color-chart-4: oklch(0.627 0.265 303.9);
+  --color-chart-5: oklch(0.704 0.191 22.216);
+
+  /* 阴影：深色下几乎看不见，只保留"浮层与页面分离"的感觉——仍是两级，几何不变 */
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.4);
+  --shadow-overlay:
+    0 10px 30px -6px oklch(0 0 0 / 0.6),
+    0 2px 8px -2px oklch(0 0 0 / 0.45);
 }
 
 @layer base {

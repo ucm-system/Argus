@@ -11,10 +11,16 @@
 //   7. 品牌图（/brand.webp）是否真的解码出来、Noto Sans SC 是否加载；
 //   8. 禁止项：rounded-none / shadow-2xl / font-black / text-5xl 及以上的计算字号、backdrop-blur、渐变；
 //   9. 动效时长 <= 200ms。
+// 主题：浅色 / 深色各跑一遍（design/impl/web-and-delivery.md §5「深色档」——几何与动效纪律两档一致）。
 // 用法：node tests/layout-audit.mjs   （DEMO_BASE 默认 http://127.0.0.1:8132）
+//       AUDIT_THEMES=light node tests/layout-audit.mjs   （只跑一档）
 import { chromium } from '@playwright/test'
 
 const BASE = process.env.DEMO_BASE ?? 'http://127.0.0.1:8132'
+const THEMES = (process.env.AUDIT_THEMES ?? 'light,dark')
+  .split(',')
+  .map((theme) => theme.trim())
+  .filter(Boolean)
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const results = []
 const push = (name, ok, detail) => results.push({ name, ok: Boolean(ok), detail })
@@ -214,27 +220,33 @@ async function audit(page, label, width, height) {
   push(`${label}: 全局页脚已删除`, m.footerPos === null, `on=${m.footerPos}`)
 }
 
-const ctx = await browser.newContext()
-const page = await ctx.newPage()
-for (const [label, w, h] of [['desktop-1440', 1440, 1000], ['laptop-1280', 1280, 900], ['tablet-900', 900, 900], ['phone-390', 390, 844]]) {
-  await audit(page, label, w, h)
-}
-
-// 静态禁止项：直接看渲染后的元素与样式
-const forbidden = await page.evaluate(() => {
-  const bad = []
-  const cls = /(rounded-none|shadow-2xl|font-black|font-extrabold|text-5xl|text-6xl|text-7xl|text-8xl|backdrop-blur|bg-gradient)/
-  for (const el of document.querySelectorAll('*')) {
-    if (cls.test(el.className || '')) bad.push('class:' + el.className)
-    const cs = getComputedStyle(el)
-    if (parseFloat(cs.fontSize) >= 48) bad.push('fontSize:' + cs.fontSize + ' ' + el.tagName)
-    if (cs.transitionDuration && parseFloat(cs.transitionDuration) > 0.2) bad.push('transition:' + cs.transitionDuration + ' ' + el.tagName + '.' + (el.className || ''))
-    if (cs.animationDuration && parseFloat(cs.animationDuration) > 0.2) bad.push('animation:' + cs.animationDuration + ' ' + el.tagName)
-    if (cs.backdropFilter && cs.backdropFilter !== 'none') bad.push('backdrop:' + el.tagName)
+for (const theme of THEMES) {
+  // 每档主题一个独立 context：持久化偏好与系统偏好都固定成同一档（pre-paint 脚本与 useTheme 读同一个键）
+  const ctx = await browser.newContext({ colorScheme: theme })
+  await ctx.addInitScript((value) => window.localStorage.setItem('argus:theme', value), theme)
+  const page = await ctx.newPage()
+  for (const [label, w, h] of [['desktop-1440', 1440, 1000], ['laptop-1280', 1280, 900], ['tablet-900', 900, 900], ['phone-390', 390, 844]]) {
+    await audit(page, `${theme}/${label}`, w, h)
   }
-  return { count: bad.length, sample: bad.slice(0, 8) }
-})
-push('禁止项（禁用类/超大字号/超 200ms 动效/玻璃态）', forbidden.count === 0, JSON.stringify(forbidden))
+
+  // 静态禁止项：直接看渲染后的元素与样式
+  const forbidden = await page.evaluate(() => {
+    const bad = []
+    const cls = /(rounded-none|shadow-2xl|font-black|font-extrabold|text-5xl|text-6xl|text-7xl|text-8xl|backdrop-blur|bg-gradient)/
+    for (const el of document.querySelectorAll('*')) {
+      if (cls.test(el.className || '')) bad.push('class:' + el.className)
+      const cs = getComputedStyle(el)
+      if (parseFloat(cs.fontSize) >= 48) bad.push('fontSize:' + cs.fontSize + ' ' + el.tagName)
+      if (cs.transitionDuration && parseFloat(cs.transitionDuration) > 0.2) bad.push('transition:' + cs.transitionDuration + ' ' + el.tagName + '.' + (el.className || ''))
+      if (cs.animationDuration && parseFloat(cs.animationDuration) > 0.2) bad.push('animation:' + cs.animationDuration + ' ' + el.tagName)
+      if (cs.backdropFilter && cs.backdropFilter !== 'none') bad.push('backdrop:' + el.tagName)
+    }
+    return { count: bad.length, sample: bad.slice(0, 8) }
+  })
+  push(`${theme}: 禁止项（禁用类/超大字号/超 200ms 动效/玻璃态）`, forbidden.count === 0, JSON.stringify(forbidden))
+
+  await ctx.close()
+}
 
 await browser.close()
 

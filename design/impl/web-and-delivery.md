@@ -287,6 +287,13 @@ const onFrame = (e: Envelope) => {
 - **强调色纪律（#111~#117 UX 改造）**：**蓝色（`--color-primary`）是唯一的行动与交互强调色**——主按钮（shadcn `primary` variant = `bg-primary`，不再用墨黑）、Task ID / 链接与可点击资源、当前导航 / 选中页签 / 选中 Runner、输入框焦点环与关键节点选中态，全部同源；墨色（`--color-ink`）只保留给正文与框架（深色 toast 面）。语义色只表达状态：绿=成功/通过、红=失败/错误、琥珀=等待/警告、灰黑=普通信息与次要操作；不给卡片大面积染色、不用渐变、不用颜色代替文字状态。
 - **字号层级（#117）**：`--text-sm` 14px（正文 / 表格内容）≥ `--text-xs` 13.5px（辅助说明 / 关键操作文字 / sm 按钮 / 徽标）≥ `--text-2xs` 12px（仅非关键元信息：时间戳、mono 引用、表头角标）；11px 档已取消。中文正文、表格内容与关键操作文字不低于 13.5px。
 - **主题映射**：把原型 `tokens.css` 的色板 / 字号 / 圆角 / 间距搬进 shadcn 的 CSS 变量（`--background`、`--foreground`、`--primary`、`--muted-foreground`、`--border`、`--ring`…），放在 `globals.css`；业务组件只用语义变量，**禁止裸 hex**（保留原型的配色纪律）。
+- **深色档（2026-12-13 新增）**：浅色是默认基线，深色是**同一套令牌名在 `.dark` 下的另一组值**，不是第二套类名——
+  - **实现方式**：令牌只在 `document.documentElement` 的 `.dark` 下覆盖 CSS 变量（Tailwind v4 用 `@custom-variant dark`），业务组件**不写 `dark:` 分支**；CodeMirror 主题已全部走 `var(--color-*)`，自动跟随，无需另写一套。
+  - **覆盖范围**：中性阶（`background` / `foreground` / `card` / `popover` / `muted` / `secondary` / `accent` / `border` / `input` / `sidebar` / `chart-*`）、品牌蓝与 `--color-ring`、语义四谱的 `weak` / `chip` / `text`（浅色档是 50/100/700，深色档要换成能在深底上读的弱底 + 亮文字）、两级阴影。
+  - **纪律不变**：深色下对比度同样 AA（正文 ≥ 4.5:1、大字 ≥ 3:1），由 `tests/ui-audit.mjs` **亮暗两档各跑一遍**把关；蓝色仍是唯一行动色（深底上要提亮到读得清）；状态仍是两形态、不靠颜色单独表意；**日志终端面（`--color-terminal`）两档都保持深色**，不随主题翻转；深色下阴影几乎不可见，层级改由 `border` 表达——阴影仍是两级，不得新增第三级。
+  - **初始化**：pre-paint 同步脚本在首帧前定主题（持久化值 → 系统 `prefers-color-scheme`），不闪白；`index.html` 不再写死 `color-scheme: light`。该脚本是内联的，将来启用严格 CSP（§7）时需要给它 hash/nonce，或外置成同源脚本。
+  - **切换入口**：用户菜单（`UserMenu`）里的「外观」三选一（浅色 / 深色 / 跟随系统），持久化在 localStorage，**默认跟随系统**；不放页头——页头只放页面级动作（§2.4）且有几何断言。
+  - **裸调色板类**（`bg-white` / `text-white` / `bg-white/10`）在深色下会露馅，业务组件一律换成语义 token；`tests/ui-audit.mjs` 把这类类名纳入"裸色值"检查。
 - **组件映射**：原型 card → `Card`；badge → `Badge`；表格 → `Table`（排序/多选可用 TanStack Table）；抽屉 → `Sheet`；弹窗 → `Dialog`；输入 → `Input` / `Textarea` / `Select`；页签 → `Tabs`；提示 → `Sonner`；事件时间线用 `Card` + `ul` 自研。
 - **圣杯布局**：`AppShell` 用 Tailwind grid（`grid-cols-[240px_minmax(0,1fr)_288px]`），DOM 顺序 `main` 在前、两侧 `aside` 用 `col-start` 摆位；断点与原型一致（`>1024` 三列、`768–1024` 隐右栏、`<768` 堆叠）。
 - **业务专有视图**（执行链路图、日志终端、指标表分组）用 Tailwind 原子类或局部 `*.module.css`；不再有全局 `hg-*` 覆盖层，也不引 CSS-in-JS。
@@ -319,6 +326,7 @@ pyftsubset NotoSansSC[wght].ttf --text-file=.cache/glyphs.txt \
 | 键盘可达 | 全局 skip link（跳到主内容 / 跳到导航）；focus 环统一 `--ring`（3px，不用 `outline:none`）；可点击表格行用 `tabIndex=0` + `Enter/Space` 且整行有 `<a>` 语义兜底——**概览 Task 表的实现有意偏离**：行只做鼠标热区（点非交互区域进详情），键盘走名称链接，`tr` 不加 `tabIndex`（否则每行两个 Tab 站，密集表格里反而更慢）；Dialog/Sheet 用 shadcn 自带的焦点陷阱 + `Esc` + 关闭后焦点归位 |
 | 快捷键 | 见 §4.5：`Ctrl / ⌘ + K` 命令面板、`/` 聚焦页内查找、`Ctrl / ⌘ + B` 折叠侧栏；快捷键一律在 `keydown` 上 `preventDefault`，并避开输入态（命令面板除外，它在任何焦点下都可用） |
 | 状态表达 | 状态不只靠颜色：badge 一律"文字 + 色"，链路节点带 `aria-label`；弱化文字用 `--muted-foreground`（对应原型 `#667085`，4.9:1），中文正文不低于 13.5px；只中文不引 i18n 库，文案集中在 `lib/copy.ts`（同时作为子集采集源） |
+| 主题 | 浅色默认 + 深色档（见 §5「深色档」）：pre-paint 定主题不闪白，切换入口在用户菜单，默认跟随系统；深色下对比度同样 AA，由 `ui-audit` 亮暗两档把关 |
 | 动效 | 用 Tailwind `motion-safe:` 变体；全局 `@media (prefers-reduced-motion: reduce)` 关掉位移/缩放/animation |
 
 ### 7 构建与集成

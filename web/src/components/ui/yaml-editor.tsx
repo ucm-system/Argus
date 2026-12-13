@@ -5,6 +5,7 @@ import { Check, Copy, FileCode, Maximize2 } from 'lucide-react'
 import { cn, copyText } from '@/lib/utils'
 import { editorAutoHeight, editorAutoHeightFromContent, editorContentLines, useEditorAutoGrow } from '@/lib/editor-autogrow'
 import { createEditorTheme, createErrorMarkers, tabKeymap } from '@/components/ui/codemirror-shared'
+import { useTheme } from '@/hooks/use-theme'
 
 /**
  * YAML 编辑器 —— **CodeMirror 6**（`@uiw/react-codemirror` + `@codemirror/lang-yaml`）。
@@ -82,6 +83,8 @@ export function YamlEditor({
 }: YamlEditorProps) {
   const viewRef = useRef<EditorView | null>(null)
   const [mounted, setMounted] = useState(false)
+  /* 语法高亮的 token 配色跟着主题走：浅色主题的 token 颜色在深底上读不清（反之亦然） */
+  const { isDark } = useTheme()
   const boxRef = useRef<HTMLDivElement | null>(null)
   // 高度随内容自动长（封顶半屏），用户拖过就以用户为准 —— 机制见 lib/editor-autogrow
   // （原实现只在挂载时设一次基准高度；用户 2026-11-13：默认框太低，希望随内容长高）
@@ -215,7 +218,7 @@ export function YamlEditor({
           style={{ height: '100%' }}
         className="h-full"
         placeholder={placeholder}
-        theme="light"
+        theme={isDark ? 'dark' : 'light'}
         editable={!readOnly}
         readOnly={readOnly}
         // 默认的 indentWithTab 会插 "\t"（YAML 里是非法缩进），改用上面的 YAML_KEYMAP

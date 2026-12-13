@@ -48,12 +48,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         offset={16}
         toastOptions={{
           classNames: {
+            /* toast 面 = 墨色：浅色档是深底浅字，深色档翻成浅底深字（`ink` / `ink-fg` 一起翻），
+               所以这里不能用裸的 `text-white` */
             toast:
-              'group flex w-[min(22rem,calc(100vw-2rem))] items-start gap-2.5 rounded-md border-0 bg-ink px-3.5 py-2.5 text-xs text-white shadow-overlay',
+              'group flex w-[min(22rem,calc(100vw-2rem))] items-start gap-2.5 rounded-md border-0 bg-ink px-3.5 py-2.5 text-xs text-ink-fg shadow-overlay',
             title: 'font-medium',
-            description: '!mt-0.5 break-words text-2xs !text-white/70',
-            actionButton: '!rounded-sm !bg-white/15 !px-2 !py-1 text-2xs !text-white hover:!bg-white/25',
-            closeButton: '!border-white/20 !bg-transparent !text-white/60 hover:!text-white',
+            description: '!mt-0.5 break-words text-2xs !text-ink-fg/70',
+            actionButton: '!rounded-sm !bg-ink-fg/15 !px-2 !py-1 text-2xs !text-ink-fg hover:!bg-ink-fg/25',
+            closeButton: '!border-ink-fg/20 !bg-transparent !text-ink-fg/60 hover:!text-ink-fg',
           },
         }}
       />

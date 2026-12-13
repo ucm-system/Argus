@@ -236,7 +236,7 @@ export function LogViewer({
             {loading && lines.length === 0 ? (
               <div className="flex flex-col gap-2 p-4">
                 {Array.from({ length: 6 }).map((_, i) => (
-                  <Skeleton key={i} className="h-3 bg-white/10" />
+                  <Skeleton key={i} className="h-3 bg-terminal-fg/10" />
                 ))}
               </div>
             ) : lines.length === 0 ? (
@@ -275,9 +275,9 @@ export function LogViewer({
                           markerTone === 'neutral' && 'text-log-muted',
                         )}
                       >
-                        <span className="h-px flex-1 bg-white/10" aria-hidden />
+                        <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
                         <span className="whitespace-pre-wrap break-all">{line}</span>
-                        <span className="h-px flex-1 bg-white/10" aria-hidden />
+                        <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
                       </div>
                     )
                   }
