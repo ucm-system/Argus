@@ -24,7 +24,7 @@ type DeployDoc struct {
 
 	// ---- 定位（平台派生，D-44）----
 	Namespace   string `json:"namespace,omitempty"`    // Genet API Key 绑定，调用方不能指定
-	ReleaseName string `json:"release_name,omitempty"` // "arg-" + sha256(task_id:attempt_no)[:12]
+	ReleaseName string `json:"release_name,omitempty"` // "arg-" + sha256(task_id:attempt_no)[:12]，提交者非空时追加 "-<片段>"（issue #310）
 
 	// ---- deploy-state.json 副本合成（平台归档，非平台轮询）----
 	DeployStateRef string `json:"deploy_state_ref,omitempty"` // attempts/<n>/deploy-state.json

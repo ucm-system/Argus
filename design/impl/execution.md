@@ -391,7 +391,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 |---|---|---|
 | 一次部署 = 一次 Helm release；定位符 `namespace + releaseName` | runner 用 `(namespace, release_name)` 作为 deploy-state.json 的定位键，写入 `AG_DEPLOY_REF` | `R-G:11`、`R-G:94` |
 | `namespace` 由 API Key 绑定，请求体不能指定；Key 未绑定 → 403 | Key 的绑定值写进 deploy-state.json（`namespace`），clean 依赖它 | `<G>/backend/internal/handlers/openapi_helm.go:39-56`；`R-G:75` |
-| `releaseName` 由调用方自造，正则 `^[a-z][a-z0-9-]{0,52}$`，Genet 不加 namespace 前缀 | runner 派生确定性 releaseName：`arg- + sha256(task_id:attempt_no)[:12]`（**D-44，v1 前缀 `tp-` 废止**）；同 Task 同 attempt 恒等、跨 attempt 必不同——泄漏重放（§9.6）靠它 | `<G>/backend/internal/handlers/helm.go:36`、`:2696-2698`；`R-G:74` |
+| `releaseName` 由调用方自造，正则 `^[a-z][a-z0-9-]{0,52}$`，Genet 不加 namespace 前缀 | runner 派生确定性 releaseName：`arg- + sha256(task_id:attempt_no)[:12]`，提交者非空时追加 `-<片段>`（issue #310：userName 合法进 podName——Genet 由 release 派生工作负载名，Pod 名前缀自带提交者；片段 = SanitizeLabelValue 再压到 release 字符集、截 16，总长 ≤33 稳在正则内；**hash 前缀不变**，幂等键与泄漏重放（§9.6）语义不变）（**D-44，v1 前缀 `tp-` 废止**）；同 Task 同 attempt 恒等、跨 attempt 必不同 | `<G>/backend/internal/handlers/helm.go:36`、`:2696-2698`；`R-G:74` |
 | 拉起异步：202 后后台 goroutine 跑 `helm upgrade --install`，无作业号 | runner 只能凭自起 releaseName 轮询；POST 超时不代表没创建（先落 deploy-state 再轮询） | `helm.go:2981-2990`；`R-G:70`、`R-G:320` |
 | 同名再 POST → 400（`already has protected metadata`），不是幂等成功 | runner 恢复流程：先 `GET /releases/{name}`，200 → 直接轮询；404 且未过宽限 → 等待不重发 POST | `helm.go:2700-2718`；`R-G:320` |
 | 排队发生在 Volcano/PodGroup 层，Genet 只给水位计数、无位次 | deploy-state.json 不存位次（`queue{phase,pending,inqueue,running}`）；`queue_full/gang_pending/insufficient_resources` 平台从 CRD 读（§11） | `R-G:98-106`、`R-G:294` |
@@ -414,7 +414,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 **行为序列**：
 
-1. 派生 `release_name = "arg-" + hex(sha256(task_id + ":" + attempt_no))[:12]`；
+1. 派生 `release_name = "arg-" + hex(sha256(task_id + ":" + attempt_no))[:12]`，提交者非空时追加 `-<片段>`（issue #310：userName 合法进 podName，与 domain.ReleaseNameWithUser 同式）；
 2. `GET /api/open/helm/releases/{name}`：200 → 进入轮询（恢复场景）；404 → `POST /api/open/helm/uc-packages/{stack|pd}/releases`（`noWait=true`）；POST 400 且文案含 `already has protected metadata` → 视为已存在，回到 GET；**Genet namespace identity fence 类 5xx 退避重试**（5 次/~60s，issue #315A：同 namespace 并发提交被栅栏拒，~1s 即释放——旧版只轮询必变 `release_not_visible` 且真因被掩盖）；其它 5xx/超时不断定未创建，进轮询；`release_not_visible` 终态的 failure.message 必须带 POST 失败上下文；
 3. **轮询**（单飞；前 30s 每 1s，之后 5s 起指数退避上限 15s；单请求 10s；404 宽限 `accepted_at + 180s` 按时间窗）每次改写 `$AG_OUTPUT_DIR/deploy-state.json`（temp + rename，≈30s 一份保底）：
 

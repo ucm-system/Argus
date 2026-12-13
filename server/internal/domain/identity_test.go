@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -46,5 +47,47 @@ func TestSanitizeLabelValue(t *testing.T) {
 	long2 := strings.Repeat("a", 99) + "b"
 	if SanitizeLabelValue(long) == SanitizeLabelValue(long2) {
 		t.Errorf("不同原文截断后应可区分：%q", SanitizeLabelValue(long))
+	}
+}
+
+// issue #310 终极落地：userName 合法进 podName——提交者片段进 release 名（Genet 由
+// release 派生工作负载名，Pod 名前缀自带提交者）。片段必须满足 release 字符集
+// ^[a-z][a-z0-9-]{0,52}$（SanitizeLabelValue 的 . _ 要再映射为 '-'），空提交者与旧公式
+// 完全一致（向后兼容），hash 前缀不变（幂等键语义不变）。
+func TestReleaseNameWithUser(t *testing.T) {
+	base := ReleaseName("t-x", 1)
+	relRe := regexp.MustCompile(`^[a-z][a-z0-9-]{0,52}$`)
+	cases := []struct{ sub, wantFrag string }{
+		{"", ""},
+		{"   ", ""},
+		{"user:u1234567", "u1234567"},
+		{"user:U_1.x-", "u-1-x"}, // SanitizeLabelValue 的 . _ 再映射为 '-'、裁边
+		{strings.Repeat("a", 100), strings.Repeat("a", 16)},
+		{"service:foo", "foo"},
+	}
+	for _, c := range cases {
+		got := ReleaseNameWithUser("t-x", 1, c.sub)
+		want := base
+		if c.wantFrag != "" {
+			want = base + "-" + c.wantFrag
+		}
+		if got != want {
+			t.Errorf("ReleaseNameWithUser(%q) = %q, want %q", c.sub, got, want)
+		}
+		if !relRe.MatchString(got) {
+			t.Errorf("ReleaseNameWithUser(%q) = %q 不满足 release 正则", c.sub, got)
+		}
+	}
+	// "---" 的脱敏结果是 unknown → 片段 unknown（确定性、合法即可）。
+	if got := ReleaseNameWithUser("t-x", 1, "---"); got != base+"-unknown" {
+		t.Errorf(`ReleaseNameWithUser("---") = %q, want %q`, got, base+"-unknown")
+	}
+	// hash 前缀不变：幂等键语义与泄漏重放不受影响。
+	if !strings.HasPrefix(ReleaseNameWithUser("t-x", 1, "user:u1"), base+"-") {
+		t.Errorf("片段必须追加在 hash 前缀之后：%q", ReleaseNameWithUser("t-x", 1, "user:u1"))
+	}
+	// 同输入恒同输出（确定性）。
+	if ReleaseNameWithUser("t-x", 1, "user:u1") != ReleaseNameWithUser("t-x", 1, "user:u1") {
+		t.Error("派生不稳定")
 	}
 }

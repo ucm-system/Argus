@@ -14,7 +14,8 @@ import (
 //     **绝不**整段覆盖 tasks.deploy（store 侧 jsonb `||` 合并，runner / version /
 //     input / spec_digest 等提交冻结键不能被冲掉，本投影也不输出它们）；
 //   - release_name / namespace 是 **runner 报告的定位键**：release_name 按
-//     `arg- + sha256(task_id:attempt_no)[:12]` **逐 attempt** 派生（D-44），提交时冻结的
+//     `arg- + sha256(task_id:attempt_no)[:12]`（提交者非空再追加 `-<片段>`，issue #310）
+//     **逐 attempt** 派生（D-44），提交时冻结的
 //     永远是 attempt 1 的值，重试后必须随快照刷新——`FindTaskIDByReleaseName`
 //     （observe 的 owned_by 归属）与 UI 都读它；namespace 由 Genet API Key 绑定、
 //     平台提交时并不知道（assemble 不写），快照是唯一来源；
