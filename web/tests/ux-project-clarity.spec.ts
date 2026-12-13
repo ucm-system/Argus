@@ -28,7 +28,7 @@ test('管理台：导航与执行环境使用统一中文', async ({ page }) => 
   for (const label of ['执行环境', '集群', '共享挂载', '凭据引用', '审计日志']) {
     await expect(page.getByRole('tab', { name: label, exact: true })).toBeVisible()
   }
-  await expect(page.getByText('执行环境（Execution Profiles）')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '执行环境' })).toBeVisible()
   await expect(page.getByRole('button', { name: '新建执行环境' })).toBeVisible()
 })
 

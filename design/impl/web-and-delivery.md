@@ -12,8 +12,8 @@
 |---|---|---|
 | 框架 | React 19 + TypeScript 5.x（`strict`，`noUncheckedIndexedAccess`） | 无 SSR 需求，SPA 足够（§11.4） |
 | 构建 | Vite 7，`build.target=chrome110` | 内网 Chrome，无需 polyfill |
-| 路由 | TanStack Router（文件式路由 + `beforeLoad` 取会话） | 类型安全 search params：`?node=runner:3&attempt=1` 可分享、可前进后退 |
-| 服务端状态 | TanStack Query v5，`staleTime` 30s，终态对象 `Infinity` | 不做全局 store：Architecture 要求 UI 不持有 API 之外的状态（§2） |
+| 路由 | TanStack Router（文件式路由 + `beforeLoad` 取会话）**（实现现状：`react-router-dom` v7 + 路由级 `lazy`；未迁移，本轮不重构）** | 类型安全 search params：`?node=runner:3&attempt=1` 可分享、可前进后退 |
+| 服务端状态 | TanStack Query v5，`staleTime` 30s，终态对象 `Infinity` **（实现现状：`hooks/useAsync` + `hooks/useTaskEvents` + `api/sse.ts`，无 TanStack Query；未迁移，本轮不重构）** | 不做全局 store：Architecture 要求 UI 不持有 API 之外的状态（§2） |
 | API 客户端 | 手写最小 TypeScript DTO + `fetch` 封装，MSW/Playwright 请求契约测试 | 与 `server/api/openapi.yaml` 同源；当前没有 openapi-typescript/openapi-fetch 生成门禁 |
 | 样式 / 组件 | **Tailwind CSS v4 + shadcn/ui**（Radix 底座，CSS 变量主题） | 决策 K-2：原型只作风格参考；主题色板从原型 tokens 映射，交互与可访问性用 shadcn 现成实现 |
 | 图标 | `lucide-react`（shadcn 默认） | 与组件库同源，避免第二套图标集 |
@@ -46,7 +46,7 @@ web/
 
 | 路由 | 页面 | 右栏 | 数据来源 | 原型截图 |
 |---|---|---|---|---|
-| `/` | **概览 = 系统状态 + 全量 Task 表**（D-62）：KPI 四卡（紧凑档：p-4 + 24px 数值）+ **完整 Task 表格**（Excel 式列筛选 + 分页 + 深链 URL）；「进度 / 结果」列把**执行进度**（已结束 E / T，运行中标注部署排队或执行中）与**执行结果**（失败 / 成功 / 跳过 / 取消分段，失败最先）分开表达（#114，口径 = `succeeded+failed+skipped+canceled` / total）；右上「新建 Task」。搜索框只做**页内查找**（`GET /tasks` 契约无名称/ID 查询参数，未知过滤字段返回 400）：输入框 placeholder、命中计数与空态都写明"在当前页 N 条内查找，不跨页"，只有关键字时空态不提示"放宽列筛选"（#113；全量搜索需后端支持，单独开 Issue）。**刷新口径**：排队摘要每 30s、KPI（`getDashboardStats` 在真实接口下是 tasks×200 + runners + queue-status 三次请求）每 60s 自动重拉，页面不可见时不打；Task 表**不自动刷新**（§2.4），页头「刷新」一键重拉三路并标出更新时间；行可点（鼠标点行内非交互区域进详情，键盘走名称链接）。右上「新建 Task」 | 无（宽表，右栏取消；排队信息并入 KPI 区） | `GET /tasks`、`GET /tasks/facets`、`GET /queue-status`（30s 轮询） | `dashboard.png` |
+| `/` | **概览 = 系统状态 + 全量 Task 表**（D-62）：KPI 四卡（紧凑档：p-4 + 24px 数值）+ **完整 Task 表格**（Excel 式列筛选 + 分页 + 深链 URL）；**执行进度**列（已结束 E / T + 细条，运行中标注部署排队或执行中；口径 = `succeeded+failed+skipped+canceled` / total，#114）。**结果分段（失败 / 成功 / 跳过 / 取消）不在概览表里**——#279 刻意移除（与 §2.5「每项事实只出现一次」冲突），口径由 Task 详情的结论卡承担；右上「新建 Task」。搜索框只做**页内查找**（`GET /tasks` 契约无名称/ID 查询参数，未知过滤字段返回 400）：输入框 placeholder、命中计数与空态都写明"在当前页 N 条内查找，不跨页"，只有关键字时空态不提示"放宽列筛选"（#113；全量搜索需后端支持，单独开 Issue）。**刷新口径**：排队摘要每 30s、KPI（`getDashboardStats` 在真实接口下是 tasks×200 + runners + queue-status 三次请求）每 60s 自动重拉，页面不可见时不打；Task 表**不自动刷新**（§2.4），页头「刷新」一键重拉三路并标出更新时间；行可点（鼠标点行内非交互区域进详情，键盘走名称链接）。右上「新建 Task」 | 无（宽表，右栏取消；排队信息并入 KPI 区） | `GET /tasks`、`GET /tasks/facets`、`GET /queue-status`（30s 轮询） | `dashboard.png` |
 | `/runs` | **仅作兼容重定向**：`/runs?<query>` → `/?<query>`（保留全部筛选与分页参数，旧链接与文档不失效）；`/runs/{id}` → `/tasks/{id}` | — | — | `runs.png` |
 | `/tasks/$taskId` | 详情：页头 = **Task 名** + 状态徽标 + 可复制的 ID + 提交人 / 时间 / 耗时。主体是唯一的 **Task 结果工作区**：结论摘要 → 左侧 Runner 导航（测试与检查 / 系统步骤）→ 右侧当前 Runner 的结果 / 日志 / 文件 / 执行信息 → 可折叠执行事件。**没有页面级「结果 / 执行细节」双 Tab，也没有 Attempt 切换**：重新提交生成新 Task，历史记录由新 Task ID 区分；API 内部的 attempt 定位字段不向用户暴露。 | 无独立右栏 | `GET /tasks/{id}` + `events/history` + SSE + 当前 Runner 的 result / logs / artifacts | `run-detail.png` |
 | `/tasks/$taskId?runner=N&view=result\|logs\|files\|info` | 当前 Runner 与工作视图深链（`replace`，不堆历史）：缺省选中正在跑的 Runner（日志）、失败 Runner（日志）或第一个有测试结果的 test / pre_check Runner（结果）。等于缺省值时不写参数，非法值静默回退并删除。旧 `tab=result\|detail` / `node=runner:N` / `attempt=N` 链接只作兼容迁移。 | — | `GET /tasks/{id}/runners/{seq}/result`、`/logs`、`/artifacts`、`GET /tasks/{id}/files?path=` | `run-detail.png` |
@@ -188,7 +188,7 @@ const onFrame = (e: Envelope) => {
 | 跳转登录 | `UNAUTHENTICATED` | `location.assign('/auth/login?return=' + encodeURIComponent(current))` |
 | 只读降级 | `FORBIDDEN` | 隐藏写按钮 + 页头提示"当前角色 viewer"；**以服务端返回为准**，不在前端推断角色 |
 
-**分页**：一律游标，不用 offset。`GET /tasks?limit=50&cursor=<opaque>` → `{items, next_cursor}`；游标由服务端编码排序键 `(submitted_at DESC, id DESC)`，客户端只回传不解析。前端 `useInfiniteQuery`，`limit` 默认 50、上限 200。日志是唯一例外（按字节 `offset`，见 §4.3）。
+**分页**：按 D-61——**UI 用 offset（`page` / `page_size` + `total`），Agent / CLI 用游标**（`GET /tasks?limit=50&cursor=<opaque>` → `{items, next_cursor}`，游标由服务端编码排序键 `(submitted_at DESC, id DESC)`，客户端只回传不解析），`limit` 默认 50、上限 200。日志是唯一例外（按字节 `offset`，见 §4.3）。
 
 ### 4 关键交互实现
 

@@ -23,21 +23,22 @@
 
 > 截图里的 Run ID（`r-20261105-*`）是当次演示的真实记录，集群重置后无法复现；看形态而非复现数据。
 
-## `20–28 ux-*`：体验优化后的关键页（mock，1440 宽）
+## `20–29 ux-*`：体验优化后的关键页（mock，1440 宽）
 
-`20–26` 由 `web/tests/ux-screenshots.spec.ts` 生成（每个页面还另截 1280 / 1920 两档，落在 `web/.data/ux-overhaul/`，不入库）；`27–28` 由 `ux-runner-input-editor.spec.ts` 的完整 Runner 卡片与展开弹窗截图生成。入库副本给 PR 评审肉眼复核用，改了对应页面就重跑并换掉。
+`20–26` 与 `29` 由 `web/tests/ux-screenshots.spec.ts` 生成（每个页面还另截 1280 / 1920 两档，落在 `web/.data/ux-overhaul/`，不入库）；`27–28` 由 `ux-runner-input-editor.spec.ts` 的完整 Runner 卡片与展开弹窗截图生成。入库副本给 PR 评审肉眼复核用，改了对应页面就重跑并换掉。
 
 | 文件 | 界面 | 这一屏要证明什么 |
 |---|---|---|
 | `20-ux-overview.png` | 概览 | KPI 四卡 + 「更新于」小字 + 页头刷新；Task 表行可点、名称主行 + ID 副行、等宽进度 `E/T` + 细条 |
-| `21-ux-detail-success.png` | Task 详情 · 成功（结果页签） | 结论 + 主动作「查看报告」+ 计数条 + runner 结果 + 产物下载；页头标题是 Task 名，ID 可复制 |
-| `22-ux-detail-failed.png` | Task 详情 · 失败（结果页签） | 「测试 runner「…」失败」+ 影响 + 下一步，主动作「查看失败日志」 |
-| `23-ux-detail-exec.png` | Task 详情 · 执行细节（深链 `?tab=detail`） | 执行概览卡：统计条 + attempt 胶囊 + 管道时间线（连接线分"已走过 / 未走到"）；失败任务默认选中失败的 runner → 日志面板直接可见 |
-| `24-ux-runners.png` | Runner 目录 | 名称格 = 显示名主行 + mono 名副行，整格可点开抽屉 |
+| `21-ux-detail-success.png` | Task 详情 · 成功 | 结论卡（成功）+ 计数行 + 自动选中首个有结果的 runner（HTML > CSV > JSON）+ 产物列表；页头标题是 Task 名，ID 可复制 |
+| `22-ux-detail-failed.png` | Task 详情 · 失败 | 结论卡（失败：阶段 / 影响 / 下一步）+「打包下载」「修改并重新提交」；默认选中失败的 runner，日志面板直接可见 |
+| `23-ux-detail-exec.png` | Task 详情 · 执行信息（深链 `?runner=&view=info`） | 选中 runner 的执行信息视图；失败任务默认选中失败的 runner → 日志面板在同屏 |
+| `24-ux-runners.png` | Runner 目录 | 名称格 = 显示名主行 + mono 名副行，整格可点开抽屉；版本号是属性不是按钮（键盘只有名称一个入口） |
 | `25-ux-clusters.png` | 集群与队列 | 平台槽位四瓦片 + 用量条 + 「更新于」与刷新 |
-| `26-ux-submit.png` | 提交 Task | ① 服务来源 ② 测试配置（JSONL 结构化 / 原始双模式、多记录与必填字段）③ 高级配置 + sticky 提交检查 |
+| `26-ux-submit.png` | 提交 Task | ① 服务来源 ② 测试配置（原始 JSONL 默认 / 结构化可选）③ 高级配置（折叠）+ sticky 提交检查 |
 | `27-ux-runner-input-compact.png` | 完整 Runner 输入卡片 | 普通参数两列、字段名与控件同行，object/array 两行 JSON 编辑区；问号说明与可选字段删除 |
 | `28-ux-runner-input-expanded.png` | Runner 输入展开弹窗 | 一条记录一行、参数逐列、列宽下限与横向滚动；可切原始 JSONL，编辑同步同一提交原文 |
+| `29-ux-deploy-yamls.png` | 部署 YAML 库 | 条目表（seq / 模型 / 框架 / UCM / 机型）+ 版本抽屉入口；新建 / 追加版本 / 归档 |
 
 ## 怎么重新生成
 
@@ -51,10 +52,11 @@ $env:DEMO_RUNS='{"green":"r-...","red":"r-...","deploy":"r-..."}'
 $env:DEMO_OUT='..\.data\demo\shots'
 node tests/demo-capture.mjs
 
-# 3) 20–28 ux-*：mock、三档宽度，断言无横向溢出 / 无脚本错误；入库副本取 1440
+# 3) 20–29 ux-*：mock、三档宽度，断言无横向溢出 / 无脚本错误；入库副本取 1440
 pnpm exec playwright test tests/ux-screenshots.spec.ts
 pnpm exec playwright test tests/ux-runner-input-editor.spec.ts --grep "六种参数类型|展开表格"
-Copy-Item .data\ux-overhaul\overview-1440.png ..\docs\demo\20-ux-overview.png   # 其余六张同理
+Copy-Item .data\ux-overhaul\overview-1440.png ..\docs\demo\20-ux-overview.png   # 其余同理（key → 文件名见上表）
+Copy-Item .data\ux-overhaul\deploy-yamls-1440.png ..\docs\demo\29-ux-deploy-yamls.png
 Copy-Item .data\ux-overhaul\runner-structured-compact.png ..\docs\demo\27-ux-runner-input-compact.png
 Copy-Item .data\ux-overhaul\runner-input-expanded.png ..\docs\demo\28-ux-runner-input-expanded.png
 ```

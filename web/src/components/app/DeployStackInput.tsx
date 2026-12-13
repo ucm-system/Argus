@@ -203,7 +203,7 @@ export function DeployStackInput({
         onClose={closeDialog}
         size="xl"
         initialFocus="panel"
-        title="deploy.input"
+        title="部署描述"
         description="部署描述 · 结构化编辑 · 内容实时同步到服务来源草稿"
       >
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto">
