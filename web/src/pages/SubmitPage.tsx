@@ -954,7 +954,7 @@ export function SubmitPage() {
             <button
               type="button"
               data-testid="toast-copy-task-id"
-              className="inline-flex h-6 items-center rounded-sm bg-white/15 px-2 text-2xs text-white hover:bg-white/25"
+              className="inline-flex h-6 items-center rounded-sm bg-ink-fg/15 px-2 text-2xs text-ink-fg hover:bg-ink-fg/25"
               onClick={() => {
                 void copyText(taskId).then((ok) => {
                   // toast 里的按钮没有自己的状态位：失败就另弹一条，别让用户复制了个寂寞
@@ -967,7 +967,7 @@ export function SubmitPage() {
             <button
               type="button"
               data-testid="toast-open-task"
-              className="inline-flex h-6 items-center rounded-sm bg-white/15 px-2 text-2xs text-white hover:bg-white/25"
+              className="inline-flex h-6 items-center rounded-sm bg-ink-fg/15 px-2 text-2xs text-ink-fg hover:bg-ink-fg/25"
               onClick={() => navigate(`/tasks/${taskId}`)}
             >
               查看详情

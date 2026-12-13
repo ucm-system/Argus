@@ -4,6 +4,7 @@ import { json } from '@codemirror/lang-json'
 import { Check, Copy, FileJson } from 'lucide-react'
 import { cn, copyText } from '@/lib/utils'
 import { createEditorTheme, createErrorMarkers, tabKeymap } from '@/components/ui/codemirror-shared'
+import { useTheme } from '@/hooks/use-theme'
 import { editorAutoHeight, editorAutoHeightFromContent, editorContentLines, useEditorAutoGrow } from '@/lib/editor-autogrow'
 
 /**
@@ -74,6 +75,8 @@ export function JsonlEditor({
 }: JsonlEditorProps) {
   const viewRef = useRef<EditorView | null>(null)
   const [mounted, setMounted] = useState(false)
+  /* 语法高亮的 token 配色跟着主题走：浅色主题的 token 颜色在深底上读不清（反之亦然） */
+  const { isDark } = useTheme()
   const boxRef = useRef<HTMLDivElement | null>(null)
   // 软换行后按 CodeMirror 实际内容高度增长；尚未测量时先沿用逻辑行估算。
   const [measured, setMeasured] = useState<{ content: number; chrome: number } | null>(null)
@@ -193,7 +196,7 @@ export function JsonlEditor({
           style={{ height: '100%' }}
           className="h-full"
           placeholder={placeholder}
-          theme="light"
+          theme={isDark ? 'dark' : 'light'}
           indentWithTab={false}
           basicSetup={{
             lineNumbers: showLineNumbers,

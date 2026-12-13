@@ -30,7 +30,7 @@ const VARIANTS: Record<Variant, string> = {
   secondary:
     'border border-line bg-surface text-fg-2 shadow-xs hover:bg-line-soft hover:text-fg',
   ghost: 'border border-transparent text-fg-2 hover:bg-line-soft hover:text-fg',
-  danger: 'border border-danger bg-danger text-white shadow-xs hover:bg-danger/90',
+  danger: 'border border-danger bg-danger text-danger-fg shadow-xs hover:bg-danger/90',
   // 红描边：破坏性但需要先确认的动作（取消 Task）——要像按钮，但不是一屏里那个实心主按钮
   dangerOutline: 'border border-danger/40 bg-surface text-danger-text shadow-xs hover:border-danger/60 hover:bg-danger-weak',
   dangerGhost: 'border border-transparent text-danger-text hover:bg-danger-weak',

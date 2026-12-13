@@ -410,7 +410,7 @@ export function ArtifactPreviewBody({
             sandbox=""
             srcDoc={content.text ?? ''}
             title={artifact.path}
-            className={cn('w-full rounded-md border border-line bg-white', stretch ? 'h-[calc(100vh-14rem)]' : 'h-[26rem]')}
+            className={cn('w-full rounded-md border border-line bg-embed', stretch ? 'h-[calc(100vh-14rem)]' : 'h-[26rem]')}
           />
         </div>
       )
