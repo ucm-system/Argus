@@ -169,6 +169,11 @@
   --animate-fade-in: fade-in 150ms ease-out;
   --animate-slide-in: slide-in 150ms ease-out;
   --animate-slide-in-right: slide-in-right 150ms ease-out;
+  /* 退场：`forwards` 兜住"动画播完 → 真正卸载"之间那一帧，否则会闪回不透明。
+     节点多活的 150ms 由 `hooks/use-exit-presence.ts` 负责，两边时长要一起改。 */
+  --animate-fade-out: fade-out 150ms ease-out forwards;
+  --animate-slide-out: slide-out 150ms ease-out forwards;
+  --animate-slide-out-right: slide-out-right 150ms ease-out forwards;
 
   @keyframes fade-in {
     from {
@@ -194,6 +199,32 @@
     to {
       transform: translateX(0);
       opacity: 1;
+    }
+  }
+  @keyframes fade-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes slide-out {
+    from {
+      transform: translateX(0);
+    }
+    to {
+      transform: translateX(-100%);
+    }
+  }
+  @keyframes slide-out-right {
+    from {
+      transform: translateX(0);
+      opacity: 1;
+    }
+    to {
+      transform: translateX(24px);
+      opacity: 0;
     }
   }
 }
@@ -317,13 +348,29 @@
 }
 
 /* ---------------------------------------------------------------------------
-   404 页插画：纸飞机沿虚线航线飞走（内联 SVG + CSS 动效，不引图片）
-   两档都只动 transform / stroke-dashoffset（不触发重排）；
-   `prefers-reduced-motion: reduce` 时**整段动画关闭**（不是只把时长压到最小）。
+   <details> 展开 / 收起：只动高度（唯一一处非 transform/opacity 的过渡——它显隐的是内容）。
+   - `interpolate-size: allow-keywords` 让 `height: 0 → auto` 可插值；
+   - `content-visibility` 用 `allow-discrete` 跟着同一时长过渡：否则关闭时内容会立刻不渲染，
+     高度动画就白做了；
+   - `overflow: hidden` 只挂在**关闭态**上：收起时要裁切，展开时不该裁（否则焦点环会被切掉）；
+   - 浏览器不支持 `::details-content` 时整段规则被忽略，退化成瞬时切换（不会坏布局）。
    --------------------------------------------------------------------------- */
 
+:root {
+  interpolate-size: allow-keywords;
+}
 
+details::details-content {
+  height: 0;
+  transition:
+    height 150ms ease-out,
+    content-visibility 150ms allow-discrete;
+}
 
-@media (prefers-reduced-motion: reduce) {
+details[open]::details-content {
+  height: auto;
+}
 
+details:not([open])::details-content {
+  overflow: hidden;
 }

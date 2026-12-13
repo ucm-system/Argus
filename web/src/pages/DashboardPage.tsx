@@ -168,7 +168,14 @@ function KpiLink({
     >
       <span className="text-xs font-medium text-fg-3">{label}</span>
       <span className="flex flex-wrap items-baseline gap-x-2">
-        <span className="text-xl font-semibold leading-none tabular-nums tracking-tight text-fg sm:text-2xl">{value}</span>
+        {/* key=value：刷新后数字变了就重挂这个 span，淡入 150ms 提示"它刚更新过"（不做 count-up：
+            数字滚动会与「每项事实只出现一次」和读屏播报打架）。 */}
+        <span
+          key={value}
+          className="text-xl font-semibold leading-none tabular-nums tracking-tight text-fg motion-safe:animate-fade-in sm:text-2xl"
+        >
+          {value}
+        </span>
         {hint ? <span className="min-w-0 truncate text-2xs text-fg-3">{hint}</span> : null}
       </span>
       <span className="mt-0.5 inline-flex items-center gap-1 text-2xs font-medium text-primary-text" data-testid={linkTestId}>

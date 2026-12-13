@@ -121,7 +121,13 @@ export function Banner({ tone = 'warn', role = 'status', title, children, action
   return (
     <div
       role={role}
-      className={cn('flex flex-wrap items-start gap-x-3 gap-y-1 border-l-[3px] py-0.5 pl-3', BAR[tone].bar, className)}
+      /* 横幅是"出现"的那一下最该有反馈的元素（提交失败 / 实时降级 / 权限提示）：
+         淡入 150ms，不位移——它往往出现在页面中部，位移会把下面的内容带着抖一下。 */
+      className={cn(
+        'flex flex-wrap items-start gap-x-3 gap-y-1 border-l-[3px] py-0.5 pl-3 motion-safe:animate-fade-in',
+        BAR[tone].bar,
+        className,
+      )}
       {...rest}
     >
       <div className="min-w-0 flex-1">

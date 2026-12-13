@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import * as RadixDialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
+import { useExitPresence } from '@/hooks/use-exit-presence'
 import { cn } from '@/lib/utils'
 
 const SIZES = {
@@ -62,6 +63,11 @@ export function Dialog({
    * 这里自己记住「最近一个弹窗外的焦点」，关闭时还给它。
    */
   const lastOutsideFocusRef = useRef<HTMLElement | null>(null)
+  /**
+   * 退出动效：Radix 在 open=false 时立刻卸载内容，这里让节点多活 150ms 播完退场动画。
+   * 退场期间 Radix 已经放开焦点陷阱、还回焦点，所以面板必须 `inert` + 不吃指针事件。
+   */
+  const shouldRender = useExitPresence(open)
 
   useEffect(() => {
     const onFocusIn = (event: FocusEvent) => {
@@ -82,83 +88,93 @@ export function Dialog({
         if (!next) onClose()
       }}
     >
-      <RadixDialog.Portal>
-        <RadixDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-foreground/50 backdrop-blur-[2px]" />
-        <RadixDialog.Content
-          ref={contentRef}
-          tabIndex={-1}
-          /* 显式写出来：背景对读屏软件必须不可达（Radix 默认也会给，但别被透传的属性盖掉） */
-          aria-modal="true"
-          aria-labelledby={titleId}
-          /* 没有 description 时必须显式置空，否则 Radix 会告警「缺 Description」 */
-          aria-describedby={description ? descId : undefined}
-          onOpenAutoFocus={(event) => {
-            // 焦点落在面板（或第一个输入控件），不落在右上角的关闭按钮上
-            event.preventDefault()
-            const content = contentRef.current
-            if (!content) return
-            const target =
-              initialFocus === 'field'
-                ? (content.querySelector<HTMLElement>('input:not([type="checkbox"]):not([type="radio"]), select, textarea') ?? content)
-                : content
-            target.focus({ preventScroll: true })
-          }}
-          onCloseAutoFocus={(event) => {
-            const target = lastOutsideFocusRef.current
-            if (!target || !target.isConnected) return
-            event.preventDefault()
-            target.focus()
-          }}
-          onEscapeKeyDown={(event) => {
-            if (!dismissible) event.preventDefault()
-          }}
-          onPointerDownOutside={(event) => {
-            if (!dismissible) event.preventDefault()
-          }}
-          onInteractOutside={(event) => {
-            if (!dismissible) event.preventDefault()
-          }}
-          className={cn(
-            'fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-3rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2',
-            /* 不加 outline-none：`initialFocus="panel"` 时焦点就落在面板上，键盘用户需要看得见焦点在哪
-               （鼠标打开时 :focus-visible 不匹配，不会多出一圈框） */
-            'animate-fade-in flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-overlay',
-            SIZES[size],
-            size === 'xl' && 'h-[calc(100vh-3rem)]',
-          )}
-        >
-          <header className="flex items-start gap-3 border-b border-line-soft px-6 py-4">
-            <div className="min-w-0 flex-1">
-              <RadixDialog.Title id={titleId} className="text-lg font-semibold leading-none text-fg">
-                {title}
-              </RadixDialog.Title>
-              {description ? (
-                <RadixDialog.Description id={descId} className="mt-2 text-sm leading-[16px] text-fg-2">
-                  {description}
-                </RadixDialog.Description>
+      {shouldRender ? (
+        <RadixDialog.Portal forceMount>
+          <RadixDialog.Overlay
+            forceMount
+            className="fixed inset-0 z-50 bg-foreground/50 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+          />
+          <RadixDialog.Content
+            forceMount
+            ref={contentRef}
+            tabIndex={-1}
+            /* 退场中的面板已经不可交互：inert 让它从读屏与 Tab 序列里消失，
+               避免"关了还能被 Tab 到 / 被读屏念出来" */
+            inert={!open}
+            /* 显式写出来：背景对读屏软件必须不可达（Radix 默认也会给，但别被透传的属性盖掉） */
+            aria-modal="true"
+            aria-labelledby={titleId}
+            /* 没有 description 时必须显式置空，否则 Radix 会告警「缺 Description」 */
+            aria-describedby={description ? descId : undefined}
+            onOpenAutoFocus={(event) => {
+              // 焦点落在面板（或第一个输入控件），不落在右上角的关闭按钮上
+              event.preventDefault()
+              const content = contentRef.current
+              if (!content) return
+              const target =
+                initialFocus === 'field'
+                  ? (content.querySelector<HTMLElement>('input:not([type="checkbox"]):not([type="radio"]), select, textarea') ?? content)
+                  : content
+              target.focus({ preventScroll: true })
+            }}
+            onCloseAutoFocus={(event) => {
+              const target = lastOutsideFocusRef.current
+              if (!target || !target.isConnected) return
+              event.preventDefault()
+              target.focus()
+            }}
+            onEscapeKeyDown={(event) => {
+              if (!dismissible) event.preventDefault()
+            }}
+            onPointerDownOutside={(event) => {
+              if (!dismissible) event.preventDefault()
+            }}
+            onInteractOutside={(event) => {
+              if (!dismissible) event.preventDefault()
+            }}
+            className={cn(
+              'fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-3rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2',
+              /* 不加 outline-none：`initialFocus="panel"` 时焦点就落在面板上，键盘用户需要看得见焦点在哪
+                 （鼠标打开时 :focus-visible 不匹配，不会多出一圈框） */
+              'flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-overlay',
+              'data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
+              SIZES[size],
+              size === 'xl' && 'h-[calc(100vh-3rem)]',
+            )}
+          >
+            <header className="flex items-start gap-3 border-b border-line-soft px-6 py-4">
+              <div className="min-w-0 flex-1">
+                <RadixDialog.Title id={titleId} className="text-lg font-semibold leading-none text-fg">
+                  {title}
+                </RadixDialog.Title>
+                {description ? (
+                  <RadixDialog.Description id={descId} className="mt-2 text-sm leading-[16px] text-fg-2">
+                    {description}
+                  </RadixDialog.Description>
+                ) : null}
+              </div>
+              {headerActions ? <div className="flex shrink-0 items-center gap-2">{headerActions}</div> : null}
+              {dismissible ? (
+                <RadixDialog.Close asChild>
+                  <button
+                    type="button"
+                    aria-label="关闭"
+                    className="-mr-1 rounded-sm p-1 text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  >
+                    <X className="size-4" aria-hidden />
+                  </button>
+                </RadixDialog.Close>
               ) : null}
-            </div>
-            {headerActions ? <div className="flex shrink-0 items-center gap-2">{headerActions}</div> : null}
-            {dismissible ? (
-              <RadixDialog.Close asChild>
-                <button
-                  type="button"
-                  aria-label="关闭"
-                  className="-mr-1 rounded-sm p-1 text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                >
-                  <X className="size-4" aria-hidden />
-                </button>
-              </RadixDialog.Close>
+            </header>
+            <div className={cn('min-h-0 flex-1 px-6 py-4', size === 'xl' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>{children}</div>
+            {footer ? (
+              <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft px-6 py-4">
+                {footer}
+              </footer>
             ) : null}
-          </header>
-          <div className={cn('min-h-0 flex-1 px-6 py-4', size === 'xl' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>{children}</div>
-          {footer ? (
-            <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft px-6 py-4">
-              {footer}
-            </footer>
-          ) : null}
-        </RadixDialog.Content>
-      </RadixDialog.Portal>
+          </RadixDialog.Content>
+        </RadixDialog.Portal>
+      ) : null}
     </RadixDialog.Root>
   )
 }

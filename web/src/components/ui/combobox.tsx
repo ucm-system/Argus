@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as Reac
 import * as Popover from '@radix-ui/react-popover'
 import { Check, ChevronsUpDown } from 'lucide-react'
 import { Input } from '@/components/ui/input'
+import { useExitPresence } from '@/hooks/use-exit-presence'
 import { cn } from '@/lib/utils'
 
 export interface ComboboxProps {
@@ -61,6 +62,8 @@ export function Combobox({
   /** 没有候选（取不到 /models）时不展开：输入框保持可手填，和普通手输框一致 */
   const canOpen = !disabled && options.length > 0
   const expanded = open && canOpen
+  /** 退场：收起后节点多留 150ms 播完淡出（期间 inert，不可 Tab） */
+  const shouldRender = useExitPresence(expanded)
 
   // 目录是异步到的：用户先聚焦、候选后到，也要把浮层补开（否则看起来「点了没反应」）
   useEffect(() => {
@@ -221,8 +224,11 @@ export function Combobox({
         </div>
       </Popover.Anchor>
 
-      <Popover.Portal>
+      {shouldRender ? (
+        <Popover.Portal forceMount>
         <Popover.Content
+          forceMount
+          inert={!expanded}
           role="presentation"
           aria-label={`${ariaLabel}候选`}
           side="bottom"
@@ -243,6 +249,7 @@ export function Combobox({
           className={cn(
             'z-50 overflow-hidden rounded-md border border-line bg-surface text-fg shadow-overlay',
             'w-[var(--radix-popover-trigger-width)] min-w-[16rem] max-w-[calc(100vw-2rem)]',
+            'data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
           )}
         >
           <div
@@ -284,7 +291,8 @@ export function Combobox({
             输入关键字筛选 · ↑↓ 选择 · Enter 确认
           </div>
         </Popover.Content>
-      </Popover.Portal>
+        </Popover.Portal>
+      ) : null}
     </Popover.Root>
   )
 }

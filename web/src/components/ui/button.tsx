@@ -53,7 +53,9 @@ export function buttonClassName({
 }): string {
   return cn(
     'inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-md font-medium',
-    'outline-none transition-all duration-150 ease-out',
+    /* 只过渡颜色：`transition-all` 会连 width/height/transform 一起过渡，
+       一旦调用点改了尺寸类，按钮会"抽一下"（动效纪律：≤200ms 且只动合成属性）。 */
+    'outline-none transition-colors duration-150 ease-out',
     'focus-visible:outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
     'disabled:pointer-events-none disabled:opacity-50',
     '[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*="size-"])]:size-4',

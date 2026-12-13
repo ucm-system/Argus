@@ -35,8 +35,9 @@ import { cn } from '@/lib/utils'
  *     `bg-sidebar-accent`→`bg-surface-2`、`border-sidebar-border`→`border-line`、`bg-background`→`bg-background`；
  *  3. `SidebarInset` 渲染成 `div`（registry 是 `<main>`）——外壳里真正的 landmark 是
  *     `<main id="main">`，避免一页两个 main；
- *  4. 折叠宽度：inset 变体下 `3rem + 1rem`（容器 64 → 内层刚好 48 的 icon rail），
- *     过渡沿用 registry 的 `transition-[left,right,width] duration-200 ease-linear`，没有自写时长；
+ *  4. 折叠宽度：inset 变体下 `3rem + 1rem`（容器 64 → 内层刚好 48 的 icon rail）；
+ *     过渡属性沿用 registry 的 `transition-[left,right,width]`，但时长/缓动统一到仓库的
+ *     **150ms ease-out**（registry 的 `duration-200 ease-linear` 与全站动效纪律不一致）；
  *  5. cookie 状态**会读回来**作为初始值（registry 只写不读），刷新后折叠状态不丢。
  *  6. 外壳两层容器（`sidebar-wrapper` / `sidebar-inset`）用 `overflow-clip` 而不是 registry 的
  *     `overflow-hidden`（#261）：`hidden` 只挡**用户**滚动，它仍是滚动容器，页面里任何
@@ -216,7 +217,7 @@ export function Sidebar({
       <div
         data-slot="sidebar-gap"
         className={cn(
-          'relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear',
+          'relative w-(--sidebar-width) bg-transparent transition-[width] duration-150 ease-out',
           'group-data-[collapsible=offcanvas]:w-0',
           'group-data-[side=right]:rotate-180',
           variant === 'floating' || variant === 'inset'
@@ -227,7 +228,7 @@ export function Sidebar({
       <div
         data-slot="sidebar-container"
         className={cn(
-          'fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear md:flex',
+          'fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-150 ease-out md:flex',
           side === 'left'
             ? 'left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]'
             : 'right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]',
@@ -289,7 +290,7 @@ export function SidebarRail({ className, ...props }: React.ComponentProps<'butto
       onClick={toggleSidebar}
       title="切换侧栏"
       className={cn(
-        'absolute inset-y-0 z-20 hidden w-4 -translate-x-1/2 transition-all ease-linear group-data-[side=left]:-right-4 group-data-[side=right]:left-0 after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] hover:after:bg-line sm:flex',
+        'absolute inset-y-0 z-20 hidden w-4 -translate-x-1/2 transition-colors group-data-[side=left]:-right-4 group-data-[side=right]:left-0 after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] hover:after:bg-line sm:flex',
         'in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize',
         '[[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize',
         className,
@@ -365,7 +366,7 @@ export function SidebarGroupLabel({
   ...props
 }: React.ComponentProps<'div'> & { asChild?: boolean }) {
   const classes = cn(
-    'flex h-8 shrink-0 items-center rounded-md px-2 text-xs font-medium text-fg-3 outline-hidden transition-[margin,opacity] duration-200 ease-linear focus-visible:ring-2 focus-visible:ring-ring/50',
+    'flex h-8 shrink-0 items-center rounded-md px-2 text-xs font-medium text-fg-3 outline-hidden transition-[margin,opacity] duration-150 ease-out focus-visible:ring-2 focus-visible:ring-ring/50',
     'group-data-[collapsible=icon]:-mt-8 group-data-[collapsible=icon]:opacity-0',
     className,
   )
