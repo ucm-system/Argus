@@ -114,7 +114,7 @@ test('operator：Task 取消按钮可点并走二次确认', async ({ page }) =>
 test('admin：键盘 ←/→ 切换页签到 Audit', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'admin'))
   await page.goto('/admin')
-  await expect(page.getByText('执行环境（Execution Profiles）')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '执行环境' })).toBeVisible()
 
   const profilesTab = page.getByRole('tab', { name: '执行环境' })
   await profilesTab.focus()
@@ -193,7 +193,7 @@ test('对比度：--color-fg-3 在白底上 ≥ 4.5:1（AA）', async ({ page })
 test('admin：删除 Profile 有二次确认（取消不删、确认才删）', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'admin'))
   await page.goto('/admin')
-  await expect(page.getByText('执行环境（Execution Profiles）')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '执行环境' })).toBeVisible()
 
   const rows = page.locator('tbody tr')
   // 先等数据行出现（卡头比数据先渲染，直接 count 会拿到 0）
