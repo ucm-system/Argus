@@ -608,17 +608,23 @@ function ServiceSection({
                     key={s.name}
                     data-testid="pool-service-row"
                     className="cursor-pointer"
+                    /* 行只是鼠标热区：键盘 / 读屏入口是名称格里的按钮（规格：tr 不加 tabIndex，
+                       否则每行多一个 Tab 站，而且读屏会把整行念成"可点"却不知道点了会怎样） */
                     onClick={() => onOpen(s.name)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        onOpen(s.name)
-                      }
-                    }}
-                    tabIndex={0}
-                    aria-label={`查看服务 ${s.name} 详情`}
                   >
-                    <TD className="font-mono text-fg">{truncate(s.name, 28)}</TD>
+                    <TD className="font-mono text-fg">
+                      <button
+                        type="button"
+                        aria-label={`查看服务 ${s.name} 详情`}
+                        className="flex min-h-8 w-full items-center truncate text-left outline-none hover:text-primary-text hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onOpen(s.name)
+                        }}
+                      >
+                        {truncate(s.name, 28)}
+                      </button>
+                    </TD>
                     <TD>{s.namespace || '—'}</TD>
                     <TD>
                       <span className="text-xs text-fg-2">{s.status || '—'}</span>

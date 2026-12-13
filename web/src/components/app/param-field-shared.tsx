@@ -124,7 +124,7 @@ export function ParamHelp({ name, text }: { name: string; text: string }) {
             onPointerEnter={openNow}
             onPointerLeave={closeSoon}
             onFocus={openNow}
-            className="z-50 w-96 max-w-[calc(100vw-2rem)] rounded-md border border-line bg-surface p-3 shadow-md data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+            className="z-50 w-96 max-w-[calc(100vw-2rem)] rounded-md border border-line bg-surface p-3 shadow-overlay data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
           >
             <div className="mb-1.5 font-mono text-2xs text-fg-3">{name}</div>
             {text ? (
