@@ -22,6 +22,8 @@ export interface AuthState {
   /** `/me` 的原始响应；未取到时为 null */
   identity: Identity | null
   user: string | null
+  /** IdP 展示名（issue #322：右上角等 UI 用；缺失回落工号） */
+  displayName: string | null
   role: string | null
   /** 只存在内存里，刷新后由 `/me` 重新拿 */
   csrfToken: string | null
@@ -35,6 +37,7 @@ const INITIAL: AuthState = {
   mode: 'unknown',
   identity: null,
   user: null,
+  displayName: null,
   role: null,
   csrfToken: null,
   canOperate: false,
@@ -75,10 +78,15 @@ export function applyIdentity(identity: Identity): void {
   const csrfToken =
     typeof identity.csrf_token === 'string' && identity.csrf_token.length > 0 ? identity.csrf_token : null
   const role = typeof identity.role === 'string' && identity.role ? identity.role : null
+  const displayName =
+    typeof identity.display_name === 'string' && identity.display_name.length > 0
+      ? identity.display_name
+      : null
   state = {
     mode: csrfToken ? 'oidc' : 'dev',
     identity,
     user: identity.user ?? null,
+    displayName,
     role,
     csrfToken,
     canOperate: role !== 'viewer',

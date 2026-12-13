@@ -41,6 +41,12 @@ type Config struct {
 	// auth 包不做 SQL —— 回调由 api 层注入（依赖倒置）；nil 时 PAT 通道按 401 拒绝。
 	PATLookup func(ctx context.Context, token string) (*Identity, error)
 
+	// ProfileSink 是展示名目录的写入回调（issue #322：身份继续用工号，UI 展示 IdP
+	// 姓名）：登录成功、display 非空且 ≠ subject 时调用（sub=工号、display=IdP 姓名），
+	// api 层落 user_profiles 表。失败只记日志**不阻断登录**——展示名缺了可以回落工号，
+	// 登录坏了才是事故。nil 时跳过。
+	ProfileSink func(ctx context.Context, sub, display string) error
+
 	HTTP *http.Client
 	Now  func() time.Time
 	// Logf 是可选的日志回调（nil 表示不记）；只记身份摘要，不记 token/档案原文。
@@ -212,6 +218,9 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 		subject := NormalizeSubject(identity.Subject)
 		sess := Session{
 			Sub: subject, Email: identity.Email,
+			// 展示名只在 ≠ subject 时落会话（issue #322：避免无意义的重复值；
+			// 缺失时 UI 回落工号）。
+			Name: sessionName(identity.Display, subject),
 			Role: a.roles.RoleForSubject(subject, groups, a.adminUsers), Groups: groups,
 			Exp: a.now().Add(a.TTL).Unix(),
 		}
@@ -220,6 +229,7 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 		if err != nil {
 			return nil, "/", err
 		}
+		a.recordDisplay(ctx, subject, identity.Display)
 		if a.cfg.Logf != nil {
 			// 只记身份摘要：不记 token、不记档案原文（PII/凭据）。
 			a.cfg.Logf("oauth2 登录成功",
@@ -243,6 +253,7 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 	subject := NormalizeSubject(claims.Subject)
 	sess := Session{
 		Sub: subject, Email: claims.Email,
+		Name: sessionName(claims.Name, subject),
 		Role: a.roles.RoleForSubject(subject, groups, a.adminUsers), Groups: groups,
 		Exp: a.now().Add(a.TTL).Unix(),
 	}
@@ -251,7 +262,30 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 	if err != nil {
 		return nil, "/", err
 	}
+	a.recordDisplay(ctx, subject, claims.Name)
 	return a.sessionCookie(sealed, int(a.TTL.Seconds())), tx.ReturnTo, nil
+}
+
+// sessionName 归一会话里的展示名：空或等于 subject 时不落（避免无意义的重复值；
+// 缺失时 UI 回落工号，issue #322）。
+func sessionName(display, subject string) string {
+	display = strings.TrimSpace(display)
+	if display == "" || display == subject {
+		return ""
+	}
+	return display
+}
+
+// recordDisplay 经 ProfileSink 落展示名目录（issue #322）。best-effort：失败只记日志
+// 不阻断登录——展示名缺了可以回落工号，登录坏了才是事故。
+func (a *Authenticator) recordDisplay(ctx context.Context, subject, display string) {
+	display = strings.TrimSpace(display)
+	if a.cfg.ProfileSink == nil || display == "" || display == subject {
+		return
+	}
+	if err := a.cfg.ProfileSink(ctx, subject, display); err != nil && a.cfg.Logf != nil {
+		a.cfg.Logf("WARN: 展示名目录写入失败（登录不受影响）", "subject", subject, "err", err)
+	}
 }
 
 // LogoutCookie 返回清除会话的 Cookie。
@@ -288,7 +322,7 @@ func (a *Authenticator) FromRequest(r *http.Request) (*Identity, error) {
 		var s Session
 		if err := a.codec.Open(c.Value, &s); err == nil && s.Valid(now) && s.Sub != "" {
 			return &Identity{
-				User: NormalizeSubject(s.Sub), Email: s.Email, Role: s.Role,
+				User: NormalizeSubject(s.Sub), Email: s.Email, Name: s.Name, Role: s.Role,
 				Groups: s.Groups, Via: "cookie",
 			}, nil
 		}

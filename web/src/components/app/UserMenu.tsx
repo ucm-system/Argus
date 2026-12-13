@@ -11,6 +11,7 @@ import { Field, Input } from '@/components/ui/input'
 import { useToast } from '@/components/ui/toast'
 import { GrotBotAvatar } from '@/components/app/GrotBotAvatar'
 import { useIdentity } from '@/hooks/useIdentity'
+import { useUserNames } from '@/hooks/useUserNames'
 import { cn } from '@/lib/utils'
 
 export function RoleBadge({ role, className }: { role: string | null | undefined; className?: string }) {
@@ -62,6 +63,7 @@ function MenuItem({
  */
 export function UserMenu() {
   const { auth, subject, setSubject, reload } = useIdentity()
+  const { nameOf } = useUserNames()
   const toast = useToast()
   const [open, setOpen] = useState(false)
   const [switchOpen, setSwitchOpen] = useState(false)
@@ -131,7 +133,12 @@ export function UserMenu() {
         title={oidc ? '登录会话' : 'dev 部署'}
       >
         <GrotBotAvatar seed={avatarSeed} size={26} className="shrink-0" />
-        <span className="hidden max-w-[10rem] truncate text-xs text-fg-2 sm:inline">{subject || '未登录'}</span>
+        <span
+          className="hidden max-w-[10rem] truncate text-xs text-fg-2 sm:inline"
+          title={`${subject || '-'}${auth.role ? ` · ${auth.role}` : ''}`}
+        >
+          {(subject && nameOf(subject)) || '未登录'}
+        </span>
         {USE_MOCK ? <span className="text-2xs text-fg-3" title="当前为 mock 数据">mock</span> : null}
         <RoleBadge role={auth.role} />
         <ChevronDown className="size-3.5 text-fg-3" aria-hidden />
@@ -145,7 +152,8 @@ export function UserMenu() {
           <div className="flex items-start gap-2 px-2 py-1.5">
             <GrotBotAvatar seed={avatarSeed} size={36} className="mt-0.5 shrink-0" />
             <div className="min-w-0">
-              <p className="truncate text-xs font-medium text-fg">{subject || '未登录'}</p>
+              <p className="truncate text-xs font-medium text-fg">{(subject && nameOf(subject)) || '未登录'}</p>
+              {subject ? <p className="mt-0.5 truncate font-mono text-2xs text-fg-3">{subject}</p> : null}
               <p className="mt-0.5 flex items-center gap-1.5 text-2xs text-fg-3">
                 {oidc ? '登录会话' : 'dev 部署'}
                 <RoleBadge role={auth.role} />

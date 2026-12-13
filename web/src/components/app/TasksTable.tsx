@@ -6,6 +6,7 @@ import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Task, TaskFacets } from '@/api/types'
 import { TaskStatusDot } from '@/components/app/StatusBadge'
+import { useUserNames } from '@/hooks/useUserNames'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable } from '@/components/ui/data-table'
@@ -119,6 +120,7 @@ function ProgressCell({ task }: { task: Task }) {
 }
 
 export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
+  const { nameOf } = useUserNames()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const searchRef = useRef<HTMLInputElement>(null)
@@ -245,7 +247,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
   const visible = useMemo(() => {
     const keyword = search.trim().toLowerCase()
     if (!keyword) return items
-    return items.filter((task) => `${task.id} ${task.name} ${task.submitted_by}`.toLowerCase().includes(keyword))
+    return items.filter((task) => `${task.id} ${task.name} ${task.submitted_by} ${nameOf(task.submitted_by)}`.toLowerCase().includes(keyword))
   }, [items, search])
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
@@ -300,11 +302,26 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
               label={FACET_LABEL.submitter}
               selected={filters.submitter}
               buckets={facets?.submitter ?? []}
+              // 下拉显示姓名（value 仍是 user:<工号>，取值契约不变，issue #322）
+              renderValue={(value) => {
+                const name = nameOf(value)
+                const bare = value.replace(/^user:/, '')
+                return name === value ? bare : `${name}（${bare}）`
+              }}
               onApply={(values) => applyFacet('submitter', values)}
             />
           ),
         },
-        cell: ({ row }) => row.original.submitted_by,
+        cell: ({ row }) => {
+          const raw = row.original.submitted_by
+          if (!raw) return ''
+          const name = nameOf(raw)
+          return (
+            <span title={raw} className="truncate">
+              {name === raw ? raw.replace(/^user:/, '') : name}
+            </span>
+          )
+        },
       },
       {
         id: 'submitted_at',
