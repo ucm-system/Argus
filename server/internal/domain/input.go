@@ -280,7 +280,39 @@ func EndpointFromManifest(url, modelName, modelPath string) Endpoint {
 
 // ReleaseName 按 D-44 派生 Genet release 名："arg-" + sha256(task_id:attempt_no)[:12]。
 // 必须满足 ^[a-z][a-z0-9-]{0,52}$（arg- 前缀 + 12 个 hex，天然满足）。
+// 提交者非空时用 ReleaseNameWithUser（runner 侧派生必须与其同式，D-44）。
 func ReleaseName(taskID string, attemptNo int) string {
 	sum := sha256.Sum256([]byte(taskID + ":" + strconv.Itoa(attemptNo)))
 	return "arg-" + hex.EncodeToString(sum[:])[:12]
+}
+
+// releaseUserFragment 把提交者转成 release 名可用的片段（issue #310：userName 合法进
+// podName）。SanitizeLabelValue 的输出含 . _（label 合法、release 名非法）→ 再映射为
+// '-'、裁边、截 16（总长 4+12+1+16=33，稳在 ^[a-z][a-z0-9-]{0,52}$ 内）。空提交者返回
+// 空——release 名与旧公式完全一致（向后兼容，独立/外接运行不受影响）。
+func releaseUserFragment(submittedBy string) string {
+	if strings.TrimSpace(submittedBy) == "" {
+		return ""
+	}
+	frag := SanitizeLabelValue(submittedBy)
+	if frag == "" {
+		return ""
+	}
+	frag = strings.NewReplacer(".", "-", "_", "-").Replace(frag)
+	frag = strings.Trim(frag, "-")
+	if len(frag) > 16 {
+		frag = frag[:16]
+	}
+	return strings.TrimRight(frag, "-")
+}
+
+// ReleaseNameWithUser 在 D-44 公式上追加提交者片段（issue #310）：Genet 由 release 名
+// 派生工作负载名（arg-<hash>-engine-0-0），片段进 release 名 → **Pod 名前缀自带提交者**，
+// 无需 Genet 支持 labels。hash 前缀不变——幂等键语义与泄漏重放（§9.6）不受影响。
+func ReleaseNameWithUser(taskID string, attemptNo int, submittedBy string) string {
+	base := ReleaseName(taskID, attemptNo)
+	if frag := releaseUserFragment(submittedBy); frag != "" {
+		return base + "-" + frag
+	}
+	return base
 }
