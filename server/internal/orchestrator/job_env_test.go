@@ -34,3 +34,31 @@ func TestRenderRunnerEnvRunnerEnvPrecedence(t *testing.T) {
 		t.Fatalf("两种来源都应保留: %v", env)
 	}
 }
+
+// issue #310 审计：任务身份 env 恒注入——提交者原文 + 脱敏 label value（K8s label value
+// 不含 ':'，脱敏是打标签的前置条件）。空 SubmittedBy 脱敏回落 unknown，不炸注入。
+func TestRenderRunnerEnvTaskIdentity(t *testing.T) {
+	s := &Scheduler{}
+	tk := &store.Task{SubmittedBy: "user:U 1234 567"}
+	rr := &store.RunnerRun{Seq: 1}
+
+	env, _, err := s.renderRunnerEnv(context.Background(), tk, rr, "")
+	if err != nil {
+		t.Fatalf("renderRunnerEnv: %v", err)
+	}
+	if env["AG_TASK_SUBMITTED_BY"] != "user:U 1234 567" {
+		t.Fatalf("AG_TASK_SUBMITTED_BY = %q（应为原文）", env["AG_TASK_SUBMITTED_BY"])
+	}
+	if env["AG_TASK_USER_LABEL"] != "u-1234-567" {
+		t.Fatalf("AG_TASK_USER_LABEL = %q（应为脱敏值）", env["AG_TASK_USER_LABEL"])
+	}
+
+	env, _, err = s.renderRunnerEnv(context.Background(), &store.Task{}, rr, "")
+	if err != nil {
+		t.Fatalf("renderRunnerEnv(empty): %v", err)
+	}
+	if env["AG_TASK_SUBMITTED_BY"] != "" || env["AG_TASK_USER_LABEL"] != "unknown" {
+		t.Fatalf("空提交者：submitted_by=%q user_label=%q（label 应回落 unknown）",
+			env["AG_TASK_SUBMITTED_BY"], env["AG_TASK_USER_LABEL"])
+	}
+}

@@ -24,7 +24,9 @@ import (
 //  2. 部署模式：service-deploy 成功后收割的 exports 提供同一组 key；
 //  3. 任意上游 runner 的 exports（succeeded 且词法合格才收割，C-5.4）；
 //  4. Task 级 env（明文）与 secrets（secret_env 引用注入，不落 exports）；
-//  5. 元信息 env：AG_TASK_ID / AG_ATTEMPT / AG_RUNNER_SEQ / AG_PARAMS_FILE / AG_OUTPUT_DIR 恒注入。
+//  5. 元信息 env：AG_TASK_ID / AG_ATTEMPT / AG_RUNNER_SEQ / AG_PARAMS_FILE / AG_OUTPUT_DIR 恒注入；
+//     任务身份 env：AG_TASK_SUBMITTED_BY（提交者原文）/ AG_TASK_USER_LABEL（脱敏 label
+//     value，#310 审计）恒注入。
 //
 // 冲突处理：按管道线性顺序合并，**后到者不覆盖先到者**（管道序即优先级，C-8.5）。
 
@@ -35,6 +37,15 @@ const (
 	EnvRunnerSeq  = "AG_RUNNER_SEQ"
 	EnvParamsFile = "AG_PARAMS_FILE"
 	EnvOutputDir  = "AG_OUTPUT_DIR"
+)
+
+// 任务身份 env（issue #310 审计）：提交者原文 + 脱敏后的 K8s label value。Genet 部署侧
+// 可用它们给工作负载打身份标签（诉求 1/2 需 Genet OpenAPI 支持 labels 字段后接线），
+// deploy-state / 日志侧立即可用。原文勿当 label value 用——':' 不在 K8s label value
+// 合法集；打标签用 AG_TASK_USER_LABEL（domain.SanitizeLabelValue 的产物）。
+const (
+	EnvTaskSubmittedBy = "AG_TASK_SUBMITTED_BY" // 原文，如 user:u1234567（审计/annotation 用）
+	EnvUserLabel       = "AG_TASK_USER_LABEL"   // 脱敏 label value，如 u1234567（打标签用）
 )
 
 // 服务公共参数（§5.4.1 固定名，禁止 AG_BASE_URL 变体）。
@@ -321,6 +332,13 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 		put(EnvParamsFile, "/workspace/input/"+domain.InputFileName(format))
 	}
 	put(EnvOutputDir, "/workspace/output")
+
+	// 5b. 任务身份（issue #310 审计）：提交者原文 + 脱敏 label value，恒注入。AG_ 前缀是
+	// 平台保留键（提交期拒绝 task/runner env 使用，assemble.go），这里不会被用户值抢注；
+	// SubmittedBy 为空（外接/本地）时脱敏值回落 unknown，不炸注入。Genet 侧工作负载
+	// 标签（诉求 1/2）等 OpenAPI 支持 labels 字段后由 runner 接线，两个 env 先行落地。
+	put(EnvTaskSubmittedBy, t.SubmittedBy)
+	put(EnvUserLabel, domain.SanitizeLabelValue(t.SubmittedBy))
 
 	// 6. 部署总窗口（K-6 / §9.3「超窗」）：role=deploy 注入 AG_DEPLOY_TIMEOUT（**秒**——
 	// runner 侧按整数秒读，缺省 259200）。**必须排在 runner.yaml env.default 之前**：

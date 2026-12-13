@@ -59,6 +59,10 @@ const (
 // 这里只校验形态；`^[a-z][a-z0-9-]{0,52}$`）。
 var releaseNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,52}$`)
 
+// identityUserLabelPattern 约束 identity.user_label（issue #310）：必须是脱敏后的
+// K8s label value 形态（小写、无 ':'、≤63；domain.SanitizeLabelValue 的产物形态）。
+var identityUserLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$`)
+
 // envKeyPattern 约束 exports 的键形态（§5.12：词法级 KV，凭据禁止入 exports）。
 var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -91,6 +95,18 @@ type DeployFailure struct {
 	Message string `json:"message,omitempty"` // Genet 原文（D-47：detail.reason 保留原文）
 }
 
+// Identity 是任务身份块（issue #310 审计，可选）：genet-deploy 把平台注入的身份 env
+// 原样抄进 deploy-state.json，让集群侧事故（OOM / 异常 Pod，Pod 名前缀 = release_name）
+// 能反查任务与提交者——Pod 到 Task 的映射因此自包含，不再依赖「用户自己报」或翻存储。
+// 旧 runner 不写该块（Parse 放行 nil，前向兼容）；写了就校验形态。
+type Identity struct {
+	TaskID      string `json:"task_id"`                // AG_TASK_ID 原值（非空）
+	Attempt     int    `json:"attempt,omitempty"`      // AG_ATTEMPT
+	Runner      string `json:"runner,omitempty"`       // 产生该负载的 runner 名（genet-deploy）
+	SubmittedBy string `json:"submitted_by,omitempty"` // 提交者原文（user:u1234567，审计用）
+	UserLabel   string `json:"user_label"`             // 脱敏 K8s label value（打标签用，issue #310 诉求 2）
+}
+
 // DeployState 是 deploy-state.json 的解析结果（白名单字段；未知字段被 Parse
 // 静默忽略以保证前向兼容——execution §9.5）。
 type DeployState struct {
@@ -119,6 +135,16 @@ type DeployState struct {
 	// （AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_DEPLOY_REF，§9.3 第 5 步）。
 	// 注意：真正注入下游的通道是 exports.env 收割（D-71），这里只是状态副本。
 	Exports map[string]string `json:"exports,omitempty"`
+	// Identity 是任务身份块（可选，issue #310 审计；§9.3）。
+	Identity *Identity `json:"identity,omitempty"`
+	// ModelPath / ModelPathSource / ServedModelName 是模型路径解析的只读展示字段
+	// （issue #315B：任何 phase 都写，失败时也能看到「当时解析成了什么」——Genet 侧没有
+	// model path 字段（callInfo.model 只是 --served-model-name），只能平台自己回显）。
+	// Source 枚举：spec_top_key（顶层 model_path 键，推荐写法）| script_body |
+	// serve_first | mount_infer | 空=未解析到。
+	ModelPath       string `json:"model_path,omitempty"`
+	ModelPathSource string `json:"model_path_source,omitempty"`
+	ServedModelName string `json:"served_model_name,omitempty"`
 	// Failure 是失败归类（ready 时为 nil）。
 	Failure *DeployFailure `json:"failure,omitempty"`
 }
@@ -131,7 +157,11 @@ type DeployState struct {
 //   - phase 必填且 ∈ 五值枚举（deploy-state.json 是唯一状态出口，§9.3）；
 //   - release_name 非空时必须满足 Genet 形态（^[a-z][a-z0-9-]{0,52}$）；
 //   - waited_seconds / pods[].restarts / queue 计数非负；
-//   - exports 键必须是合法环境变量名且值不含换行（§5.12 词法约束）。
+//   - exports 键必须是合法环境变量名且值不含换行（§5.12 词法约束）；
+//   - identity 块（可选，issue #310 审计）写了就必须形态合格：task_id 非空、
+//     user_label 是脱敏 K8s label value（小写、无 ':'、≤63）；
+//   - model_path / model_path_source / served_model_name（issue #315B 展示字段）
+//     值不含换行。
 func Parse(b []byte) (*DeployState, error) {
 	if len(strings.TrimSpace(string(b))) == 0 {
 		return nil, errors.New("deploystate: deploy-state.json is empty")
@@ -179,6 +209,27 @@ func (s *DeployState) validate() error {
 		if strings.ContainsAny(v, "\n\r") {
 			return fmt.Errorf("deploystate: exports[%s] contains a newline (§5.12: 值不含换行)", k)
 		}
+	}
+	// identity（可选，issue #310 审计）：写了就必须形态合格——旧 runner 不写该块，
+	// Parse 放行 nil；坏形态拒绝（deploy-state 是唯一状态出口，坏文件按"下轮重读"处理）。
+	if id := s.Identity; id != nil {
+		if strings.TrimSpace(id.TaskID) == "" {
+			return fmt.Errorf("deploystate: identity.task_id is empty")
+		}
+		if len(id.UserLabel) > 63 || !identityUserLabelPattern.MatchString(id.UserLabel) {
+			return fmt.Errorf("deploystate: identity.user_label %q is not a sanitized K8s label value (issue #310)", id.UserLabel)
+		}
+	}
+	// model_path 展示字段（issue #315B）：词法校验（值不含换行；来源枚举外的值放行——
+	// 前向兼容，runner 未来可能引入新来源）。
+	if strings.ContainsAny(s.ModelPath, "\n\r") {
+		return fmt.Errorf("deploystate: model_path contains a newline")
+	}
+	if strings.ContainsAny(s.ModelPathSource, "\n\r") {
+		return fmt.Errorf("deploystate: model_path_source contains a newline")
+	}
+	if strings.ContainsAny(s.ServedModelName, "\n\r") {
+		return fmt.Errorf("deploystate: served_model_name contains a newline")
 	}
 	return nil
 }

@@ -101,7 +101,9 @@ func selfTest() error {
 				"    #!/usr/bin/env bash\n" +
 				"    role: fake-in-script\n" +
 				"    exec vllm serve /models/x\n",
-			want: facts{ServicePresent: true, ServiceRole: ""},
+			// role: 诱饵不进 ServiceRole；但脚本体里的模型路径是简易解析器的正差事
+			//（issue #315：serve 首参字面路径 → /models/x）。
+			want: facts{ServicePresent: true, ServiceRole: "", ModelPath: "/models/x"},
 		},
 		{
 			name: "嵌套 annotations.role 不是 service.role",
@@ -145,6 +147,74 @@ func selfTest() error {
 			yaml:    "service:\n\trole: engine\n",
 			wantErr: true,
 		},
+		// ---- model_path 简易解析器（issue #315 增强：变量名无关）----
+		{
+			// 变量名不叫 MODEL_PATH：WEIGHTS 赋值 + serve 首参引用（YAML 双引号标量的
+			// 字面量 \n 形态与 \" 转义）。解析器沿「赋值表 → serve 首参 → 展开」命中。
+			name: "model_path: 变量名无关（WEIGHTS + serve 首参引用）",
+			yaml: "roles:\n" +
+				"- name: engine\n" +
+				"  files:\n" +
+				"    /uc-stack/engine.sh: \"#!/usr/bin/env bash\\nset -euo pipefail\\nWEIGHTS=/mnt/model/Qwen3-32B\\nexec vllm serve \\\"$WEIGHTS\\\" --port 8100\"\n" +
+				"service:\n" +
+				"  role: engine\n",
+			want: facts{ServicePresent: true, ServiceRole: "engine", RolesPresent: true, RoleCount: 1,
+				AnyRolePorts: false, HasEngineLikeRole: true, Roles: []roleFacts{{Name: "engine"}}, ModelPath: "/mnt/model/Qwen3-32B"},
+		},
+		{
+			// 链式赋值 + 续行 serve 命令：MODEL_DIR → MODEL_PATH="${MODEL_DIR}/weights"，
+			// serve 命令跨行。应解析出 /mnt/model/Qwen3/weights。
+			name: "model_path: 链式赋值 + serve 续行",
+			yaml: "roles:\n" +
+				"- name: engine\n" +
+				"  files:\n" +
+				"    /uc-stack/engine.sh: |\n" +
+				"      #!/usr/bin/env bash\n" +
+				"      export MODEL_DIR=/mnt/model/Qwen3\n" +
+				"      MODEL_PATH=\"${MODEL_DIR}/weights\"\n" +
+				"      exec vllm serve \"$MODEL_PATH\" \\\n" +
+				"        --port 8100 \\\n" +
+				"        --served-model-name glm\n" +
+				"service:\n" +
+				"  role: engine\n",
+			want: facts{ServicePresent: true, ServiceRole: "engine", RolesPresent: true, RoleCount: 1,
+				AnyRolePorts: false, HasEngineLikeRole: true, Roles: []roleFacts{{Name: "engine"}}, ModelPath: "/mnt/model/Qwen3/weights"},
+		},
+		{
+			// serve 首参是字面路径（无变量）。
+			name: "model_path: serve 首参字面路径",
+			yaml: "roles:\n" +
+				"- name: engine\n" +
+				"  files:\n" +
+				"    /uc-stack/engine.sh: |\n" +
+				"      exec vllm serve /models/Literal-7B --port 8100\n" +
+				"service:\n" +
+				"  role: engine\n",
+			want: facts{ServicePresent: true, ServiceRole: "engine", RolesPresent: true, RoleCount: 1,
+				AnyRolePorts: false, HasEngineLikeRole: true, Roles: []roleFacts{{Name: "engine"}}, ModelPath: "/models/Literal-7B"},
+		},
+		{
+			// serve 命令首参展开失败（未定义变量）→ 赋值表兜底：唯一路径形态值 CKPT_PATH
+			// 命中（OUTPUT_DIR 也是路径形态 → 两个候选 → 名字提示 ckpt 胜出）。
+			name: "model_path: 多候选按名字提示择优",
+			yaml: "roles:\n" +
+				"- name: engine\n" +
+				"  files:\n" +
+				"    /uc-stack/engine.sh: |\n" +
+				"      OUTPUT_DIR=/mnt/log/output\n" +
+				"      CKPT_PATH=/mnt/ckpt/Qwen3-32B\n" +
+				"      exec vllm serve \"$UNDEFINED_WEIGHTS\"\n" +
+				"service:\n" +
+				"  role: engine\n",
+			want: facts{ServicePresent: true, ServiceRole: "engine", RolesPresent: true, RoleCount: 1,
+				AnyRolePorts: false, HasEngineLikeRole: true, Roles: []roleFacts{{Name: "engine"}}, ModelPath: "/mnt/ckpt/Qwen3-32B"},
+		},
+		{
+			// 无脚本体 → ModelPath 空（顶层 model_path 键由 run.sh 直读，不归本解析器）。
+			name: "model_path: 无脚本体则空",
+			yaml: "model_path: /models/Qwen3-32B\nservice:\n  role: engine\n",
+			want: facts{ServicePresent: true, ServiceRole: "engine"},
+		},
 	}
 
 	for _, v := range vectors {
@@ -172,6 +242,9 @@ func selfTest() error {
 		}
 		if got.HasEngineLikeRole != v.want.HasEngineLikeRole || got.PodDefaultsAccelerator != v.want.PodDefaultsAccelerator {
 			return errors.New("[" + v.name + "] engine 类角色/Ascend910 声明不符")
+		}
+		if got.ModelPath != v.want.ModelPath {
+			return errors.New("[" + v.name + "] model_path = [" + got.ModelPath + "]，want [" + v.want.ModelPath + "]")
 		}
 		if len(got.Roles) != len(v.want.Roles) {
 			return errors.New("[" + v.name + "] roles 明细条数不符")

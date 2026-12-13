@@ -59,7 +59,7 @@ type RunnerRunKey struct{ TaskID string; AttemptNo, Seq int } // 执行记录定
 | `image` | `containers[0].image` | 原样透传，不解析 tag/digest（§5.6） |
 | `command` | `containers[0].command` | **= `runner.yaml.entry`（exec form 数组）**，逐元素透传；显式写，不依赖镜像 ENTRYPOINT；平台**不追加任何动态 argv**（§5.2） |
 | `args` | 不渲染 | **恒为空数组（v2）**：业务输入走输入文件 + `AG_PARAMS_FILE`（D-66）；字段保留以维持结构稳定（附录 B） |
-| `env` | `containers[0].env` | 按 key 字典序合成（先到者胜）：`runners[].env`（runner 级，issue #246，优先于 task env）→ task `env` → 公共参数 `AG_SERVED_*`（C-8.5）→ 上游 exports → `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` + `TZ`、`HOME=/tmp`、CWD=`/tmp`（issue #245）由执行层强制注入/覆写 |
+| `env` | `containers[0].env` | 按 key 字典序合成（先到者胜）：`runners[].env`（runner 级，issue #246，优先于 task env）→ task `env` → 公共参数 `AG_SERVED_*`（C-8.5）→ 上游 exports → `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` + 任务身份 `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（issue #310 审计，恒注入；AG_ 前缀是平台保留键，提交期拒绝 task/runner env 使用，不可抢注）+ `TZ`、`HOME=/tmp`、CWD=`/tmp`（issue #245）由执行层强制注入/覆写 |
 | `secret_env[]` | `valueFrom.secretKeyRef` | 按 control-plane 的 `secret_refs` 记录（C-2.3）映射到目标 namespace 的 Secret 名与 key；引用名不参与推导，未知引用在提交期就被拒绝。**Genet Open API Key 也走本通道**（注入 deploy/clean runner，D-72） |
 | `resources.cpu/memory/gpu` | `requests` + `limits` | cpu/memory 两者相等（Guaranteed QoS，`limits_scale` 默认 1.0）；`gpu.count: 0` 不渲染，扩展资源必须 requests==limits |
 | `resources.shm` | `emptyDir{medium: Memory, sizeLimit}` 挂 `/dev/shm` | **卷不是算力**：不进 requests/limits（docker `--shm-size` 语义，附录 C）。缺省不渲染（K8s 默认 64Mi）；quantity 非法 → 渲染期 `ErrSpecInvalid`（与 cpu/memory 同策略）。`/dev/shm` 属平台保留挂载点（D-63 ⑤ 同规则） |
@@ -402,7 +402,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 ### 9.3 service-deploy 行为契约（deploy-state.json 是唯一状态出口）
 
-**输入**：`/workspace/input/params.yaml`（`input_format: yaml`，平台不解析语义）；env：`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_OUTPUT_DIR` + `secret_env`（Genet Open API Key、genet-local 地址等）。
+**输入**：`/workspace/input/params.yaml`（`input_format: yaml`，平台不解析语义）；env：`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_OUTPUT_DIR` + 任务身份 `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（issue #310 审计）+ `secret_env`（Genet Open API Key、genet-local 地址等）。
 
 > **展示/路由字段解析**（仅导出用，不改写透传内容）：顶层 `package_type` / `template_path` / `model` / `model_path`；
 > **roles 模板启发式**（新版 unified-cache-stack）：顶层键缺省时从 `roles[].files` 脚本体提取模型路径
@@ -415,7 +415,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 **行为序列**：
 
 1. 派生 `release_name = "arg-" + hex(sha256(task_id + ":" + attempt_no))[:12]`；
-2. `GET /api/open/helm/releases/{name}`：200 → 进入轮询（恢复场景）；404 → `POST /api/open/helm/uc-packages/{stack|pd}/releases`（`noWait=true`）；POST 400 且文案含 `already has protected metadata` → 视为已存在，回到 GET；
+2. `GET /api/open/helm/releases/{name}`：200 → 进入轮询（恢复场景）；404 → `POST /api/open/helm/uc-packages/{stack|pd}/releases`（`noWait=true`）；POST 400 且文案含 `already has protected metadata` → 视为已存在，回到 GET；**Genet namespace identity fence 类 5xx 退避重试**（5 次/~60s，issue #315A：同 namespace 并发提交被栅栏拒，~1s 即释放——旧版只轮询必变 `release_not_visible` 且真因被掩盖）；其它 5xx/超时不断定未创建，进轮询；`release_not_visible` 终态的 failure.message 必须带 POST 失败上下文；
 3. **轮询**（单飞；前 30s 每 1s，之后 5s 起指数退避上限 15s；单请求 10s；404 宽限 `accepted_at + 180s` 按时间窗）每次改写 `$AG_OUTPUT_DIR/deploy-state.json`（temp + rename，≈30s 一份保底）：
 
 ```json
@@ -425,6 +425,10 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
   "phase": "queued",                       // queued | accepted | deploying | ready | blocked（五值，D-46/D-47 沿用）
   "reason": "<PodGroup condition 原文>", "waited_seconds": 4210,
   "label_selector": "helm-release-name=arg-9f3a1c2b7d40",
+  "identity": { "task_id": "t-20261211-0001", "attempt": 1, "runner": "genet-deploy",
+                "submitted_by": "user:u1234567", "user_label": "u1234567" },  // 可选审计块（issue #310）
+  "model_path": "/mnt/model/X", "model_path_source": "spec_top_key",
+  "served_model_name": "",                 // 只读展示字段，任何 phase 都写（issue #315B）
   "pods": [{ "name": "...", "role": "engine", "node": "...", "restarts": 0, "ready": false }],
   "queue": { "phase": "Pending", "pending": 3, "inqueue": 1, "running": 2 },   // 无位次（D-46）
   "exports": null,

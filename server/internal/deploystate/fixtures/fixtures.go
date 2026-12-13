@@ -73,7 +73,8 @@ func Deploying() []byte {
 }
 
 // Ready 返回 phase=ready 的样例：服务就绪，exports 四件套齐全
-// （AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_DEPLOY_REF，§9.3 第 5 步）。
+// （AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_DEPLOY_REF，§9.3 第 5 步），
+// identity 块齐全（issue #310 审计：task → 负载映射落盘）。
 func Ready() []byte {
 	return []byte(`{
   "release_name": "arg-9f3a1c2b7d40",
@@ -89,6 +90,16 @@ func Ready() []byte {
     { "name": "arg-9f3a1c2b7d40-router-0", "role": "router", "node": "node-b", "restarts": 0, "ready": true }
   ],
   "queue": { "phase": "Running", "pending": 0, "inqueue": 0, "running": 3, "position": null },
+  "identity": {
+    "task_id": "t-20261211-0001",
+    "attempt": 1,
+    "runner": "genet-deploy",
+    "submitted_by": "user:u1234567",
+    "user_label": "u1234567"
+  },
+  "model_path": "/mnt/model/Qwen3-32B",
+  "model_path_source": "spec_top_key",
+  "served_model_name": "Qwen3-32B",
   "exports": {
     "AG_SERVED_URL": "http://10.0.0.10:8000/v1",
     "AG_SERVED_MODEL_NAME": "Qwen3-32B",

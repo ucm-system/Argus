@@ -92,6 +92,24 @@ def main():
         if failure.get("code") not in ("DEPLOY_FAILED", "DEPLOY_BLOCKED"):
             fail(f"failure.code {failure.get('code')!r} not in {{DEPLOY_FAILED, DEPLOY_BLOCKED}}")
 
+    # identity（可选，issue #310 审计）：task_id 非空；user_label 是脱敏 K8s label value
+    # （小写、无 ':'、<=63，与 deploystate.go identityUserLabelPattern 对齐）。
+    ident = doc.get("identity")
+    if ident is not None:
+        if not isinstance(ident, dict):
+            fail("identity is not an object")
+        if not str(ident.get("task_id", "")).strip():
+            fail("identity.task_id is empty")
+        ul = str(ident.get("user_label", ""))
+        if len(ul) > 63 or not re.fullmatch(r"[a-z0-9]([a-z0-9._-]*[a-z0-9])?", ul):
+            fail(f"identity.user_label {ul!r} is not a sanitized K8s label value (issue #310)")
+
+    # model_path 展示字段（issue #315B）：值不含换行（与 deploystate.go 对齐）。
+    for k in ("model_path", "model_path_source", "served_model_name"):
+        v = doc.get(k)
+        if v is not None and ("\n" in str(v) or "\r" in str(v)):
+            fail(f"{k} contains a newline")
+
     print(f"OK: deploy-state.json passes deploystate.Parse-equivalent validation "
           f"(phase={phase}, release_name={rel or '-'}, waited={waited}s, "
           f"pods={len(pods)}, failure={failure.get('code') if failure else 'none'})")
