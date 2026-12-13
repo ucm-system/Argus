@@ -63,8 +63,15 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
 
   const visible = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
-    return kw ? buckets.filter((bucket) => bucket.value.toLowerCase().includes(kw)) : buckets
-  }, [buckets, keyword])
+    if (!kw) return buckets
+    // 搜索同时匹配原始值与展示值（issue #322：搜「张三」或「工号」都能筛出同一批人）。
+    return buckets.filter((bucket) => {
+      const display = renderValue?.(bucket.value) ?? bucket.value
+      return (
+        bucket.value.toLowerCase().includes(kw) || display.toLowerCase().includes(kw)
+      )
+    })
+  }, [buckets, keyword, renderValue])
 
   const toggle = (value: string) =>
     setDraft((prev) => (prev.includes(value) ? prev.filter((item) => item !== value) : [...prev, value]))

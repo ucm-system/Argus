@@ -23,6 +23,7 @@
 # 07-api.md §5.8），均已在 openapi 实现，白名单保持为空。
 # 2026-12-09：D-90 镜像目录 +2（GET /images、GET /images/tags，07-api.md §5.9），
 # 均已在 openapi 实现，白名单保持为空。
-
-design_endpoints=82
-sha256=b47509ee8f518838d2f61604ecfd0cba4417f407cf5c64eac9fda8acd49366c2
+# 2026-12-13：#322 用户展示名目录 +1（GET /api/v1/users，07-api.md §2.4 认证表；
+# openapi 新增 UserDirectory schema 与 Me.display_name），已在 openapi 实现，白名单保持为空。
+design_endpoints=83
+sha256=72344512e872f2cc339c4331656aa7e5e8d68afa12b79d7f63a041e54a83a97c
