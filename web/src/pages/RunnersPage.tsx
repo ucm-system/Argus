@@ -210,14 +210,14 @@ export function RunnersPage() {
                         </button>
                       </TD>
                       <TD>
-                        <button
-                          type="button"
+                        {/* 版本号只是这一行的属性：不再做成按钮（键盘已有名称入口，行热区覆盖鼠标），
+                            免得每行多一个 Tab 站；点它仍然冒泡到整行热区打开抽屉 */}
+                        <span
                           data-testid="runner-version"
-                          className="inline-flex h-8 items-center font-mono text-xs text-fg-2 underline-offset-2 hover:text-fg hover:underline"
-                          onClick={() => setOpenName(group.name)}
+                          className="inline-flex h-8 items-center font-mono text-xs text-fg-2"
                         >
                           {runner.version}
-                        </button>
+                        </span>
                         {group.older.length > 0 ? (
                           <button
                             type="button"

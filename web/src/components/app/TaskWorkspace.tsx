@@ -213,7 +213,8 @@ export function TaskWorkspace({
       </section>
 
       <details className="rounded-lg border border-line bg-surface px-5 py-4" data-testid="task-events-panel">
-        <summary className="cursor-pointer text-sm font-medium">执行事件 <span className="ml-1 text-xs font-normal text-fg-3">{events.length} 条</span></summary>
+        {/* summary 的可点高度：≥32px（ui-audit 的可点元素下限），文字基线仍与标题一致 */}
+        <summary className="flex min-h-8 cursor-pointer items-center text-sm font-medium">执行事件 <span className="ml-1 text-xs font-normal text-fg-3">{events.length} 条</span></summary>
         <div className="mt-4"><EventTimeline events={events} connection={eventConnection} ended={terminal} runnerName={(seq) => task.runners.find((item) => item.seq === seq)?.name} /></div>
       </details>
     </>

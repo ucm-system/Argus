@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Check, ChevronDown, KeyRound, Monitor, Moon, RefreshCw, Sun, UserRound } from 'lucide-react'
 import { api, USE_MOCK } from '@/api'
 import { toApiError } from '@/api/client'
@@ -80,6 +80,9 @@ export function UserMenu() {
   const [draft, setDraft] = useState(subject)
   const [refreshing, setRefreshing] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const menuId = useId()
   const { preference, setPreference } = useTheme()
   /** 手写下拉也有退场：关闭后节点多留 150ms 播完淡出，期间 inert（不可 Tab、不被读屏念） */
   const shouldRender = useExitPresence(open)
@@ -88,19 +91,42 @@ export function UserMenu() {
 
   useEffect(() => {
     if (!open) return
+    // 打开后焦点移进第一项：否则键盘 / 读屏用户不知道菜单开了，Tab 也会先走完整张页面
+    const frame = window.requestAnimationFrame(() => {
+      menuRef.current?.querySelector<HTMLElement>('[role^="menuitem"]:not([disabled])')?.focus({ preventScroll: true })
+    })
     const onPointerDown = (event: MouseEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      // Esc 关闭后焦点回到触发按钮（菜单是"从这里打开的"）
+      triggerRef.current?.focus({ preventScroll: true })
     }
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
     return () => {
+      window.cancelAnimationFrame(frame)
       document.removeEventListener('mousedown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
+
+  /** 菜单内键盘：↑↓ / Home / End 在菜单项之间移动焦点（roving，焦点不离开菜单） */
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([disabled])') ?? [])
+    if (items.length === 0) return
+    const current = items.indexOf(document.activeElement as HTMLElement)
+    let next = -1
+    if (event.key === 'ArrowDown') next = (current + 1) % items.length
+    else if (event.key === 'ArrowUp') next = (current - 1 + items.length) % items.length
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = items.length - 1
+    else return
+    event.preventDefault()
+    items[next]?.focus({ preventScroll: true })
+  }
 
   const refreshIdentity = async () => {
     setRefreshing(true)
@@ -136,10 +162,12 @@ export function UserMenu() {
   return (
     <div className="relative" ref={rootRef}>
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
         aria-label="账号与角色"
         className="flex items-center gap-2 rounded-md py-1 pl-3 pr-1.5 transition-colors hover:bg-surface-2"
         title={oidc ? '登录会话' : 'dev 部署'}
@@ -158,9 +186,12 @@ export function UserMenu() {
 
       {shouldRender ? (
         <div
+          ref={menuRef}
+          id={menuId}
           role="menu"
           data-state={open ? 'open' : 'closed'}
           inert={!open}
+          onKeyDown={onMenuKeyDown}
           className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-md border border-line bg-surface p-1 shadow-overlay data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
         >
           <div className="flex items-start gap-2 px-2 py-1.5">

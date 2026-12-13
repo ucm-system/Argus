@@ -232,14 +232,27 @@ for (const theme of THEMES) {
   // 静态禁止项：直接看渲染后的元素与样式
   const forbidden = await page.evaluate(() => {
     const bad = []
-    const cls = /(rounded-none|shadow-2xl|font-black|font-extrabold|text-5xl|text-6xl|text-7xl|text-8xl|backdrop-blur|bg-gradient)/
+    const forbiddenClass = /(rounded-none|shadow-2xl|font-black|font-extrabold|text-5xl|text-6xl|text-7xl|text-8xl|bg-gradient)/
+    const blurClass = /backdrop-blur/
+    /**
+     * 模糊只允许出现在**全屏模态遮罩**上（规格 §5「遮罩 50–55% + 轻微 blur」）：
+     * 普通文档流里的面片底下没有内容滑过，模糊是纯 GPU 浪费（那才是被禁的"玻璃态"）。
+     */
+    const isModalScrim = (el) => {
+      const cs = getComputedStyle(el)
+      if (cs.position !== 'fixed') return false
+      const box = el.getBoundingClientRect()
+      return box.width >= window.innerWidth - 1 && box.height >= window.innerHeight - 1
+    }
     for (const el of document.querySelectorAll('*')) {
-      if (cls.test(el.className || '')) bad.push('class:' + el.className)
+      const className = String(el.className || '')
+      if (forbiddenClass.test(className)) bad.push('class:' + className)
+      if (blurClass.test(className) && !isModalScrim(el)) bad.push('class:' + className)
       const cs = getComputedStyle(el)
       if (parseFloat(cs.fontSize) >= 48) bad.push('fontSize:' + cs.fontSize + ' ' + el.tagName)
-      if (cs.transitionDuration && parseFloat(cs.transitionDuration) > 0.2) bad.push('transition:' + cs.transitionDuration + ' ' + el.tagName + '.' + (el.className || ''))
+      if (cs.transitionDuration && parseFloat(cs.transitionDuration) > 0.2) bad.push('transition:' + cs.transitionDuration + ' ' + el.tagName + '.' + className)
       if (cs.animationDuration && parseFloat(cs.animationDuration) > 0.2) bad.push('animation:' + cs.animationDuration + ' ' + el.tagName)
-      if (cs.backdropFilter && cs.backdropFilter !== 'none') bad.push('backdrop:' + el.tagName)
+      if (cs.backdropFilter && cs.backdropFilter !== 'none' && !isModalScrim(el)) bad.push('backdrop:' + el.tagName)
     }
     return { count: bad.length, sample: bad.slice(0, 8) }
   })

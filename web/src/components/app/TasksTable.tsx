@@ -113,7 +113,7 @@ function ProgressCell({ task }: { task: Task }) {
         {ended}/{total}
       </span>
       <div className="h-1 w-16 overflow-hidden rounded-full bg-surface-3" aria-hidden>
-        <div className={cn('h-full rounded-full', tone)} style={{ width: `${percent}%` }} />
+        <div className={cn('h-full rounded-full transition-[width] duration-150 ease-out', tone)} style={{ width: `${percent}%` }} />
       </div>
     </div>
   )
