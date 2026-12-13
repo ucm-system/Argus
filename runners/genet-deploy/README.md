@@ -37,8 +37,8 @@ genet-deploy/
 |---|---|
 | 输入文件 | 部署描述原文（`input_format: yaml`）。读取优先级：`--params-file` > `$AG_PARAMS_FILE` > `/workspace/input/params.yaml`（§5.3）。**语义原样透传 Genet**（作为 `UcStackInstallRequest.values`），本 Runner 只解析少量展示/路由字段：`package_type`（stack\|pd，缺省 stack，D-53）、`template_path`、`model`、`model_path`；**roles 模板启发式**（新版 unified-cache-stack，§9.3）：顶层键缺省时从 `roles[].files` 脚本体提取——`MODEL_PATH="…"` 赋值（可带 export 前缀）→ `vllm serve` 首参回退（引号包裹的 `"$MODEL_PATH"` 同样识别，其它变量宁缺勿错）与 `--served-model-name`（仅当 Genet 的 `callInfo.model` 只是 release 兜底时采用）。脚本体常是 YAML 双引号标量（换行写成字面量 `\n`），启发式先折行再按行匹配（issue #306）。全部 best-effort：找不到保持空值/回退链，解析失败不影响部署；**解析不到模型路径时不导出空 `AG_MODEL_PATH`**（空值会覆盖下游 Runner 缺省与用户 env，issue #306） |
 | env（必需） | `AG_GENET_BASE_URL`（Genet OpenAPI 基地址）、`GENET_API_KEY`（Bearer；Task 级 secrets 或平台默认绑定注入，§12.4） |
-| env（可选） | `AG_DEPLOY_TIMEOUT`（部署总窗口秒，缺省 259200=72h）、`AG_DEPLOY_POLL_FAST_INTERVAL=2` / `AG_DEPLOY_POLL_FAST_WINDOW=30` / `AG_DEPLOY_POLL_SLOW_INTERVAL=15` / `AG_DEPLOY_POLL_NOTFOUND_GRACE=180`（`AG_DEPLOY_PRECHECK` 已废弃：1.0.12 起预检恒为 warn-only，设置被忽略并打一条废弃告警，issue #306） |
-| env（元信息） | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ`（缺省 `local`/`1`/`1`） |
+| env（可选） | `AG_DEPLOY_TIMEOUT`（部署总窗口秒，缺省 259200=72h）、`AG_DEPLOY_WARN_MEMORY_LIMIT`（资源上限体检阈值，缺省 200Gi，设 0/off 关闭；issue #310）、`AG_DEPLOY_POLL_FAST_INTERVAL=2` / `AG_DEPLOY_POLL_FAST_WINDOW=30` / `AG_DEPLOY_POLL_SLOW_INTERVAL=15` / `AG_DEPLOY_POLL_NOTFOUND_GRACE=180`（`AG_DEPLOY_PRECHECK` 已废弃：1.0.12 起预检恒为 warn-only，设置被忽略并打一条废弃告警，issue #306） |
+| env（元信息） | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ`（缺省 `local`/`1`/`1`）、`AG_TASK_SUBMITTED_BY`（提交者原文，审计用）/ `AG_TASK_USER_LABEL`（脱敏 K8s label value，issue #310） |
 | 输出目录 | `$AG_OUTPUT_DIR`（缺省 `/workspace/output`）：`deploy-state.json`、`exports.env`、`logs/`、`raw/` |
 
 部署描述为**必要业务输入**：三通道皆无、或 values/templatePath 全空（Genet 实测会 400，
@@ -52,6 +52,33 @@ genet-deploy/
 **不会静默截断后误杀合法 values**（1.0.11 修复）。启发式回退路径显式 `return 0` 收尾 +
 调用点 `|| true`，杜绝 1.0.11 的「函数尾部 && 链 + `set -e` → 静默 exit 1」（1.0.12 修复）。
 
+**资源上限体检（issue #310，恒 warn-only）**：`limits.memory` 超过
+`AG_DEPLOY_WARN_MEMORY_LIMIT`（缺省 200Gi，≈现场 252Gi 单 NUMA 的 8 成）或 `/dev/shm`
+的 emptyDir `sizeLimit` 超过 `limits.memory` 一半时 WARN——Guaranteed Pod 受 kubelet
+保护（oom_score_adj≈-997），上限远超单 NUMA 容量时节点 global OOM 只能杀系统守护进程。
+硬拦请用外部准入，预检保持无拦截权（与 #306B 同口径）。
+
+**审计 identity（issue #310）**：`deploy-state.json` 带 `identity` 块
+（`task_id` / `attempt` / `runner` / `submitted_by` 原文 / `user_label` 脱敏）。Pod 名
+前缀 = release_name（`arg-<hash>`），集群侧事故（OOM / 异常 Pod）凭 Pod 名反查任务与
+提交者——映射随 deploy-state 落盘 NFS，不再依赖「用户自己报」。
+
+**model_path 回显（issue #315B）**：**终极约定（优先级最高）**是 values 顶层显式写
+`model_path:`——纯结构化、不依赖任何启发式；不写也不会出错，runner 按下面顺序降级：
+
+1. 顶层 `model_path:` 键（`spec_top_key`，终极约定）；
+2. values-check 简易解析器（`script_parse`，issue #315 增强）：解析 roles[].files 脚本体
+   的赋值表（含 `${VAR}` 链式展开）与 serve 命令行引用，沿「实际被加载的路径」命中，
+   **变量名无关**（WEIGHTS/CKPT/… 都行）；
+3. 行级启发式（`script_body`=MODEL_PATH= 赋值、`serve_first`=serve 首参；native 模式
+   没有 values-check 二进制时走这层）；
+4. 挂载目录推断（`mount_infer`）：`/mnt/model` 下恰好一个子目录时采用（多目录宁缺勿错）。
+
+解析结果（含来源）**任何 phase** 都写 `deploy-state.json`：`model_path` /
+`model_path_source` / `served_model_name`，日志同步带值——旧版只打来源不打值，失败终态
+看不到「当时解析成了什么」。Genet 侧没有 model path 字段（`callInfo.model` 只是
+`--served-model-name`），回显只能平台自己走。
+
 ## 行为要点
 
 **releaseName（D-44，确定性）**：`"arg-" + sha256("${AG_TASK_ID}:${AG_ATTEMPT}")[:12]`，
@@ -64,11 +91,17 @@ genet-deploy/
 2. 404 → `POST /api/open/helm/uc-packages/{stack|pd}/releases`，body =
    `{releaseName, noWait: true, values: <params.yaml 原文>}`（`noWait=true` 恒真：
    `timeoutSec` 是 helm `--wait` deadline，排队超时会误判 failed，§9.2）；
+   **Genet namespace identity fence 类 5xx 会退避重试**（5 次/~60s，issue #315A：
+   同 namespace 并发提交时栅栏只放一个 fresh reservation，~1s 即释放，重试即可成功；
+   旧版只轮询必变 `release_not_visible` 且真因被掩盖）。其它 5xx/超时仍
+   **不断定"未创建"**（Genet 202 后台异步 apply），按受理处理进轮询；
 3. POST 202 → 轮询；POST 400/409 → GET 复核当幂等成功（文案含 `already has protected
    metadata` 即同名已存在——Genet 同名再 POST 是 400，不是幂等成功）；复核仍 404 = 请求被真拒
    → `DEPLOY_FAILED`；POST 401/403 → 凭据类错误 → 退出码 2；
-4. POST 5xx/超时 → **不断定"未创建"**（Genet 202 后台异步 apply），按受理处理进轮询；
+4. 其余 POST 5xx/超时 → **不断定"未创建"**（Genet 202 后台异步 apply），按受理处理进轮询；
    轮询期 GET 404 在宽限窗（缺省 180s）内 → `phase=accepted`，超出 → `DEPLOY_FAILED`。
+   **failure.message 带 POST 失败上下文**（issue #315A：POST 被栅栏/5xx 拒过时，
+   `404 beyond grace` 只是表象——旧版真因只在日志里，极易误判成「Genet 没收到请求」）。
 
 **轮询与状态写出**：前 30s 每 2s、之后指数退避至上限 15s；单请求 connect 5s / 总 10s；
 每轮把状态**原子写** `$AG_OUTPUT_DIR/deploy-state.json`（mktemp + mv，temp+rename）。
@@ -107,6 +140,8 @@ genet-deploy/
 | `pods[]` | `name` 非空；`restarts` ≥ 0 | 取 Genet `pods[]`（name/nodeName/ready/restarts），restarts 负值钳 0；`role` 是按名字约定的展示性提示 |
 | `queue` | 计数 ≥ 0；`position` 恒 null（D-46） | `/api/open/queue` 的 `queue.pending/inqueue/running`，负值钳 0，`position: null` |
 | `exports` | 键 `^[A-Za-z_][A-Za-z0-9_]*$`，值不含换行 | ready 时的导出副本（`AG_MODEL_PATH` 仅在解析到模型路径时出现），写前 `tr -d '\r\n'` |
+| `identity` | 可选块（issue #310）；写了则 `task_id` 非空、`user_label` 是脱敏 K8s label value | 平台注入的身份 env 原样抄录：`AG_TASK_ID` / `AG_ATTEMPT` / `genet-deploy` / `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（独立运行缺省 unknown） |
+| `model_path` / `model_path_source` / `served_model_name` | 可选展示字段（issue #315B）；值不含换行 | 任何 phase 都写（失败终态也可见）；source ∈ {spec_top_key, script_body, serve_first, mount_infer, 空} |
 | `failure` | code ∈ {DEPLOY_FAILED, DEPLOY_BLOCKED} | 见上表 |
 | `values_digest` / 未知字段 | Parse 放行未知字段（前向兼容，§9.5） | 记 spec sha256 前 16 位（R11） |
 | `namespace` / `label_selector` / `reason` | 无词法约束 | namespace 取 Genet 返回（API Key 绑定值，不自行推导，R7）；label_selector=`helm-release-name=<release>`（Pod 日志发现依据，E-7.2）；reason 带启发式判据说明（R3） |
