@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Argus — 云原生模型评测流水线平台</title>
-<meta name="description" content="Argus 是云原生、轻量化、AI Agent 友好的模型评测流水线平台：Runner 编排器，按序拉起 runner Job、收割导出、注入下游、收集产物、记录事实。" />
+<meta name="description" content="Argus 是云原生的模型评测流水线平台：提交一个 Task，平台按 deploy → pre_check → test → clean 串行拉起 Runner、收集产物并记录每一步的事实；控制台、CLI 与 Agent 用同一套 REST API。" />
 <link rel="icon" type="image/png" href="assets/argus-favicon.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -110,8 +110,6 @@
     background: var(--glass-bg); color: var(--text);
     padding: 13px 26px;
     border: 1px solid var(--glass-border);
-    backdrop-filter: blur(20px) saturate(180%);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
   }
   .btn-ghost:hover { background: var(--glass-bg-hover); border-color: var(--glass-border-hover); color: #fff; transform: translateY(-1px); }
   .btn-nav { padding: 9px 20px; font-size: 14px; }
@@ -120,8 +118,6 @@
   .glass {
     position: relative;
     background: var(--glass-bg);
-    backdrop-filter: blur(40px) saturate(180%);
-    -webkit-backdrop-filter: blur(40px) saturate(180%);
     border: 1px solid var(--glass-border);
     border-radius: 24px;
     box-shadow: var(--glass-shadow);
@@ -143,15 +139,13 @@
   .hero-grid { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 56px; align-items: center; }
   @media (max-width: 920px) { .hero-grid { grid-template-columns: 1fr; gap: 40px; } }
 
+  /* 引导语：纯文字一行。中文上 text-transform / 宽字距是空操作，胶囊 + 发光点也只是重复 h1 */
   .eyebrow {
-    display: inline-flex; align-items: center; gap: 8px;
-    font-size: 12px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase;
+    display: inline-block;
+    font-size: 13px; font-weight: 500;
     color: var(--moonlight);
-    padding: 7px 16px; border-radius: 999px;
-    background: var(--glass-bg-soft);
-    border: 1px solid rgba(255,255,255,0.1);
+    margin-bottom: 6px;
   }
-  .eyebrow .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--champagne); box-shadow: 0 0 10px var(--champagne); }
 
   h1 {
     font-size: clamp(40px, 5.4vw, 62px);
@@ -190,7 +184,7 @@
   /* ---------- sections ---------- */
   section { padding: 96px 0; }
   .sec-head { max-width: 640px; margin-bottom: 52px; }
-  .sec-label { font-size: 12px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase; color: var(--moonlight); margin-bottom: 16px; }
+  .sec-label { font-size: 13px; font-weight: 500; color: var(--moonlight); margin-bottom: 16px; }
   h2 { font-size: clamp(28px, 3.4vw, 40px); font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; color: #fff; }
   .sec-sub { font-size: 16px; color: var(--moonlight); margin-top: 16px; }
 
@@ -199,7 +193,7 @@
   @media (max-width: 920px) { .stats { grid-template-columns: repeat(2, 1fr); } }
   .stat { padding: 24px; border-radius: 16px; }
   .stat .num { font-size: 38px; font-weight: 600; color: #fff; line-height: 1.1; }
-  .stat .lbl { font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--moonlight); margin-top: 10px; }
+  .stat .lbl { font-size: 13px; color: var(--moonlight); margin-top: 10px; }
 
   /* pipeline */
   .pipe { display: flex; align-items: stretch; gap: 10px; flex-wrap: wrap; }
@@ -234,7 +228,7 @@
   .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
   @media (max-width: 820px) { .modes { grid-template-columns: 1fr; } }
   .mode { padding: 32px; }
-  .mode .tag { font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--champagne); margin-bottom: 14px; font-weight: 500; }
+  .mode .tag { font-size: 13px; color: var(--champagne); margin-bottom: 14px; font-weight: 500; }
   .mode h3 { font-size: 20px; font-weight: 600; color: #fff; margin-bottom: 10px; }
   .mode p { font-size: 14px; color: var(--moonlight); }
   .mode ul { list-style: none; margin-top: 18px; }
@@ -301,12 +295,11 @@
   <div class="wrap">
     <div class="hero-grid">
       <div>
-        <span class="eyebrow"><span class="dot"></span>云原生 · 模型评测流水线</span>
+        <span class="eyebrow">云原生 · 模型评测流水线</span>
         <h1>让每一次模型评测，<br />都<span class="accent">可复现、可编排</span>。</h1>
         <p class="hero-sub">
-          Argus 是 AI Agent 友好的模型评测流水线平台。作为 Runner 编排器，
-          它按序拉起 runner Job、收割导出、注入下游、收集产物、记录事实——
-          把评测从脚本堆砌变成一条声明式流水线。
+          提交一个 Task，平台按 deploy → pre_check → test → clean 串行拉起 Runner、
+          收集产物并记录每一步的事实；控制台、CLI 与 Agent 用同一套 REST API。
         </p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="https://github.com/ucm-system/Argus">开始使用 →</a>
@@ -335,10 +328,10 @@
 <section>
   <div class="wrap">
     <div class="stats">
+      <div class="glass stat"><div class="num">11</div><div class="lbl">已注册 Runner</div></div>
       <div class="glass stat"><div class="num">4</div><div class="lbl">Runner 角色</div></div>
-      <div class="glass stat"><div class="num">3</div><div class="lbl">内置 + 参考 Runner</div></div>
-      <div class="glass stat"><div class="num">18</div><div class="lbl">P0 验收项</div></div>
-      <div class="glass stat"><div class="num">1</div><div class="lbl">份机读契约</div></div>
+      <div class="glass stat"><div class="num">3</div><div class="lbl">种结果格式</div></div>
+      <div class="glass stat"><div class="num">1</div><div class="lbl">份 OpenAPI 契约</div></div>
     </div>
   </div>
 </section>
@@ -354,13 +347,13 @@
       </p>
     </div>
     <div class="pipe reveal">
-      <div class="stage"><div class="t">service-deploy</div><div class="d">内置 · 拉起被测服务</div></div>
+      <div class="stage"><div class="t">genet-deploy</div><div class="d">内置 · 拉起被测服务</div></div>
       <span class="arrow">→</span>
       <div class="stage"><div class="t">pre_check</div><div class="d">前置门 · 探活校验</div></div>
       <span class="arrow">→</span>
       <div class="stage"><div class="t">test ×N</div><div class="d">正式评测 · 产 result</div></div>
       <span class="arrow">→</span>
-      <div class="stage"><div class="t">service-clean</div><div class="d">内置 · finally 拆除</div></div>
+      <div class="stage"><div class="t">genet-clean</div><div class="d">内置 · finally 拆除</div></div>
     </div>
   </div>
 </section>
@@ -369,39 +362,39 @@
   <div class="wrap">
     <div class="sec-head reveal">
       <div class="sec-label">核心特性</div>
-      <h2>为人类与 Agent 共同设计。</h2>
-      <p class="sec-sub">UI 给人看，API 给 Agent 用，语义完全对等。一份 OpenAPI 3.1 契约是唯一规格来源。</p>
+      <h2>一份契约，三种用法。</h2>
+      <p class="sec-sub">控制台给人看，CLI 与 Agent 走同一套 REST API；OpenAPI 3.1 契约是唯一规格来源。</p>
     </div>
     <div class="cards">
       <div class="glass card reveal">
         <div class="icon">⇄</div>
         <h3>声明式 Runner 契约</h3>
-        <p>runner.yaml + 镜像 + exec-form entry。输入走落盘 params.jsonl，产物三选一：result.json / html / csv。Runner 能脱离平台独立运行。</p>
+        <p>一份 runner.yaml + 镜像就是一个 Runner：声明参数、输入格式与产物（result.json / html / csv 三选一）。Runner 可以脱离平台独立运行。</p>
       </div>
       <div class="glass card reveal">
-        <div class="icon">⚡</div>
+        <div class="icon">⇢</div>
         <h3>exports 信息传递</h3>
-        <p>runner 向 exports.env 写 KV，平台词法收割、按管道序注入下游。AG_SERVED_URL 等公共参数由 deploy 导出或静态声明，Runner 不感知 Endpoint。</p>
+        <p>上游 Runner 把服务地址、模型名等公共参数写进 exports，平台按管道顺序注入下游——下游不需要知道 Endpoint 从哪来。</p>
       </div>
       <div class="glass card reveal">
         <div class="icon">⟲</div>
         <h3>Task 级重试</h3>
-        <p>重试 = 整 Task 全量重跑含 fresh deploy，杜绝 warm cache 污染测量。attempt 单调递增，(task_id, attempt, seq) 精确定位每次执行。</p>
+        <p>重试 = 整个 Task 全量重跑（含重新部署），避免旧缓存污染测量；每次执行都能按 Task、尝试次数与序号精确定位。</p>
       </div>
       <div class="glass card reveal">
-        <div class="icon">☸</div>
+        <div class="icon">▣</div>
         <h3>K8s 原生执行</h3>
-        <p>唯一执行后端是 K8s Job，每 runner 一个、幂等键去重。Genet 负责服务部署生命周期，平台不直连集群。</p>
+        <p>每个 Runner 一个 K8s Job；被测服务的部署与拆除交给 Genet，平台不直连集群。</p>
       </div>
       <div class="glass card reveal">
         <div class="icon">◉</div>
-        <h3>Agent 友好</h3>
-        <p>OpenAPI 3.1 机读契约、llms.txt、结构化错误码。Agent 可以直接提交 Task、读结果、写 Runner——和人类走同一个接口。</p>
+        <h3>Agent 与 CLI</h3>
+        <p>OpenAPI 3.1 机读契约、llms.txt、结构化错误码——Agent 与人走同一个接口。</p>
       </div>
       <div class="glass card reveal">
         <div class="icon">▤</div>
         <h3>控制台 Web UI</h3>
-        <p>shadcn/ui 桌面优先控制台：Task 列表、详情、报告、日志、提交全链路覆盖，文件产物以页面内弹窗呈现。</p>
+        <p>Task 列表、详情、日志、产物与提交都在一处完成；文件产物在页面内直接预览。</p>
       </div>
     </div>
   </div>
@@ -417,22 +410,22 @@
       <div class="glass mode reveal">
         <div class="tag">deploy 模式</div>
         <h3>平台拉起被测服务</h3>
-        <p>提交 deploy 配置，平台自动前置 service-deploy、追加 service-clean。评测一个还未上线的服务。</p>
+        <p>提交部署描述，平台自动在管道头部加部署、尾部加拆除。评测一个还未上线的服务。</p>
         <ul>
-          <li>service-deploy 调 Genet 起 Helm release</li>
-          <li>deploy-state.json 周期报告排队与就绪</li>
+          <li>genet-deploy 调 Genet 起 Helm release</li>
+          <li>部署状态周期上报排队与就绪</li>
           <li>exports 自动注入下游所有 runner</li>
-          <li>clean 在成功 / 失败 / 取消 / 超时全路径执行</li>
+          <li>拆除在成功 / 失败 / 取消 / 超时全路径执行</li>
         </ul>
       </div>
       <div class="glass mode reveal">
         <div class="tag">外接模式</div>
         <h3>评测已有 Endpoint</h3>
-        <p>提交静态 service 块指向已运行服务，无部署开销，专注测试本身。与 deploy 二选一，互斥校验。</p>
+        <p>直接声明一个已运行的服务地址与模型，没有部署开销，专注测试本身。与 deploy 二选一。</p>
         <ul>
-          <li>service.url + model 直接声明</li>
-          <li>无 deploy / clean runner，管道更短</li>
-          <li>同一套 AG_SERVED_* 公共参数投影</li>
+          <li>服务地址 + 模型名直接声明</li>
+          <li>没有部署与拆除步骤，管道更短</li>
+          <li>公共参数同样自动注入下游</li>
           <li>适合回归评测与对比基准</li>
         </ul>
       </div>
@@ -444,15 +437,15 @@
   <div class="wrap">
     <div class="sec-head reveal">
       <div class="sec-label">Runner 生态</div>
-      <h2>已就绪的 Runner。</h2>
-      <p class="sec-sub">Registry 目录发现 + content_sha 指纹 + name@version 不可覆盖。deploy / clean 角色拒绝注册。</p>
+      <h2>已注册的 Runner（节选）。</h2>
+      <p class="sec-sub">Runner 以镜像 + runner.yaml 注册，同名同版本不可覆盖；deploy / clean 由平台内置，不接受外部注册。</p>
     </div>
     <div class="chips reveal">
       <span class="chip"><b>endpoint-probe</b><span class="role">pre_check · 参考</span></span>
       <span class="chip"><b>aisbench-sla</b><span class="role">test · 前缀缓存 SLA 搜索</span></span>
       <span class="chip"><b>agentx</b><span class="role">test · 长上下文 agentic 压测</span></span>
-      <span class="chip"><b>service-deploy</b><span class="role">deploy · 内置</span></span>
-      <span class="chip"><b>service-clean</b><span class="role">clean · 内置</span></span>
+      <span class="chip"><b>genet-deploy</b><span class="role">deploy · 内置</span></span>
+      <span class="chip"><b>genet-clean</b><span class="role">clean · 内置</span></span>
     </div>
   </div>
 </section>
@@ -476,7 +469,7 @@
       <a href="https://github.com/ucm-system/Argus/blob/main/GLOSSARY.md">术语表</a>
       <a href="https://github.com/ucm-system/Argus/issues">Issues</a>
     </div>
-    <div class="note">© 2026 Argus · 原 TestPlane · 设计先行</div>
+    <div class="note">© 2026 Argus</div>
   </div>
 </footer>
 
