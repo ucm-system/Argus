@@ -2,17 +2,12 @@ import type { ComponentProps } from 'react'
 import { cn } from '@/lib/utils'
 
 /**
- * shadcn 的骨架条：`animate-pulse rounded-md bg-accent`。
+ * shadcn 的骨架条。
  *
- * 落点用我们的 `--color-surface-3`（= surface-3 骨架灰），因为仓库的
- * `components/ui/skeleton.tsx` 已有自己的 `KpiSkeleton` 等业务骨架，这里只补 shadcn 原件。
+ * 与 registry 的 `animate-pulse rounded-md bg-accent` 差别只在**动效与底色**：
+ * 统一走仓库的 `.skeleton` 工具类（`--color-surface-3` + 1.6s `skeleton-pulse`），
+ * 避免同一个界面里出现两套节奏不同的骨架脉冲（`components/ui/skeleton.tsx` 的业务骨架也用它）。
  */
 export function Skeleton({ className, ...props }: ComponentProps<'div'>) {
-  return (
-    <div
-      data-slot="skeleton"
-      className={cn('animate-pulse rounded-md bg-surface-3', className)}
-      {...props}
-    />
-  )
+  return <div data-slot="skeleton" className={cn('skeleton rounded-md', className)} {...props} />
 }

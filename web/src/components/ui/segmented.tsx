@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
+import { useActiveIndicator } from '@/hooks/use-active-indicator'
 import { cn } from '@/lib/utils'
 
 export interface SegmentedOption<T extends string> {
@@ -23,6 +24,9 @@ export interface SegmentedProps<T extends string> {
  * 选中态用 `bg-primary-chip + text-primary-text`（蓝 = 当前选中，与侧栏导航 / 页签同一种语言）。
  * 原来的"白药丸 + 阴影"在浅灰轨道上几乎看不出哪一项生效（识图审计：Runner 目录的角色筛选
  * 被两位审阅者都判为"像列说明文字而不是筛选"）。焦点 `ring-[3px] ring-ring/50`。
+ *
+ * 选中底色是一条**会滑动**的滑块（`useActiveIndicator` 量位置，只动 `transform` / `width`，150ms）；
+ * 按钮自己不再各自上底色，所以文字要 `relative` 压在滑块之上。
  */
 export function Segmented<T extends string>({
   value,
@@ -33,13 +37,24 @@ export function Segmented<T extends string>({
   disabled,
   testId,
 }: SegmentedProps<T>) {
+  const trackRef = useRef<HTMLDivElement>(null)
+  const indicator = useActiveIndicator(trackRef, '[aria-pressed="true"]', value)
+
   return (
     <div
+      ref={trackRef}
       role="group"
       aria-label={ariaLabel}
       data-testid={testId}
-      className={cn('inline-flex rounded-md bg-surface-3 p-0.5', disabled && 'opacity-50', className)}
+      className={cn('relative inline-flex rounded-md bg-surface-3 p-0.5', disabled && 'opacity-50', className)}
     >
+      {indicator ? (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute bottom-0.5 left-0 top-0.5 rounded-sm bg-primary-chip transition-[transform,width] duration-150 ease-out"
+          style={{ transform: `translateX(${indicator.left}px)`, width: `${indicator.width}px` }}
+        />
+      ) : null}
       {options.map((option) => {
         const active = option.value === value
         return (
@@ -50,9 +65,9 @@ export function Segmented<T extends string>({
             aria-pressed={active}
             onClick={() => onChange(option.value)}
             className={cn(
-              'h-8 whitespace-nowrap rounded-sm px-3 text-xs transition-colors duration-150',
+              'relative h-8 whitespace-nowrap rounded-sm px-3 text-xs transition-colors duration-150',
               'outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
-              active ? 'bg-primary-chip font-medium text-primary-text' : 'text-fg-2 hover:text-fg disabled:cursor-not-allowed',
+              active ? 'font-medium text-primary-text' : 'text-fg-2 hover:text-fg disabled:cursor-not-allowed',
             )}
           >
             {option.label}

@@ -5,6 +5,7 @@ import { BookOpen, Boxes, FileCode, Layers, Loader2, PlusCircle, Search, Server,
 import { api } from '@/api'
 import type { Runner, Task } from '@/api/types'
 import { TaskStatusDot } from '@/components/app/StatusBadge'
+import { useExitPresence } from '@/hooks/use-exit-presence'
 import { useIdentity } from '@/hooks/useIdentity'
 import { useUserNames } from '@/hooks/useUserNames'
 import { hasRole, type Role } from '@/lib/roles'
@@ -92,9 +93,10 @@ export function CommandMenuProvider({ children }: { children: ReactNode }) {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'k' || !(event.ctrlKey || event.metaKey)) return
       if (!open) {
-        const otherModal = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some(
-          (node) => !node.hasAttribute('data-command-menu'),
-        )
+        // `:not([data-state="closed"])`：正在退场的弹层还会在 DOM 里留 150ms，不能算"别的模态开着"
+        const otherModal = Array.from(
+          document.querySelectorAll('[role="dialog"][aria-modal="true"]:not([data-state="closed"])'),
+        ).some((node) => !node.hasAttribute('data-command-menu'))
         if (otherModal) return
       }
       event.preventDefault()
@@ -122,6 +124,8 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
   const [runners, setRunners] = useState<Runner[]>([])
   const [loading, setLoading] = useState(false)
   const previouslyFocused = useRef<HTMLElement | null>(null)
+  /** 退出动效：节点多活 150ms 播完退场（退场期间面板 inert，不吃指针） */
+  const shouldRender = useExitPresence(open)
   /* Runner 目录会话内只取一次；最近 Task 缓存 30s，免得连开连关打一串请求 */
   const runnersRequest = useRef<Promise<Runner[]> | null>(null)
   const tasksCache = useRef<{ at: number; items: Task[] } | null>(null)
@@ -288,34 +292,40 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
 
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
-      <RadixDialog.Portal>
-        <RadixDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-foreground/55 backdrop-blur-[2px]" />
-        <RadixDialog.Content
-          data-command-menu
-          aria-label="命令面板"
-          aria-describedby={undefined}
-          onEscapeKeyDown={(event) => {
-            // 两段式 Esc：有输入先清空输入（拦下这次 dismiss），空输入才关面板
-            if (query) {
+      {shouldRender ? (
+        <RadixDialog.Portal forceMount>
+          <RadixDialog.Overlay
+            forceMount
+            className="fixed inset-0 z-50 bg-foreground/55 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+          />
+          <RadixDialog.Content
+            forceMount
+            inert={!open}
+            data-command-menu
+            aria-label="命令面板"
+            aria-describedby={undefined}
+            onEscapeKeyDown={(event) => {
+              // 两段式 Esc：有输入先清空输入（拦下这次 dismiss），空输入才关面板
+              if (query) {
+                event.preventDefault()
+                setQuery('')
+              }
+            }}
+            onOpenAutoFocus={() => {
+              // 记住打开前的焦点（Radix 在这之后才把焦点移进面板）；没有焦点就回页头的触发按钮
+              const current = document.activeElement
+              previouslyFocused.current =
+                current && current !== document.body
+                  ? (current as HTMLElement)
+                  : document.querySelector<HTMLElement>('[data-testid="command-menu-trigger"]')
+            }}
+            onCloseAutoFocus={(event) => {
               event.preventDefault()
-              setQuery('')
-            }
-          }}
-          onOpenAutoFocus={() => {
-            // 记住打开前的焦点（Radix 在这之后才把焦点移进面板）；没有焦点就回页头的触发按钮
-            const current = document.activeElement
-            previouslyFocused.current =
-              current && current !== document.body
-                ? (current as HTMLElement)
-                : document.querySelector<HTMLElement>('[data-testid="command-menu-trigger"]')
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            const target = previouslyFocused.current
-            if (target && target.isConnected) target.focus()
-          }}
-          className="fixed left-1/2 top-[18vh] z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 animate-fade-in overflow-hidden rounded-xl border border-line bg-surface text-fg shadow-overlay outline-none"
-        >
+              const target = previouslyFocused.current
+              if (target && target.isConnected) target.focus()
+            }}
+            className="fixed left-1/2 top-[18vh] z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-line bg-surface text-fg shadow-overlay outline-none data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+          >
           <RadixDialog.Title className="sr-only">命令面板</RadixDialog.Title>
 
           <div className="flex h-14 items-center gap-3 border-b border-line-soft px-4">
@@ -388,7 +398,8 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
             ↑↓ 选择 · Enter 打开 · Esc {q ? '清空' : '关闭'}
           </div>
         </RadixDialog.Content>
-      </RadixDialog.Portal>
+        </RadixDialog.Portal>
+      ) : null}
     </RadixDialog.Root>
   )
 }
