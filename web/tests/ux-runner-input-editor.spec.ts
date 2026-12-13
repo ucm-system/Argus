@@ -109,7 +109,7 @@ test('默认原始 JSONL；切到结构化后只展开必填，可选参数、�
     }
   })
   await page.getByTestId('validate-task').click()
-  await expect(page.getByText('dry-run 通过')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('配置校验通过')).toBeVisible({ timeout: 15_000 })
   const structuredInput = await raw.inputValue()
 
   await switchRaw(page)
@@ -118,7 +118,7 @@ test('默认原始 JSONL；切到结构化后只展开必填，可选参数、�
   await expect(page.getByTestId('input-1-fill-example')).toBeVisible()
   await expect(page.getByLabel('runner 1 输入')).toHaveValue(structuredInput)
   await page.getByTestId('validate-task').click()
-  await expect(page.getByText('dry-run 通过')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('配置校验通过')).toBeVisible({ timeout: 15_000 })
   const captured = await page.evaluate(() => (window as Window & { __runnerDryRunInputs?: string[] }).__runnerDryRunInputs)
   expect(captured).toEqual([structuredInput, structuredInput])
 })

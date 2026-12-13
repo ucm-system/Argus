@@ -58,6 +58,8 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
           coverage={logs.coverage}
           live={runnerLive}
           ended={!runnerLive}
+          /* Task 还在跑、只是这个 Runner 结束了：别说「Task 已结束」（页头徽标还写着执行中） */
+          endedLabel={live ? '该 Runner 已结束，日志不再更新' : undefined}
           lastUpdatedAt={logs.lastUpdatedAt}
           appended={logs.appended}
           truncated={logs.truncated}

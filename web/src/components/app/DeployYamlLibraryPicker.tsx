@@ -64,7 +64,7 @@ export function DeployYamlLibraryPicker({
       onClose={onClose}
       size="lg"
       title="从部署 YAML 库选择"
-      description="平台内建的部署描述沉淀（D-89）：选一份已跑通的 yaml 填进 deploy.input，可继续修改"
+      description="平台内建的部署描述沉淀：选一份已跑通的 yaml 填进服务来源，可继续修改"
     >
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto" data-testid="deploy-yaml-library-picker">
         {entries === null && !error ? <LoadingBlock label="正在读取部署 YAML 库…" /> : null}

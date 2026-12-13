@@ -423,7 +423,7 @@ export function DeployLogsPanel({
     setDownloading(false)
     if (isApiClientError(lastError) && lastError.status === 404) {
       // 盘上还没有这份日志（Pod 刚创建 / 容器还没输出）：是事实，不是错误，不弹红色。
-      setDownloadNotice('该 Pod 的日志还没落盘（可能刚创建）')
+      setDownloadNotice('该 Pod 的日志还没写入磁盘（可能刚创建）')
       return
     }
     setDownloadError(toApiError(lastError))
@@ -619,7 +619,7 @@ export function DeployLogsPanel({
           icon={<Download className="size-3.5" aria-hidden />}
           loading={downloading}
           onClick={() => void downloadDeployLog()}
-          title="下载该 Pod 的落盘日志"
+          title="下载该 Pod 的日志文件"
         >
           下载 .log
         </Button>

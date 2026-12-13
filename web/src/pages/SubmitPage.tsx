@@ -333,7 +333,8 @@ export function SubmitPage() {
     if (issues.length === 0) {
       toast({
         title: '输入校验通过',
-        description: '与服务端同一套规则',
+        // 不写「与服务端同一套规则」：前端只查类型与必填，范围 / 枚举 / 跨字段归提交时的服务端校验（§4.1）
+        description: '类型与必填项已检查；范围与跨字段由提交时校验',
         tone: 'ok',
       })
       return
@@ -1036,7 +1037,7 @@ export function SubmitPage() {
       {/* 提交/校验失败：表单内摘要（不自动消失、自己滚进视口并聚焦、trace_id 可复制） */}
       <FormErrorSummary error={error} issues={issues} onJumpTo={focusField} />
 
-      {!error && issues.length === 0 && dryRunOk === true ? <Banner tone="info" title="dry-run 通过" /> : null}
+      {!error && issues.length === 0 && dryRunOk === true ? <Banner tone="info" title="配置校验通过" /> : null}
 
       <PageHeader title="提交 Task" />
       <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_310px]">
@@ -1178,7 +1179,7 @@ export function SubmitPage() {
                     data-testid="deploy-zero-input"
                     className="rounded-md border border-line bg-surface-2 px-3 py-2 text-xs leading-[20px] text-fg-2"
                   >
-                    内置 <code className="font-mono">mock-llm</code> 已就绪，无需填写 · 指向别的服务？填{' '}
+                    内置 <code className="font-mono">mock-llm</code>，无需填写部署描述 · 指向别的服务？填{' '}
                     <code className="font-mono">url</code> 或设 Task env <code className="font-mono">AG_ENDPOINT_URL</code>
                   </div>
                 ) : (
