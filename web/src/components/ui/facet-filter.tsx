@@ -4,6 +4,7 @@ import { Check, ChevronDown, Filter, Search } from 'lucide-react'
 import type { FacetBucket } from '@/api/types'
 import { Button, buttonClassName } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useExitPresence } from '@/hooks/use-exit-presence'
 import { cn } from '@/lib/utils'
 
 /**
@@ -48,6 +49,8 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
   const [draft, setDraft] = useState<string[]>(selected)
   const [keyword, setKeyword] = useState('')
   const contentId = useId()
+  /** 退场：关闭后节点多留 150ms 播完淡出（期间 inert，不可 Tab） */
+  const shouldRender = useExitPresence(open)
 
   // 每次打开都以「当前生效值」为草稿起点（取消的改动不残留）
   const handleOpenChange = (next: boolean) => {
@@ -114,14 +117,18 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
         )}
       </Popover.Trigger>
 
-      <Popover.Portal>
+      {shouldRender ? (
+        <Popover.Portal forceMount>
         <Popover.Content
+          forceMount
+          inert={!open}
           id={contentId}
           data-testid={`facet-panel-${label}`}
           sideOffset={4}
           align="start"
           className={cn(
             'z-50 flex w-64 flex-col overflow-hidden rounded-md border border-line bg-surface text-fg shadow-overlay',
+            'data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
             widthClass,
           )}
           onOpenAutoFocus={(event) => {
@@ -200,7 +207,8 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
             </Button>
           </div>
         </Popover.Content>
-      </Popover.Portal>
+        </Popover.Portal>
+      ) : null}
     </Popover.Root>
   )
 }

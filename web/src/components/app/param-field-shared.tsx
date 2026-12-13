@@ -4,6 +4,7 @@ import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/input'
 import { MarkdownView } from '@/components/ui/markdown-view'
+import { useExitPresence } from '@/hooks/use-exit-presence'
 import { cn } from '@/lib/utils'
 
 /**
@@ -61,6 +62,8 @@ export function ParamHelp({ name, text }: { name: string; text: string }) {
     closeTimer.current = window.setTimeout(closeNow, 150)
   }
   useEffect(() => clearCloseTimer, [])
+  /** 退场：关闭后节点多留 150ms 播完淡出（期间 inert + 不吃指针，不会被悬停"救回来"） */
+  const shouldRender = useExitPresence(open)
 
   return (
     <PopoverPrimitive.Root
@@ -107,27 +110,31 @@ export function ParamHelp({ name, text }: { name: string; text: string }) {
           <CircleHelp className="size-3.5" aria-hidden />
         </button>
       </PopoverPrimitive.Anchor>
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Content
-          side="top"
-          align="start"
-          sideOffset={6}
-          aria-label={`参数 ${name} 说明`}
-          data-testid="param-help-popover"
-          // 指针移进面板 / 焦点进面板：取消关闭（读长文、复制、点链接都来得及）
-          onPointerEnter={openNow}
-          onPointerLeave={closeSoon}
-          onFocus={openNow}
-          className="z-50 w-96 max-w-[calc(100vw-2rem)] animate-fade-in rounded-md border border-line bg-surface p-3 shadow-md"
-        >
-          <div className="mb-1.5 font-mono text-2xs text-fg-3">{name}</div>
-          {text ? (
-            <MarkdownView compact source={text} />
-          ) : (
-            <p className="text-xs leading-[18px] text-fg-3">未提供字段说明</p>
-          )}
-        </PopoverPrimitive.Content>
-      </PopoverPrimitive.Portal>
+      {shouldRender ? (
+        <PopoverPrimitive.Portal forceMount>
+          <PopoverPrimitive.Content
+            forceMount
+            inert={!open}
+            side="top"
+            align="start"
+            sideOffset={6}
+            aria-label={`参数 ${name} 说明`}
+            data-testid="param-help-popover"
+            // 指针移进面板 / 焦点进面板：取消关闭（读长文、复制、点链接都来得及）
+            onPointerEnter={openNow}
+            onPointerLeave={closeSoon}
+            onFocus={openNow}
+            className="z-50 w-96 max-w-[calc(100vw-2rem)] rounded-md border border-line bg-surface p-3 shadow-md data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+          >
+            <div className="mb-1.5 font-mono text-2xs text-fg-3">{name}</div>
+            {text ? (
+              <MarkdownView compact source={text} />
+            ) : (
+              <p className="text-xs leading-[18px] text-fg-3">未提供字段说明</p>
+            )}
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      ) : null}
     </PopoverPrimitive.Root>
   )
 }

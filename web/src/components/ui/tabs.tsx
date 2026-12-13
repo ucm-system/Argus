@@ -1,4 +1,5 @@
 import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useActiveIndicator } from '@/hooks/use-active-indicator'
 import { cn } from '@/lib/utils'
 
 export interface TabItem<T extends string> {
@@ -18,7 +19,8 @@ export interface TabsProps<T extends string> {
 }
 
 /**
- * 轻量页签（shadcn Tabs 的等价物）：受控、无位移动画。
+ * 轻量页签（shadcn Tabs 的等价物）：受控；选中下划线是一条**会滑动**的指示条
+ * （`useActiveIndicator` 量位置，只动 `transform` / `width`，150ms）。
  *
  * 视觉（见 docs/research/shadcn-visual-specs.md §2.5）：沿用本项目的**下划线式**
  * （整条 tablist 有 border-b），但把尺寸/字重/焦点环对齐 shadcn：
@@ -32,6 +34,8 @@ export function Tabs<T extends string>({ value, onChange, items, className, aria
   const autoId = useId().replace(/[:]/g, '')
   const base = idBase ?? `tabs-${autoId}`
   const listRef = useRef<HTMLDivElement>(null)
+  /** 选中下划线的位置：切页签时滑过去（150ms，只动 transform / width） */
+  const indicator = useActiveIndicator(listRef, '[role="tab"][aria-selected="true"]', value)
 
   const index = Math.max(
     0,
@@ -80,7 +84,7 @@ export function Tabs<T extends string>({ value, onChange, items, className, aria
       aria-label={ariaLabel}
       aria-orientation="horizontal"
       onKeyDown={onKeyDown}
-      className={cn('flex items-center gap-1 overflow-x-auto border-b border-line-soft', className)}
+      className={cn('relative flex items-center gap-1 overflow-x-auto border-b border-line-soft', className)}
     >
       {items.map((item) => {
         const active = item.value === value
@@ -98,9 +102,8 @@ export function Tabs<T extends string>({ value, onChange, items, className, aria
             className={cn(
               '-mb-px flex h-9 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors duration-150',
               'outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
-              active
-                ? 'border-primary text-fg'
-                : 'border-transparent text-fg-2 hover:border-line hover:text-fg',
+              /* 选中下划线由下面的指示条画（会滑动），这里两条边框都保持透明，只占位 */
+              active ? 'border-transparent text-fg' : 'border-transparent text-fg-2 hover:border-line hover:text-fg',
             )}
           >
             {item.label}
@@ -110,6 +113,13 @@ export function Tabs<T extends string>({ value, onChange, items, className, aria
           </button>
         )
       })}
+      {indicator ? (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute bottom-0 left-0 h-0.5 bg-primary transition-[transform,width] duration-150 ease-out"
+          style={{ transform: `translateX(${indicator.left}px)`, width: `${indicator.width}px` }}
+        />
+      ) : null}
     </div>
   )
 }

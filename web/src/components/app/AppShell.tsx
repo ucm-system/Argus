@@ -5,6 +5,7 @@ import { CommandMenuProvider } from '@/components/app/CommandMenu'
 import { SiteHeader } from '@/components/app/SiteHeader'
 import { SidebarInset, SidebarProvider } from '@/components/ui/shadcn/sidebar'
 import { ErrorBoundary } from '@/components/ui/error-boundary'
+import { KpiSkeleton, Skeleton, TableSkeleton } from '@/components/ui/skeleton'
 
 /**
  * 控制台外壳（shadcn `dashboard-01` 骨架）：
@@ -67,9 +68,19 @@ export function AppShell() {
               className="mx-auto flex w-full max-w-[1380px] flex-col gap-5 p-7 motion-safe:animate-fade-in max-[768px]:p-4 [&>*]:shrink-0"
             >
               <Suspense
+                /* 路由懒加载的兜底用骨架而不是一行「页面加载中…」：骨架的版式与真实页面接近，
+                   chunk 到了以后内容是"落进"原位，而不是从一行字跳成整页。 */
                 fallback={
-                  <div className="flex items-center justify-center rounded-xl border border-line bg-surface py-16 text-xs text-fg-3 shadow-xs">
-                    页面加载中…
+                  <div className="flex flex-col gap-5" role="status" aria-label="页面加载中">
+                    <Skeleton className="h-7 w-56" />
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                      {Array.from({ length: 4 }).map((_, index) => (
+                        <KpiSkeleton key={index} />
+                      ))}
+                    </div>
+                    <div className="rounded-xl border border-line bg-surface shadow-xs">
+                      <TableSkeleton rows={6} cols={5} />
+                    </div>
                   </div>
                 }
               >

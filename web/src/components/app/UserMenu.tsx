@@ -11,6 +11,7 @@ import { Field, Input } from '@/components/ui/input'
 import { useToast } from '@/components/ui/toast'
 import { GrotBotAvatar } from '@/components/app/GrotBotAvatar'
 import { useIdentity } from '@/hooks/useIdentity'
+import { useExitPresence } from '@/hooks/use-exit-presence'
 import { useUserNames } from '@/hooks/useUserNames'
 import { cn } from '@/lib/utils'
 
@@ -71,6 +72,8 @@ export function UserMenu() {
   const [draft, setDraft] = useState(subject)
   const [refreshing, setRefreshing] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  /** 手写下拉也有退场：关闭后节点多留 150ms 播完淡出，期间 inert（不可 Tab、不被读屏念） */
+  const shouldRender = useExitPresence(open)
 
   useEffect(() => setDraft(subject), [subject])
 
@@ -144,10 +147,12 @@ export function UserMenu() {
         <ChevronDown className="size-3.5 text-fg-3" aria-hidden />
       </button>
 
-      {open ? (
+      {shouldRender ? (
         <div
           role="menu"
-          className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-md border border-line bg-surface p-1 shadow-overlay"
+          data-state={open ? 'open' : 'closed'}
+          inert={!open}
+          className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-md border border-line bg-surface p-1 shadow-overlay data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
         >
           <div className="flex items-start gap-2 px-2 py-1.5">
             <GrotBotAvatar seed={avatarSeed} size={36} className="mt-0.5 shrink-0" />

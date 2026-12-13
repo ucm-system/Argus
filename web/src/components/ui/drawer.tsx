@@ -1,6 +1,7 @@
 import { useId, useRef, type ReactNode } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
+import { useExitPresence } from '@/hooks/use-exit-presence'
 import { cn } from '@/lib/utils'
 
 export interface DrawerProps {
@@ -59,6 +60,8 @@ export function Drawer({
    * 所以自己记下打开前的焦点，关闭时还回去。
    */
   const previouslyFocusedRef = useRef<HTMLElement | null>(null)
+  /** 退出动效：节点多活 150ms 播完退场；退场期间面板已不可交互（inert + 不吃指针）。 */
+  const shouldRender = useExitPresence(open)
 
   return (
     <DialogPrimitive.Root
@@ -67,11 +70,17 @@ export function Drawer({
         if (!next) onClose()
       }}
     >
-      <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 animate-fade-in bg-foreground/40" />
-        <DialogPrimitive.Content
-          ref={contentRef}
-          tabIndex={-1}
+      {shouldRender ? (
+        <DialogPrimitive.Portal forceMount>
+          <DialogPrimitive.Overlay
+            forceMount
+            className="fixed inset-0 z-50 bg-foreground/40 data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+          />
+          <DialogPrimitive.Content
+            forceMount
+            ref={contentRef}
+            tabIndex={-1}
+            inert={!open}
           /* 显式写出来：Radix 1.3.1 不设 aria-modal（它靠 hideOthers 给背景加 aria-hidden），
              但 CommandMenu 的"已有别的模态开着就别抢"守卫是按 `[role="dialog"][aria-modal="true"]` 查的
              ——不写这一条，抽屉开着时 Ctrl/⌘+K 会叠在抽屉上再开一层。 */
@@ -95,7 +104,10 @@ export function Drawer({
           }}
           className={cn(
             'fixed inset-y-0 z-50 flex w-full flex-col bg-surface shadow-overlay',
-            side === 'right' ? 'right-0 animate-slide-in-right border-l border-line' : 'left-0 animate-slide-in border-r border-line',
+            side === 'right'
+              ? 'right-0 border-l border-line data-[state=open]:animate-slide-in-right data-[state=closed]:animate-slide-out-right'
+              : 'left-0 border-r border-line data-[state=open]:animate-slide-in data-[state=closed]:animate-slide-out',
+            'data-[state=closed]:pointer-events-none',
             widthClass ?? DRAWER_SIZE[size],
           )}
           data-drawer-size={widthClass ? undefined : size}
@@ -128,7 +140,8 @@ export function Drawer({
             </footer>
           ) : null}
         </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
+        </DialogPrimitive.Portal>
+      ) : null}
     </DialogPrimitive.Root>
   )
 }

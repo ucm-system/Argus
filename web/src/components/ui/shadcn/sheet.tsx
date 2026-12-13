@@ -1,6 +1,7 @@
-import type { ComponentProps } from 'react'
+import { createContext, useContext, type ComponentProps } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
+import { useExitPresence } from '@/hooks/use-exit-presence'
 import { cn } from '@/lib/utils'
 
 /**
@@ -8,12 +9,23 @@ import { cn } from '@/lib/utils'
  *
  * 与 registry 的差别：
  *  - 用仓库已装的 `@radix-ui/react-dialog`，不新增 `radix-ui` 聚合包；
- *  - 进出场用仓库 tokens 里的 150ms 动效（`animate-fade-in` / `animate-slide-in`），
+ *  - 进出场用仓库 tokens 里的 150ms 动效（`animate-fade-in` / `animate-slide-in` 与对应的 `-out`），
  *    不引 `tailwindcss-animate` 的 `animate-in/slide-in-from-*` 类（仓库没有这个插件）；
  *  - 关闭钮的 `aria-label` 用中文「关闭」。
  */
-export function Sheet(props: ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="sheet" {...props} />
+
+/**
+ * 受控 Sheet 的 `open`（非受控时为 null）。SheetContent 靠它决定"退场时节点多留 150ms"——
+ * Radix 关闭即卸载，没有这一层就只剩进入动画。
+ */
+const SheetOpenContext = createContext<boolean | null>(null)
+
+export function Sheet({ open, ...props }: ComponentProps<typeof DialogPrimitive.Root>) {
+  return (
+    <SheetOpenContext.Provider value={open ?? null}>
+      <DialogPrimitive.Root data-slot="sheet" open={open} {...props} />
+    </SheetOpenContext.Provider>
+  )
 }
 
 export function SheetTrigger(props: ComponentProps<typeof DialogPrimitive.Trigger>) {
@@ -32,7 +44,10 @@ export function SheetOverlay({ className, ...props }: ComponentProps<typeof Dial
   return (
     <DialogPrimitive.Overlay
       data-slot="sheet-overlay"
-      className={cn('fixed inset-0 z-50 animate-fade-in bg-foreground/40', className)}
+      className={cn(
+        'fixed inset-0 z-50 bg-foreground/40 data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
+        className,
+      )}
       {...props}
     />
   )
@@ -48,17 +63,30 @@ export function SheetContent({
   side?: 'top' | 'right' | 'bottom' | 'left'
   showCloseButton?: boolean
 }) {
+  const open = useContext(SheetOpenContext)
+  const controlled = open !== null
+  const shouldRender = useExitPresence(open ?? true)
+  // 受控 + 退场播完：整块摘掉（forceMount 会让节点一直留在 DOM 里）
+  if (controlled && !shouldRender) return null
+
   return (
-    <SheetPortal>
-      <SheetOverlay />
+    <SheetPortal forceMount={controlled ? true : undefined}>
+      <SheetOverlay forceMount={controlled ? true : undefined} />
       <DialogPrimitive.Content
+        forceMount={controlled ? true : undefined}
+        /* 退场中的面板已经不可交互：inert 让它从读屏与 Tab 序列里消失 */
+        inert={controlled ? !open : undefined}
         data-slot="sheet-content"
         className={cn(
-          'fixed z-50 flex flex-col bg-surface shadow-overlay',
-          side === 'right' && 'inset-y-0 right-0 h-full w-3/4 animate-slide-in-right border-l border-line sm:max-w-sm',
-          side === 'left' && 'inset-y-0 left-0 h-full w-3/4 animate-slide-in border-r border-line sm:max-w-sm',
-          side === 'top' && 'inset-x-0 top-0 h-auto border-b border-line',
-          side === 'bottom' && 'inset-x-0 bottom-0 h-auto border-t border-line',
+          'fixed z-50 flex flex-col bg-surface shadow-overlay data-[state=closed]:pointer-events-none',
+          side === 'right' &&
+            'inset-y-0 right-0 h-full w-3/4 border-l border-line sm:max-w-sm data-[state=open]:animate-slide-in-right data-[state=closed]:animate-slide-out-right',
+          side === 'left' &&
+            'inset-y-0 left-0 h-full w-3/4 border-r border-line sm:max-w-sm data-[state=open]:animate-slide-in data-[state=closed]:animate-slide-out',
+          side === 'top' &&
+            'inset-x-0 top-0 h-auto border-b border-line data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out',
+          side === 'bottom' &&
+            'inset-x-0 bottom-0 h-auto border-t border-line data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out',
           className,
         )}
         {...props}
