@@ -24,6 +24,7 @@ import type {
   DryRunResult,
   ExecutionProfile,
   Identity,
+  UserDirectoryEntry,
   ImageTags,
   ImageTree,
   LogChunk,
@@ -90,6 +91,8 @@ export interface Api {
   /* 身份与元信息（OIDC 会话时 getIdentity 会把 csrf_token 收进内存） */
   getIdentity(): Promise<Identity>
   getMeta(): Promise<Meta>
+  /** 用户展示名目录（issue #322：提交人列/筛选下拉显示 IdP 姓名；subs 缺省全量） */
+  listUsers(subs?: string[]): Promise<UserDirectoryEntry[]>
   // 没有 logout：平台不自建会话体系（§12.1），`/auth/logout` 只在 OIDC 模式存在、dev 部署
   // 必然 404——「登出」已改为「刷新登录状态」（重新 getIdentity，#161）。
 

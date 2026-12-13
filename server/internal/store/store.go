@@ -38,6 +38,8 @@ type Store struct {
 	SharedMounts *SharedMountRepo
 	// ApiTokens 是个人访问令牌（PAT，D-83：Agent / CLI / MCP 的机器凭据）。
 	ApiTokens *ApiTokenRepo
+	// UserProfiles 是用户展示名目录（issue #322：只做展示，不参与鉴权）。
+	UserProfiles *UserProfileRepo
 	// DeployYamls 是部署 YAML 库（D-89：条目元数据 + 追加式不可变的多版本 yaml）。
 	DeployYamls *DeployYamlRepo
 
@@ -95,6 +97,7 @@ func New(ctx context.Context, dsn string, maxConns int32) (*Store, error) {
 	s.Artifacts = &ArtifactRepo{s: s}
 	s.SharedMounts = &SharedMountRepo{s: s}
 	s.ApiTokens = &ApiTokenRepo{s: s}
+	s.UserProfiles = &UserProfileRepo{s: s}
 	s.DeployYamls = &DeployYamlRepo{s: s}
 	return s, nil
 }

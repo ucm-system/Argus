@@ -898,6 +898,14 @@ export interface Identity {
   role?: 'viewer' | 'operator' | 'admin' | string
   csrf_token?: string
   groups?: string[]
+  /** IdP 展示名（issue #322：只用于 UI；缺失回落工号） */
+  display_name?: string
+}
+
+/** `GET /api/v1/users` 的单项（issue #322：展示名目录，身份仍用工号）。 */
+export interface UserDirectoryEntry {
+  sub: string
+  display_name: string
 }
 
 /** `GET /api/v1/meta`。 */

@@ -190,6 +190,10 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/meta", s.handleMeta)
 		r.Get("/me", s.handleMe)
 
+		// 用户展示名目录（issue #322，viewer+）：提交人列/筛选下拉显示 IdP 姓名，
+		// 身份仍用工号（不参与鉴权）。
+		r.Get("/users", s.handleListUsers)
+
 		// 访问令牌 PAT（D-83，07 §2.5）：任何已登录用户（viewer+）管理**自己的**令牌。
 		r.Post("/tokens", s.handleCreateToken)
 		r.Get("/tokens", s.handleListTokens)

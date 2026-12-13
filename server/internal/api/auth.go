@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -46,8 +47,10 @@ func (s *Server) buildAuthenticator() *auth.Authenticator {
 		Secure:        s.cfg.SessionSecure,
 		// PAT（D-83）查库回调：Bearer ag_pat_… 由 identityFromPAT 校验（07 §2.5）。
 		PATLookup: s.identityFromPAT,
-		Now:       s.now,
-		Logf:      s.logger.Info,
+		// 展示名目录写入回调（issue #322）：登录成功且 IdP 给了姓名时落 user_profiles。
+		ProfileSink: s.upsertProfileSink,
+		Now:         s.now,
+		Logf:        s.logger.Info,
 	})
 	if err != nil {
 		// 配置层已挡住 oidc/oauth2 缺项；走到这里说明装配有误，启动即失败比运行期 500 好。
@@ -85,6 +88,7 @@ func (s *Server) middlewareAuth(next http.Handler) http.Handler {
 			return
 		}
 		ctx := WithIdentityFull(r.Context(), id.User, id.Role, id.Email, id.Groups, id.Via)
+		ctx = WithDisplayName(ctx, id.Name)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -199,17 +203,22 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// meDTO 是 GET /me 的响应（07 §2.4）：oidc 模式下带 csrf_token 与 groups。
+// meDTO 是 GET /me 的响应（07 §2.4）：oidc 模式下带 csrf_token 与 groups；
+// display_name 是 IdP 展示名（issue #322：只用于 UI，缺失回落工号，omitempty）。
 type meDTO struct {
-	User      string   `json:"user"`
-	Role      string   `json:"role"`
-	CSRFToken string   `json:"csrf_token,omitempty"`
-	Groups    []string `json:"groups,omitempty"`
-	Email     string   `json:"email,omitempty"`
+	User        string   `json:"user"`
+	Role        string   `json:"role"`
+	CSRFToken   string   `json:"csrf_token,omitempty"`
+	Groups      []string `json:"groups,omitempty"`
+	Email       string   `json:"email,omitempty"`
+	DisplayName string   `json:"display_name,omitempty"`
 }
 
 func (s *Server) currentIdentity(r *http.Request) meDTO {
 	dto := meDTO{User: User(r.Context()), Role: Role(r.Context()), Email: Email(r.Context())}
+	if dn := DisplayName(r.Context()); dn != "" {
+		dto.DisplayName = dn
+	}
 	if groups := Groups(r.Context()); len(groups) > 0 {
 		dto.Groups = groups
 	}
@@ -217,6 +226,42 @@ func (s *Server) currentIdentity(r *http.Request) meDTO {
 		dto.CSRFToken = ct
 	}
 	return dto
+}
+
+// upsertProfileSink 是注入 auth.Authenticator.ProfileSink 的写库回调（issue #322）：
+// 登录成功且 IdP 给了姓名时落 user_profiles（展示名目录，筛选/列表要显示别人的姓名）。
+func (s *Server) upsertProfileSink(ctx context.Context, sub, display string) error {
+	return s.st.UserProfiles.UpsertProfile(ctx, nil, sub, display)
+}
+
+// userEntry 是 GET /users 的单项（issue #322）：只回 sub + display_name，
+// 不回 email（避免 PII 面无谓扩大）。
+type userEntry struct {
+	Sub         string `json:"sub"`
+	DisplayName string `json:"display_name"`
+}
+
+// handleListUsers 是 GET /api/v1/users?subs=a,b（viewer+）：展示名目录。
+// 默认全量（行数量级 = 组织内用过 Argus 的人数，很小）；subs 逗号分隔可限定。
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
+	var subs []string
+	if raw := strings.TrimSpace(r.URL.Query().Get("subs")); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				subs = append(subs, p)
+			}
+		}
+	}
+	profiles, err := s.st.UserProfiles.ListProfiles(r.Context(), nil, subs)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	items := make([]userEntry, 0, len(profiles))
+	for _, p := range profiles {
+		items = append(items, userEntry{Sub: p.Sub, DisplayName: p.DisplayName})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // csrfHeaderMissing 给测试与诊断用：判断请求是否缺 CSRF 头。

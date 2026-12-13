@@ -114,6 +114,7 @@ func NormalizeSubject(sub string) string {
 type Claims struct {
 	Subject   string   `json:"sub"`
 	Email     string   `json:"email"`
+	Name      string   `json:"name,omitempty"` // 展示名（name → preferred_username → email 回退，issue #322）
 	Groups    []string `json:"groups"`
 	Issuer    string   `json:"iss"`
 	Audience  []string `json:"-"`
@@ -126,6 +127,7 @@ type Claims struct {
 type Identity struct {
 	User   string
 	Email  string
+	Name   string
 	Role   string
 	Groups []string
 	// Via 是凭据来源：cookie（浏览器）或 bearer（服务间）。CSRF 只对 cookie 生效。
@@ -136,6 +138,7 @@ type Identity struct {
 type Session struct {
 	Sub    string   `json:"sub"`
 	Email  string   `json:"email"`
+	Name   string   `json:"name,omitempty"` // 展示名（只用于 UI，不参与鉴权；issue #322）
 	Role   string   `json:"role"`
 	Groups []string `json:"groups,omitempty"`
 	CSRF   string   `json:"csrf"`

@@ -13,6 +13,7 @@
 import { parse as parseYaml } from 'yaml'
 import { ApiClientError, getCurrentUser } from './client'
 import type { Api, LogOptions } from './contract'
+import type { UserDirectoryEntry } from './types'
 import type {
   AdminCluster,
   AdminSecret,
@@ -2177,6 +2178,21 @@ export const mockApi: Api = {
     const identity: Identity = { user: getCurrentUser(), role: 'operator' }
     applyIdentity(identity)
     return identity
+  },
+
+  /** 用户展示名目录（issue #322）：mock 种子用户，保证 VITE_USE_MOCK=1 下可验收。 */
+  async listUsers(subs?: string[]): Promise<UserDirectoryEntry[]> {
+    await delay(60)
+    const directory: UserDirectoryEntry[] = [
+      { sub: 'u1234567', display_name: '张三' },
+      { sub: 'u7654321', display_name: '李四' },
+      { sub: 'dev', display_name: '本地开发者' },
+    ]
+    if (subs && subs.length > 0) {
+      const want = new Set(subs)
+      return directory.filter((it) => want.has(it.sub))
+    }
+    return directory
   },
 
   /* 访问令牌 PAT（D-79）：mock 内存态，用于前端联调（创建 → 明文只回一次 → 吊销） */

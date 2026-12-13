@@ -6,6 +6,7 @@ import type { Api, LogOptions } from './contract'
 import { API_BASE, ApiClientError, authHeaders, normalizeErrorBody, qs, request, requestText, requestVoid } from './client'
 import { asArray, asPage, normalizeRunner } from './normalize'
 import { applyIdentity } from './auth'
+import type { UserDirectoryEntry } from './types'
 import type {
   AdminCluster,
   AdminSecret,
@@ -106,6 +107,14 @@ export const realApi: Api = {
     // 有 csrf_token 即 OIDC 会话；没有即 dev 模式（判定逻辑集中在 api/auth.ts）
     applyIdentity(identity)
     return identity
+  },
+
+  /** 用户展示名目录（issue #322）：提交人列/筛选下拉显示 IdP 姓名；身份仍用工号。 */
+  async listUsers(subs?: string[]): Promise<UserDirectoryEntry[]> {
+    const qs = subs && subs.length > 0 ? `?subs=${encodeURIComponent(subs.join(','))}` : ''
+    const data = await request<unknown>(`/users${qs}`)
+    const items = asArray<UserDirectoryEntry>(data)
+    return items.filter((it) => typeof it?.sub === 'string' && typeof it?.display_name === 'string')
   },
 
   /* 访问令牌 PAT（D-79 / 07 §2.5） */
