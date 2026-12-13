@@ -419,6 +419,9 @@ func buildScheduler(ctx context.Context, cfg *config.Config, st *store.Store,
 			GCTick: (&gcTicker{st: st, exec: exec, deployWindow: cfg.DeployTimeout,
 				stale: func(ctx context.Context, taskID string, attemptNo, seq int) error {
 					return sched.MarkStaleRunnerTimeout(ctx, taskID, attemptNo, seq)
+				},
+				logf: func(format string, args ...any) {
+					logger.Info(fmt.Sprintf(format, args...), "component", "gc")
 				}}).Tick,
 		},
 		Logf: func(format string, args ...any) {

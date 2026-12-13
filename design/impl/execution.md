@@ -291,6 +291,10 @@ UPDATE task_runners SET status = $new, error = $err, finished_at = now()
 | 执行记录已终态且 Job 创建 > 1h | 删 Job（正常路径没删干净） |
 | 运行中且 `now - creationTimestamp > 25h`（`role=deploy` 的 Job 用**部署总窗口** `AG_DEPLOY_TIMEOUT` + 1h 余量，K-6） | 删 Job + 经 `ResultSink` 修状态：`role=deploy` 按快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`，其余 `FAILED(RUNNER_TIMEOUT)` |
 | annotation `argus.io/hold-until` 未过期 | **跳过**（日志 follower 未收尾） |
+| **managed 裸 Pod（无 job-name 标签）**：终态（Succeeded/Failed）且创建 > 1h（issue #319） | 删 Pod——调试姿势（`kubectl run --labels=argus.io/managed=true …`）跑完就是这个形态，过去被无条件跳过成永久残留（现场 2d17h）；Running/Pending 一律不动（可能正在被调试/读日志） |
+| 无标签终态 Pod（人工 `kubectl run` 没带标签） | **不碰**（无标签对象不越权，可能是别的系统/人的东西）；GC report 计数 `unlabeled_terminal` 提示运维手工清理 |
+
+每轮 GC 打一条计数日志（deleted/kept jobs、kept bare-pods、unlabeled-terminal——issue #319：过去只能靠人肉数 Pod 才发现泄漏）。**调试用一次性 Pod 建议写 `kubectl run --rm --restart=Never …`**（`--rm` 退出即删），从源头减少这类残留。
 
 GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label 不符的一律不动（可能是人工调试）。**GC 不可能级联删除 Genet 管理的资源**：deploy/clean 对 Genet 资源无 ownerReferences（§2.3、D-72）。
 

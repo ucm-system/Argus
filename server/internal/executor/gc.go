@@ -120,7 +120,15 @@ type GCReport struct {
 	DeletedJobs int
 	DeletedPods int
 	KeptJobs    int
-	Errors      []string
+	// KeptBarePods 是本轮被保留的 managed 裸 Pod（无 job-name 标签）数：非终态
+	// 或未满 GCTerminalAge——可能正在被调试/读日志（issue #319：过去这类 Pod 被
+	// 无条件跳过，终态后永久残留，现场 2d17h）。
+	KeptBarePods int
+	// UnlabeledTerminalPods 是「无平台标签且已终态」的 Pod 数：人工 kubectl run
+	// 不带标签 → selector 看不见，GC 原则上不碰（无标签对象不越权）；只计数
+	// 提示运维该手工清多少（issue #319）。
+	UnlabeledTerminalPods int
+	Errors                []string
 }
 
 // RunnerRunState 是某个 Job 对应 runner 执行记录在库里的状态。
@@ -270,6 +278,24 @@ func (e *Executor) CollectGarbage(ctx context.Context, opts GCOptions) (GCReport
 	for _, pod := range pods.Items {
 		jobName := podJobName(pod)
 		if jobName == "" {
+			// issue #319：managed 裸 Pod（无 job-name 标签——文档推荐的调试姿势
+			// `kubectl run --labels=argus.io/managed=true …` 跑完就是这个形态）过去被
+			// 无条件跳过，终态后永久残留（现场 dsrun5 留了 2d17h）。终态 + 满
+			// GCTerminalAge 双条件才删；Running/Pending 一律不动（可能正在被调试/
+			// 读日志；一次性探针一般 ≤45s，1h 足够宽）。
+			if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+				report.KeptBarePods++
+				continue
+			}
+			if now().Sub(pod.CreationTimestamp.Time) < GCTerminalAge {
+				report.KeptBarePods++
+				continue
+			}
+			if err := e.client.CoreV1().Pods(ns).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+				report.Errors = append(report.Errors, fmt.Sprintf("bare pod %s: %v", pod.Name, err))
+				continue
+			}
+			report.DeletedPods++
 			continue
 		}
 		if _, ok := live[jobName]; ok {
@@ -291,6 +317,23 @@ func (e *Executor) CollectGarbage(ctx context.Context, opts GCOptions) (GCReport
 			continue
 		}
 		report.DeletedPods++
+	}
+
+	// 无标签终态 Pod 计数（issue #319 观测）：人工 kubectl run 不带标签 → selector
+	// 看不见它们，GC 原则上不碰（无标签对象不越权，可能是别的系统/人的东西）；只
+	// 计数提示运维该手工清多少。
+	allPods, err := e.client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return report, fmt.Errorf("executor: gc list all pods: %w", err)
+	}
+	for i := range allPods.Items {
+		pod := &allPods.Items[i]
+		if _, ok := pod.Labels[LabelManaged]; ok {
+			continue
+		}
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			report.UnlabeledTerminalPods++
+		}
 	}
 
 	// 探针遗留清扫（modelprobe 不带 managed label，上面的列表看不见它）：

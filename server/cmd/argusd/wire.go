@@ -144,11 +144,14 @@ type gcTicker struct {
 	// deployWindow 是部署总窗口（AG_DEPLOY_TIMEOUT）：role=deploy 的 Job 的"卡死"年龄上限
 	// 用它（+1h 余量），否则 25h 的 GCStaleRunningAge 会在窗口到点前把健康排队的部署 Job 删掉。
 	deployWindow time.Duration
+	// logf 每轮 GC 结束打一条计数（issue #319：回收/保留的裸 Pod 与无标签终态 Pod
+	// 必须可观测——过去只能靠人肉数 Pod 才发现泄漏）。nil 时静默。
+	logf func(format string, args ...any)
 }
 
 // Tick 跑一轮 GC（execution §6.3）。返回错误只表示本轮 List/查库失败，调用方记日志。
 func (g *gcTicker) Tick(ctx context.Context) error {
-	_, err := g.exec.CollectGarbage(ctx, executor.GCOptions{
+	rep, err := g.exec.CollectGarbage(ctx, executor.GCOptions{
 		RunnerRunStates: func(ctx context.Context, jobNames []string) (map[string]executor.RunnerRunState, error) {
 			states, err := g.st.RunnerRuns.StatesByJobNames(ctx, nil, jobNames)
 			if err != nil {
@@ -168,6 +171,11 @@ func (g *gcTicker) Tick(ctx context.Context) error {
 		},
 		DeployStaleRunningAge: deployStaleRunningAge(g.deployWindow),
 	})
+	if err == nil && g.logf != nil {
+		g.logf("gc: deleted jobs=%d pods=%d kept jobs=%d bare-pods=%d unlabeled-terminal=%d errors=%d",
+			rep.DeletedJobs, rep.DeletedPods, rep.KeptJobs,
+			rep.KeptBarePods, rep.UnlabeledTerminalPods, len(rep.Errors))
+	}
 	return err
 }
 
