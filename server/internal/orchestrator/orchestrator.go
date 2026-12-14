@@ -1500,7 +1500,8 @@ func (s *Scheduler) ReplayClean(ctx context.Context, taskID string, attemptNo in
 	row.FinishedAt = nil
 	row.CreatedAt = s.now()
 	row.UpdatedAt = s.now()
-	row.JobID = store.JobName(k)
+	// 重放的 clean runner 同样带提交者片段（issue #310 跟进；task 的 submitted_by 稳定）。
+	row.JobID = store.JobNameWithUser(k, t.SubmittedBy)
 	row.JobNamespace = nil
 
 	err = s.st.InTx(ctx, func(tx pgx.Tx) error {

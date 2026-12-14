@@ -788,20 +788,29 @@ func buildMounts(spec ports.JobSpec, inputSub, outputSub, tmpOverride string) ([
 	return mounts, volumes, nil
 }
 
-// JobName 生成 DNS-1123 合法的 Job 名（§2.3）：`argus-<task_id>-<attempt>-<seq>`，
+// JobName 生成 DNS-1123 合法的 Job 名（§2.3）：提交者非空时
+// `argus-<片段>-<task_id>-<attempt>-<seq>`（issue #310 跟进：userName 进 runner Pod 名，
+// 片段放任务号**前面**，肉眼扫 Pod 列表按工号聚在一起），否则旧格式；
 // 超长时截断 task 段并追加内容指纹后缀，保证稳定可重放（同一三元组永远同名）。
 func JobName(spec ports.JobSpec) string {
-	return Naming(spec.TaskID, spec.AttemptNo, spec.Seq)
+	return Naming(spec.TaskID, spec.AttemptNo, spec.Seq, spec.SubmittedBy)
 }
 
 // Naming 是 JobName 的显式形态，便于在别处（GC、日志、编排层）复用同一规则。
-func Naming(taskID string, attemptNo, seq int) string {
+// submittedBy = 任务提交者（空 = 旧格式，issue #310 跟进）；片段派生与 store.JobNameWithUser
+// 同式（domain.UserFragment，截 16）——两者逐字一致：DB 的 job_id/executor_ref、GC 的
+// 按名反查、watch 的 Get 必须指向同一个对象。
+func Naming(taskID string, attemptNo, seq int, submittedBy string) string {
 	task := sanitizeLabel(taskID)
 	if task == "" {
 		task = "task"
 	}
 	suffix := "-" + strconv.Itoa(attemptNo) + "-" + strconv.Itoa(seq)
-	name := "argus-" + task + suffix
+	name := "argus-"
+	if frag := domain.UserFragment(submittedBy); frag != "" {
+		name += frag + "-"
+	}
+	name += task + suffix
 	if len(name) <= maxJobNameLen {
 		return name
 	}
