@@ -14,23 +14,30 @@ import (
 
 func TestJobNameParityStoreVsExecutor(t *testing.T) {
 	k := domain.RunnerKey{TaskID: "T-20261214-HJX9", AttemptNo: 1, Seq: 3}
-	cases := []string{"", "user:u1234567", "user:U_1.x", "user:" + strings.Repeat("w", 40)}
-	for _, sub := range cases {
-		storeName := store.JobNameWithUser(k, sub)
-		execName := executor.Naming(strings.ToLower(k.TaskID), k.AttemptNo, k.Seq, sub)
+	// (email, 工号) 组合：邮箱 slug 优先、缺失回落工号片段、两者皆空旧格式（issue #334）。
+	cases := [][2]string{
+		{"", ""},              // 旧格式
+		{"", "user:u1234567"}, // 无邮箱 → 工号片段
+		{"zhangsan@corp.example", "user:u1234567"}, // slug 优先
+		{"Zhang_San.x@corp.example", ""},           // slug 压字符集
+	}
+	for _, c := range cases {
+		storeName := store.JobNameWithUser(k, c[0], c[1])
+		frag := domain.RunnerNameFragment(c[0], c[1])
+		execName := executor.Naming(strings.ToLower(k.TaskID), k.AttemptNo, k.Seq, frag)
 		if storeName != execName {
-			t.Errorf("submittedBy=%q 两侧不一致: store=%q executor=%q", sub, storeName, execName)
+			t.Errorf("email=%q by=%q 两侧不一致: store=%q executor=%q", c[0], c[1], storeName, execName)
 		}
 		if len(execName) > 63 {
-			t.Errorf("submittedBy=%q 名字超 63: %q", sub, execName)
+			t.Errorf("email=%q 名字超 63: %q", c[0], execName)
 		}
 	}
-	// 空提交者 → 旧格式（与既有 Job 兼容）。
-	if got := store.JobNameWithUser(k, ""); got != "argus-t-20261214-hjx9-1-3" {
+	// 双空 → 旧格式（与既有 Job 兼容）。
+	if got := store.JobNameWithUser(k, "", ""); got != "argus-t-20261214-hjx9-1-3" {
 		t.Errorf("空提交者应保持旧格式: %q", got)
 	}
-	// 带片段：argus-<片段>-<task>-<att>-<seq>（片段在任务号前面，肉眼按工号聚集）。
-	if got := store.JobNameWithUser(k, "user:u1234567"); got != "argus-u1234567-t-20261214-hjx9-1-3" {
-		t.Errorf("带片段命名 = %q", got)
+	// 邮箱 slug 在任务号前面：argus-<slug>-<task>-<att>-<seq>（issue #334 验收第 1 条）。
+	if got := store.JobNameWithUser(k, "zhangsan@corp.example", "user:u1234567"); got != "argus-zhangsan-t-20261214-hjx9-1-3" {
+		t.Errorf("带 slug 命名 = %q", got)
 	}
 }

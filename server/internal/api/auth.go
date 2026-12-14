@@ -228,10 +228,10 @@ func (s *Server) currentIdentity(r *http.Request) meDTO {
 	return dto
 }
 
-// upsertProfileSink 是注入 auth.Authenticator.ProfileSink 的写库回调（issue #322）：
-// 登录成功且 IdP 给了姓名时落 user_profiles（展示名目录，筛选/列表要显示别人的姓名）。
-func (s *Server) upsertProfileSink(ctx context.Context, sub, display string) error {
-	return s.st.UserProfiles.UpsertProfile(ctx, nil, sub, display)
+// upsertProfileSink 是注入 auth.Authenticator.ProfileSink 的写库回调（issue #322/#334）：
+// 登录成功且 IdP 给了姓名时落 user_profiles（展示名 + 邮箱目录——邮箱供命名 slug）。
+func (s *Server) upsertProfileSink(ctx context.Context, sub, display, email string) error {
+	return s.st.UserProfiles.UpsertProfile(ctx, nil, sub, display, email)
 }
 
 // userEntry 是 GET /users 的单项（issue #322）：只回 sub + display_name，

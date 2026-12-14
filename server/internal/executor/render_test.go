@@ -687,25 +687,26 @@ func TestRenderShm(t *testing.T) {
 	}
 }
 
-// issue #310 跟进：提交者非空 → Job 名带工号片段（放在任务号前面）；空 → 旧格式；
-// 与 store.JobNameWithUser 同式（两侧逐字一致，归因反查靠它）。
+// issue #310/#334 跟进：片段非空 → Job 名带用户片段（放在任务号前面）；空 → 旧格式。
+// 片段由 orchestrator 经 domain.RunnerNameFragment 解析（邮箱 slug 优先回落工号），
+// executor 只消费已解析片段——来源测试在 domain 包。
 func TestNamingWithUserFragment(t *testing.T) {
 	if got := Naming("t-0007", 3, 1, ""); got != "argus-t-0007-3-1" {
-		t.Errorf("空提交者应保持旧格式: %q", got)
+		t.Errorf("空片段应保持旧格式: %q", got)
 	}
-	want := "argus-u1234567-t-0007-3-1"
-	if got := Naming("t-0007", 3, 1, "user:u1234567"); got != want {
-		t.Errorf("Naming(with user) = %q, want %q", got, want)
+	want := "argus-zhangsan-t-0007-3-1"
+	if got := Naming("t-0007", 3, 1, "zhangsan"); got != want {
+		t.Errorf("Naming(with fragment) = %q, want %q", got, want)
 	}
-	if again := Naming("t-0007", 3, 1, "user:u1234567"); again != want {
+	if again := Naming("t-0007", 3, 1, "zhangsan"); again != want {
 		t.Errorf("派生不稳定: %q vs %q", again, want)
 	}
-	// 片段与 release 名同源规则：. _ → -、截 16。
-	long := Naming("t-0007", 1, 1, "user:"+strings.Repeat("w", 40))
-	if !strings.HasPrefix(long, "argus-"+strings.Repeat("w", 16)+"-t-0007-1-1") {
-		t.Errorf("片段应截 16: %q", long)
+	// 片段再压一次 K8s 字符集（防御性）：. _ 等在 sanitizeLabel 被替换。
+	weird := Naming("t-0007", 1, 1, "Zhang_San.x")
+	if !strings.HasPrefix(weird, "argus-zhang-san-x-t-0007-1-1") {
+		t.Errorf("片段应压到名字字符集: %q", weird)
 	}
-	if len(long) > maxJobNameLen {
-		t.Errorf("name %q exceeds %d chars", long, maxJobNameLen)
+	if len(weird) > maxJobNameLen {
+		t.Errorf("name %q exceeds %d chars", weird, maxJobNameLen)
 	}
 }

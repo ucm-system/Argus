@@ -26,11 +26,13 @@ type UserProfileRepo struct{ s *Store }
 type UserProfile struct {
 	Sub         string // IdP subject（工号）
 	DisplayName string // IdP 给的姓名（不覆盖、不猜测）
+	Email       string // IdP 给的邮箱（issue #334：命名 slug 与审计的来源；可为空）
 }
 
-// UpsertProfile 登录成功时写入/刷新展示名。display 需已由调用方判空与判异
-// （display == subject 时不调用本方法）。
-func (r *UserProfileRepo) UpsertProfile(ctx context.Context, tx pgx.Tx, sub, display string) error {
+// UpsertProfile 登录成功时写入/刷新展示名与邮箱（issue #334：email 供命名 slug 与
+// 审计，不进 API 响应）。display 需已由调用方判空与判异（display == subject 时不调用
+// 本方法）；email 可为空（IdP 没给/历史会话）。
+func (r *UserProfileRepo) UpsertProfile(ctx context.Context, tx pgx.Tx, sub, display, email string) error {
 	sub = strings.TrimSpace(sub)
 	display = strings.TrimSpace(display)
 	if sub == "" || display == "" {
@@ -39,12 +41,16 @@ func (r *UserProfileRepo) UpsertProfile(ctx context.Context, tx pgx.Tx, sub, dis
 	if len(display) > 200 {
 		display = display[:200] // 与 user_profiles_name_ck 对齐（issue #322 的 200 上限）
 	}
+	email = strings.TrimSpace(email)
+	if email != "" && len(email) > 320 {
+		email = email[:320]
+	}
 	_, err := r.s.db(tx).Exec(ctx, `
-		INSERT INTO user_profiles (sub, display_name, updated_at)
-		VALUES ($1, $2, now())
+		INSERT INTO user_profiles (sub, display_name, email, updated_at)
+		VALUES ($1, $2, $3, now())
 		ON CONFLICT (sub) DO UPDATE
-		  SET display_name = EXCLUDED.display_name, updated_at = now()`,
-		sub, display)
+		  SET display_name = EXCLUDED.display_name, email = EXCLUDED.email, updated_at = now()`,
+		sub, display, nullableText(email))
 	if err != nil {
 		return fmt.Errorf("store: upsert user profile: %w", err)
 	}
