@@ -173,6 +173,7 @@ func (s *Scheduler) buildJobSpec(ctx context.Context, rr *store.RunnerRun, jobID
 		TaskID:               k.TaskID,
 		AttemptNo:            k.AttemptNo,
 		Seq:                  k.Seq,
+		SubmittedBy:          t.SubmittedBy,
 		RunnerName:           rr.RunnerName,
 		ArtifactName:         artifactName,
 		RunnerVersion:        rr.RunnerVersion,
