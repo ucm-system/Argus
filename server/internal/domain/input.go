@@ -306,6 +306,14 @@ func releaseUserFragment(submittedBy string) string {
 	return strings.TrimRight(frag, "-")
 }
 
+// UserFragment 是提交者片段的统一派生（issue #310）：release 名（Genet 工作负载）与
+// runner Job/Pod 名共用同一段——两处命名必须同式，改这里就一起变。
+// 规则 = releaseUserFragment：SanitizeLabelValue 再压到 K8s 名字字符集（. _ → -）、
+// 裁边、截 16；空提交者返回空（调用方保持旧命名格式，向后兼容）。
+func UserFragment(submittedBy string) string {
+	return releaseUserFragment(submittedBy)
+}
+
 // ReleaseNameWithUser 在 D-44 公式上追加提交者片段（issue #310）：Genet 由 release 名
 // 派生工作负载名（arg-<hash>-engine-0-0），片段进 release 名 → **Pod 名前缀自带提交者**，
 // 无需 Genet 支持 labels。hash 前缀不变——幂等键语义与泄漏重放（§9.6）不受影响。

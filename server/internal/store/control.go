@@ -143,7 +143,13 @@ func (s *Store) ClaimForExecution(ctx context.Context, req ClaimRequest) (ClaimR
 	// 6. Job 句柄与状态推进同事务落库（C-2.5）。
 	jobID := req.JobID
 	if jobID == "" {
-		jobID = JobName(req.Key)
+		// 兜底（正常路径 req.JobID 恒来自提交/重试时冻结的 rr.JobID）：与冻结值同式，
+		// 也带提交者片段（issue #310 跟进）；task 查不到（脏 Key）退回旧格式。
+		if t, err := s.Tasks.Get(ctx, tx, req.Key.TaskID); err == nil {
+			jobID = JobNameWithUser(req.Key, t.SubmittedBy)
+		} else {
+			jobID = JobName(req.Key)
+		}
 	}
 	if err := s.RunnerRuns.SetPhysicalFacts(ctx, tx, req.Key, PhysicalFacts{
 		JobID:        jobID,
@@ -779,7 +785,8 @@ func (s *Store) RetryTask(ctx context.Context, taskID, actor, role string, attem
 			fresh.FinishedAt = nil
 			fresh.CreatedAt = at
 			fresh.UpdatedAt = at
-			fresh.JobID = JobName(domain.RunnerKey{TaskID: taskID, AttemptNo: next, Seq: rr.Seq})
+			// 重试的新 attempt 同样带提交者片段（task 的 submitted_by 不随 attempt 变）。
+			fresh.JobID = JobNameWithUser(domain.RunnerKey{TaskID: taskID, AttemptNo: next, Seq: rr.Seq}, t.SubmittedBy)
 			fresh.JobNamespace = nil
 			fresh.InputRef = fmt.Sprintf("attempts/%d/input/%d/", next, rr.Seq)
 			if err := s.RunnerRuns.Insert(ctx, tx, &fresh); err != nil {

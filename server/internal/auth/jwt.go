@@ -33,11 +33,12 @@ type rawClaims map[string]any
 // name → preferred_username → email）。
 var oidcDisplayFallbacks = []string{"name", "preferred_username", "email"}
 
-// displayFromRaw 按 oidcDisplayFallbacks 从原始 claims 取展示名。
+// displayFromRaw 按 oidcDisplayFallbacks 从原始 claims 取展示名，并归一化
+// （issue #331：IdP 的 name 常是 RFC4514 属性串 cn=…,en=… → 优先取 cn）。
 func displayFromRaw(raw rawClaims) string {
 	for _, key := range oidcDisplayFallbacks {
 		if v := fieldString(raw, key); v != "" {
-			return v
+			return NormalizeDisplayName(v)
 		}
 	}
 	return ""

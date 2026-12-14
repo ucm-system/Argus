@@ -343,15 +343,15 @@ func TestSpecHashIsStableAndSensitive(t *testing.T) {
 }
 
 func TestJobNameIsDNS1123AndDeterministic(t *testing.T) {
-	want := Naming("t-0007", 3, 1)
+	want := Naming("t-0007", 3, 1, "")
 	if want != "argus-t-0007-3-1" {
 		t.Errorf("Naming = %q", want)
 	}
-	if again := Naming("t-0007", 3, 1); again != want {
+	if again := Naming("t-0007", 3, 1, ""); again != want {
 		t.Errorf("Naming is not deterministic: %q vs %q", again, want)
 	}
 
-	long := Naming(strings.Repeat("t-very-long-task-identifier", 3), 1, 12)
+	long := Naming(strings.Repeat("t-very-long-task-identifier", 3), 1, 12, "")
 	if len(long) > maxJobNameLen {
 		t.Errorf("name %q exceeds %d chars", long, maxJobNameLen)
 	}
@@ -684,5 +684,28 @@ func TestRenderShm(t *testing.T) {
 	spec3.Resources.Shm = "8GB"
 	if _, err := Render(spec3); !errors.Is(err, ErrSpecInvalid) {
 		t.Fatalf("shm bad quantity err = %v, want ErrSpecInvalid", err)
+	}
+}
+
+// issue #310 跟进：提交者非空 → Job 名带工号片段（放在任务号前面）；空 → 旧格式；
+// 与 store.JobNameWithUser 同式（两侧逐字一致，归因反查靠它）。
+func TestNamingWithUserFragment(t *testing.T) {
+	if got := Naming("t-0007", 3, 1, ""); got != "argus-t-0007-3-1" {
+		t.Errorf("空提交者应保持旧格式: %q", got)
+	}
+	want := "argus-u1234567-t-0007-3-1"
+	if got := Naming("t-0007", 3, 1, "user:u1234567"); got != want {
+		t.Errorf("Naming(with user) = %q, want %q", got, want)
+	}
+	if again := Naming("t-0007", 3, 1, "user:u1234567"); again != want {
+		t.Errorf("派生不稳定: %q vs %q", again, want)
+	}
+	// 片段与 release 名同源规则：. _ → -、截 16。
+	long := Naming("t-0007", 1, 1, "user:"+strings.Repeat("w", 40))
+	if !strings.HasPrefix(long, "argus-"+strings.Repeat("w", 16)+"-t-0007-1-1") {
+		t.Errorf("片段应截 16: %q", long)
+	}
+	if len(long) > maxJobNameLen {
+		t.Errorf("name %q exceeds %d chars", long, maxJobNameLen)
 	}
 }

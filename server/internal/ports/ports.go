@@ -105,6 +105,9 @@ type JobSpec struct {
 	TaskID      string
 	AttemptNo   int
 	Seq         int
+	// SubmittedBy 是任务提交者（issue #310 跟进：runner Job/Pod 名带工号片段）；
+	// 空 = 旧命名格式（本地/外接/历史）。仅用于命名派生，不进 env/labels。
+	SubmittedBy string
 
 	RunnerName    string
 	RunnerVersion string

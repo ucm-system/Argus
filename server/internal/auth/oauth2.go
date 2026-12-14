@@ -290,12 +290,14 @@ func (p *OAuth2Provider) subjectOf(profile map[string]any) string {
 }
 
 func (p *OAuth2Provider) displayOf(profile map[string]any) string {
+	// 归一化（issue #331）：IdP 的 name 常是 RFC4514 属性串（cn=…,en=…）——
+	// 优先取 cn，普通姓名原样返回；/me、/users、会话、存储三处一起干净。
 	if p.cfg.DisplayField != "" {
-		return fieldString(profile, p.cfg.DisplayField)
+		return NormalizeDisplayName(fieldString(profile, p.cfg.DisplayField))
 	}
 	for _, key := range oauth2DisplayFallbacks {
 		if v := fieldString(profile, key); v != "" {
-			return v
+			return NormalizeDisplayName(v)
 		}
 	}
 	return ""
