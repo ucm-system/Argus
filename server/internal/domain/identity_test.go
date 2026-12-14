@@ -66,7 +66,7 @@ func TestReleaseNameWithUser(t *testing.T) {
 		{"service:foo", "foo"},
 	}
 	for _, c := range cases {
-		got := ReleaseNameWithUser("t-x", 1, c.sub)
+		got := ReleaseNameWithUser("t-x", 1, "", c.sub)
 		want := base
 		if c.wantFrag != "" {
 			want = base + "-" + c.wantFrag
@@ -79,15 +79,69 @@ func TestReleaseNameWithUser(t *testing.T) {
 		}
 	}
 	// "---" 的脱敏结果是 unknown → 片段 unknown（确定性、合法即可）。
-	if got := ReleaseNameWithUser("t-x", 1, "---"); got != base+"-unknown" {
+	if got := ReleaseNameWithUser("t-x", 1, "", "---"); got != base+"-unknown" {
 		t.Errorf(`ReleaseNameWithUser("---") = %q, want %q`, got, base+"-unknown")
 	}
 	// hash 前缀不变：幂等键语义与泄漏重放不受影响。
-	if !strings.HasPrefix(ReleaseNameWithUser("t-x", 1, "user:u1"), base+"-") {
-		t.Errorf("片段必须追加在 hash 前缀之后：%q", ReleaseNameWithUser("t-x", 1, "user:u1"))
+	if !strings.HasPrefix(ReleaseNameWithUser("t-x", 1, "", "user:u1"), base+"-") {
+		t.Errorf("片段必须追加在 hash 前缀之后：%q", ReleaseNameWithUser("t-x", 1, "", "user:u1"))
 	}
 	// 同输入恒同输出（确定性）。
-	if ReleaseNameWithUser("t-x", 1, "user:u1") != ReleaseNameWithUser("t-x", 1, "user:u1") {
+	if ReleaseNameWithUser("t-x", 1, "", "user:u1") != ReleaseNameWithUser("t-x", 1, "", "user:u1") {
 		t.Error("派生不稳定")
+	}
+}
+
+// issue #334：邮箱前缀 slug——取 @ 前、小写、非法字符折叠为 -、去首尾、超 16 用
+// "-<sha8>" 尾缀保持稳定；同名本地部分（a@x vs a@y）按「前缀即标识」处理。
+func TestUserSlug(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"zhangsan@corp.example", "zhangsan"},
+		{"Zhang_San.x@corp.example", "zhang-san-x"},
+		{"zhangsan@a.co", "zhangsan"},             // 同名不同域 → 同 slug（前缀即标识）
+		{"  zhangsan@corp.example  ", "zhangsan"}, // TrimSpace
+		{"a--b@x", "a-b"},                         // 折叠连续 '-'
+		{"-zhangsan-@x", "zhangsan"},              // 去首尾 '-'
+		{"", ""},                                  // 空 → 空（调用方回落工号）
+		{"@corp.example", ""},                     // 无本地部分 → 空
+	}
+	for _, c := range cases {
+		got := UserSlug(c.in)
+		if got != c.want {
+			t.Errorf("UserSlug(%q) = %q, want %q", c.in, got, c.want)
+		}
+		if len(got) > 16 {
+			t.Errorf("UserSlug(%q) 超 16: %q", c.in, got)
+		}
+	}
+	// 超长截断：总长恰 16，尾缀 -<sha8> 稳定。
+	long := strings.Repeat("w", 40) + "@x"
+	got := UserSlug(long)
+	if len(got) != 16 || !strings.HasPrefix(got, strings.Repeat("w", 7)+"-") {
+		t.Errorf("超长 slug 形态不对: %q", got)
+	}
+	if got != UserSlug(long) {
+		t.Error("slug 派生不稳定")
+	}
+	// 大小写不同的邮箱 → 同 slug（前缀即标识）。
+	if UserSlug("Zhang@x") != UserSlug("zhang@x") {
+		t.Error("大小写应归一")
+	}
+}
+
+// issue #334：命名片段 = 邮箱 slug 优先，缺失回落工号片段；两者皆空 → 空（旧格式）。
+func TestRunnerNameFragment(t *testing.T) {
+	if got := RunnerNameFragment("zhangsan@corp.example", "user:u1234567"); got != "zhangsan" {
+		t.Errorf("slug 应优先: %q", got)
+	}
+	if got := RunnerNameFragment("", "user:u1234567"); got != "u1234567" {
+		t.Errorf("无邮箱应回落工号片段: %q", got)
+	}
+	if got := RunnerNameFragment("", ""); got != "" {
+		t.Errorf("双空应为空（旧格式）: %q", got)
+	}
+	// 非法邮箱 → slug 空 → 回落工号。
+	if got := RunnerNameFragment("@", "user:u1"); got != "u1" {
+		t.Errorf("非法邮箱回落工号: %q", got)
 	}
 }

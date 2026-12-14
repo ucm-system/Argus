@@ -53,7 +53,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.16"
+VERSION="1.0.17"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -163,20 +163,25 @@ GRACE="$(env_int AG_DEPLOY_POLL_NOTFOUND_GRACE 180)"
 TASK_ID="${AG_TASK_ID:-local}"
 ATTEMPT="${AG_ATTEMPT:-1}"
 
-# releaseName（D-44，确定性）：与平台 domain.ReleaseNameWithUser 同式——hash 前缀不变
-#（幂等键与泄漏重放 §9.6 语义不变），提交者非空时追加「-<片段>」（issue #310：userName
-# 合法进 podName——Genet 由 release 派生工作负载名，Pod 名前缀自带提交者，OOM 归因无需
-# Genet 支持 labels）。K8s 名字只认 [a-z0-9-]，所以用平台脱敏值 AG_TASK_USER_LABEL 再压
-# 到 release 字符集（. _ → -）并截 16（总长 ≤33，稳在 ^[a-z][a-z0-9-]{0,52}$ 内）。
-# 独立/外接运行（无注入）→ 无片段，与旧公式完全一致。
-RELEASE_NAME="arg-$(printf '%s' "${TASK_ID}:${ATTEMPT}" | sha256sum | cut -c1-12)"
-if [ -n "${AG_TASK_SUBMITTED_BY:-}" ] && [ -n "${AG_TASK_USER_LABEL:-}" ]; then
-  USER_FRAG="$(printf '%s' "${AG_TASK_USER_LABEL:-}" | tr '._' '--' | sed -E 's/^[-]+//; s/[-]+$//')"
-  if [ -n "${USER_FRAG}" ]; then
-    USER_FRAG="$(printf '%s' "${USER_FRAG}" | cut -c1-16 | sed -E 's/[-]+$//')"
+# releaseName（D-44）：**平台权威值优先**（AG_DEPLOY_RELEASE_NAME，0.14.1 起注入、
+# 冻结自 tasks.deploy——issue #334：杜绝「平台冻结值 ≠ runner 自算值」的重试漂移；
+# 恢复 GET / 重试 POST 都按这个名找 release）。缺失（独立/老平台）才自算：
+# `arg-<hash12>`[ + `-<片段>`]——片段 = AG_TASK_USER_SLUG（邮箱前缀，issue #334）优先，
+# 回落工号 AG_TASK_USER_LABEL（issue #310：userName 合法进 podName——Genet 由 release
+# 派生工作负载名，Pod 名前缀自带提交者）；K8s/Genet 名字只认 [a-z0-9-]，压字符集并截 16
+# （总长 ≤33，稳在 ^[a-z][a-z0-9-]{0,52}$ 内）。本地/外接（无注入）→ 无片段旧格式。
+RELEASE_NAME="${AG_DEPLOY_RELEASE_NAME:-}"
+if [ -z "${RELEASE_NAME}" ]; then
+  RELEASE_NAME="arg-$(printf '%s' "${TASK_ID}:${ATTEMPT}" | sha256sum | cut -c1-12)"
+  USER_FRAG="${AG_TASK_USER_SLUG:-}"
+  if [ -z "${USER_FRAG}" ] && [ -n "${AG_TASK_SUBMITTED_BY:-}" ] && [ -n "${AG_TASK_USER_LABEL:-}" ]; then
+    USER_FRAG="$(printf '%s' "${AG_TASK_USER_LABEL:-}" | tr '._' '--' | sed -E 's/^[-]+//; s/[-]+$//')"
     if [ -n "${USER_FRAG}" ]; then
-      RELEASE_NAME="${RELEASE_NAME}-${USER_FRAG}"
+      USER_FRAG="$(printf '%s' "${USER_FRAG}" | cut -c1-16 | sed -E 's/[-]+$//')"
     fi
+  fi
+  if [ -n "${USER_FRAG}" ]; then
+    RELEASE_NAME="${RELEASE_NAME}-${USER_FRAG}"
   fi
 fi
 LABEL_SELECTOR="helm-release-name=${RELEASE_NAME}"

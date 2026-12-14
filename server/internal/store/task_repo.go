@@ -16,13 +16,13 @@ import (
 type TaskRepo struct{ s *Store }
 
 const taskCols = `id, name, status, manifest, resolved, endpoint, deploy, env, secret_env,
-	submitted_by, submitted_at, started_at, finished_at, error, retry_of,
+	submitted_by, submitted_email, submitted_at, started_at, finished_at, error, retry_of,
 	current_attempt, cancel_requested, last_event_seq, revision`
 
 func scanTask(row pgx.Row) (*Task, error) {
 	var t Task
 	if err := row.Scan(&t.ID, &t.Name, &t.Status, &t.Manifest, &t.Resolved,
-		&t.Endpoint, &t.Deploy, &t.Env, &t.SecretEnv, &t.SubmittedBy, &t.SubmittedAt,
+		&t.Endpoint, &t.Deploy, &t.Env, &t.SecretEnv, &t.SubmittedBy, &t.SubmittedEmail, &t.SubmittedAt,
 		&t.StartedAt, &t.FinishedAt, &t.Error, &t.RetryOf,
 		&t.CurrentAttempt, &t.CancelRequested, &t.LastEventSeq, &t.Revision); err != nil {
 		return nil, err
@@ -226,15 +226,15 @@ func (r *TaskRepo) Facets(ctx context.Context, tx pgx.Tx, f TaskFilter) (*TaskFa
 func (r *TaskRepo) Insert(ctx context.Context, tx pgx.Tx, t *Task) error {
 	_, err := r.s.db(tx).Exec(ctx, `
 		INSERT INTO tasks (id, name, status, manifest, resolved, endpoint, deploy,
-		                   env, secret_env, submitted_by, submitted_at, started_at, finished_at,
-		                   error, retry_of, current_attempt, cancel_requested,
-		                   last_event_seq, revision)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
-		        COALESCE($16,0),COALESCE($17,false),COALESCE($18,0),COALESCE($19,1))`,
+		                   env, secret_env, submitted_by, submitted_email, submitted_at,
+		                   started_at, finished_at, error, retry_of, current_attempt,
+		                   cancel_requested, last_event_seq, revision)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
+		        COALESCE($17,0),COALESCE($18,false),COALESCE($19,0),COALESCE($20,1))`,
 		t.ID, t.Name, t.Status, t.Manifest, t.Resolved,
 		nullableBytes(t.Endpoint), nullableBytes(t.Deploy),
 		jsonOrEmptyObject(t.Env), jsonOrEmptyArray(t.SecretEnv),
-		t.SubmittedBy, t.SubmittedAt, t.StartedAt, t.FinishedAt,
+		t.SubmittedBy, t.SubmittedEmail, t.SubmittedAt, t.StartedAt, t.FinishedAt,
 		nullableBytes(t.Error), t.RetryOf, intToAny(t.CurrentAttempt), boolToAny(t.CancelRequested),
 		zeroToNil(t.LastEventSeq), zeroToNil(t.Revision))
 	if err != nil {

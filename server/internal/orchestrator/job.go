@@ -45,7 +45,15 @@ const (
 // 合法集；打标签用 AG_TASK_USER_LABEL（domain.SanitizeLabelValue 的产物）。
 const (
 	EnvTaskSubmittedBy = "AG_TASK_SUBMITTED_BY" // 原文，如 user:u1234567（审计/annotation 用）
-	EnvUserLabel       = "AG_TASK_USER_LABEL"   // 脱敏 label value，如 u1234567（打标签用）
+	EnvUserLabel       = "AG_TASK_USER_LABEL"   // 脱敏 label value，如 u1234567（工号，不可变）
+	// 邮箱链路（issue #334）：Pod 名/命名 slug 的来源。EMAIL 原文（审计）；SLUG 是
+	// 脱敏后的邮箱前缀（genet-deploy 1.0.17 起 release 名回退公式用它）。
+	EnvTaskUserEmail = "AG_TASK_USER_EMAIL"
+	EnvUserSlug      = "AG_TASK_USER_SLUG"
+	// EnvDeployReleaseName 是部署 release 名的**平台权威值**（冻结在 tasks.deploy，
+	// issue #334 建议路径 (a)）：runner 优先用它、缺失再回退自算公式——杜绝「平台冻结值
+	// ≠ runner 自算值」的重试漂移。仅 role=deploy 注入。
+	EnvDeployReleaseName = "AG_DEPLOY_RELEASE_NAME"
 )
 
 // 服务公共参数（§5.4.1 固定名，禁止 AG_BASE_URL 变体）。
@@ -173,7 +181,7 @@ func (s *Scheduler) buildJobSpec(ctx context.Context, rr *store.RunnerRun, jobID
 		TaskID:               k.TaskID,
 		AttemptNo:            k.AttemptNo,
 		Seq:                  k.Seq,
-		SubmittedBy:          t.SubmittedBy,
+		UserFragment:         domain.RunnerNameFragment(t.SubmittedEmail, t.SubmittedBy),
 		RunnerName:           rr.RunnerName,
 		ArtifactName:         artifactName,
 		RunnerVersion:        rr.RunnerVersion,
@@ -340,6 +348,12 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 	// 标签（诉求 1/2）等 OpenAPI 支持 labels 字段后由 runner 接线，两个 env 先行落地。
 	put(EnvTaskSubmittedBy, t.SubmittedBy)
 	put(EnvUserLabel, domain.SanitizeLabelValue(t.SubmittedBy))
+	// 邮箱链路（issue #334）：EMAIL 原文恒注入（空=服务账号/Agent）；SLUG 空=不注入
+	// （runner 的 release 公式回退工号片段，与平台冻结值一致）。
+	put(EnvTaskUserEmail, t.SubmittedEmail)
+	if slug := domain.UserSlug(t.SubmittedEmail); slug != "" {
+		put(EnvUserSlug, slug)
+	}
 
 	// 6. 部署总窗口（K-6 / §9.3「超窗」）：role=deploy 注入 AG_DEPLOY_TIMEOUT（**秒**——
 	// runner 侧按整数秒读，缺省 259200）。**必须排在 runner.yaml env.default 之前**：
@@ -363,6 +377,18 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 		}
 		if s.cfg.GenetBaseURL != "" {
 			put("AG_GENET_BASE_URL", s.cfg.GenetBaseURL)
+		}
+	}
+	// 8. 部署 release 名的平台权威值（issue #334 建议路径 (a)）：冻结在 tasks.deploy
+	//    （assemble 时 ReleaseNameWithUser 派生）。genet-deploy 1.0.17 起优先用它、缺失
+	//    再回退自算公式——杜绝「平台冻结值 ≠ runner 自算值」的重试漂移（恢复场景 GET
+	//    与重试场景 POST 都按这个名找 release，权威值是唯一可靠锚点）。仅 role=deploy。
+	if rr.Role == domain.RoleDeploy && t.Deploy != nil {
+		var doc struct {
+			ReleaseName string `json:"release_name"`
+		}
+		if err := json.Unmarshal(t.Deploy, &doc); err == nil && doc.ReleaseName != "" {
+			put(EnvDeployReleaseName, doc.ReleaseName)
 		}
 	}
 	return env, secretEnv, nil

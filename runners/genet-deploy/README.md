@@ -81,12 +81,14 @@ genet-deploy/
 
 ## 行为要点
 
-**releaseName（D-44，确定性）**：`"arg-" + sha256("${AG_TASK_ID}:${AG_ATTEMPT}")[:12]`，
-与平台 `domain.ReleaseNameWithUser` 同式——同 Task 同 attempt 恒等（幂等键），
-跨 attempt 必不同（泄漏重放 §9.6 靠它）。平台注入了提交者时追加 `-<片段>`（issue #310：
-**userName 合法进 podName**——Genet 由 release 派生工作负载名，Pod 名前缀自带提交者，
-OOM 归因无需 Genet 支持 labels；片段 = `AG_TASK_USER_LABEL` 再压到 release 字符集
-（`. _` → `-`）并截 16，hash 前缀不变）。
+**releaseName（D-44，确定性）**：**平台权威值优先**——0.14.1+ server 注入
+`AG_DEPLOY_RELEASE_NAME`（冻结自 tasks.deploy，assemble 时派生），runner 直接用它做
+幂等键与恢复/重试的 release 名，杜绝「平台冻结值 ≠ runner 自算值」的重试漂移
+（issue #334）。缺失（独立运行/老 server）才自算：`"arg-" + sha256("${AG_TASK_ID}:${AG_ATTEMPT}")[:12]`，
+平台注入了提交者时追加 `-<片段>`（issue #310：**userName 合法进 podName**——Genet 由
+release 派生工作负载名，Pod 名前缀自带提交者；片段 = `AG_TASK_USER_SLUG`（邮箱前缀，
+issue #334）优先，回落 `AG_TASK_USER_LABEL` 再压到 release 字符集（`. _` → `-`）并截 16，
+hash 前缀不变）。
 
 **幂等拉起（§9.3 第 2 步）**：
 

@@ -306,20 +306,67 @@ func releaseUserFragment(submittedBy string) string {
 	return strings.TrimRight(frag, "-")
 }
 
-// UserFragment 是提交者片段的统一派生（issue #310）：release 名（Genet 工作负载）与
-// runner Job/Pod 名共用同一段——两处命名必须同式，改这里就一起变。
-// 规则 = releaseUserFragment：SanitizeLabelValue 再压到 K8s 名字字符集（. _ → -）、
-// 裁边、截 16；空提交者返回空（调用方保持旧命名格式，向后兼容）。
+// UserFragment 是工号片段（issue #310）：SanitizeLabelValue 再压到 K8s 名字字符集
+// （. _ → -）、裁边、截 16。命名片段的**兜底**来源（邮箱缺失时，issue #334）。
 func UserFragment(submittedBy string) string {
 	return releaseUserFragment(submittedBy)
 }
 
-// ReleaseNameWithUser 在 D-44 公式上追加提交者片段（issue #310）：Genet 由 release 名
-// 派生工作负载名（arg-<hash>-engine-0-0），片段进 release 名 → **Pod 名前缀自带提交者**，
-// 无需 Genet 支持 labels。hash 前缀不变——幂等键语义与泄漏重放（§9.6）不受影响。
-func ReleaseNameWithUser(taskID string, attemptNo int, submittedBy string) string {
+// UserSlug 把邮箱转成名字片段（issue #334）：取 @ 前的本地部分 → 小写 → 非
+// [a-z0-9-] 一律 '-' → 折叠连续 '-' → 去首尾 '-' → 超 16 截断并以 "-<sha256 前 8 位>"
+// 尾缀保持稳定。空/非法返回空（调用方回落工号片段）。同名本地部分（a@x 与 a@y）
+// 按「前缀即标识」处理——同一 slug。
+func UserSlug(email string) string {
+	local := strings.TrimSpace(email)
+	at := strings.IndexByte(local, '@')
+	if at <= 0 {
+		return "" // 无 @ 或 @ 在首位（无本地部分）→ 非法邮箱，调用方回落工号
+	}
+	local = local[:at]
+	local = strings.ToLower(local)
+	var b strings.Builder
+	prevDash := false
+	for i := 0; i < len(local); i++ {
+		c := local[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+		if !ok {
+			c = '-'
+		}
+		if c == '-' && prevDash {
+			continue // 折叠连续 '-'
+		}
+		prevDash = c == '-'
+		b.WriteByte(c)
+	}
+	local = strings.Trim(b.String(), "-")
+	if local == "" {
+		return ""
+	}
+	if len(local) > 16 {
+		sum := sha256.Sum256([]byte(strings.TrimSpace(email)))
+		local = local[:7] + "-" + hex.EncodeToString(sum[:])[:8]
+	}
+	return strings.TrimRight(local, "-")
+}
+
+// RunnerNameFragment 返回 runner Job/Pod 名与 Genet release 名共用的用户片段
+// （issue #334：邮箱前缀 slug 优先——一眼认人、与通讯录一致；邮箱缺失/非法回落
+// 工号片段）。两处命名必须同式，改这里就一起变。
+func RunnerNameFragment(submittedEmail, submittedBy string) string {
+	if frag := UserSlug(submittedEmail); frag != "" {
+		return frag
+	}
+	return releaseUserFragment(submittedBy)
+}
+
+// ReleaseNameWithUser 在 D-44 公式上追加用户片段（issue #310/#334）：Genet 由 release
+// 名派生工作负载名（arg-<hash>-engine-0-0），片段进 release 名 → **Pod 名前缀自带
+// 提交者**，无需 Genet 支持 labels。片段 = RunnerNameFragment（邮箱 slug 优先，回落
+// 工号）；hash 前缀不变——幂等键语义与泄漏重放（§9.6）不受影响；邮箱快照在 tasks
+// 上冻结（submitted_email），已提交任务的名字不随邮箱变更漂移。
+func ReleaseNameWithUser(taskID string, attemptNo int, submittedEmail, submittedBy string) string {
 	base := ReleaseName(taskID, attemptNo)
-	if frag := releaseUserFragment(submittedBy); frag != "" {
+	if frag := RunnerNameFragment(submittedEmail, submittedBy); frag != "" {
 		return base + "-" + frag
 	}
 	return base
