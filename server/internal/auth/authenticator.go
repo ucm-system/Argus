@@ -41,11 +41,11 @@ type Config struct {
 	// auth 包不做 SQL —— 回调由 api 层注入（依赖倒置）；nil 时 PAT 通道按 401 拒绝。
 	PATLookup func(ctx context.Context, token string) (*Identity, error)
 
-	// ProfileSink 是展示名目录的写入回调（issue #322：身份继续用工号，UI 展示 IdP
-	// 姓名）：登录成功、display 非空且 ≠ subject 时调用（sub=工号、display=IdP 姓名），
-	// api 层落 user_profiles 表。失败只记日志**不阻断登录**——展示名缺了可以回落工号，
-	// 登录坏了才是事故。nil 时跳过。
-	ProfileSink func(ctx context.Context, sub, display string) error
+	// ProfileSink 是展示名目录的写入回调（issue #322/#334：身份继续用工号，UI 展示
+	// IdP 姓名）：登录成功、display 非空且 ≠ subject 时调用（sub=工号、display=IdP
+	// 姓名、email=IdP 邮箱可为空），api 层落 user_profiles 表。失败只记日志**不阻断
+	// 登录**——展示名缺了可以回落工号，登录坏了才是事故。nil 时跳过。
+	ProfileSink func(ctx context.Context, sub, display, email string) error
 
 	HTTP *http.Client
 	Now  func() time.Time
@@ -229,7 +229,7 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 		if err != nil {
 			return nil, "/", err
 		}
-		a.recordDisplay(ctx, subject, identity.Display)
+		a.recordDisplay(ctx, subject, identity.Display, identity.Email)
 		if a.cfg.Logf != nil {
 			// 只记身份摘要：不记 token、不记档案原文（PII/凭据）。
 			a.cfg.Logf("oauth2 登录成功",
@@ -262,7 +262,7 @@ func (a *Authenticator) Complete(ctx context.Context, r *http.Request, code, sta
 	if err != nil {
 		return nil, "/", err
 	}
-	a.recordDisplay(ctx, subject, claims.Name)
+	a.recordDisplay(ctx, subject, claims.Name, claims.Email)
 	return a.sessionCookie(sealed, int(a.TTL.Seconds())), tx.ReturnTo, nil
 }
 
@@ -276,14 +276,14 @@ func sessionName(display, subject string) string {
 	return display
 }
 
-// recordDisplay 经 ProfileSink 落展示名目录（issue #322）。best-effort：失败只记日志
-// 不阻断登录——展示名缺了可以回落工号，登录坏了才是事故。
-func (a *Authenticator) recordDisplay(ctx context.Context, subject, display string) {
+// recordDisplay 经 ProfileSink 落展示名与邮箱目录（issue #322/#334）。best-effort：
+// 失败只记日志不阻断登录——展示名缺了可以回落工号，登录坏了才是事故。
+func (a *Authenticator) recordDisplay(ctx context.Context, subject, display, email string) {
 	display = strings.TrimSpace(display)
 	if a.cfg.ProfileSink == nil || display == "" || display == subject {
 		return
 	}
-	if err := a.cfg.ProfileSink(ctx, subject, display); err != nil && a.cfg.Logf != nil {
+	if err := a.cfg.ProfileSink(ctx, subject, display, strings.TrimSpace(email)); err != nil && a.cfg.Logf != nil {
 		a.cfg.Logf("WARN: 展示名目录写入失败（登录不受影响）", "subject", subject, "err", err)
 	}
 }

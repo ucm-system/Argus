@@ -53,7 +53,7 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	taskID := store.NewTaskID(s.now())
-	pipeline, err := s.assemble.Assemble(ctx, m, taskID, Actor(ctx), s.clock)
+	pipeline, err := s.assemble.Assemble(ctx, m, taskID, Actor(ctx), Email(ctx), s.clock)
 	if err != nil {
 		s.failErr(w, r, err)
 		return

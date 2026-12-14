@@ -292,14 +292,14 @@ func JobName(k domain.RunnerKey) string {
 	return jobName(k, "")
 }
 
-// JobNameWithUser 在 JobName 基础上把提交者片段放在任务号**前面**
-// （`argus-<片段>-<task>-<att>-<seq>`，issue #310 跟进：肉眼扫 Pod 列表按工号聚在一起）。
-// 片段 = domain.UserFragment（与 release 名同规则，直接复用）；空提交者 → 与 JobName
-// 逐字一致（本地/外接/历史任务零影响）。只影响新创建的 Job；老 Job 名不变（GC 走 label）。
-// 与 executor/render.go 的派生保持逐字一致（TaskID 小写）：DB 的 job_id/executor_ref、
-// GC 的按名反查、watch 的 Get 必须指向同一个对象。
-func JobNameWithUser(k domain.RunnerKey, submittedBy string) string {
-	return jobName(k, domain.UserFragment(submittedBy))
+// JobNameWithUser 在 JobName 基础上把用户片段放在任务号**前面**
+// （`argus-<片段>-<task>-<att>-<seq>`，issue #310/#334：肉眼扫 Pod 列表按人聚集）。
+// 片段 = domain.RunnerNameFragment（邮箱 slug 优先，回落工号片段）；两者皆空 → 与
+// JobName 逐字一致（本地/外接/历史任务零影响）。只影响新创建的 Job；老 Job 名不变
+// （GC 走 label）。与 executor/render.go 的派生保持逐字一致（TaskID 小写）：DB 的
+// job_id/executor_ref、GC 的按名反查、watch 的 Get 必须指向同一个对象。
+func JobNameWithUser(k domain.RunnerKey, submittedEmail, submittedBy string) string {
+	return jobName(k, domain.RunnerNameFragment(submittedEmail, submittedBy))
 }
 
 func jobName(k domain.RunnerKey, frag string) string {

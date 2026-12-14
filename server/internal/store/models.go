@@ -15,16 +15,18 @@ import (
 
 // Task 是 tasks 表的一行（v1 的 runs，D-66）。
 type Task struct {
-	ID              string     `json:"id"` // t-YYYYMMDD-XXXX
-	Name            string     `json:"name"`
-	Status          string     `json:"status"`
-	Manifest        []byte     `json:"manifest"`
-	Resolved        []byte     `json:"resolved"`
-	Endpoint        []byte     `json:"endpoint,omitempty"`
-	Deploy          []byte     `json:"deploy,omitempty"`
-	Env             []byte     `json:"env"`
-	SecretEnv       []byte     `json:"secret_env"`
-	SubmittedBy     string     `json:"submitted_by"`
+	ID          string `json:"id"` // t-YYYYMMDD-XXXX
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	Manifest    []byte `json:"manifest"`
+	Resolved    []byte `json:"resolved"`
+	Endpoint    []byte `json:"endpoint,omitempty"`
+	Deploy      []byte `json:"deploy,omitempty"`
+	Env         []byte `json:"env"`
+	SecretEnv   []byte `json:"secret_env"`
+	SubmittedBy string `json:"submitted_by"`
+	// SubmittedEmail 是提交者邮箱快照（提交时冻结，issue #334；空=未登录过/历史任务）。
+	SubmittedEmail  string     `json:"submitted_email,omitempty"`
 	SubmittedAt     time.Time  `json:"submitted_at"`
 	StartedAt       *time.Time `json:"started_at,omitempty"`
 	FinishedAt      *time.Time `json:"finished_at,omitempty"`

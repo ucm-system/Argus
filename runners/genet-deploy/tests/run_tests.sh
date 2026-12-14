@@ -26,6 +26,7 @@
 #   S23 栅栏 500 重试   ：Genet namespace identity fence → 退避重试后成功（issue #315A）
 #   S24 model_path 回显 ：失败终态也写 deploy-state.model_path（含来源），日志带值（issue #315B）
 #   S25 简易解析器      ：脚本体变量名无关（WEIGHTS）→ script_parse（docker；issue #315 增强）
+#   S26 权威 release 名 ：AG_DEPLOY_RELEASE_NAME 优先（issue #334；防重试漂移）
 #
 # 每个 case 断言 deploy-state.json：
 #   1. python -c "import json;json.load(...)" 可解析（任务验收口径）；
@@ -634,6 +635,26 @@ else
   check_eq "S25(native): 无 values-check → 启发式不认改名变量 → 空（记录在案，终极约定=顶层键）" \
     "" "$(jf "$F" 'd["model_path"]')"
 fi
+assert_state "${CASE}" "ready" "none"
+stop_stub
+
+# ============== S26 权威 release 名：AG_DEPLOY_RELEASE_NAME 优先（issue #334）==============
+echo "-- S26 平台下发权威 release 名 → 原样采用（不再自算，防漂移）"
+AUTH_PARAMS="${WORK}/params-auth-rel.yaml"
+cat > "${AUTH_PARAMS}" <<'EOF'
+package_type: stack
+service:
+  role: engine
+  type: ClusterIP
+  port: 8100
+EOF
+CASE="s26"; start_stub "${CASE}" --ready-after 0
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${AUTH_PARAMS}" "t-s26" "AG_DEPLOY_TIMEOUT=60" "AG_DEPLOY_RELEASE_NAME=arg-authoritative-42" "AG_TASK_SUBMITTED_BY=user:u1234567"; RC=$?
+check_eq "S26: exit=0" "0" "${RC}"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S26: release_name=平台权威值（非自算 hash）" "arg-authoritative-42" "$(jf "$F" 'd["release_name"]')"
+check_contains "S26: label_selector 指向权威名" "helm-release-name=arg-authoritative-42" "$(jf "$F" 'd["label_selector"]')"
 assert_state "${CASE}" "ready" "none"
 stop_stub
 

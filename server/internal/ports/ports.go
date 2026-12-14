@@ -105,9 +105,10 @@ type JobSpec struct {
 	TaskID      string
 	AttemptNo   int
 	Seq         int
-	// SubmittedBy 是任务提交者（issue #310 跟进：runner Job/Pod 名带工号片段）；
-	// 空 = 旧命名格式（本地/外接/历史）。仅用于命名派生，不进 env/labels。
-	SubmittedBy string
+	// UserFragment 是 Job/Pod 名的用户片段（issue #310/#334：邮箱 slug 优先，回落
+	// 工号片段；由 orchestrator 经 domain.RunnerNameFragment 解析后传入——executor
+	// 不感知片段来源）。空 = 旧命名格式（本地/外接/历史）。仅用于命名派生。
+	UserFragment string
 
 	RunnerName    string
 	RunnerVersion string

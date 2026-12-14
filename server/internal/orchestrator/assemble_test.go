@@ -117,7 +117,7 @@ func catalogWithBuiltin() *fakeCatalog {
 
 func TestAssembleExternalModeInjectsNoDeploy(t *testing.T) {
 	c := catalogWithBuiltin()
-	p, err := testAssembler(c).Assemble(context.Background(), baseManifest(), "t-20261110-AAAA", "dev", nil)
+	p, err := testAssembler(c).Assemble(context.Background(), baseManifest(), "t-20261110-AAAA", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestAssembleDeployModeInjectsDeployAndClean(t *testing.T) {
 			{Name: "acc", Runner: "aisbench-acc", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 		},
 	}}
-	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-BBBB", "dev", nil)
+	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-BBBB", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestAssembleDeployWithoutCleanDeclaration(t *testing.T) {
 			{Name: "acc", Runner: "aisbench-acc", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 		},
 	}}
-	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-HHHH", "dev", nil)
+	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-HHHH", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestAssembleDeployRunnerRoleEnforced(t *testing.T) {
 			{Name: "acc", Runner: "aisbench-acc", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 		},
 	}}
-	_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-IIII", "dev", nil)
+	_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-IIII", "dev", "", nil)
 	var fe *domain.FailureError
 	if !errAs(err, &fe) || fe.Failure.Code != domain.CodeValidationError {
 		t.Fatalf("非 deploy 角色应拒绝（VALIDATION_ERROR）: %v", err)
@@ -222,7 +222,7 @@ func TestAssemblePrecheckAutoInjectsFirst(t *testing.T) {
 	c.listed[domain.RolePreCheck] = []domain.RunnerSpec{pc}
 	c.specs["endpoint-probe@1.0.0"] = pc
 
-	p, err := testAssembler(c).Assemble(context.Background(), baseManifest(), "t-20261110-CCCC", "dev", nil)
+	p, err := testAssembler(c).Assemble(context.Background(), baseManifest(), "t-20261110-CCCC", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestAssemblePrecheckOffSkipsInjection(t *testing.T) {
 	c := catalogWithBuiltin()
 	m := baseManifest()
 	m.Task.Precheck = json.RawMessage(`"off"`)
-	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-DDDD", "dev", nil)
+	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-DDDD", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestAssembleNoTestRunnersAllowed(t *testing.T) {
 		Name:   "deploy-only",
 		Deploy: &DeployManifest{Runner: builtinDeployName, Version: "1.0.0", Input: "model: Qwen3-32B\n"},
 	}}
-	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261111-CCCC", "dev", nil)
+	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261111-CCCC", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestAssembleDefaultsGeneratedNames(t *testing.T) {
 			{Name: "acc", Runner: "aisbench-acc", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 		},
 	}}
-	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-JJJJ", "dev", nil)
+	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-JJJJ", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestAssembleDerivedNameYieldsToExplicitName(t *testing.T) {
 			{Name: "aisbench-acc-2", Runner: "aisbench-acc", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 		},
 	}}
-	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-KKKK", "dev", nil)
+	p, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-KKKK", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestAssembleUnnamedRunnersStillValidate(t *testing.T) {
 			{Name: "acc", Runner: "aisbench-acc", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 		},
 	}}
-	_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-LLLL", "dev", nil)
+	_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-LLLL", "dev", "", nil)
 	var ve *domain.ValidationError
 	if !errAs(err, &ve) {
 		t.Fatalf("显式重名仍应拒绝: %v", err)
@@ -414,7 +414,7 @@ func TestAssembleValidationErrors(t *testing.T) {
 			c.specs["endpoint-probe@1.0.0"] = testSpec("endpoint-probe", "1.0.0", domain.RolePreCheck)
 			m := baseManifest()
 			tc.mut(m)
-			_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-EEEE", "dev", nil)
+			_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-EEEE", "dev", "", nil)
 			if err == nil {
 				t.Fatalf("期望校验失败")
 			}
@@ -459,7 +459,7 @@ func TestAssembleExportKeyDup(t *testing.T) {
 		{Name: "a", Runner: "dup-a", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 		{Name: "b", Runner: "dup-b", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 	}
-	_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-FFFF", "dev", nil)
+	_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-FFFF", "dev", "", nil)
 	var ve *domain.ValidationError
 	if !errAs(err, &ve) {
 		t.Fatalf("期望 ValidationError: %v", err)
@@ -492,7 +492,7 @@ func TestAssembleConsumesClosureViaUpstreamExport(t *testing.T) {
 		{Name: "p", Runner: "producer", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 		{Name: "c", Runner: "consumer", Version: "1.0.0", Execution: ExecutionSpec{Profile: "k8s-npu"}},
 	}
-	if _, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-GGGG", "dev", nil); err != nil {
+	if _, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-GGGG", "dev", "", nil); err != nil {
 		t.Fatalf("上游导出应闭合 consumes: %v", err)
 	}
 }
@@ -620,7 +620,7 @@ func TestAssembleDefaultSecretBinding(t *testing.T) {
 		"GENET_API_KEY": {Namespace: "argus", SecretName: "argus-genet", Key: "api-key"},
 	})
 	a.RunnerNamespace = "argus"
-	p, err := a.Assemble(context.Background(), deployManifestNoSecrets(), "t-20261210-AAAA", "dev", nil)
+	p, err := a.Assemble(context.Background(), deployManifestNoSecrets(), "t-20261210-AAAA", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("提交体没给 GENET_API_KEY 时应按已登记的同名凭据引用自动绑定，得到：%v", err)
 	}
@@ -649,7 +649,7 @@ func TestAssembleExplicitSecretWinsOverDefault(t *testing.T) {
 	a.RunnerNamespace = "argus"
 	m := deployManifestNoSecrets()
 	m.Task.Secrets = map[string]string{"GENET_API_KEY": "team-a/genet-key"}
-	p, err := a.Assemble(context.Background(), m, "t-20261210-AAAA", "dev", nil)
+	p, err := a.Assemble(context.Background(), m, "t-20261210-AAAA", "dev", "", nil)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -666,7 +666,7 @@ func TestAssembleExplicitSecretWinsOverDefault(t *testing.T) {
 func TestAssembleRequiredSecretOfInjectedRows(t *testing.T) {
 	a := testAssembler(secretCatalog()) // 没有登记任何凭据引用
 	a.RunnerNamespace = "argus"
-	_, err := a.Assemble(context.Background(), deployManifestNoSecrets(), "t-20261210-AAAA", "dev", nil)
+	_, err := a.Assemble(context.Background(), deployManifestNoSecrets(), "t-20261210-AAAA", "dev", "", nil)
 	var ve *domain.ValidationError
 	if !errAs(err, &ve) {
 		t.Fatalf("缺必填凭据应返回 ValidationError，得到 %v", err)
@@ -684,7 +684,7 @@ func TestAssembleRequiredSecretOfInjectedRows(t *testing.T) {
 	a.SecretRefLookup = refLookup(map[string]SecretRefLocation{
 		"GENET_API_KEY": {Namespace: "argus-genet", SecretName: "argus-genet", Key: "api-key"},
 	})
-	_, err = a.Assemble(context.Background(), deployManifestNoSecrets(), "t-20261210-AAAA", "dev", nil)
+	_, err = a.Assemble(context.Background(), deployManifestNoSecrets(), "t-20261210-AAAA", "dev", "", nil)
 	if !errAs(err, &ve) {
 		t.Fatalf("登记项在别的命名空间应拒绝，得到 %v", err)
 	}
@@ -708,7 +708,7 @@ func TestAssembleRequiredSecretOfInjectedRows(t *testing.T) {
 	a.RunnerNamespace = "argus"
 	m := baseManifest()
 	m.Task.Runners[0].Input = `{"dataset":"/data/a"}`
-	if _, err := a.Assemble(context.Background(), m, "t-20261210-AAAA", "dev", nil); err != nil {
+	if _, err := a.Assemble(context.Background(), m, "t-20261210-AAAA", "dev", "", nil); err != nil {
 		t.Fatalf("用户 runner 的必填凭据也应默认绑定：%v", err)
 	}
 }
@@ -722,7 +722,7 @@ func TestAssembleRunnerEnv(t *testing.T) {
 		"EMPTY_OK":          "",
 	}
 	a := testAssembler(catalogWithBuiltin())
-	p, err := a.Assemble(context.Background(), m, "t-env", "tester", nil)
+	p, err := a.Assemble(context.Background(), m, "t-env", "tester", "", nil)
 	if err != nil {
 		t.Fatalf("合法 runner env 不应被拒: %v", err)
 	}
@@ -745,7 +745,7 @@ func TestAssembleRunnerEnv(t *testing.T) {
 
 	// AG_ 前缀（平台保留）→ RESERVED_ENV_PREFIX
 	m.Task.Runners[0].Env = map[string]string{"AG_MODEL_PATH": "/hijack"}
-	_, err = a.Assemble(context.Background(), m, "t-env2", "tester", nil)
+	_, err = a.Assemble(context.Background(), m, "t-env2", "tester", "", nil)
 	ve, ok := err.(*domain.ValidationError)
 	if !ok {
 		t.Fatalf("AG_ 前缀应 VALIDATION_ERROR: %v", err)
@@ -762,7 +762,7 @@ func TestAssembleRunnerEnv(t *testing.T) {
 
 	// 非法键名 → INVALID_ENV_NAME
 	m.Task.Runners[0].Env = map[string]string{"bad-name": "x"}
-	_, err = a.Assemble(context.Background(), m, "t-env3", "tester", nil)
+	_, err = a.Assemble(context.Background(), m, "t-env3", "tester", "", nil)
 	ve, ok = err.(*domain.ValidationError)
 	if !ok {
 		t.Fatalf("非法键名应 VALIDATION_ERROR: %v", err)

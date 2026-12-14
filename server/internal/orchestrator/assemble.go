@@ -253,7 +253,7 @@ type resolvedUser struct {
 
 // Assemble 校验并组装线性管道。校验失败返回 *domain.ValidationError（API 层映射
 // 400 VALIDATION_ERROR + detail.issues）；引用缺失返回 *domain.FailureError。
-func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor string, now domain.Clock) (*Pipeline, error) {
+func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, actorEmail string, now domain.Clock) (*Pipeline, error) {
 	a.defaults()
 	if now == nil {
 		now = domain.SystemClock
@@ -608,7 +608,7 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor str
 	}
 
 	// ---- 组装管道 ----
-	return a.buildPipeline(ctx, m, users, precheck, deploySpec, taskID, actor, now, defaultSecrets)
+	return a.buildPipeline(ctx, m, users, precheck, deploySpec, taskID, actor, actorEmail, now, defaultSecrets)
 }
 
 // defaultSecret 是平台默认绑定：按环境变量名查已登记的凭据引用（secret_refs.name == 环境变量名，
@@ -733,7 +733,7 @@ func (a *Assembler) resolvePrecheck(ctx context.Context, raw json.RawMessage, ve
 //	seq=+1… 用户 runners[]（仅 test / 显式 pre_check）
 //	[deploy runner 声明了 clean_runner] seq=+n <clean runner>（finally，C-5.7）
 func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []resolvedUser, precheck precheckDecision,
-	deploySpec *domain.RunnerSpec, taskID, actor string, now domain.Clock,
+	deploySpec *domain.RunnerSpec, taskID, actor, actorEmail string, now domain.Clock,
 	defaultSecrets map[string]string) (*Pipeline, error) {
 
 	// Task 名（D-78）：缺省用 Task ID 兜底；tasks.manifest 保持提交原文，不回填派生名。
@@ -745,6 +745,9 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 		ID:          taskID,
 		Name:        taskName,
 		SubmittedBy: actor,
+		// SubmittedEmail 是提交者邮箱快照（issue #334：命名 slug 的来源，提交时冻结——
+		// 已提交任务的名字片段不随邮箱/改名漂移；空=服务账号/Agent/历史）。
+		SubmittedEmail: actorEmail,
 	}
 	t.SubmittedAt = now.Now()
 	if raw, err := json.Marshal(m); err == nil {
@@ -793,7 +796,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 			// 提交者片段进 release 名（issue #310：userName 合法进 podName）。这是
 			// attempt 1 的预览值——runner 按 D-44 同式逐 attempt 派生，快照随执行刷新
 			//（deploystate.Project 注释），FindTaskIDByReleaseName 读刷新后的值。
-			ReleaseName: domain.ReleaseNameWithUser(taskID, 1, actor),
+			ReleaseName: domain.ReleaseNameWithUser(taskID, 1, actorEmail, actor),
 		}
 		if raw, err := json.Marshal(p.DeployDoc); err == nil {
 			t.Deploy = raw

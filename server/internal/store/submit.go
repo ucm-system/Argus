@@ -60,7 +60,7 @@ func (s *Store) SubmitTask(ctx context.Context, p SubmitParams) (*Task, []*Runne
 		}
 		if rr.JobID == "" {
 			// 提交者非空 → Job 名带工号片段（issue #310 跟进：userName 进 runner Pod 名）。
-			rr.JobID = JobNameWithUser(domain.RunnerKey{TaskID: rr.TaskID, AttemptNo: 1, Seq: rr.Seq}, p.Task.SubmittedBy)
+			rr.JobID = JobNameWithUser(domain.RunnerKey{TaskID: rr.TaskID, AttemptNo: 1, Seq: rr.Seq}, p.Task.SubmittedEmail, p.Task.SubmittedBy)
 		}
 	}
 
