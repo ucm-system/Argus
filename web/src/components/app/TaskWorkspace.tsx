@@ -203,7 +203,7 @@ export function TaskWorkspace({
 
   return (
     <>
-      <Card data-testid="task-result-verdict" className={cn('border-l-[3px]', verdictBorder)}>
+      <Card data-testid="task-result-verdict" className={waitIsCurrent && deployWait ? undefined : cn('border-l-[3px]', verdictBorder)}>
         <CardBody className="flex flex-wrap items-center gap-4">
           <div className="min-w-0 flex-1 basis-80">
             {waitIsCurrent && deployWait ? (

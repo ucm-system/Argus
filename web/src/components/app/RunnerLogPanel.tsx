@@ -2,13 +2,11 @@ import { useMemo, useState } from 'react'
 import { api } from '@/api'
 import type { DeployPod, RunnerExecution, TaskDetail } from '@/api/types'
 import { DeployLogsPanel } from '@/components/app/DeployLogsPanel'
-import { DeployWaitCard, useWaitUpdatedAt } from '@/components/app/DeployWaitCard'
 import { LogViewer, isLogNotReady } from '@/components/app/LogViewer'
 import { Segmented } from '@/components/ui/segmented'
 import { useInterval } from '@/hooks/useInterval'
 import { useLogTail } from '@/hooks/useLogTail'
 import { useAsync } from '@/hooks/useAsync'
-import { describeDeployWait } from '@/lib/deploy-wait'
 import { podPendingEvents, podPendingLines } from '@/lib/runner-pod'
 import { fileViewerUrl } from '@/lib/file-viewer'
 
@@ -44,13 +42,6 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
   const logPath = runner.log_ref ?? ''
   const deployDoc = deploy.data?.deploy ?? task.deploy ?? null
   const deployPods = (deploy.data?.pods ?? []) as DeployPod[]
-  /** #373：Runner 日志页与 Pod 日志页共用同一套等待阶段（队列水位 / 未调度 / 启动中 / 就绪）。 */
-  const wait = useMemo(
-    () => (isDeploy ? describeDeployWait(deployDoc, deployPods) : null),
-    [isDeploy, deployDoc, deployPods],
-  )
-  const waitUpdatedAt = useWaitUpdatedAt(deploy.data)
-
   return (
     <div className="flex flex-col gap-3">
       {isDeploy ? (
@@ -60,16 +51,6 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
           value={source}
           onChange={setSource}
           options={[{ value: 'runner', label: 'Runner 日志' }, { value: 'pods', label: '服务 Pod 日志' }]}
-        />
-      ) : null}
-      {isDeploy && live && wait && (source === 'runner' || wait.pods.length > 0) ? (
-        <DeployWaitCard
-          wait={wait}
-          variant="compact"
-          updatedAt={waitUpdatedAt}
-          polling={live}
-          showPods={false}
-          testId="deploy-log-wait-banner"
         />
       ) : null}
       {!isDeploy || source === 'runner' ? (

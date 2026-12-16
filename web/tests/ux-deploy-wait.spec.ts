@@ -68,6 +68,9 @@ test('旧后端待入队：任务页 / 摘要 / 执行信息 / 日志横幅都�
 
   const verdict = page.getByTestId('task-result-verdict')
   const card = verdict.getByTestId('task-deploy-wait')
+  // 只保留徽标表达等待状态，不再叠加内外两层黄色竖条。
+  await expect(card).not.toHaveClass(/border-l-/)
+  await expect(verdict).not.toHaveClass(/border-l-/)
   await expect(card).toHaveAttribute('data-stage', 'pending')
   await expect(card).toHaveAttribute('data-status', 'waiting')
   await expect(card.getByTestId('deploy-wait-title')).toHaveText('部署等待入队，尚未进入调度队列')
@@ -110,13 +113,10 @@ test('旧后端待入队：任务页 / 摘要 / 执行信息 / 日志横幅都�
   await expect(page.getByTestId('deploy-summary-next')).toContainText('无需重复提交')
   await expect(summaryCard.getByTestId('deploy-wait-queue-status').locator('dd')).toHaveText('暂未获取')
 
-  // Runner 日志页的等待横幅是同一个紧凑卡（默认 Runner 日志来源）。
+  // 任务页顶部已经有一张调度等待卡，日志页不再重复渲染第二张。
   await page.getByRole('tab', { name: '日志', exact: true }).click()
-  const logCard = page.getByTestId('deploy-log-wait-banner')
-  await expect(logCard).toBeVisible()
-  await expect(logCard.getByTestId('deploy-wait-title')).toHaveText('部署等待入队，尚未进入调度队列')
-  await expectQueueCounts(logCard, '6', '6', '0')
-  await expect(logCard.getByTestId('deploy-wait-waited')).toHaveText('18m 00s')
+  await expect(page.getByTestId('deploy-log-wait-banner')).toHaveCount(0)
+  await expect(verdict.getByTestId('task-deploy-wait')).toBeVisible()
 
   await page.getByTestId('deploy-log-source').getByRole('button', { name: '服务 Pod 日志' }).click()
   await expect(page.getByTestId('deploy-log-empty')).toContainText('部署等待入队，尚未进入调度队列')
@@ -180,7 +180,7 @@ test('Pod 未调度 + 英文原因：主区原样展示调度器原文，不猜�
   await expect(podRow).toContainText('尚未调度')
 
   await page.getByRole('tab', { name: '日志', exact: true }).click()
-  await expect(page.getByTestId('deploy-log-wait-banner').getByTestId('deploy-wait-reason-raw')).toHaveText(reason)
+  await expect(page.getByTestId('deploy-log-wait-banner')).toHaveCount(0)
   await page.getByTestId('deploy-log-source').getByRole('button', { name: '服务 Pod 日志' }).click()
   const empty = page.getByTestId('deploy-log-empty-entries')
   await expect(empty).toContainText('Pod 尚未被调度，暂无容器日志')
@@ -234,7 +234,7 @@ test('Pod 已调度但尚未就绪：启动中、节点已分配，不说尚未�
   await expect(page.getByTestId('deploy-summary-pods')).not.toContainText('尚未调度')
 
   await page.getByRole('tab', { name: '日志', exact: true }).click()
-  await expect(page.getByTestId('deploy-log-wait-banner').getByTestId('deploy-wait-title')).toHaveText('Pod 已调度，服务正在启动')
+  await expect(page.getByTestId('deploy-log-wait-banner')).toHaveCount(0)
   await page.getByTestId('deploy-log-source').getByRole('button', { name: '服务 Pod 日志' }).click()
   const empty = page.getByTestId('deploy-log-empty-entries')
   await expect(empty).toContainText('Pod 已调度，服务正在启动，暂无容器日志')
@@ -356,7 +356,7 @@ test('新任务队列字段：真实队列名 / 独占池 / 排队中 / 第 3 �
   await expect(page.getByTestId('deploy-summary-status')).not.toContainText('排队中')
 
   await page.getByRole('tab', { name: '日志', exact: true }).click()
-  await expect(page.getByTestId('deploy-log-wait-banner').getByTestId('deploy-wait-queue-name').locator('dd')).toHaveText('exclusive-pool-a')
+  await expect(page.getByTestId('deploy-log-wait-banner')).toHaveCount(0)
   await page.getByRole('tab', { name: '执行信息' }).click()
   const infoCard = page.getByTestId('deploy-info-wait')
   await expect(infoCard.getByTestId('deploy-wait-queue-name').locator('dd')).toHaveText('exclusive-pool-a')
@@ -396,7 +396,7 @@ test('队列阻塞：红色阻塞徽标与阻塞原因原文在主区可见，�
   const pill = card.getByTestId('deploy-wait-status')
   await expect(pill).toHaveText('已阻塞')
   await expect(pill).toHaveClass(/text-danger-text/)
-  await expect(card).toHaveClass(/border-danger/)
+  await expect(card).not.toHaveClass(/border-l-/)
   await expect(card.getByTestId('deploy-wait-queue-state')).toHaveText('排队状态：已阻塞')
   await expect(card.getByTestId('deploy-wait-queue-status').locator('dd')).toHaveText('已阻塞')
   await expect(card.getByTestId('deploy-wait-queue-position').locator('dd')).toHaveText('暂未获取')
@@ -445,7 +445,7 @@ test('队列运行中：绿色运行中状态，真实队列信息照常展示�
   const pill = card.getByTestId('deploy-wait-status')
   await expect(pill).toHaveText('运行中')
   await expect(pill).toHaveClass(/text-success-text/)
-  await expect(card).toHaveClass(/border-success/)
+  await expect(card).not.toHaveClass(/border-l-/)
   await expect(card.getByTestId('deploy-wait-queue-name').locator('dd')).toHaveText('shared-pool-b')
   await expect(card.getByTestId('deploy-wait-queue-pool').locator('dd')).toHaveText('共享池')
   await expect(card.getByTestId('deploy-wait-queue-status').locator('dd')).toHaveText('运行中')

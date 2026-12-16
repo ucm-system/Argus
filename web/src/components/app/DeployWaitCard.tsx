@@ -20,14 +20,6 @@ const STATUS_PILL: Record<DeployWaitStatus, { icon: typeof Clock3; className: st
   blocked: { icon: X, className: 'border-danger/20 bg-danger-chip text-danger-text' },
 }
 
-const STATUS_BAR: Record<DeployWaitStatus, string> = {
-  waiting: 'border-warn',
-  starting: 'border-primary',
-  running: 'border-success',
-  ready: 'border-success',
-  blocked: 'border-danger',
-}
-
 /** 记录一次部署快照的到达时间，用于卡片上的"更新于"；没有到达过就是 null（不伪造时间）。 */
 export function useWaitUpdatedAt(value: unknown): Date | null {
   const [at, setAt] = useState<Date | null>(null)
@@ -126,9 +118,10 @@ export function DeployWaitCard({
       data-status={wait.status}
       aria-label="调度等待状态"
       className={cn(
-        'min-w-0 border-l-[3px] py-0.5 pl-3 sm:pl-4',
-        STATUS_BAR[wait.status],
-        variant === 'full' ? 'flex flex-col gap-4' : 'flex flex-col gap-2.5',
+        'min-w-0',
+        variant === 'full'
+          ? 'flex flex-col gap-4 rounded-lg border border-line-soft bg-surface-2/30 px-4 py-3.5'
+          : 'flex flex-col gap-2.5',
         className,
       )}
     >
