@@ -881,8 +881,9 @@ parse_release() {
   EP_URL="$(jq -r '(.callInfo.endpoint.url // "") | tostring' "${RAW}/body.json" 2>/dev/null || printf '')"
   EP_MODEL="$(jq -r '(.callInfo.model // "") | tostring' "${RAW}/body.json" 2>/dev/null || printf '')"
   REL_DESC="$(jq -r '(.description // "") | tostring' "${RAW}/body.json" 2>/dev/null || printf '')"
-  # PodRef[]：name/role/node/restarts/ready；role 是展示性提示（按名字约定，非权威）；
-  # restarts 防负（deploystate 校验 pods[].restarts >= 0）。
+  # PodRef[]：name/role/node/restarts/ready/phase；role 是展示性提示（按名字约定，非权威）；
+  # restarts 防负（deploystate 校验 pods[].restarts >= 0）。phase 原样取 Genet 的
+  # Pod phase（缺失回落 status），#373：等待卡据此区分 Pending / Running。
   PODS_JSON="$(jq -c '[(.pods // [])[] | {
       name: ((.name // "") | tostring),
       role: (if ((.name // "") | tostring | test("engine")) then "engine"
@@ -891,6 +892,7 @@ parse_release() {
       node: ((.nodeName // "") | tostring),
       restarts: (if ((.restarts // .restartCount // 0) | type == "number" and . >= 0)
                  then (.restarts // .restartCount // 0) else 0 end),
+      phase: (((.phase // .status // "") | tostring | gsub("[\r\n\t]+"; " ")) | .[0:32]),
       ready: (.ready // false)}]' "${RAW}/body.json" 2>/dev/null || printf '[]')" || PODS_JSON="[]"
   # 未就绪原因（用户日志）：只取 phase/status/reason/message 做摘要，原始响应仍留在 raw/。
   PODS_HINT="$(jq -r '[ (.pods // [])[] | select((.ready // false) != true)

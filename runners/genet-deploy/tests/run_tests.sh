@@ -258,6 +258,7 @@ check_eq "S1: 旧 Genet 降级不编造 status" "null" "$(jf "$F" 'd["queue"].ge
 check_eq "S1: 旧水位来源标识" "genet:/api/open/queue" "$(jf "$F" 'd["queue"].get("source")')"
 check_eq "S1: deploy-state.exports 与 exports.env 四件套一致" "4" "$(jf "$F" 'len(d["exports"])')"
 check_contains "S1: label_selector" "helm-release-name=${RN}" "$(jf "$F" 'd["label_selector"]')"
+check_eq "S1: deploy-state pods[0].phase 原样保留 Genet 的 Running" "Running" "$(jf "$F" 'd["pods"][0]["phase"]')"
 check_eq "S1: POST 恰好 1 次" "1" "$(counter post_install)"
 stop_stub
 
@@ -295,6 +296,7 @@ F="${RUN_OUT_DIR}/deploy-state.json"
 check_eq "S4: genet_status=failed（原值保留）" "failed" "$(jf "$F" 'd["genet_status"]')"
 check_contains "S4: failure.message 中文可读" "部署未完成" "$(jf "$F" 'd["failure"]["message"]')"
 check_eq "S4: failure.reason_code=release_failed（机器原码）" "release_failed" "$(jf "$F" 'd["failure"]["reason_code"]')"
+check_eq "S4: deploy-state pods[0].phase 原样保留 Genet 的 Failed" "Failed" "$(jf "$F" 'd["pods"][0]["phase"]')"
 check_contains "S4: failure.next_action 给出下一步建议" "重试" "$(jf "$F" 'd["failure"]["next_action"]')"
 check_contains "S4: 诊断日志保留 releaseName/Genet 原文" "${RN}" "$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
 stop_stub

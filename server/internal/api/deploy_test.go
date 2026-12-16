@@ -131,3 +131,67 @@ func TestDeployPodsWithCollectorMerge(t *testing.T) {
 		t.Fatalf("没有采集器快照时不应改动 deploy-state 事实：%v", plain[0])
 	}
 }
+
+// issue #373：/deploy 的 pods[] 需要带上采集器观测到的 Pod 阶段事实（phase /
+// waiting_reason / waiting_message / 容器 state），等待卡才能细分拉镜像、创建容器、
+// 容器启动失败、运行未就绪等阶段；旧采集器快照没有 phase 时不能冲掉 runner 的字段。
+func TestDeployPodsWithCollectorPodStageFacts(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "pods.json", `{
+	  "namespace": "genet-infer",
+	  "generated_at": "2026-12-16T10:00:00Z",
+	  "pods": [
+	    {"name": "pod-image", "ready": false, "phase": "Pending",
+	     "waiting_reason": "ImagePullBackOff", "waiting_message": "Back-off pulling image \"registry/app:1\"",
+	     "containers": [{"name": "main", "state": "waiting", "waiting_reason": "ImagePullBackOff",
+	                     "waiting_message": "Back-off pulling image \"registry/app:1\""}]},
+	    {"name": "pod-running", "ready": false, "phase": "Running", "node": "node-2",
+	     "containers": [{"name": "main", "state": "running", "ready": false}]}
+	  ]
+	}`)
+	statePods := []any{
+		map[string]any{"name": "pod-image", "role": "engine", "phase": "Pending", "node": "node-1",
+			"ready": false, "restarts": 0, "waiting_reason": "ContainerCreating", "waiting_message": "stale"},
+		map[string]any{"name": "pod-running", "role": "engine", "phase": "Pending", "node": "node-2",
+			"ready": false, "restarts": 0, "waiting_reason": "ContainerCreating", "waiting_message": "stale"},
+	}
+	merged := deployPodsWithCollector(statePods, dir)
+	if len(merged) != 2 {
+		t.Fatalf("merged = %v，应保留两个 Pod", merged)
+	}
+	image := merged[0].(map[string]any)
+	if image["phase"] != "Pending" || image["waiting_reason"] != "ImagePullBackOff" ||
+		image["waiting_message"] != "Back-off pulling image \"registry/app:1\"" {
+		t.Fatalf("采集器的 waiting 事实应覆盖 deploy-state 旧值：%v", image)
+	}
+	imageContainers, _ := image["containers"].([]map[string]any)
+	if len(imageContainers) != 1 || imageContainers[0]["state"] != "waiting" ||
+		imageContainers[0]["waiting_reason"] != "ImagePullBackOff" ||
+		imageContainers[0]["waiting_message"] != "Back-off pulling image \"registry/app:1\"" {
+		t.Fatalf("容器的 waiting 事实应带出：%v", image["containers"])
+	}
+	running := merged[1].(map[string]any)
+	if running["phase"] != "Running" {
+		t.Fatalf("采集器的 phase 应覆盖 deploy-state 旧值：%v", running)
+	}
+	if _, exists := running["waiting_reason"]; exists {
+		t.Fatalf("容器已不再 waiting 时应清掉旧 waiting_reason：%v", running)
+	}
+	if _, exists := running["waiting_message"]; exists {
+		t.Fatalf("容器已不再 waiting 时应清掉旧 waiting_message：%v", running)
+	}
+	runningContainers, _ := running["containers"].([]map[string]any)
+	if len(runningContainers) != 1 || runningContainers[0]["state"] != "running" {
+		t.Fatalf("运行中容器的 state 应带出：%v", running["containers"])
+	}
+
+	// 旧采集器快照（没有 phase）时保留 runner 写的 Pod phase，不拿空值覆盖。
+	oldDir := t.TempDir()
+	writeFile(t, oldDir, "pods.json", `{"pods":[{"name":"pod-running","ready":false,"restarts":0,"containers":[{"name":"main"}]}]}`)
+	old := deployPodsWithCollector([]any{
+		map[string]any{"name": "pod-running", "phase": "Pending", "ready": false},
+	}, oldDir)
+	if old[0].(map[string]any)["phase"] != "Pending" {
+		t.Fatalf("旧采集器快照不应覆盖 deploy-state 的 Pod phase：%v", old[0])
+	}
+}

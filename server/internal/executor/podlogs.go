@@ -108,16 +108,22 @@ func podInfoOf(pod *corev1.Pod) ports.PodInfo {
 		ci := ports.ContainerInfo{
 			Name:     c.Name,
 			Restarts: c.RestartCount,
+			Ready:    c.Ready,
 		}
 		switch {
 		case c.State.Running != nil:
+			ci.State = "running"
 			ci.StartedAt = c.State.Running.StartedAt.Time.UTC()
 		case c.State.Terminated != nil:
+			ci.State = "terminated"
 			ci.StartedAt = c.State.Terminated.StartedAt.Time.UTC()
 			ci.FinishedAt = c.State.Terminated.FinishedAt.Time.UTC()
 			ci.LastExitCode = c.State.Terminated.ExitCode
 			ci.LastExit = c.State.Terminated.Reason
 		case c.State.Waiting != nil:
+			ci.State = "waiting"
+			ci.WaitingReason = c.State.Waiting.Reason
+			ci.WaitingMessage = c.State.Waiting.Message
 			ci.LastExit = c.State.Waiting.Reason
 		}
 		if c.LastTerminationState.Terminated != nil {

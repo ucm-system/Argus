@@ -30,6 +30,10 @@ export type DeployWaitStage =
   | 'running'
   | 'scheduled'
   | 'starting'
+  | 'image-pull'
+  | 'container-start'
+  | 'not-ready'
+  | 'pod-pending'
   | 'pods-ready'
   | 'ready'
   | 'blocked'
@@ -90,7 +94,31 @@ export interface DeployWaitQueue {
   structured: boolean
 }
 
-export type DeployWaitPodState = 'ready' | 'scheduled' | 'unscheduled' | 'unknown'
+/**
+ * Pod 级细阶段（#373）。`image-pull` 覆盖拉镜像与容器创建准备（K8s 的
+ * ContainerCreating 同时可能在做这两件事，不能断言只拉了镜像）；`container-start`
+ * 覆盖 CreateContainerError / StartError / 初始化等容器启动阶段；`not-ready` 表示
+ * 容器已运行但服务尚未就绪（可能正在加载模型或等待就绪检查，不能断言具体哪一步）。
+ * `pending` = 已调度但 Pod phase=Pending 且没有更具体的等待原因；`scheduled` / `unscheduled`
+ * / `unknown` 是旧快照缺 phase / waiting 原因时的粗粒度兜底。
+ */
+export type DeployWaitPodState =
+  | 'ready'
+  | 'image-pull'
+  | 'container-start'
+  | 'not-ready'
+  | 'pending'
+  | 'scheduled'
+  | 'unscheduled'
+  | 'unknown'
+
+export interface DeployWaitPodContainer {
+  name: string
+  state: string | null
+  ready: boolean
+  waitingReason: string | null
+  waitingMessage: string | null
+}
 
 export interface DeployWaitPod {
   name: string
@@ -98,6 +126,16 @@ export interface DeployWaitPod {
   node: string | null
   ready: boolean
   restarts: number
+  /** K8s Pod phase 原值（采集器活集群快照或 runner deploy-state；旧快照为 null） */
+  phase: string | null
+  /** 当前 waiting 容器的原因原文（没有为 null） */
+  waitingReason: string | null
+  /** 当前 waiting 容器的详情原文（没有为 null） */
+  waitingMessage: string | null
+  /** 容器级事实（旧快照为空数组） */
+  containers: DeployWaitPodContainer[]
+  /** 是否明确是失败/退避类等待（ImagePullBackOff / CreateContainerError / StartError…） */
+  problem: boolean
   /** 已就绪 | 已调度，尚未就绪 | 尚未调度 | 尚未就绪，节点尚未上报 */
   stateLabel: string
   state: DeployWaitPodState
@@ -106,9 +144,15 @@ export interface DeployWaitPod {
 export interface DeployWaitPodSummary {
   total: number
   ready: number
+  /** 已调度但尚未就绪的总数（粗粒度，包含下面的细阶段） */
   scheduled: number
   unscheduled: number
   unknown: number
+  /** 细阶段计数（均为 scheduled 的子集，便于摘要里显示「其中」） */
+  imagePull: number
+  containerStart: number
+  notReady: number
+  pending: number
 }
 
 export interface DeployWaitDiagnostic {
@@ -276,7 +320,153 @@ function endSentence(value: string): string {
   return /[。.!?！？；;]$/.test(value) ? value : `${value}。`
 }
 
-function buildDiagnostics(deploy: Deploy, waited: number | null, queue: DeployWaitQueue | null): DeployWaitDiagnostic[] {
+function optionalText(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed : null
+}
+
+function containersOf(pod: DeployPod): DeployWaitPodContainer[] {
+  if (!Array.isArray(pod.containers)) return []
+  return pod.containers
+    .filter((item): item is NonNullable<typeof item> => typeof item === 'object' && item !== null)
+    .map((item) => ({
+      name: typeof item.name === 'string' ? item.name : '',
+      state: optionalText(item.state)?.toLowerCase() ?? null,
+      ready: item.ready === true,
+      waitingReason: optionalText(item.waiting_reason),
+      waitingMessage: optionalText(item.waiting_message),
+    }))
+}
+
+function waitingReasonOfPod(pod: DeployPod, containers: DeployWaitPodContainer[]): { reason: string | null; message: string | null } {
+  const podReason = optionalText(pod.waiting_reason)
+  const podMessage = optionalText(pod.waiting_message)
+  if (podReason) return { reason: podReason, message: podMessage }
+  const waiting = containers.find((item) => item.waitingReason != null)
+  return { reason: waiting?.waitingReason ?? null, message: waiting?.waitingMessage ?? podMessage }
+}
+
+/**
+ * 把 K8s 的等待原因归类成**真实可解释**的细阶段（#373）。只做关键词归类、不猜原因：
+ * ContainerCreating 同时覆盖拉镜像与创建容器，文案写「准备容器」；未知原因保留原文并
+ * 退回粗粒度状态。
+ */
+function classifyWaiting(
+  reason: string,
+  message: string | null,
+  hasNode: boolean,
+): { state: DeployWaitPodState; label: string; problem: boolean } {
+  const key = reason.toLowerCase()
+  const msg = (message ?? '').toLowerCase()
+  const imageErrors = new Set([
+    'imagepullbackoff', 'errimagepull', 'errinvalidimagename', 'invalidimagename',
+    'imageinspecterror', 'errimageneverpull', 'registryunavailable', 'pullimageerror',
+  ])
+  const imageProgress = new Set(['containercreating', 'pullimage', 'pulling', 'pullingimage'])
+  const containerErrors = new Set([
+    'createcontainererror', 'createcontainerconfigerror', 'starterror', 'runcontainererror',
+    'containercannotrun', 'crashloopbackoff',
+  ])
+  const containerProgress = new Set(['podinitializing'])
+  const problem = imageErrors.has(key) || containerErrors.has(key) || /error|fail|backoff|cannot/i.test(reason)
+
+  if (imageErrors.has(key)) {
+    if (key === 'imagepullbackoff') {
+      return { state: 'image-pull', label: '镜像拉取失败，正在退避重试（ImagePullBackOff）', problem: true }
+    }
+    const label = key === 'errimagepull'
+      ? '镜像拉取失败（ErrImagePull）'
+      : `镜像拉取失败（${reason}）`
+    return { state: 'image-pull', label, problem: true }
+  }
+  if (imageProgress.has(key)) {
+    if (key === 'containercreating') {
+      const pulling = msg.includes('pull') || msg.includes('image')
+      return {
+        state: 'image-pull',
+        label: pulling ? '正在拉取镜像，准备容器（ContainerCreating）' : '正在准备容器（ContainerCreating）',
+        problem: false,
+      }
+    }
+    return { state: 'image-pull', label: `正在拉取镜像（${reason}）`, problem: false }
+  }
+  if (containerErrors.has(key)) {
+    const labels: Record<string, string> = {
+      createcontainererror: '创建容器失败（CreateContainerError）',
+      createcontainerconfigerror: '容器配置错误（CreateContainerConfigError）',
+      starterror: '容器启动失败（StartError）',
+      runcontainererror: '运行容器失败（RunContainerError）',
+      containercannotrun: '容器无法运行（ContainerCannotRun）',
+      crashloopbackoff: '容器反复退出（CrashLoopBackOff）',
+    }
+    return { state: 'container-start', label: labels[key] ?? `容器启动异常（${reason}）`, problem: true }
+  }
+  if (containerProgress.has(key)) {
+    return { state: 'container-start', label: `正在初始化容器（${reason}）`, problem: false }
+  }
+  // 未识别的等待原因：原文照实展示，不硬塞进拉镜像/启动失败等会误导的类别。
+  return {
+    state: hasNode ? 'scheduled' : 'unknown',
+    label: `尚未就绪（${reason}）`,
+    problem: problem || /unknown/i.test(reason),
+  }
+}
+
+/** 日志空态（Pod 已创建但还没有日志）使用的统一 Pod 阶段说明（#373）。 */
+export function deployPodEmptyNotice(pod: DeployWaitPod): { title: string; description: string } | null {
+  if (pod.state === 'ready') return null
+  if (pod.state === 'unscheduled') {
+    return { title: 'Pod 尚未被调度，暂无容器日志', description: '等待调度，Pod 启动后会自动显示日志。' }
+  }
+  if (pod.state === 'scheduled') {
+    return { title: 'Pod 已调度，服务正在启动，暂无容器日志', description: '服务启动后会自动显示日志。' }
+  }
+  if (pod.state === 'pending') {
+    return {
+      title: 'Pod 已调度，处于 Pending，暂无容器日志',
+      description: '容器尚未启动，进入运行状态后会自动显示日志。',
+    }
+  }
+  if (pod.state === 'image-pull') {
+    if (pod.problem) {
+      return {
+        title: '镜像拉取失败，暂无容器日志',
+        description: `${pod.stateLabel}。${pod.waitingMessage ? `${pod.waitingMessage}。` : ''}处理镜像问题并启动容器后会自动显示日志。`,
+      }
+    }
+    return {
+      title: 'Pod 正在拉取镜像或准备容器，暂无容器日志',
+      description: '镜像拉取并启动容器后会自动显示日志。',
+    }
+  }
+  if (pod.state === 'container-start') {
+    if (pod.problem) {
+      return {
+        title: '容器创建或启动失败，暂无容器日志',
+        description: `${pod.stateLabel}。${pod.waitingMessage ? `${pod.waitingMessage}。` : ''}修复容器启动问题后会自动显示日志。`,
+      }
+    }
+    return {
+      title: 'Pod 正在初始化或启动容器，暂无容器日志',
+      description: '容器启动后会自动显示日志。',
+    }
+  }
+  if (pod.state === 'not-ready') {
+    return {
+      title: '容器已运行但服务尚未就绪，暂无容器日志',
+      description: '可能正在加载模型或等待就绪检查，容器输出后会自动显示日志。',
+    }
+  }
+  return { title: 'Pod 状态暂未确认，暂无容器日志', description: '等待 Pod 阶段上报后会自动显示日志。' }
+}
+
+function buildDiagnostics(
+  deploy: Deploy,
+  waited: number | null,
+  queue: DeployWaitQueue | null,
+  pods: readonly DeployWaitPod[],
+): DeployWaitDiagnostic[] {
   const rows: DeployWaitDiagnostic[] = []
   const rawQueuePhase = typeof deploy.queue?.phase === 'string' ? deploy.queue.phase.trim() : ''
   if (rawQueuePhase) rows.push({ label: '队列阶段原文', value: rawQueuePhase })
@@ -300,6 +490,25 @@ function buildDiagnostics(deploy: Deploy, waited: number | null, queue: DeployWa
   const reason = typeof deploy.reason === 'string' ? deploy.reason.trim() : ''
   if (reason) rows.push({ label: '调度原因原文', value: reason })
   if (waited != null) rows.push({ label: '等待秒数', value: String(waited) })
+  // #373：Pod 细阶段依据的原文（phase / waiting reason / message / 容器状态）只放进
+  // 可折叠诊断，主区用可读中文表达；旧快照没有这些字段时不伪造。
+  for (const pod of pods) {
+    if (pod.phase) rows.push({ label: `Pod ${pod.name} 阶段原文`, value: pod.phase })
+    if (pod.waitingReason) rows.push({ label: `Pod ${pod.name} 等待原因`, value: pod.waitingReason })
+    if (pod.waitingMessage) rows.push({ label: `Pod ${pod.name} 等待详情`, value: pod.waitingMessage })
+    for (const container of pod.containers) {
+      if (!container.state && !container.waitingReason && !container.waitingMessage && !container.ready) continue
+      const parts: string[] = []
+      if (container.state) parts.push(container.state)
+      if (container.ready) parts.push('ready')
+      if (container.waitingReason) parts.push(container.waitingReason)
+      if (container.waitingMessage) parts.push(container.waitingMessage)
+      rows.push({
+        label: `Pod ${pod.name} 容器 ${container.name || '默认'}`,
+        value: parts.join(' · '),
+      })
+    }
+  }
   rows.push({ label: '数据来源', value: '部署快照（deploy-state）' })
   return rows
 }
@@ -315,6 +524,10 @@ function currentStepOf(stage: DeployWaitStage): DeployWaitStepKey | null {
     case 'running':
     case 'scheduled':
     case 'starting':
+    case 'image-pull':
+    case 'container-start':
+    case 'not-ready':
+    case 'pod-pending':
       return 'starting'
     case 'pods-ready':
     case 'ready':
@@ -329,7 +542,10 @@ function statusOf(stage: DeployWaitStage): DeployWaitStatus {
   if (stage === 'blocked') return 'blocked'
   if (stage === 'running') return 'running'
   if (stage === 'pods-ready') return 'ready'
-  if (stage === 'starting' || stage === 'scheduled') return 'starting'
+  if (
+    stage === 'starting' || stage === 'scheduled' || stage === 'image-pull' ||
+    stage === 'container-start' || stage === 'not-ready' || stage === 'pod-pending'
+  ) return 'starting'
   return 'waiting'
 }
 
@@ -341,6 +557,10 @@ function statusLabelOf(stage: DeployWaitStage): string {
     case 'running': return '运行中'
     case 'scheduled':
     case 'starting': return '启动中'
+    case 'image-pull': return '拉取镜像'
+    case 'container-start': return '启动容器'
+    case 'not-ready': return '等待就绪'
+    case 'pod-pending': return 'Pod Pending'
     case 'pods-ready': return '即将就绪'
     case 'ready': return '已就绪'
     case 'blocked': return '已阻塞'
@@ -408,11 +628,44 @@ export function describeDeployWait(
   const podViews: DeployWaitPod[] = podList.map((pod) => {
     const node = typeof pod.node === 'string' && pod.node.trim() ? pod.node.trim() : null
     const ready = Boolean(pod.ready)
+    const phase = optionalText(pod.phase)
+    const containers = containersOf(pod)
+    const waiting = waitingReasonOfPod(pod, containers)
+    const phaseKey = (phase ?? '').toUpperCase()
     let state: DeployWaitPodState
     let stateLabel: string
+    let problem = false
     if (ready) {
       state = 'ready'
       stateLabel = '已就绪'
+    } else if (waiting.reason) {
+      const fine = classifyWaiting(waiting.reason, waiting.message, node !== null)
+      state = fine.state
+      stateLabel = fine.label
+      problem = fine.problem
+    } else if (phaseKey === 'RUNNING' || containers.some((item) => item.state === 'running')) {
+      // 容器已运行但 Pod 还不是 Ready：只能确定「尚未就绪」，具体是模型加载、
+      // 权重初始化还是就绪探针失败无法从快照区分，文案保留可能性而非断言。
+      state = 'not-ready'
+      stateLabel = '容器已运行，服务尚未就绪'
+    } else if (phaseKey === 'PENDING') {
+      if (node) {
+        state = 'pending'
+        stateLabel = '已调度，Pod 处于 Pending'
+      } else if (awaitingSchedule) {
+        state = 'unscheduled'
+        stateLabel = '尚未调度（Pending）'
+      } else {
+        state = 'unknown'
+        stateLabel = 'Pod 处于 Pending，节点尚未上报'
+      }
+    } else if (phaseKey === 'FAILED') {
+      state = 'not-ready'
+      stateLabel = 'Pod 已失败（Failed）'
+      problem = true
+    } else if (phaseKey === 'SUCCEEDED') {
+      state = 'not-ready'
+      stateLabel = 'Pod 已结束（Succeeded），但尚未就绪'
     } else if (node) {
       state = 'scheduled'
       stateLabel = '已调度，尚未就绪'
@@ -429,6 +682,11 @@ export function describeDeployWait(
       node,
       ready,
       restarts: pod.restarts ?? 0,
+      phase,
+      waitingReason: waiting.reason,
+      waitingMessage: waiting.message,
+      containers,
+      problem,
       stateLabel,
       state,
     }
@@ -437,16 +695,21 @@ export function describeDeployWait(
   const podSummary: DeployWaitPodSummary = {
     total: podViews.length,
     ready: podViews.filter((pod) => pod.state === 'ready').length,
-    scheduled: podViews.filter((pod) => pod.state === 'scheduled').length,
+    // 粗粒度「已调度未就绪」保留原语义：有节点且未就绪；细阶段计数是它的子集。
+    scheduled: podViews.filter((pod) => !pod.ready && pod.node !== null).length,
     unscheduled: podViews.filter((pod) => pod.state === 'unscheduled').length,
     unknown: podViews.filter((pod) => pod.state === 'unknown').length,
+    imagePull: podViews.filter((pod) => pod.state === 'image-pull').length,
+    containerStart: podViews.filter((pod) => pod.state === 'container-start').length,
+    notReady: podViews.filter((pod) => pod.state === 'not-ready').length,
+    pending: podViews.filter((pod) => pod.state === 'pending').length,
   }
 
   const podText = podViews
     .map((pod) => {
       const nodeText = pod.node
         ? `节点 ${pod.node}`
-        : pod.stateLabel === '尚未调度'
+        : pod.state === 'unscheduled'
           ? '节点未分配'
           : '节点未上报'
       const restartText = pod.restarts > 0 ? `，已重启 ${pod.restarts} 次` : ''
@@ -476,7 +739,11 @@ export function describeDeployWait(
     else if (queueStatusKnown === 'unknown') inQueue = null
     else if (queuePhase === 'inqueue') inQueue = true
     else if (queuePhase === 'pending' || queuePhase === 'running' || queuePhase === 'completed') inQueue = false
-    else if (stage === 'starting' || stage === 'scheduled' || stage === 'pods-ready' || stage === 'ready' || stage === 'running') inQueue = false
+    else if (
+      stage === 'starting' || stage === 'scheduled' || stage === 'pods-ready' || stage === 'ready' ||
+      stage === 'running' || stage === 'image-pull' || stage === 'container-start' ||
+      stage === 'not-ready' || stage === 'pod-pending'
+    ) inQueue = false
     else inQueue = null
     return {
       kind,
@@ -496,7 +763,7 @@ export function describeDeployWait(
       podSummary,
       readableReason,
       rawReason,
-      diagnostics: buildDiagnostics(deploy, waited, queue),
+      diagnostics: buildDiagnostics(deploy, waited, queue, podViews),
     }
   }
 
@@ -528,6 +795,76 @@ export function describeDeployWait(
         'Pod 已就绪，等待服务可用',
         `${waitedText}共 ${podViews.length} 个 Pod，均已就绪，正在等待服务地址与就绪检查完成。${podStateText}`,
         '无需重复提交；服务就绪后会自动进入后续步骤。',
+      )
+    }
+    // #373：有真实 Pod phase / waiting reason / 容器状态时，结论细化到具体阶段；
+    // 旧快照（只有 node/ready）继续走下面的粗粒度「已调度，服务正在启动」。
+    const fineStates = new Set<DeployWaitPodState>(['image-pull', 'container-start', 'not-ready', 'pending'])
+    const finePods = podViews.filter((pod) => fineStates.has(pod.state))
+    if (finePods.length > 0) {
+      const sameStage = (state: DeployWaitPodState): boolean => finePods.every((pod) => pod.state === state)
+      const troubled = finePods.filter((pod) => pod.problem)
+      const progressing = finePods.filter((pod) => !pod.problem)
+      const namesOf = (items: DeployWaitPod[]): string =>
+        items.map((pod) => `${pod.name}（${pod.stateLabel}）`).join('；')
+      let stage: DeployWaitStage = 'starting'
+      let title = 'Pod 正在启动，各阶段状态不一致'
+      let fineText = ''
+      let next = '无需重复提交；Pod 阶段变化后本页会自动更新，可查看服务 Pod 日志了解进度。'
+
+      if (sameStage('image-pull')) {
+        stage = 'image-pull'
+        if (troubled.length > 0) {
+          title = '镜像拉取失败，服务尚未就绪'
+          fineText = `镜像拉取失败：${namesOf(troubled)}。`
+          if (progressing.length > 0) fineText += `另有 Pod 正在准备容器或拉取镜像：${namesOf(progressing)}。`
+          next = '查看下方 Pod 等待原因以及镜像地址、拉取凭据；修复后本页会自动更新，无需重复提交。'
+        } else {
+          title = 'Pod 正在拉取镜像或准备容器'
+          fineText = `正在拉取镜像 / 准备容器：${namesOf(finePods)}。`
+          next = '无需重复提交；镜像准备好并开始启动容器后本页会自动更新。'
+        }
+      } else if (sameStage('container-start')) {
+        stage = 'container-start'
+        if (troubled.length > 0) {
+          title = '容器创建或启动失败，服务尚未就绪'
+          fineText = `容器创建 / 启动异常：${namesOf(troubled)}。`
+          if (progressing.length > 0) fineText += `另有 Pod 正在初始化容器：${namesOf(progressing)}。`
+          next = '查看下方 Pod 等待原因与容器事件；修复后本页会自动更新，无需重复提交。'
+        } else {
+          title = 'Pod 正在初始化或启动容器'
+          fineText = `容器启动中：${namesOf(finePods)}。`
+          next = '无需重复提交；容器启动后本页会自动更新。'
+        }
+      } else if (sameStage('not-ready')) {
+        stage = 'not-ready'
+        if (troubled.length > 0) {
+          title = 'Pod 处于失败或未就绪状态，服务尚未就绪'
+          fineText = `Pod 状态异常：${namesOf(troubled)}。`
+          next = '查看下方 Pod 阶段与等待详情以及容器日志，确认容器退出或就绪检查失败原因。'
+        } else {
+          title = '容器已运行，服务正在加载模型或等待就绪'
+          fineText = '容器已运行，服务尚未就绪；可能正在加载模型或等待就绪检查，当前快照无法区分具体一步。'
+          next = '无需重复提交；服务加载模型并通过就绪检查后会自动更新，可查看服务 Pod 日志了解进度。'
+        }
+      } else if (sameStage('pending')) {
+        stage = 'pod-pending'
+        title = 'Pod 已调度，处于 Pending，正在等待启动'
+        fineText = `Pod 仍处于 Pending：${namesOf(finePods)}。`
+        next = '无需重复提交；Pod 进入运行状态后本页会自动更新，可查看下方 Pod 等待原因。'
+      } else {
+        // 多个 Pod 处在不同细阶段（例如一个拉镜像、一个等待就绪）：不拿其中某一个
+        // 代表全部，主标题保持中性，逐 Pod 的真实阶段在下面列出。
+        fineText = troubled.length > 0
+          ? `处于异常等待的 Pod：${namesOf(troubled)}。`
+          : '各 Pod 当前启动阶段不同。'
+      }
+      return make(
+        'starting',
+        stage,
+        title,
+        `${waitedText}共 ${podViews.length} 个 Pod，其中 ${podViews.length - notReady.length} 个已就绪、${notReady.length} 个尚未就绪。${fineText}${queueText}${queuePhaseText}${podStateText}`,
+        next,
       )
     }
     if (anyScheduled) {

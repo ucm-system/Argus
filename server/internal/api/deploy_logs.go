@@ -650,15 +650,18 @@ type deployPodsSnapshot struct {
 }
 
 type deployPodSnap struct {
-	name       string
-	role       string
-	node       string
-	ready      bool
-	restarts   int
-	startedAt  string
-	lastSeenAt string
-	containers []deployContainerSnap
-	segments   []deploySegmentSnap
+	name           string
+	role           string
+	node           string
+	phase          string
+	waitingReason  string
+	waitingMessage string
+	ready          bool
+	restarts       int
+	startedAt      string
+	lastSeenAt     string
+	containers     []deployContainerSnap
+	segments       []deploySegmentSnap
 }
 
 // deploySegmentSnap 是 pods.json 里的一段区间事实（segmentInfo 的读取端子集）。
@@ -671,11 +674,15 @@ type deploySegmentSnap struct {
 }
 
 type deployContainerSnap struct {
-	name          string // 采集器看到的容器名（单容器 Pod 的日志流对应默认容器 ""）
-	restarts      int
-	lastExit      string
-	logError      string
-	logErrorSince string
+	name           string // 采集器看到的容器名（单容器 Pod 的日志流对应默认容器 ""）
+	restarts       int
+	lastExit       string
+	ready          bool
+	state          string
+	waitingReason  string
+	waitingMessage string
+	logError       string
+	logErrorSince  string
 }
 
 func (s *deployPodsSnapshot) podNames() []string {
@@ -752,19 +759,26 @@ func readDeployPodsSnapshot(logsDir string) *deployPodsSnapshot {
 		Namespace   string `json:"namespace"`
 		AccessError string `json:"access_error"`
 		Pods        []struct {
-			Name       string `json:"name"`
-			Role       string `json:"role"`
-			Node       string `json:"node"`
-			Ready      bool   `json:"ready"`
-			Restarts   int    `json:"restarts"`
-			StartedAt  string `json:"started_at"`
-			LastSeenAt string `json:"last_seen_at"`
-			Containers []struct {
-				Name          string `json:"name"`
-				Restarts      int    `json:"restarts"`
-				LastExit      string `json:"last_exit"`
-				LogError      string `json:"log_error"`
-				LogErrorSince string `json:"log_error_since"`
+			Name           string `json:"name"`
+			Role           string `json:"role"`
+			Node           string `json:"node"`
+			Phase          string `json:"phase"`
+			WaitingReason  string `json:"waiting_reason"`
+			WaitingMessage string `json:"waiting_message"`
+			Ready          bool   `json:"ready"`
+			Restarts       int    `json:"restarts"`
+			StartedAt      string `json:"started_at"`
+			LastSeenAt     string `json:"last_seen_at"`
+			Containers     []struct {
+				Name           string `json:"name"`
+				Restarts       int    `json:"restarts"`
+				LastExit       string `json:"last_exit"`
+				Ready          bool   `json:"ready"`
+				State          string `json:"state"`
+				WaitingReason  string `json:"waiting_reason"`
+				WaitingMessage string `json:"waiting_message"`
+				LogError       string `json:"log_error"`
+				LogErrorSince  string `json:"log_error_since"`
 			} `json:"containers"`
 			Segments []struct {
 				Container string `json:"container"`
@@ -783,10 +797,13 @@ func readDeployPodsSnapshot(logsDir string) *deployPodsSnapshot {
 		if p.Name == "" {
 			continue
 		}
-		e := &deployPodSnap{name: p.Name, role: p.Role, node: p.Node, ready: p.Ready, restarts: p.Restarts,
+		e := &deployPodSnap{name: p.Name, role: p.Role, node: p.Node, phase: p.Phase,
+			waitingReason: p.WaitingReason, waitingMessage: p.WaitingMessage,
+			ready: p.Ready, restarts: p.Restarts,
 			startedAt: p.StartedAt, lastSeenAt: p.LastSeenAt}
 		for _, c := range p.Containers {
 			e.containers = append(e.containers, deployContainerSnap{name: c.Name, restarts: c.Restarts, lastExit: c.LastExit,
+				ready: c.Ready, state: c.State, waitingReason: c.WaitingReason, waitingMessage: c.WaitingMessage,
 				logError: c.LogError, logErrorSince: c.LogErrorSince})
 		}
 		for _, s := range p.Segments {
@@ -951,10 +968,14 @@ func deployPodLogSegments(logsDir, pod string) []string {
 func deployLogPods(pods []string, logsDir string) []map[string]any {
 	facts := deployPodFacts(logsDir)
 	type containerView struct {
-		name          string
-		size          int64
-		logError      string
-		logErrorSince string
+		name           string
+		size           int64
+		logError       string
+		logErrorSince  string
+		ready          bool
+		state          string
+		waitingReason  string
+		waitingMessage string
 	}
 	out := make([]map[string]any, 0, len(pods))
 	for _, p := range pods {
@@ -972,6 +993,8 @@ func deployLogPods(pods []string, logsDir string) []map[string]any {
 			v := containerView{name: st.container, size: csize}
 			if cs := fct.container(st.container); cs != nil {
 				v.logError, v.logErrorSince = cs.logError, cs.logErrorSince
+				v.ready, v.state = cs.ready, cs.state
+				v.waitingReason, v.waitingMessage = cs.waitingReason, cs.waitingMessage
 			}
 			views = append(views, v)
 		}
@@ -980,7 +1003,11 @@ func deployLogPods(pods []string, logsDir string) []map[string]any {
 			streamed[v.name] = true
 		}
 		for _, cs := range fct.unstreamedContainers(streamed) {
-			views = append(views, containerView{name: cs.name, logError: cs.logError, logErrorSince: cs.logErrorSince})
+			views = append(views, containerView{
+				name: cs.name, logError: cs.logError, logErrorSince: cs.logErrorSince,
+				ready: cs.ready, state: cs.state,
+				waitingReason: cs.waitingReason, waitingMessage: cs.waitingMessage,
+			})
 		}
 		sort.SliceStable(views, func(i, j int) bool {
 			if (views[i].name == "") != (views[j].name == "") {
@@ -991,6 +1018,18 @@ func deployLogPods(pods []string, logsDir string) []map[string]any {
 		containers := make([]map[string]any, 0, len(views))
 		for _, v := range views {
 			c := map[string]any{"name": v.name, "size_bytes": v.size}
+			if v.ready {
+				c["ready"] = true
+			}
+			if v.state != "" {
+				c["state"] = v.state
+			}
+			if v.waitingReason != "" {
+				c["waiting_reason"] = v.waitingReason
+			}
+			if v.waitingMessage != "" {
+				c["waiting_message"] = v.waitingMessage
+			}
 			if v.logError != "" {
 				c["log_error"] = v.logError
 				if v.logErrorSince != "" {
@@ -1010,6 +1049,15 @@ func deployLogPods(pods []string, logsDir string) []map[string]any {
 			"containers": containers,
 		}
 		if fct != nil {
+			if fct.phase != "" {
+				podView["phase"] = fct.phase
+			}
+			if fct.waitingReason != "" {
+				podView["waiting_reason"] = fct.waitingReason
+			}
+			if fct.waitingMessage != "" {
+				podView["waiting_message"] = fct.waitingMessage
+			}
 			if fct.startedAt != "" {
 				podView["started_at"] = fct.startedAt
 			}
@@ -1035,7 +1083,8 @@ func (p *deployPodSnap) unstreamedContainers(streamed map[string]bool) []deployC
 			name = ""
 		}
 		if !streamed[name] {
-			out = append(out, deployContainerSnap{name: name, logError: c.logError, logErrorSince: c.logErrorSince})
+			c.name = name
+			out = append(out, c)
 		}
 	}
 	return out

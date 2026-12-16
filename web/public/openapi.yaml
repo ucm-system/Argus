@@ -4642,7 +4642,21 @@ components:
           type: [string, 'null']
         phase:
           type: [string, 'null']
-          description: K8s Pod phase 原值（只补不改状态）
+          description: |
+            K8s Pod phase 原值（只补不改状态）。runner 的 deploy-state.json 从
+            genet-deploy 1.0.22 起写入（Genet release 返回的 Pod phase）；采集器的
+            活集群快照（pods.json）有 phase 时优先，旧快照缺省时保留 runner 的值。
+        waiting_reason:
+          type: [string, 'null']
+          description: |
+            当前处于 waiting 的容器原因原文（K8s `containerStatuses[].state.waiting.reason`，
+            如 ImagePullBackOff / ContainerCreating / CreateContainerError / StartError）。
+            来自采集器的活集群快照；旧快照缺省。完整信息见 `containers[].waiting_reason`。
+        waiting_message:
+          type: [string, 'null']
+          description: |
+            当前 waiting 原因的详情原文（K8s `state.waiting.message`），原样透传供诊断；
+            没有等待原因时缺省。
         ready:
           type: boolean
           description: 就绪判定取 Pod conditions，平台不自行判定"服务可用"（Endpoint 是权威结果）
@@ -4774,6 +4788,15 @@ components:
           type: integer
           format: int32
           description: 容器最大重启次数（>0 会产生 gap）
+        phase:
+          type: [string, 'null']
+          description: K8s Pod phase 原值（采集器快照；旧快照缺省）
+        waiting_reason:
+          type: [string, 'null']
+          description: 当前 waiting 容器的原因原文（采集器快照；旧快照缺省）
+        waiting_message:
+          type: [string, 'null']
+          description: 当前 waiting 容器的详情原文（采集器快照；旧快照缺省）
         started_at:
           type: [string, 'null']
           format: date-time
@@ -4815,6 +4838,21 @@ components:
         log_error_since:
           type: string
           description: 该错误（log_error）首次出现的时间（RFC3339）
+        ready:
+          type: boolean
+          description: 该容器当前是否 Ready（K8s containerStatuses[].ready；旧采集器快照缺省）
+        state:
+          type: string
+          enum: [waiting, running, terminated]
+          description: 该容器当前状态原文（采集器快照；旧快照缺省）
+        waiting_reason:
+          type: string
+          description: |
+            容器处于 waiting 时的原因原文（K8s `state.waiting.reason`，如
+            ImagePullBackOff / ContainerCreating / CreateContainerError / StartError）。
+        waiting_message:
+          type: string
+          description: 容器处于 waiting 时的详情原文（K8s `state.waiting.message`），原样透传供诊断。
 
     DeployLogEntry:
       type: object

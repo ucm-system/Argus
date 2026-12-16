@@ -76,6 +76,9 @@ type PodRef struct {
 	Node     string `json:"node,omitempty"` // 已调度才有值（queued 阶段为空）
 	Restarts int    `json:"restarts,omitempty"`
 	Ready    bool   `json:"ready,omitempty"`
+	// Phase 是 Genet release 返回的 Pod phase 原值（Pending / Running / …，#373）。
+	// 旧 runner 不写；采集器的活集群快照（/deploy pods[].phase）优先于它。
+	Phase string `json:"phase,omitempty"`
 }
 
 // QueueWatermark 是队列观测快照：全局水位计数（§9.1）加上 Genet 任务级队列项
@@ -237,6 +240,9 @@ func (s *DeployState) validate() error {
 		}
 		if p.Restarts < 0 {
 			return fmt.Errorf("deploystate: pods[%d].restarts is negative", i)
+		}
+		if strings.ContainsAny(p.Phase, "\r\n") || len([]rune(p.Phase)) > 32 {
+			return fmt.Errorf("deploystate: pods[%d].phase malformed", i)
 		}
 	}
 	if q := s.Queue; q != nil {

@@ -43,6 +43,9 @@
 #   修复启发式回退被 set -e 打成静默 exit 1（函数尾部 && 链 + 无 return 0）；模型路径启发式
 #   支持字面量 \n 脚本体与引号包裹形态，解析不到不导出空 AG_MODEL_PATH；POST body 改走
 #   stdin（Windows ANSI 代码页会把 argv 里的非 ASCII 转成 GBK，且避开单参数长度上限）。
+#   v1.0.22 = Pod 阶段来源补齐（issue #373）：deploy-state.json 的 pods[] 新增 phase
+#   （Genet release 返回的 Pod phase 原值，缺失回落 status），等待卡据此显示 Pending /
+#   Running；拉镜像 / 容器启动 / 等待就绪等更细状态由平台采集器的活集群快照提供。
 #   v1.0.20 = 任务级调度队列观测：低频查 Genet /api/open/queue/services（按 releaseName +
 #   namespace 匹配本任务），把 queuePosition/queueStatus/phase/waitingSeconds/totalQueued/
 #   blockReason/podGroupConditions 等写入 deploy-state.queue；旧 Genet 无该接口/调用失败时
