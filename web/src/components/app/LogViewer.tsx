@@ -5,10 +5,14 @@ import { Dialog } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
 import { LogToolbar } from '@/components/app/LogToolbar'
+import { LogReaderControls, useLogFilterShortcut } from '@/components/app/LogReaderControls'
+import { AnsiLineContent, AnsiText, LogLineRow, LogNewLinesButton, LogTerminalFrame } from '@/components/app/LogTerminal'
 import type { ApiErrorBody } from '@/api/types'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
+import { parseAnsiLines, sliceAnsiSegments } from '@/lib/ansi-log'
 import { logMarkerTone } from '@/lib/log-markers'
-import { isTqdmProgressLine, splitLogLines, countFoldedRevisions } from '@/lib/log-text'
+import { isTqdmProgressLine, countFoldedRevisions } from '@/lib/log-text'
+import { useLogViewPrefs } from '@/lib/log-view-prefs'
 import { cn, copyText } from '@/lib/utils'
 
 /** 后端 404 的 `detail.reason`：Pod 还没起来 / 还没写日志——不是错误，是「等」（#D）。 */
@@ -106,9 +110,29 @@ export function LogViewer({
   expandDescription?: ReactNode
 }) {
   const toast = useToast()
-  const lines = useMemo(() => splitLogLines(text), [text])
+  const [prefs] = useLogViewPrefs()
+  const [filter, setFilter] = useState('')
+  const filterRef = useRef<HTMLInputElement>(null)
+  const parsed = useMemo(() => parseAnsiLines(text), [text])
+  const lines = parsed.lines
   const foldedRevisions = useMemo(() => countFoldedRevisions(text), [text])
-  const follow = useFollowScroll(text, lines.length > 0)
+  // 筛选 / 字号 / 换行 / 行号变化或新日志到达时，跟随中的面板都重新贴底；暂停时不动视口。
+  const follow = useFollowScroll(
+    `${filter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}\u0000${text}`,
+    lines.length > 0,
+    appended,
+  )
+  const hasFilter = filter !== ''
+  const query = filter.toLowerCase()
+  const visibleLines = useMemo(() => {
+    if (!hasFilter) return lines.map((line, index) => ({ line, index }))
+    return lines.flatMap((line, index) =>
+      line.plain.toLowerCase().includes(query) ? [{ line, index }] : [],
+    )
+  }, [lines, hasFilter, query])
+  const totalLines = lines.length
+  const visibleCount = visibleLines.length
+  const lineNumberWidthCh = Math.max(2, String(totalLines).length)
   const notReady = isLogNotReady(error)
   /**
    * 「展开」打开的是弹窗（#203）：内嵌面板不再取消高度上限把整页撑长。
@@ -132,6 +156,7 @@ export function LogViewer({
    * 因此找不到目标；这里等内嵌面板挂回去后自己把焦点还给展开按钮，键盘用户不会掉到 body。
    */
   const panelRef = useRef<HTMLDivElement>(null)
+  useLogFilterShortcut(panelRef, filterRef)
   const closeDialog = () => {
     setExpanded(false)
     requestAnimationFrame(() => {
@@ -142,7 +167,7 @@ export function LogViewer({
   }
 
   const copyAll = async () => {
-    const ok = await copyText(lines.join('\n'))
+    const ok = await copyText(parsed.lines.map((line) => line.plain).join('\n'))
     toast({ title: ok ? '已复制日志' : '复制失败，请手动选择文本', tone: ok ? 'ok' : 'err' })
   }
 
@@ -152,7 +177,11 @@ export function LogViewer({
   ].filter(Boolean).join(' · ') || undefined)
 
   const panel = (
-    <div ref={panelRef} className={cn('flex min-w-0 flex-col gap-2', (stretch || dialogOpen) && 'min-h-0 flex-1', className)}>
+    <div
+      ref={panelRef}
+      data-log-panel=""
+      className={cn('flex min-w-0 flex-col gap-2', (stretch || dialogOpen) && 'min-h-0 flex-1', className)}
+    >
       <LogToolbar
         testIdPrefix={testIdPrefix}
         source={source}
@@ -168,6 +197,15 @@ export function LogViewer({
         onCopy={text ? () => void copyAll() : undefined}
         expanded={expanded}
         onToggleExpand={stretch ? undefined : dialogOpen ? closeDialog : () => setExpanded(true)}
+      />
+
+      <LogReaderControls
+        testIdPrefix={testIdPrefix}
+        query={filter}
+        onQueryChange={setFilter}
+        total={totalLines}
+        visible={visibleCount}
+        inputRef={filterRef}
       />
 
       {truncated ? (
@@ -231,9 +269,10 @@ export function LogViewer({
               {error.code}：{error.message}（已收到的日志保留，下一轮会自动重试）
             </p>
           ) : null}
-          <div
+          <LogTerminalFrame
+            prefs={prefs}
             className={cn(
-              'relative min-w-0 overflow-hidden rounded-md bg-terminal',
+              'relative min-w-0 overflow-hidden rounded-md',
               (stretch || dialogOpen) && 'flex min-h-0 flex-1 flex-col',
             )}
           >
@@ -245,13 +284,32 @@ export function LogViewer({
               </div>
             ) : lines.length === 0 ? (
               <p className="px-4 py-6 text-center text-xs text-log-muted">还没有日志</p>
+            ) : visibleCount === 0 ? (
+              <div
+                data-testid={`${testIdPrefix}-filter-empty`}
+                role="status"
+                className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-log-muted"
+              >
+                <p className="break-all">没有匹配“{filter}”的日志行</p>
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-filter-empty-clear`}
+                  onClick={() => {
+                    setFilter('')
+                    filterRef.current?.focus()
+                  }}
+                  className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-xs font-medium text-fg-2 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                  清空筛选
+                </button>
+              </div>
             ) : (
               <div
                 ref={attachScroller}
                 onScroll={follow.onScroll}
                 data-testid={`${testIdPrefix}-scroller`}
                 className={cn(
-                  'overflow-auto px-4 py-3 font-mono text-xs leading-[22px]',
+                  'overflow-auto px-4 py-3',
                   stretch || dialogOpen
                     ? 'min-h-0 flex-1'
                     : live
@@ -261,40 +319,54 @@ export function LogViewer({
                 role="log"
                 aria-live="off"
               >
-                {lines.map((line, index) => {
+                {visibleLines.map(({ line, index }) => {
                   // 平台标记行（restart / gap / terminated / collection stopped）：分隔样式，
                   // 行内容原样输出（用户要复制去搜）。不染底、不加框——一条黄字 + 两侧发丝线够了，
                   // 染底圆角条在黑底上像一张不可点的告警卡。
-                  const markerTone = logMarkerTone(line)
+                  const markerTone = logMarkerTone(line.plain)
+                  const lineNumber = index + 1
+                  const lineNumberTestId = `${testIdPrefix}-line-no`
                   if (markerTone) {
                     return (
-                      <div
+                      <LogLineRow
                         key={index}
-                        data-testid="log-marker"
-                        data-marker-tone={markerTone}
+                        testId="log-marker"
+                        markerTone={markerTone}
+                        showLineNumbers={prefs.lineNumbers}
+                        lineNumber={lineNumber}
+                        lineNumberTestId={lineNumberTestId}
+                        lineNumberWidthCh={lineNumberWidthCh}
+                        wrap
                         className={cn(
-                          'my-1 flex items-center gap-3 text-center text-xs',
+                          'my-1 text-center',
                           markerTone === 'warn' && 'text-log-warn',
                           markerTone === 'danger' && 'text-log-error',
                           markerTone === 'neutral' && 'text-log-muted',
                         )}
+                        contentClassName="flex min-w-0 flex-1 items-center gap-3 text-center"
                       >
                         <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
-                        <span className="whitespace-pre-wrap break-all">{line}</span>
+                        <span className="whitespace-pre-wrap break-all">
+                          <AnsiLineContent line={line} />
+                        </span>
                         <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
-                      </div>
+                      </LogLineRow>
                     )
                   }
-                  const kind = classify(line)
-                  const match = TIME_RE.exec(line)
-                  const progress = isTqdmProgressLine(line)
+                  const kind = classify(line.plain)
+                  const match = TIME_RE.exec(line.plain)
+                  const progress = isTqdmProgressLine(line.plain)
                   return (
-                    <div
+                    <LogLineRow
                       key={index}
-                      data-testid={`${testIdPrefix}-line`}
-                      data-log-progress={progress ? 'tqdm' : undefined}
+                      testId={`${testIdPrefix}-line`}
+                      progress={progress}
+                      showLineNumbers={prefs.lineNumbers}
+                      lineNumber={lineNumber}
+                      lineNumberTestId={lineNumberTestId}
+                      lineNumberWidthCh={lineNumberWidthCh}
+                      wrap={prefs.wrap}
                       className={cn(
-                        'w-max min-w-full whitespace-pre',
                         LINE_CLASS[kind],
                         progress && 'text-log-ok',
                         kind === 'restart' && 'border-l-[3px] border-warn pl-2',
@@ -304,20 +376,27 @@ export function LogViewer({
                       {match ? (
                         <>
                           <span className="text-log-muted">{match[0].trim()}</span>
-                          {line.slice(match[0].length)}
+                          <AnsiText segments={sliceAnsiSegments(line.segments, match[0].length)} />
                         </>
                       ) : (
-                        line
+                        <AnsiLineContent line={line} />
                       )}
-                    </div>
+                    </LogLineRow>
                   )
                 })}
               </div>
             )}
-          </div>
+            {follow.unread > 0 ? (
+              <LogNewLinesButton
+                count={follow.unread}
+                onResume={follow.resume}
+                testId={`${testIdPrefix}-new-logs`}
+              />
+            ) : null}
+          </LogTerminalFrame>
           {foldedRevisions > 0 ? (
             <p data-testid={`${testIdPrefix}-folded`} className="text-2xs leading-4 text-fg-3">
-              已按终端语义折叠 {foldedRevisions} 次回车（\r）进度刷新，只显示最后一次；下载仍是原始文件。
+              已按终端语义折叠 {foldedRevisions} 次回车（\r）进度刷新；下载仍是原始文件。
             </p>
           ) : null}
         </>

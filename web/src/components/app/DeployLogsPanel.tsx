@@ -4,6 +4,8 @@ import { api, isApiClientError } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Deploy, DeployLogEntry, DeployLogPod, DeployLogs, DeployPod } from '@/api/types'
 import { LogToolbar } from '@/components/app/LogToolbar'
+import { LogReaderControls, useLogFilterShortcut } from '@/components/app/LogReaderControls'
+import { AnsiLineContent, LogLineRow, LogNewLinesButton, LogTerminalFrame } from '@/components/app/LogTerminal'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -13,8 +15,10 @@ import { LOG_POLL_INTERVAL_MS } from '@/hooks/useLogTail'
 import { formatBytes, saveBlob } from '@/lib/download'
 import { describeDeployWait } from '@/lib/deploy-wait'
 import { stripErrorCodePrefix } from '@/lib/error-format'
+import { emptyAnsiStyle, parseAnsiLines, type AnsiLine } from '@/lib/ansi-log'
 import { logMarkerTone } from '@/lib/log-markers'
-import { isTqdmProgressLine, splitLogLines } from '@/lib/log-text'
+import { isTqdmProgressLine } from '@/lib/log-text'
+import { useLogViewPrefs, type LogViewPrefs } from '@/lib/log-view-prefs'
 import { cn } from '@/lib/utils'
 
 /**
@@ -52,36 +56,57 @@ function formatGapTime(value: string): string {
   return date.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
-function LogBlock({ entry }: { entry: DeployLogEntry }) {
+interface DeployLogRow {
+  line: AnsiLine
+  /** 该行在 entry 内的下标（key 用） */
+  index: number
+  /** 终端里的原始行号（1 起；服务端 offset 是 0 起的行偏移） */
+  lineNumber: number
+}
+
+function LogBlock({
+  rows,
+  prefs,
+  lineNumberWidthCh,
+}: {
+  rows: DeployLogRow[]
+  prefs: LogViewPrefs
+  lineNumberWidthCh: number
+}) {
   return (
-    <pre className="min-w-full font-mono text-xs leading-[22px]">
-      {splitLogLines(entry.text).map((line, index) => {
+    <div>
+      {rows.map(({ line, index, lineNumber }) => {
         // 与 LogViewer 同一套语义：标记行是分隔条，不是正文；内容原样保留。
-        const markerTone = logMarkerTone(line)
+        const markerTone = logMarkerTone(line.plain)
         return (
-          <span
-            key={`${entry.pod}-${entry.offset}-${index}`}
-            data-testid={markerTone ? 'log-marker' : 'deploy-log-line'}
-            data-marker-tone={markerTone ?? undefined}
-            data-log-progress={isTqdmProgressLine(line) ? 'tqdm' : undefined}
+          <LogLineRow
+            key={index}
+            testId={markerTone ? 'log-marker' : 'deploy-log-line'}
+            markerTone={markerTone}
+            progress={isTqdmProgressLine(line.plain)}
+            showLineNumbers={prefs.lineNumbers}
+            lineNumber={lineNumber}
+            lineNumberTestId="deploy-log-line-no"
+            lineNumberWidthCh={lineNumberWidthCh}
+            wrap={markerTone ? true : prefs.wrap}
             className={cn(
-              'block w-max min-w-full whitespace-pre',
               markerTone
-                ? cn(
-                    // 分隔行：黄/红字 + 上下发丝线；不染底不加圆角（黑底上的圆角色块像不可点的告警卡）
-                    'my-1 border-y border-terminal-fg/10 py-0.5 text-center text-xs',
-                    markerTone === 'warn' && 'text-log-warn',
-                    markerTone === 'danger' && 'text-log-error',
-                    markerTone === 'neutral' && 'text-log-muted',
-                  )
-                : lineClass(line),
+                ? undefined
+                : lineClass(line.plain),
             )}
+            contentClassName={markerTone ? cn(
+              // 分隔行：黄/红字 + 上下发丝线；不染底不加圆角（色块像不可点的告警卡）
+              'my-1 flex min-w-0 flex-1 items-center gap-3 border-y border-terminal-fg/10 py-0.5 text-center',
+              markerTone === 'warn' && 'text-log-warn',
+              markerTone === 'danger' && 'text-log-error',
+              markerTone === 'neutral' && 'text-log-muted',
+            ) : undefined}
           >
-            {line}
-          </span>
+            <AnsiLineContent line={line} />
+          </LogLineRow>
         )
       })}
-    </pre>
+    </div>
   )
 }
 
@@ -237,6 +262,10 @@ export function DeployLogsPanel({
   const [downloadError, setDownloadError] = useState<ApiErrorBody | null>(null)
   /** 展开为大窗（#203）：在固定视口弹窗里看，日志在窗内独立滚动，不把整页撑长 */
   const [expanded, setExpanded] = useState(false)
+  /** 终端筛选（大小写不敏感）与共享阅读偏好；筛选只影响展示，下载始终走原始落盘文件。 */
+  const [filter, setFilter] = useState('')
+  const filterRef = useRef<HTMLInputElement>(null)
+  const [prefs] = useLogViewPrefs()
   /**
    * 切 Pod 不闪（issue #190 讨论反馈）：data 归属的 Pod + stale-while-revalidate——
    * 切页签时**保留旧 Pod 的内容降透明度展示**，新 Pod 首页到达后再整体替换；
@@ -325,7 +354,39 @@ export function DeployLogsPanel({
     setDownloadError(null)
   }, [selectedPod])
 
-  const follow = useFollowScroll(data?.entries.length ?? 0, Boolean(data?.entries.length))
+  /**
+   * 按 entry 顺序解析 ANSI 并把 SGR 状态带到下一段（跨 entry 延续）。
+   * 行号按服务端 offset（0 起）还原成原始 1 起行号；筛选后仍显示原行号。
+   */
+  const parsedEntries = useMemo(() => {
+    let state = emptyAnsiStyle()
+    return (data?.entries ?? []).map((entry) => {
+      const parsed = parseAnsiLines(entry.text, state)
+      state = parsed.finalState
+      return { entry, lines: parsed.lines }
+    })
+  }, [data?.entries])
+  const lineCount = data?.entries.reduce((sum, entry) => sum + entry.line_count, 0) ?? 0
+  const totalLines = parsedEntries.reduce((sum, item) => sum + item.lines.length, 0)
+  const hasFilter = filter !== ''
+  const query = filter.toLowerCase()
+  const visibleEntries = useMemo(() => {
+    return parsedEntries.flatMap(({ entry, lines }) => {
+      const rows: DeployLogRow[] = lines.flatMap((line, index) => {
+        if (hasFilter && !line.plain.toLowerCase().includes(query)) return []
+        return [{ line, index, lineNumber: entry.offset + index + 1 }]
+      })
+      return rows.length > 0 ? [{ entry, rows }] : []
+    })
+  }, [parsedEntries, hasFilter, query])
+  const visibleCount = visibleEntries.reduce((sum, item) => sum + item.rows.length, 0)
+  const lineNumberWidthCh = Math.max(2, String(totalLines).length)
+  // 新日志到达 / 筛选 / 偏好变化时，跟随中的终端重新贴底；暂停时不动视口。
+  const follow = useFollowScroll(
+    `${lineCount}\u0000${totalLines}\u0000${filter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}`,
+    lineCount > 0,
+    appended,
+  )
 
   /**
    * 弹窗内容在 Radix Portal 的第二次 commit 才挂上，父组件 effect 拿 ref 时为 null；
@@ -338,6 +399,7 @@ export function DeployLogsPanel({
 
   /** 关闭弹窗后把焦点还给重新挂载的展开按钮（同 LogViewer：#203）。 */
   const panelRef = useRef<HTMLDivElement>(null)
+  useLogFilterShortcut(panelRef, filterRef)
   const closeDialog = () => {
     setExpanded(false)
     requestAnimationFrame(() => {
@@ -622,7 +684,6 @@ export function DeployLogsPanel({
   if (!data) return null
 
   const gaps = data.gaps.filter((gap) => gap.pod === selectedPod)
-  const lineCount = data.entries.reduce((sum, entry) => sum + entry.line_count, 0)
   /**
    * Pod 已创建但还没有容器日志时，先按 /deploy 的 Pod 事实说准确原因（#373）：
    * 尚未调度 ≠ 采集器没解析到 ≠ 容器没有输出。只有运行中才用这套判断，
@@ -654,7 +715,11 @@ export function DeployLogsPanel({
         : null
 
   const panel = (
-    <div ref={panelRef} className={cn('flex flex-col gap-2', expanded ? 'min-h-0 flex-1' : 'px-5 py-4')}>
+    <div
+      ref={panelRef}
+      data-log-panel=""
+      className={cn('flex flex-col gap-2', expanded ? 'min-h-0 flex-1' : 'px-5 py-4')}
+    >
       {error ? (
         <p role="alert" className="text-xs text-danger-text">
           {error.code}：{stripErrorCodePrefix(error.code, error.message)}（日志已保留，下一轮自动重试）
@@ -769,7 +834,19 @@ export function DeployLogsPanel({
         </Button>
       </LogToolbar>
 
-      <div className={cn('overflow-hidden rounded-md bg-terminal', expanded && 'flex min-h-0 flex-1 flex-col')}>
+      <LogReaderControls
+        testIdPrefix="deploy-log"
+        query={filter}
+        onQueryChange={setFilter}
+        total={totalLines}
+        visible={visibleCount}
+        inputRef={filterRef}
+      />
+
+      <LogTerminalFrame
+        prefs={prefs}
+        className={cn('relative overflow-hidden rounded-md', expanded && 'flex min-h-0 flex-1 flex-col')}
+      >
         <div
           ref={attachScroller}
           onScroll={follow.onScroll}
@@ -802,9 +879,28 @@ export function DeployLogsPanel({
             <p className="py-6 text-center font-mono text-xs text-log-muted" data-testid="deploy-log-empty-entries">
               {data.message && !collectorNotice ? `（${data.message}）` : '（没有可显示的日志行）'}
             </p>
+          ) : hasFilter && visibleCount === 0 ? (
+            <div
+              data-testid="deploy-log-filter-empty"
+              role="status"
+              className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-log-muted"
+            >
+              <p className="break-all">没有匹配“{filter}”的日志行</p>
+              <button
+                type="button"
+                data-testid="deploy-log-filter-empty-clear"
+                onClick={() => {
+                  setFilter('')
+                  filterRef.current?.focus()
+                }}
+                className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-xs font-medium text-fg-2 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                清空筛选
+              </button>
+            </div>
           ) : (
-            data.entries.map((entry, index) => {
-              const previous = index > 0 ? data.entries[index - 1] : null
+            visibleEntries.map(({ entry, rows }, index) => {
+              const previous = index > 0 ? visibleEntries[index - 1]?.entry : null
               // 只有换 Pod/容器、或 offset 不连续（真有缺口）才分隔；连续 chunk 已在 appendEntries 合并。
               const discontinuous =
                 previous != null &&
@@ -818,13 +914,13 @@ export function DeployLogsPanel({
                       ── {entry.pod}{entry.container ? ` · ${entry.container}` : ''} · 从第 {entry.offset} 行 ──
                     </p>
                   ) : null}
-                  <LogBlock entry={entry} />
+                  <LogBlock rows={rows} prefs={prefs} lineNumberWidthCh={lineNumberWidthCh} />
                 </div>
               )
             })
           )}
           {/* 事实缺口：显式插一条，不假装连续（与终端里的标记行同一种分隔样式，不再套虚线框） */}
-          {gaps.map((gap, index) => (
+          {hasFilter && totalLines > 0 && visibleCount === 0 ? null : gaps.map((gap, index) => (
             <p
               key={`${gap.pod}-${gap.container ?? ''}-${gap.from}-${gap.to}-${index}`}
               className="my-1 flex items-center gap-3 text-center font-mono text-xs text-log-warn"
@@ -855,7 +951,15 @@ export function DeployLogsPanel({
             </Button>
           </div>
         ) : null}
-      </div>
+        {follow.unread > 0 ? (
+          <LogNewLinesButton
+            count={follow.unread}
+            onResume={follow.resume}
+            testId="deploy-log-new-logs"
+            className={data.truncated ? 'bottom-14' : undefined}
+          />
+        ) : null}
+      </LogTerminalFrame>
     </div>
   )
 
