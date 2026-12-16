@@ -234,6 +234,10 @@ export interface DeployPod {
   ready?: boolean
   started_at?: Timestamp | null
   last_seen_at?: Timestamp | null
+  /** 采集器最新事实（与 `/deploy/logs` 的 `pods[].containers` 同形；旧快照可能缺省） */
+  containers?: DeployLogContainer[]
+  /** 该 Pod 全部日志流的落盘字节数（来自采集器快照） */
+  size_bytes?: number
 }
 
 /** `LogSegment` schema：一份部署 Pod 日志文件的覆盖区间（滚档后为 `<pod>.N.log`）。 */
@@ -320,9 +324,15 @@ export interface DeployLogEntry {
 /** `DeployLogGap` schema：事实缺口（Pod 重启 / 晚于 deploy 受理才启动），平台不假装连续。 */
 export interface DeployLogGap {
   pod: string
+  /** 日志流容器名（可选；空/缺省 = 默认容器 `<pod>.log`） */
+  container?: string
   from: string
   to: string
-  /** `pod restarted` | `pod started after deploy accepted` */
+  /**
+   * `pod restarted`（容器重启）| `pod started after deploy accepted` |
+   * `log gap` 标记的原因原文（`stream error: …` / `previous container log unavailable: …`）|
+   * `collection stopped: <原因>`（采集中断后日志又继续出现）| `pod terminated`
+   */
   reason: string
 }
 

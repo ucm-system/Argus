@@ -219,3 +219,63 @@ test('日志尚未落盘且服务端没给容器清单：按默认容器显示 <
   await expect(page.getByText('genet-pending-0.log', { exact: true })).toBeVisible()
   await expect(page.getByText(/genet-pending-0\.main\.log/)).toHaveCount(0)
 })
+
+test('Pod 页签以 /deploy/logs 的权威 pods[] 为准：重启徽标来自采集器，新发现 Pod 也出现', async ({ page }) => {
+  await asOperator(page, LIVE_RUN)
+  await page.evaluate(async () => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as { mockApi: Record<string, (...args: any[]) => Promise<unknown>> }
+    // /deploy 还是旧快照：proxy 的 restarts=0，且没有采集器刚发现的 engine-new。
+    mod.mockApi.getTaskDeploy = async (taskId: string) => ({
+      task_id: taskId,
+      deploy: { phase: 'ready' },
+      pods: [
+        { name: 'proxy', role: 'router', ready: false, restarts: 0 },
+        { name: 'decode', role: 'decode', ready: true, restarts: 0 },
+      ],
+    })
+    mod.mockApi.getTaskDeployLogs = async (taskId: string, query: { pod?: string }) => {
+      const pods = [
+        {
+          name: 'proxy', ready: true, restarts: 2,
+          started_at: '2026-12-05T12:00:00Z', last_seen_at: '2026-12-05T12:10:00Z',
+          containers: [{ name: 'router', size_bytes: 100 }, { name: 'vllm', size_bytes: 200 }],
+        },
+        { name: 'decode', ready: true, restarts: 0, containers: [{ name: '', size_bytes: 50 }] },
+        { name: 'engine-new', ready: true, restarts: 1, containers: [{ name: '', size_bytes: 10 }] },
+      ]
+      const pod = query.pod ?? 'proxy'
+      return {
+        task_id: taskId,
+        pods,
+        entries: [{ pod, container: pod === 'proxy' ? 'router' : '', offset: 0, line_count: 1, text: `${pod}-line-1` }],
+        gaps: pod === 'proxy'
+          ? [
+              { pod: 'proxy', container: 'vllm', from: '2026-12-05T12:01:00Z', to: '2026-12-05T12:02:00Z', reason: 'pod restarted' },
+              { pod: 'proxy', container: 'router', from: '2026-12-05T12:03:00Z', to: '2026-12-05T12:04:00Z', reason: 'log gap' },
+            ]
+          : [],
+        window: 'full',
+        truncated: false,
+        next_offset: 0,
+      }
+    }
+  })
+  await openDeployPods(page)
+
+  const tabs = page.getByTestId('deploy-log-pod-tab')
+  // 页签由 /deploy（2 个旧 Pod）+ /deploy/logs（3 个权威 Pod）合并而来；新发现的 Pod 追加可见。
+  await expect(tabs).toHaveCount(3)
+  await expect(tabs.filter({ hasText: 'proxy' })).toContainText('重启 2')
+  await expect(tabs.filter({ hasText: 'engine-new' })).toBeVisible()
+
+  // gaps[] 渲染为「此处不连续」，并标出容器；重启徽标不依赖 /deploy 的旧 restarts。
+  const gaps = page.getByTestId('deploy-log-gap')
+  await expect(gaps).toHaveCount(2)
+  await expect(gaps.first()).toContainText('此处不连续')
+  await expect(gaps.first()).toContainText('pod restarted')
+  await expect(page.getByTestId('deploy-log-gap').filter({ hasText: '容器 vllm' })).toBeVisible()
+
+  // 新发现的 Pod 可以直接点开，日志请求带它的 pod 名。
+  await tabs.filter({ hasText: 'engine-new' }).click()
+  await expect(page.getByTestId('deploy-log-line').first()).toHaveText('engine-new-line-1')
+})

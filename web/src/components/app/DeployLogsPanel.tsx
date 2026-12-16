@@ -197,12 +197,27 @@ export function DeployLogsPanel({
 
   const cursorRef = useRef(0)
 
+  /**
+   * Pod 页签的权威元数据（issue #368）：`/deploy/logs` 每次响应的 `pods[]` 来自采集器最新
+   * 事实（restarts / ready / containers），`/deploy` 的快照只是还没收到日志响应时的兜底。
+   * 合并而不是整体替换：旧服务端可能只给 `pods: []`（见“尚未落盘且没给容器清单”的响应），
+   * 此时保留 `/deploy` 的列表；logs 响应里新发现的 Pod 追加进页签，同名项以 logs 为准。
+   */
+  const tabPods = useMemo(() => {
+    const meta = data?.pods ?? []
+    if (meta.length === 0) return pods
+    const byName = new Map<string, DeployPod | DeployLogPod>()
+    for (const item of pods) byName.set(item.name, item)
+    for (const item of meta) byName.set(item.name, { ...byName.get(item.name), ...item })
+    return [...byName.values()]
+  }, [pods, data])
+
   // 页签默认选第一个 Pod；`pods` 变了就回落到第一个。外部传入的 `pod` 优先（Pod 拓扑表点击）。
   const selectedPod = useMemo(() => {
-    if (pods.length === 0) return null
+    if (tabPods.length === 0) return null
     const wanted = podProp ?? pod
-    return pods.some((item) => item.name === wanted) ? (wanted as string) : (pods[0]?.name ?? null)
-  }, [pods, pod, podProp])
+    return tabPods.some((item) => item.name === wanted) ? (wanted as string) : (tabPods[0]?.name ?? null)
+  }, [tabPods, pod, podProp])
 
   /**
    * 当前流键的**最新值镜像**。异步回调里读不到重渲染后的值，「加载更多」要靠它判断
@@ -225,7 +240,7 @@ export function DeployLogsPanel({
    * 让人以为文件名约定出了问题。
    */
   const containerNames = useMemo(() => {
-    const meta = data?.pods.find((item) => item.name === selectedPod)
+    const meta = tabPods.find((item) => item.name === selectedPod)
     // 服务端给了清单就以它为准（单容器 Pod 是 ['']：默认容器，没有页签）；空名不丢弃，
     // 否则会落回下面的推断，把不存在的容器名拼进文件名。
     if (meta?.containers && meta.containers.length > 0) return meta.containers.map((item) => item.name)
@@ -234,7 +249,7 @@ export function DeployLogsPanel({
       if (entry.pod === selectedPod && entry.container) names.add(entry.container)
     }
     return names.size > 0 ? [...names] : ['']
-  }, [data, selectedPod])
+  }, [data, selectedPod, tabPods])
 
   /** 当前展示的容器页签（第一条流的下标即服务端不带 `container` 时取的那一条） */
   const selectedContainer = container && containerNames.includes(container) ? container : (containerNames[0] ?? null)
@@ -270,8 +285,8 @@ export function DeployLogsPanel({
 
   // Pod 全部回收（或切到没有 Pod 的 Task）时数据源已经没了：收起大窗，别留下一个悬空的弹窗。
   useEffect(() => {
-    if (pods.length === 0) setExpanded(false)
-  }, [pods.length])
+    if (tabPods.length === 0) setExpanded(false)
+  }, [tabPods.length])
 
   /* ------------------------------------------------------ 首屏：全量（或 tail） */
   useEffect(() => {
@@ -468,7 +483,7 @@ export function DeployLogsPanel({
   }
 
   /* 没有 Pod：不发请求，按 deploy 状态说清楚为什么没有日志 */
-  if (pods.length === 0) {
+  if (tabPods.length === 0) {
     const queued = deployState === 'queued' || deployState === 'accepted' || deployState === 'deploying'
     return (
       <div className="px-5 py-4" data-testid="deploy-log-empty">
@@ -534,7 +549,7 @@ export function DeployLogsPanel({
       {/* Pod 页签（多 Pod 不合并，切页签 = 换 ?pod=）+ 容器页签 + 面板特有动作；状态与复制/下载在下一行工具条 */}
       <div className="flex flex-wrap items-center gap-2">
         <div role="tablist" aria-label="Pod 页签" className="flex flex-wrap items-center gap-1">
-          {pods.map((item) => (
+          {tabPods.map((item) => (
             <button
               key={item.name}
               type="button"
@@ -655,14 +670,16 @@ export function DeployLogsPanel({
             ))
           )}
           {/* 事实缺口：显式插一条，不假装连续（与终端里的标记行同一种分隔样式，不再套虚线框） */}
-          {gaps.map((gap) => (
+          {gaps.map((gap, index) => (
             <p
-              key={`${gap.pod}-${gap.from}`}
+              key={`${gap.pod}-${gap.container ?? ''}-${gap.from}-${gap.to}-${index}`}
               className="my-1 flex items-center gap-3 text-center font-mono text-xs text-log-warn"
+              data-testid="deploy-log-gap"
             >
               <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
               <span>
-                ⚠ 此处不连续：{gap.reason}（{formatGapTime(gap.from)} → {formatGapTime(gap.to)}，Pod {gap.pod}）
+                ⚠ 此处不连续：{gap.reason}（{formatGapTime(gap.from)} → {formatGapTime(gap.to)}，Pod {gap.pod}
+                {gap.container ? ` · 容器 ${gap.container}` : ''}）
               </span>
               <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
             </p>

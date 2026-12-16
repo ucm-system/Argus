@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
+	"github.com/ucm-system/testplane/server/internal/store"
 )
 
 // 部署端点族（03 §4.4 / D-70）：平台不直连 Genet——部署由内置 service-deploy runner
@@ -48,12 +50,14 @@ func (s *Server) handleTaskDeploy(w http.ResponseWriter, r *http.Request) {
 	// 与 /deploy/logs 同口径：只有配置了部署且该 attempt 真有 role=deploy 执行记录，
 	// 才算部署模式；task.Deploy 为空或没有 deploy runner 都是 service 外接模式（无部署）。
 	hasDeploy := len(task.Deploy) > 0
+	var deployRow *store.RunnerRun
 	if hasDeploy {
 		if runs, rerr := s.st.RunnerRuns.ListByAttempt(ctx, nil, taskID, attemptNo); rerr == nil {
 			hasDeploy = false
 			for i := range runs {
 				if runs[i].Role == domain.RoleDeploy {
 					hasDeploy = true
+					deployRow = &runs[i]
 					break
 				}
 			}
@@ -66,8 +70,15 @@ func (s *Server) handleTaskDeploy(w http.ResponseWriter, r *http.Request) {
 	// 平台按 attempt 归档，C-5.3.2）。盘上没有就明确说明原因，不静默返回空数组。
 	state, found := readDeployStateSnapshot(s.cfg.StorageRoot, taskID, s.deployStateCandidates(ctx, taskID, attemptNo))
 	pods := state.Pods
+	// issue #368：deploy-state 是 runner 周期刷新的旧快照，采集器的 pods.json 才是最新 Pod
+	// 事实（restarts / ready / containers）。读取时以采集器快照合并同名 Pod，并补上采集器
+	// 已发现但 deploy-state 还没刷新的 Pod——/deploy 与 /deploy/logs 的口径保持一致。
+	if hasDeploy && deployRow != nil {
+		logsDir := filepath.Join(s.runnerDirForRun(deployRow), "logs")
+		pods = deployPodsWithCollector(pods, logsDir)
+	}
 	switch {
-	case hasDeploy && found && len(pods) > 0:
+	case hasDeploy && len(pods) > 0:
 		resp["pods"] = pods
 	default:
 		// 外接模式 / 已就绪且不创建 Pod（pod_count=0）/ 尚未写入 / blocked 等按实际状态说明。
@@ -78,6 +89,91 @@ func (s *Server) handleTaskDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	resp["deploy_timeout_seconds"] = int(s.cfg.DeployTimeout.Seconds())
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// deployPodsWithCollector 把采集器 pods.json 的最新事实合并进 /deploy 的 pods[]。
+//
+//   - deploy-state 的 Pod 项保留角色/类型/其它字段与顺序；同名 Pod 的 ready、restarts、
+//     containers、size_bytes（以及采集器给出的 started_at/last_seen_at/node）以采集器为准；
+//   - 采集器已发现、但 deploy-state 还没刷新的 Pod 补在末尾（按名字排序），连同采集器
+//     给出的 role/node/namespace 一起输出；
+//   - 采集器没有快照（未启用 / 还没写出）时原样返回 deploy-state 的 pods[]。
+//
+// 返回的 containers 与 /deploy/logs 的 pods[].containers 是同一投影（deployLogPods）。
+func deployPodsWithCollector(statePods []any, logsDir string) []any {
+	snap := readDeployPodsSnapshot(logsDir)
+	if snap == nil {
+		return statePods
+	}
+	names := snap.podNames()
+	views := deployLogPods(names, logsDir)
+	viewByName := make(map[string]map[string]any, len(views))
+	for _, v := range views {
+		if n, _ := v["name"].(string); n != "" {
+			viewByName[n] = v
+		}
+	}
+	out := make([]any, 0, len(statePods)+len(names))
+	seen := make(map[string]bool, len(statePods))
+	for _, item := range statePods {
+		m, ok := item.(map[string]any)
+		if !ok {
+			out = append(out, item)
+			continue
+		}
+		name, _ := m["name"].(string)
+		if name == "" {
+			out = append(out, m)
+			continue
+		}
+		seen[name] = true
+		p := snap.pod(name)
+		v := viewByName[name]
+		if p == nil || v == nil {
+			out = append(out, m)
+			continue
+		}
+		merged := make(map[string]any, len(m)+6)
+		for k, val := range m {
+			merged[k] = val
+		}
+		for _, k := range []string{"ready", "restarts", "containers", "size_bytes", "started_at", "last_seen_at"} {
+			if val, exists := v[k]; exists {
+				merged[k] = val
+			}
+		}
+		if p.node != "" {
+			merged["node"] = p.node
+		}
+		out = append(out, merged)
+	}
+	// 采集器发现但 deploy-state 尚未刷新的 Pod：补在末尾，保证页签/拓扑不会漏掉它们。
+	for _, name := range names {
+		if seen[name] {
+			continue
+		}
+		v := viewByName[name]
+		if v == nil {
+			continue
+		}
+		merged := make(map[string]any, len(v)+4)
+		for k, val := range v {
+			merged[k] = val
+		}
+		if p := snap.pod(name); p != nil {
+			if p.role != "" {
+				merged["role"] = p.role
+			}
+			if p.node != "" {
+				merged["node"] = p.node
+			}
+		}
+		if snap.namespace != "" {
+			merged["namespace"] = snap.namespace
+		}
+		out = append(out, merged)
+	}
+	return out
 }
 
 // deployStateCandidates 给出归档副本的候选位置（相对 Task 目录，先到先得）：

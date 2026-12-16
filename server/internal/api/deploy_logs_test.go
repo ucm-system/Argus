@@ -289,3 +289,150 @@ func TestDeployPodStreamsDefaultContainerFirst(t *testing.T) {
 		t.Fatalf("pods[].containers = %v", pods[0]["containers"])
 	}
 }
+
+// issue #367：gaps[] 从采集器快照与日志里的真实标记推导——容器重启、流异常断开、
+// 采集中断后又恢复都有区间；正常收尾（collection stopped 之后没有新行）不算缺口。
+func TestDeployPodGapsFromCollectorMarkers(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "pods.json", `{
+	  "namespace": "genet-infer",
+	  "generated_at": "2026-12-05T12:10:00Z",
+	  "pods": [
+	    {"name": "pod-a", "ready": true, "restarts": 2,
+	     "started_at": "2026-12-05T12:00:00Z", "last_seen_at": "2026-12-05T12:10:00Z",
+	     "containers": [{"name": "vllm", "restarts": 2, "last_exit": "OOMKilled"}]},
+	    {"name": "pod-b", "ready": true}
+	  ]
+	}`)
+	writeFile(t, dir, "pod-a.log", strings.Join([]string{
+		"2026-12-05T12:01:00Z first-line",
+		"--- [container restarted #1 at 2026-12-05T12:02:00Z, previous exit: OOMKilled] ---",
+		"2026-12-05T12:03:00Z second-line",
+		"--- [log gap: 2026-12-05T12:03:00Z – 2026-12-05T12:04:00Z, stream error: connection reset by peer] ---",
+		"2026-12-05T12:05:00Z third-line",
+		"--- [collection stopped: argusd shutting down at 2026-12-05T12:06:00Z] ---",
+		"2026-12-05T12:07:00Z fourth-line",
+		"--- [collection stopped: clean finished at 2026-12-05T12:08:00Z] ---",
+	}, "\n")+"\n")
+	snap := readDeployPodsSnapshot(dir)
+	if snap == nil {
+		t.Fatal("pods.json 应可解析")
+	}
+	gaps := deployPodGaps(dir, "pod-a", snap)
+	if len(gaps) != 3 {
+		t.Fatalf("gaps = %+v，应恰好 3 条（重启、流断开、采集中断）", gaps)
+	}
+	for _, g := range gaps {
+		if g.Pod != "pod-a" || g.From == "" || g.To == "" || g.Reason == "" {
+			t.Fatalf("gap 字段不全：%+v", g)
+		}
+	}
+	// 重启：from 是重启前最后一行日志、to 是观测到重启标记的时刻；容器字段在单容器
+	// Pod 省略（默认容器）。
+	if gaps[0].Reason != "pod restarted" || gaps[0].From != "2026-12-05T12:01:00Z" ||
+		gaps[0].To != "2026-12-05T12:02:00Z" || gaps[0].Container != "" {
+		t.Fatalf("重启 gap = %+v", gaps[0])
+	}
+	// 流异常断开：区间与原因原文来自采集器的 log gap 标记。
+	if gaps[1].Reason != "stream error: connection reset by peer" ||
+		gaps[1].From != "2026-12-05T12:03:00Z" || gaps[1].To != "2026-12-05T12:04:00Z" {
+		t.Fatalf("流断开 gap = %+v", gaps[1])
+	}
+	// 采集器中断后又有新行：从停止标记到恢复后的第一行；正常 clean finished 收尾不产生 gap。
+	if gaps[2].Reason != "collection stopped: argusd shutting down" ||
+		gaps[2].From != "2026-12-05T12:06:00Z" || gaps[2].To != "2026-12-05T12:07:00Z" {
+		t.Fatalf("采集中断 gap = %+v", gaps[2])
+	}
+	// 没有重启/断流事实的 Pod：gaps 为空；当前 Pod 过滤由调用方按 pod 名查询。
+	if got := deployPodGaps(dir, "pod-b", snap); len(got) != 0 {
+		t.Fatalf("pod-b 不应有 gaps：%+v", got)
+	}
+	if got := deployPodGaps(dir, "", snap); len(got) != 0 {
+		t.Fatalf("无 Pod 时不应有 gaps：%+v", got)
+	}
+}
+
+// 多容器 Pod：gap 带容器名（日志流名）；只有重启过的那个容器产生重启 gap。
+func TestDeployPodGapsContainerScoped(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "pods.json", `{
+	  "generated_at": "2026-12-05T12:10:00Z",
+	  "pods": [{"name": "pod-multi", "restarts": 1, "containers": [
+	    {"name": "router", "restarts": 0}, {"name": "vllm", "restarts": 1, "last_exit": "Error"}
+	  ]}]
+	}`)
+	writeFile(t, dir, "pod-multi.vllm.log", strings.Join([]string{
+		"2026-12-05T12:01:00Z before",
+		"--- [container restarted #1 at 2026-12-05T12:02:00Z, previous exit: Error] ---",
+		"2026-12-05T12:03:00Z after",
+	}, "\n")+"\n")
+	snap := readDeployPodsSnapshot(dir)
+	gaps := deployPodGaps(dir, "pod-multi", snap)
+	if len(gaps) != 1 {
+		t.Fatalf("gaps = %+v，应恰好一条 vllm 重启缺口", gaps)
+	}
+	if gaps[0].Container != "vllm" || gaps[0].Reason != "pod restarted" {
+		t.Fatalf("gap 应能定位到容器 vllm：%+v", gaps[0])
+	}
+}
+
+// 标记缺失（老快照 / 滚档丢弃 / 日志尚未落盘）时用快照事实保守回退：
+//   - 新快照有 started_at/last_seen_at → 用这两个真实观测时间；
+//   - 老快照只有 generated_at → 从/到都钉在快照时间（不编造精确断流时刻）；
+//   - 没有任何时间事实 → 不返回非法 date-time 的 gap。
+func TestDeployPodGapsFallbackFromSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "pods.json", `{
+	  "generated_at": "2026-12-05T12:10:00Z",
+	  "pods": [
+	    {"name": "pod-new", "restarts": 2, "started_at": "2026-12-05T12:00:00Z",
+	     "last_seen_at": "2026-12-05T12:10:00Z",
+	     "containers": [{"name": "vllm", "restarts": 2}]},
+	    {"name": "pod-old", "restarts": 1},
+	    {"name": "pod-clean"}
+	  ]
+	}`)
+	snap := readDeployPodsSnapshot(dir)
+
+	gaps := deployPodGaps(dir, "pod-new", snap)
+	if len(gaps) != 1 || gaps[0].Reason != "pod restarted" || gaps[0].Container != "" ||
+		gaps[0].From != "2026-12-05T12:00:00Z" || gaps[0].To != "2026-12-05T12:10:00Z" {
+		t.Fatalf("新快照回退 gap = %+v", gaps)
+	}
+	gaps = deployPodGaps(dir, "pod-old", snap)
+	if len(gaps) != 1 || gaps[0].From != "2026-12-05T12:10:00Z" || gaps[0].To != "2026-12-05T12:10:00Z" {
+		t.Fatalf("老快照回退 gap = %+v", gaps)
+	}
+	if got := deployPodGaps(dir, "pod-clean", snap); len(got) != 0 {
+		t.Fatalf("没有重启事实的 Pod 不应有 gap：%+v", got)
+	}
+
+	// 没有任何时间事实（无标记、无段、无 generated_at）：不输出非法日期的 gap。
+	bare := readDeployPodsSnapshotOf(t, `{"pods":[{"name":"pod-bare","restarts":3}]}`)
+	bareDir := t.TempDir()
+	if got := deployPodGaps(bareDir, "pod-bare", bare); len(got) != 0 {
+		t.Fatalf("无时间事实时不应伪造 gap：%+v", got)
+	}
+}
+
+// 空 entries 的返回路径（带 ?pod= 但日志还没落盘）同样要带该 Pod 的真实 gaps。
+func TestDeployLogsWithoutEntriesIncludesGaps(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "pods.json", `{
+	  "generated_at": "2026-12-05T12:10:00Z",
+	  "pods": [{"name": "pod-a", "restarts": 2, "started_at": "2026-12-05T12:00:00Z",
+	    "last_seen_at": "2026-12-05T12:10:00Z", "containers": [{"name": "vllm", "restarts": 2}]}]
+	}`)
+	snap := readDeployPodsSnapshot(dir)
+	srv := &Server{}
+	out := srv.deployLogsWithoutEntries("t-1", 1, "logs", dir, []string{"pod-a"}, snap, "pod-a", "尚未落盘")
+	gaps, ok := out["gaps"].([]deployLogGapView)
+	if !ok || len(gaps) != 1 || gaps[0].Pod != "pod-a" {
+		t.Fatalf("空 entries 路径应返回 gaps：%v", out["gaps"])
+	}
+	// 0 Pod 路径没有目标 Pod → gaps 字段存在且为空数组。
+	out = srv.deployLogsWithoutEntries("t-1", 1, "logs", dir, nil, snap, "", "排队中")
+	if gaps, ok := out["gaps"].([]deployLogGapView); !ok || len(gaps) != 0 {
+		t.Fatalf("0 Pod 路径 gaps 应为空切片：%v", out["gaps"])
+	}
+}
