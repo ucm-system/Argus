@@ -5,6 +5,7 @@ import { toApiError } from '@/api/client'
 import type { ApiErrorBody, RunnerExecution, TaskDetail, TaskEvent } from '@/api/types'
 import { EventTimeline, type ConnectionState } from '@/components/app/EventTimeline'
 import { RunnerFilesPanel, uniqueRunnerArtifacts } from '@/components/app/RunnerFilesPanel'
+import { DeployWaitCard, useWaitUpdatedAt } from '@/components/app/DeployWaitCard'
 import { RunnerInfoPanel } from '@/components/app/RunnerInfoPanel'
 import { RUNNER_ROLE_LABEL } from '@/lib/roles'
 import { RunnerLogPanel } from '@/components/app/RunnerLogPanel'
@@ -151,10 +152,26 @@ export function TaskWorkspace({
   const deployWait = !terminal && deployStillRunning
     ? describeDeployWait(deployDoc, deployPods, deployDoc?.waited_seconds ?? null)
     : null
+  const deployWaitUpdatedAt = useWaitUpdatedAt(deploySnapshot.data)
   const waitIsCurrent = deployWait != null && (!active || active.role === 'deploy')
   const verdict = waitIsCurrent && deployWait
     ? { tone: deployWait.tone, title: deployWait.title, description: deployWait.description }
     : summary
+  const verdictBorder = waitIsCurrent && deployWait
+    ? deployWait.status === 'blocked'
+      ? 'border-l-danger'
+      : deployWait.status === 'waiting'
+        ? 'border-l-warn'
+        : deployWait.status === 'starting'
+          ? 'border-l-primary'
+          : 'border-l-success'
+    : verdict.tone === 'err'
+      ? 'border-l-danger'
+      : verdict.tone === 'ok'
+        ? 'border-l-success'
+        : verdict.tone === 'info'
+          ? 'border-l-primary'
+          : 'border-l-fg-3'
   const artifacts = useAsync(
     () => runner ? api.listRunnerArtifacts(task.id, runner.seq) : Promise.resolve({ items: [] }),
     [task.id, runner?.seq, version],
@@ -186,11 +203,26 @@ export function TaskWorkspace({
 
   return (
     <>
-      <Card data-testid="task-result-verdict" className={cn('border-l-[3px]', verdict.tone === 'err' ? 'border-l-danger' : verdict.tone === 'ok' ? 'border-l-success' : verdict.tone === 'info' ? 'border-l-primary' : 'border-l-fg-3')}>
+      <Card data-testid="task-result-verdict" className={cn('border-l-[3px]', verdictBorder)}>
         <CardBody className="flex flex-wrap items-center gap-4">
           <div className="min-w-0 flex-1 basis-80">
-            <h2 className="text-base font-semibold">{verdict.title}</h2>
-            <p className="mt-1 text-xs text-fg-2">{verdict.description}</p>
+            {waitIsCurrent && deployWait ? (
+              <DeployWaitCard
+                wait={deployWait}
+                variant="compact"
+                updatedAt={deployWaitUpdatedAt}
+                polling={!terminal && deployStillRunning}
+                showPodList
+                testId="task-deploy-wait"
+                diagnosticsTestId="task-deploy-diagnostics"
+                headingLevel={2}
+              />
+            ) : (
+              <>
+                <h2 className="text-base font-semibold">{verdict.title}</h2>
+                <p className="mt-1 text-xs text-fg-2">{verdict.description}</p>
+              </>
+            )}
             <p className="mt-2 text-xs tabular-nums text-fg-3">
               已结束 {(task.runner_counts?.succeeded ?? 0) + (task.runner_counts?.failed ?? 0) + (task.runner_counts?.skipped ?? 0) + (task.runner_counts?.canceled ?? 0)} / {task.runner_counts?.total ?? task.runners.length}
               {' · '}成功 {task.runner_counts?.succeeded ?? 0}
@@ -202,19 +234,6 @@ export function TaskWorkspace({
               <details className="mt-2">
                 <summary className="flex min-h-8 w-fit cursor-pointer items-center text-xs text-fg-3 hover:text-fg-2">查看诊断信息</summary>
                 <p className="mt-1 break-all font-mono text-xs text-fg-3">{(task.error ?? failed?.error)?.code} · {(task.error ?? failed?.error)?.message}</p>
-              </details>
-            ) : null}
-            {waitIsCurrent && deployWait && deployWait.diagnostics.length > 0 ? (
-              <details className="mt-2" data-testid="task-deploy-diagnostics">
-                <summary className="flex min-h-8 w-fit cursor-pointer items-center text-xs text-fg-3 hover:text-fg-2">查看诊断信息</summary>
-                <dl className="mt-1 flex max-w-4xl flex-col gap-1.5 border-t border-line-soft pt-2">
-                  {deployWait.diagnostics.map((row) => (
-                    <div key={`${row.label}-${row.value}`} className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:gap-3">
-                      <dt className="w-28 shrink-0 text-2xs text-fg-3">{row.label}</dt>
-                      <dd className="min-w-0 break-all whitespace-pre-wrap font-mono text-2xs leading-[18px] text-fg-3">{row.value}</dd>
-                    </div>
-                  ))}
-                </dl>
               </details>
             ) : null}
           </div>

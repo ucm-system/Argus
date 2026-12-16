@@ -23,7 +23,8 @@ const EXPECTED_PROGRESS: Record<string, { headline: string | RegExp }> = {
   't-20261105-0003': { headline: '6/6' },
   't-20261105-0001': { headline: '3/3' },
   't-20261105-0004': { headline: '1/3' },
-  't-20261105-0005': { headline: /排队 · \d+m/ },
+  // 旧后端队列阶段 Pending = 待入队（不是"排队中"）：列表进度格与等待卡同一套阶段文字。
+  't-20261105-0005': { headline: /待入队 · \d+m/ },
   't-20261105-0002': { headline: '5/5' },
 }
 

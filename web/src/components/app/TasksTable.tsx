@@ -81,15 +81,21 @@ function ProgressCell({ task }: { task: Task }) {
   if (deployQueued) {
     const waited = task.deploy?.waited_seconds != null ? formatDuration(task.deploy.waited_seconds) : '—'
     const deployWait = describeDeployWait(task.deploy ?? null, [], task.deploy?.waited_seconds ?? null)
-    // 列表只有摘要，Pod 事实在任务详情里；tooltip 给出当前等待阶段与水位，详情页能看到 Pod 状态。
-    const hint = deployWait ? `${deployWait.title}：${deployWait.description}` : '部署排队中：Runner 尚未开始调度'
+    // 列表只有摘要，Pod 事实在任务详情里；tooltip 给出当前等待阶段、队列水位与原因，详情页能看到完整卡片。
+    const hint = deployWait ? `${deployWait.title}。${deployWait.description}` : '部署排队中：Runner 尚未开始调度'
+    const label = deployWait?.statusLabel ?? '排队'
+    const toneClass = deployWait?.status === 'blocked'
+      ? 'text-danger-text'
+      : deployWait && (deployWait.status === 'running' || deployWait.status === 'ready')
+        ? 'text-success-text'
+        : 'text-warn-text'
     return (
       <span
-        className="whitespace-nowrap text-xs text-warn-text"
+        className={cn('whitespace-nowrap text-xs', toneClass)}
         data-testid={`task-progress-${task.id}`}
         title={hint}
       >
-        排队 · {waited}
+        {label} · {waited}
       </span>
     )
   }

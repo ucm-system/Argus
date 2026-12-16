@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { api } from '@/api'
 import type { Deploy, DeployPod, DeploySnapshot, DeployUninstallState, Failure, RunnerExecution, TaskDetail } from '@/api/types'
+import { DeployWaitCard, useWaitUpdatedAt } from '@/components/app/DeployWaitCard'
 import { DeployStateBadge, RunnerStatusBadge } from '@/components/app/StatusBadge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -343,7 +344,9 @@ function podsEmptyMessage(
   if (runner.status === 'skipped') return '部署没有执行，因此没有 Pod。'
   if (runner.status === 'canceled') return '部署已取消，没有可用的 Pod 状态。'
   if (wait && wait.pods.length === 0) {
-    if (wait.kind === 'queue') return 'Pod 尚未创建：正在队列等待调度。'
+    if (wait.kind === 'queue') {
+      return wait.stage === 'pending' ? 'Pod 尚未创建：部署正在等待入队。' : 'Pod 尚未创建：正在队列等待调度。'
+    }
     if (wait.kind === 'requested') return 'Pod 尚未创建：已提交部署申请，等待 Genet 创建资源。'
     if (wait.kind === 'finalizing' && deploy.pod_count !== 0) return '部署已就绪，当前快照里还没有 Pod 明细。'
   }
@@ -383,6 +386,11 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
     () => (runner.role === 'deploy' ? describeDeployWait(deploy, pods, waited) : null),
     [runner.role, deploy, pods, waited],
   )
+  const waitUpdatedAt = useWaitUpdatedAt(snapshot.data)
+  /** 只有步骤仍在进行、且失败结论尚未成立时才用等待卡；blocked/failed 仍走失败摘要。 */
+  const showWaitCard =
+    runner.role === 'deploy' && wait != null && !isTerminalRunner(runner.status) &&
+    !deploy?.failure && deploy?.phase !== 'blocked'
   const outcome = runner.role === 'clean'
     ? cleanOutcome(deploy, data ?? null, runner)
     : deployOutcome(deploy, data ?? null, runner, pods, waited)
@@ -417,7 +425,7 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
     add('失败归类', failureDetail?.reason ?? failureDetail?.reason_code)
     add('部署阶段', deploy?.phase)
     add('队列阶段原文', deploy?.queue?.phase)
-    add('队列名称', deploy?.queue ? '暂未获取' : undefined)
+    add('队列名称', deploy?.queue ? (deploy.queue.name ?? '暂未获取') : undefined)
     add('部署状态原文', deploy?.genet_status)
     add('原因原文', deploy?.reason)
     add('原因代码', deploy?.reason_code)
@@ -432,6 +440,7 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
     deploy?.failure?.message,
     deploy?.genet_status,
     deploy?.phase,
+    deploy?.queue?.name,
     deploy?.queue?.phase,
     deploy?.reason,
     deploy?.reason_code,
@@ -449,29 +458,51 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
     <div data-testid="deploy-summary" data-role={runner.role} className="flex flex-col gap-5">
       {snapshot.error ? <ErrorState error={snapshot.error} onRetry={snapshot.reload} compact /> : null}
 
-      <div className={cn('border-l-[3px] pl-3', TONE_BAR[outcome.tone])} data-testid="deploy-summary-conclusion">
-        <p className="mb-1 text-2xs text-fg-3" data-testid="deploy-summary-eyebrow">
-          {runner.role === 'clean' ? '清理摘要' : '部署摘要'}
-        </p>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h3 className="text-base font-semibold" data-testid="deploy-summary-title">{outcome.title}</h3>
-          <RunnerStatusBadge status={runner.status} />
-          {deploy && uninstallMeta ? <Badge tone={uninstallMeta.tone}>{uninstallMeta.label}</Badge> : null}
+      {showWaitCard && wait ? (
+        <div className="flex flex-col gap-2" data-testid="deploy-summary-conclusion">
+          <DeployWaitCard
+            wait={wait}
+            variant="full"
+            updatedAt={waitUpdatedAt}
+            polling={active}
+            showPods={false}
+            testId="deploy-summary-wait"
+            titleTestId="deploy-summary-title"
+            nextTestId="deploy-summary-next"
+          />
+          {onViewLogs ? (
+            <div>
+              <Button size="sm" variant="secondary" data-testid="deploy-summary-view-logs" onClick={onViewLogs}>
+                查看部署日志
+              </Button>
+            </div>
+          ) : null}
         </div>
-        <p className="mt-1 max-w-3xl text-xs leading-[18px] text-fg-2" data-testid="deploy-summary-message">{outcome.description}</p>
-        {outcome.next ? (
-          <p className="mt-1 max-w-3xl text-xs leading-[18px] text-fg-2" data-testid="deploy-summary-next">
-            <span className="font-medium text-fg">下一步：</span>{outcome.next}
+      ) : (
+        <div className={cn('border-l-[3px] pl-3', TONE_BAR[outcome.tone])} data-testid="deploy-summary-conclusion">
+          <p className="mb-1 text-2xs text-fg-3" data-testid="deploy-summary-eyebrow">
+            {runner.role === 'clean' ? '清理摘要' : '部署摘要'}
           </p>
-        ) : null}
-        {onViewLogs ? (
-          <div className="mt-2">
-            <Button size="sm" variant="secondary" data-testid="deploy-summary-view-logs" onClick={onViewLogs}>
-              {runner.role === 'clean' ? '查看清理日志' : '查看部署日志'}
-            </Button>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <h3 className="text-base font-semibold" data-testid="deploy-summary-title">{outcome.title}</h3>
+            <RunnerStatusBadge status={runner.status} />
+            {deploy && uninstallMeta ? <Badge tone={uninstallMeta.tone}>{uninstallMeta.label}</Badge> : null}
           </div>
-        ) : null}
-      </div>
+          <p className="mt-1 max-w-3xl text-xs leading-[18px] text-fg-2" data-testid="deploy-summary-message">{outcome.description}</p>
+          {outcome.next ? (
+            <p className="mt-1 max-w-3xl text-xs leading-[18px] text-fg-2" data-testid="deploy-summary-next">
+              <span className="font-medium text-fg">下一步：</span>{outcome.next}
+            </p>
+          ) : null}
+          {onViewLogs ? (
+            <div className="mt-2">
+              <Button size="sm" variant="secondary" data-testid="deploy-summary-view-logs" onClick={onViewLogs}>
+                {runner.role === 'clean' ? '查看清理日志' : '查看部署日志'}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      )}
 
       <dl className="grid gap-x-8 gap-y-3 sm:grid-cols-2 xl:grid-cols-3" aria-label={runner.role === 'clean' ? '清理摘要' : '部署摘要'}>
         <KV label={runner.role === 'clean' ? '清理状态' : '部署阶段'}>

@@ -179,14 +179,44 @@ export interface Endpoint {
   deploy_ref?: string | null
 }
 
-/** `DeployQueue`：队列水位 `{phase, pending, inqueue, running, position}`（D-46：**只有计数，没有位次**）。 */
+/**
+ * `DeployQueue`：任务专属调度队列状态（新 Genet 可选字段）+ 旧版队列水位
+ * `{phase, pending, inqueue, running}`（D-46：旧版只有计数、没有位次）。
+ *
+ * 新字段全部可选：`status` 是本任务的队列状态（queued/blocked/running/completed 等），
+ * 与 `Deploy.phase`（部署阶段）不是一回事；`position` 仅在拿到真实值（>0）时展示，
+ * 缺失 / null 时前端不得展示「第 N 位」。
+ */
 export interface DeployQueue {
+  /** 旧版队列阶段（PodGroup phase，如 `Pending` / `Inqueue` / `Running`） */
   phase?: string | null
   pending?: number | null
   inqueue?: number | null
   running?: number | null
-  /** **恒为 null（D-46）**：排队发生在 Volcano 层，Genet 只给计数。前端不得展示「第 N 位」。 */
+  /** 本任务在队列中的真实位次（可选；缺失 / null 时不展示） */
   position?: number | null
+  /** 真实队列名（可选） */
+  name?: string | null
+  /** 池类型原值：`exclusive`（独占池）/ `shared` / `baremetal` 等 */
+  pool_type?: string | null
+  /** 本任务队列状态：`queued` / `blocked` / `running` / `completed` 等（兼容旧 phase 值） */
+  status?: string | null
+  /** 本任务在队列里已等待的秒数（可选） */
+  waiting_seconds?: number | null
+  /** 当前总排队数（可选） */
+  total_queued?: number | null
+  /** 队列阻塞原因原文（可选；不翻译、不猜测） */
+  block_reason?: string | null
+  pod_group_name?: string | null
+  /** 调度器条件（type/status/reason/message 原文；诊断区展开） */
+  conditions?: Array<{
+    type: string
+    status?: string | null
+    reason?: string | null
+    message?: string | null
+  }> | null
+  observed_at?: string | null
+  source?: string | null
 }
 
 /** `Deploy` schema：`tasks.deploy` —— 提交冻结的 runner 引用 + deploy-state.json 副本摘要的合成（deploy/clean 解耦）。 */
