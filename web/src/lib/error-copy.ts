@@ -77,7 +77,7 @@ const COPY: Record<string, ErrorCopy> = {
   EXECUTOR_UNAVAILABLE: {
     stage: '平台暂时无法执行',
     explain: '平台暂时无法在集群上创建或查询执行任务，这是平台侧问题，不是测试失败',
-    next: '稍后重试；如果持续出现，请把 trace_id 发给平台管理员',
+    next: '稍后重试；如果持续出现，请把 Task ID 和原始诊断信息发给平台管理员',
   },
   EXECUTOR_POD_ERROR: {
     stage: '执行环境异常退出',
@@ -92,7 +92,7 @@ const COPY: Record<string, ErrorCopy> = {
   INTERNAL_ERROR: {
     stage: '平台处理出错',
     explain: '平台出现了未归类的错误，当前状态以事件记录为准',
-    next: '复制 trace_id 并发给平台管理员排查',
+    next: '把 Task ID 和原始诊断信息发给平台管理员排查',
   },
 }
 
@@ -126,7 +126,7 @@ function timeoutExplain(detail: Record<string, unknown> | null | undefined): str
 const FALLBACK: ErrorCopy = {
   stage: '执行失败',
   explain: '执行过程中出现平台未能归类的错误，具体原因见诊断信息和日志',
-  next: '可先重试；如果仍然失败，请把 trace_id 发给平台管理员',
+  next: '可先重试；如果仍然失败，请把 Task ID 和原始诊断信息发给平台管理员',
 }
 
 export function errorCopy(code: string | null | undefined, ctx?: ErrorContext): ErrorCopy {
