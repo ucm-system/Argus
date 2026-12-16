@@ -110,9 +110,10 @@ export function DeployStackInput({
         />
         <Button
           size="sm"
-          variant="ghost"
+          variant="secondary"
           icon={<Library className="size-3" aria-hidden />}
           data-testid={`${prefix}deploy-open-library`}
+          title="从平台沉淀的部署描述里选择一份填入"
           onClick={() => setLibraryOpen(true)}
         >
           从部署 YAML 库选择

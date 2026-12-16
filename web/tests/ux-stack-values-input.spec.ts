@@ -185,3 +185,80 @@ test('从部署 YAML 库选择：列出条目并把原文填进 deploy.input', a
   await expect(page.getByLabel('部署描述 YAML')).toContainText('role: engine')
   await expect(page.getByLabel('部署描述 YAML')).toContainText('ports: [8000]')
 })
+
+test('从部署 YAML 库选择：按模型分组 + 四维筛选 + 多关键字搜索', async ({ page }) => {
+  await openSubmit(page)
+
+  // 造出同一模型的多种配置 + 另一个模型（seq 2/3/4；seq 1 是 mock 种子）
+  await page.evaluate(async () => {
+    const mod = (await import('/src/api/mock.ts')) as {
+      mockApi: {
+        createDeployYaml: (body: {
+          model: string
+          framework: string
+          ucm: string
+          machine_type: string
+          yaml: string
+        }) => Promise<unknown>
+      }
+    }
+    const rows = [
+      ['GLM5.3', 'sglang', 'v0.21.0', 'A2 单机 8 卡'],
+      ['GLM5.3', 'vllm-ascend', 'v0.21.0', 'A2 单机 8 卡'],
+      ['Qwen3-32B', 'vllm', 'v0.20.0', 'A3 单机'],
+    ] as const
+    for (const [model, framework, ucm, machine_type] of rows) {
+      await mod.mockApi.createDeployYaml({
+        model,
+        framework,
+        ucm,
+        machine_type,
+        yaml: `# ${model}-${framework}-${ucm}\nservice:\n  role: engine\n`,
+      })
+    }
+  })
+
+  const trigger = page.getByTestId('deploy-open-library')
+  // 选择按钮是带边框的按钮，不再是纯文字链接观感
+  expect(await trigger.evaluate((el) => getComputedStyle(el).borderTopStyle)).not.toBe('none')
+  await trigger.click()
+
+  const picker = page.getByTestId('deploy-yaml-library-picker')
+  await expect(picker).toBeVisible()
+  const groups = picker.getByTestId('deploy-yaml-model-group')
+  await expect(groups).toHaveCount(2)
+
+  // 同一模型分组：组内按框架 → UCM 排序，且配置数写在组头
+  const glmGroup = groups.filter({ hasText: 'GLM5.3' })
+  await expect(glmGroup).toContainText('3 种配置')
+  const glmRows = glmGroup.locator('tr[data-testid^="deploy-yaml-entry-"]')
+  await expect(glmRows).toHaveCount(3)
+  await expect(glmRows.nth(0)).toContainText('sglang')
+  await expect(glmRows.nth(1)).toContainText('v0.20.0')
+  await expect(glmRows.nth(2)).toContainText('v0.21.0')
+
+  // 四维筛选：模型 → 框架 → UCM，逐级收窄
+  await picker.getByLabel('按模型筛选').selectOption('GLM5.3')
+  await expect(picker.getByTestId('deploy-yaml-picker-summary')).toContainText('显示 3 / 4 条')
+  await picker.getByLabel('按框架筛选').selectOption('vllm-ascend')
+  await expect(picker.locator('tr[data-testid^="deploy-yaml-entry-"]')).toHaveCount(2)
+  await picker.getByLabel('按UCM 版本筛选').selectOption('v0.21.0')
+  await expect(picker.locator('tr[data-testid^="deploy-yaml-entry-"]')).toHaveCount(1)
+  await expect(picker.getByTestId('deploy-yaml-entry-3')).toBeVisible()
+
+  // 多关键字搜索（空格 = AND）+ 空态 + 清除条件
+  await picker.getByTestId('deploy-yaml-picker-clear').click()
+  await expect(picker.locator('tr[data-testid^="deploy-yaml-entry-"]')).toHaveCount(4)
+  await picker.getByTestId('deploy-yaml-picker-search').fill('glm5.3 vllm')
+  await expect(picker.locator('tr[data-testid^="deploy-yaml-entry-"]')).toHaveCount(2)
+  await picker.getByTestId('deploy-yaml-picker-search').fill('不存在的模型')
+  await expect(picker.getByTestId('deploy-yaml-picker-empty')).toBeVisible()
+  await picker.getByRole('button', { name: '清除搜索和筛选' }).click()
+  await expect(picker.locator('tr[data-testid^="deploy-yaml-entry-"]')).toHaveCount(4)
+
+  // 行内选择按钮同样带边框，选中对应配置填入原文
+  const pickButton = picker.getByTestId('deploy-yaml-entry-3-pick')
+  expect(await pickButton.evaluate((el) => getComputedStyle(el).borderTopStyle)).not.toBe('none')
+  await pickButton.click()
+  await expect(page.getByLabel('部署描述 YAML')).toContainText('# GLM5.3-vllm-ascend-v0.21.0')
+})
