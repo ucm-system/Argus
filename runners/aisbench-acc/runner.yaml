@@ -1,44 +1,12 @@
 name: aisbench-acc
-version: 3.0.0
+version: 3.0.1
 display_name: AISBench 精度测试
 description: |
-  用 AISBench（ais_bench）对一个已在线的 OpenAI 兼容服务做**精度评测**：逐个数据集跑
-  generate/ppl，解析各场景得分，产出跨数据集可比的精度结果。迁移自旧平台
-  （Jenkins `K8s-AISBench-Test` + `TEST_TYPE=acc`），按 Argus 的 Runner 契约重写，
-  **不复用**仓库里已有的 aisbench-prefix / aisbench-sla 实现。
+  用 AISBench（ais_bench）对已在线的 OpenAI 兼容服务做精度评测：按输入给出的数据集逐个串行执行 generate/ppl，解析各场景得分并汇总为可跨数据集比较的精度结果。只报告精度指标，不判定是否达标；阈值由下游根据 `metrics`（`unit=score`，用 `labels.dataset` 区分数据集）自行判断。
 
-  一次 Task 跑哪些数据集由输入文件给（`datasets` 数组，元素是 ais_bench 数据集配置名，
-  如 `gsm8k_gen_0_shot_cot_str`），逐个串行执行、每个数据集单独一份 ais_bench 输出目录。
-  与旧平台一致的口径：
-    - 数据集配置目录由**容器挂载**提供，默认 `/data/aisbench_configs/datasets`
-      （chart 的统一共享挂载把 dataset 卷挂到 `/data`；对应旧流水线
-      `aisbench_configs/datasets/**/*.py` 那一份内容）。`/benchmark/ais_bench/datasets`
-      是旧平台兼容路径（镜像内默认是空目录），需要时用 `datasets_dir` 显式覆盖；
-    - 数据集名必须是**配置名**（`<datasets_dir>` 下 `**/<名字>.py`），不是数据集目录名：
-      `gsm8k` 会报 `UTILS-MATCH-001 match config file failed`，正确写法是
-      `gsm8k_gen_0_shot_cot_str`（`<数据集>_<变体>_<shot>_<cot>`）；
-    - 被测地址、模型名、权重路径是公共参数（§5.4.1），由平台以
-      AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH 注入，**不进输入文件**；
-    - ais_bench 的模型配置**不改镜像里的文件**（旧实现用 sed 就地改，只读根文件系统下不可行）：
-      每个数据集在 `$AG_OUTPUT_DIR/acc_out/ds_<i>/` 下生成一份临时模型配置，用
-      `--config-dir` 交给 ais_bench，跑完作为产物留档可审计。
+  输入为 JSONL，`datasets` 必填，元素是 ais_bench 数据集配置名（如 `gsm8k_gen_0_shot_cot_str`），对应 `<datasets_dir>` 下 `**/<名字>.py`，不是数据集目录名；重复项会去重。`datasets_dir` 默认 `/data/aisbench_configs/datasets`，需要由共享存储挂载并提供含 `*.py` 的配置；数据文件根目录可用 `datasets_root` 指定（留空按 `datasets_dir` 推导）。常用选项：`max_out_len`（默认 1024）、`batch_size`（64）、`num_prompts`（0 = 跑完整数据集）、`request_rate`（0 = 不限速）、`temperature`（0）、`ignore_eos`（精度场景保持 false）、`run_timeout`（0 = 不限）、`work_path`（`/tmp/aisbench-ws`）。示例：`{"datasets":["gsm8k_gen_0_shot_cot_str"]}`。
 
-  本 Runner 只回答「这套服务在各数据集上的精度分数是多少」，**不判定达标与否**——阈值由
-  下游消费 `metrics`（`unit=score`，`labels.dataset` 区分场景）自行比较。
-
-  **不要用内置 mock-llm 出精度**：它返回固定/随机文本，判分必然不对（OpenICLEval 会失败或
-  分数全空），这是预期行为，不是 Runner 坏了。mock-llm 只适合验证链路（能起、能跑、能出
-  summary 文件）；真实精度需要接真实推理服务。
-
-  相对旧实现的四处修正：
-   1. **数据集配置缺失提前报错**：ais_bench 找不到配置会在跑完模型加载后才失败，白烧一次
-      权重加载；现在预检配置目录并直接 `VALIDATION_ERROR`（退出码 2）。
-   2. **单数据集失败不吞整轮**：旧流水线任一数据集失败即整轮红、前面已得分的场景全部作废；
-      现在按 `on_failure: continue` 逐个跑，失败的数据集记进 `notes`，其余分数照常产出。
-   3. **分数从结构化产物解析**：旧实现靠人看日志；现在读 ais_bench 的 `results/*.json` /
-      汇总 CSV，解析不到的项写 `null` 并说明原因，**不编数**（不用默认哨兵值）。
-   4. **不做 Merge/Mongo 推送**：旧平台的 `--merge-ds` 与 Mongo 写入是平台侧职责；
-      Argus 的产物契约是 `AG_OUTPUT_DIR` 三选一（D-74），Runner 不向外写任何东西。
+  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`（地址、模型名、权重路径不写进输入）；鉴权用 `ENDPOINT_API_KEY`。产物写入 `AG_OUTPUT_DIR`：`result.json`、`accuracy_result.csv`、`acc_out/` 下的模型配置与 ais_bench 原始输出、`logs/`。不要用内置 mock 评估精度，固定/随机文本会导致判分失败，mock 只适合验证链路。单个数据集失败不会中断其余数据集，失败原因记入 `notes`。
 
 role: test
 
@@ -53,7 +21,7 @@ input_format: jsonl
 # 按 ais_bench 官方 ubuntu Dockerfile 的思路自打：python:3.10-slim（多架构）+ CPU torch
 # + pip `ais-bench-benchmark==3.1.20260630`。官方 ghcr 镜像是单架构 tag，过不了发版的
 # 双架构清单校验；而本 Runner 走 API 评测路径，不需要官方镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-acc:3.0.0
+image: ghcr.io/ucm-system/argus-runner-aisbench-acc:3.0.1
 
 resources:
   cpu: "4"
@@ -100,25 +68,14 @@ parameters:
     required: false
     default: /data/aisbench_configs/datasets
     description: |
-      ais_bench 数据集配置目录（容器内绝对路径）。默认值跟随 chart 的统一共享挂载：
-      dataset 卷挂在 `/data`，配置放在 `aisbench_configs/datasets/**/*.py`。
-      `/benchmark/ais_bench/datasets` 是旧平台兼容路径（镜像内默认空目录），
-      只有集群确实把配置挂到那里时才用。Runner 会预检该目录存在且含 `*.py`，
-      不满足直接 VALIDATION_ERROR（退出码 2），不会白烧一次权重加载。
+      ais_bench 数据集配置目录（容器内绝对路径）。默认 /data/aisbench_configs/datasets，需要由共享存储挂载并提供含 *.py 的配置文件；/benchmark/ais_bench/datasets 仅在集群按兼容布局挂载时使用。Runner 会预检目录存在且含 *.py，不满足时以 VALIDATION_ERROR（退出码 2）退出。
     example: /data/aisbench_configs/datasets
 
   - name: datasets_root
     type: string
     required: false
     description: |
-      **数据集真实数据的根目录**（容器内绝对路径）。ais_bench 用环境变量
-      `AIS_BENCH_DATASETS_CACHE` 作前缀，再拼数据集配置里写的相对路径
-      （如 `ais_bench/datasets/gsm8k`），最终落到 `<datasets_root>/ais_bench/datasets/gsm8k`。
-      不设置时 ais_bench 会去 site-packages 里找，必然 FileExistsError。
-
-      留空则按 `datasets_dir` 推导：`.../ais_bench/datasets` 取它的上一级；
-      `.../aisbench_configs/datasets` 取 `/data`（配置目录与数据目录不同父，见 #298）。
-      若真实数据布局不是 `<root>/ais_bench/datasets`，请显式指定本项。
+      数据集真实数据的根目录（容器内绝对路径）。ais_bench 会在其下拼接 ais_bench/datasets/<数据集>（例如 .../ais_bench/datasets/gsm8k）。留空时根据 datasets_dir 推导：.../ais_bench/datasets 取其上一级，.../aisbench_configs/datasets 取 /data；若真实布局不是 <root>/ais_bench/datasets，请显式指定。
     example: /data
 
   - name: max_out_len
@@ -146,7 +103,8 @@ parameters:
     type: integer
     required: false
     default: 0
-    description: "透传 ais_bench `--num-warmups`：正式发请求前先发多少条预热请求。旧平台固定 0（上游 FAQ：版本不支持该参数时需去掉）；本 Runner 默认也传 0，若镜像里的 ais_bench 不认该开关，把本项设为负数 -1 即可完全不传。"
+    description: |
+      透传 ais_bench --num-warmups：正式请求前先发多少条预热请求。默认 0；若当前 ais_bench 版本不识别该参数，设为负数（如 -1）即可完全不传。
     example: 0
 
   - name: request_rate
@@ -167,21 +125,24 @@ parameters:
     type: boolean
     required: false
     default: false
-    description: "是否忽略 EOS 强制生成到 max_out_len（写入 generation_kwargs.ignore_eos）。**精度测试应保持 false**：截断会破坏推理链导致判错，只有旧平台的性能场景才设 true。"
+    description: |
+      是否忽略 EOS 强制生成到 max_out_len（写入 generation_kwargs.ignore_eos）。精度测试应保持 false，截断会破坏推理链导致判错；性能测试可设 true。
     example: false
 
   - name: summarizer
     type: string
     required: false
     default: example
-    description: "ais_bench 汇总器（`--summarizer`）。精度评测用 example（旧平台 acc 即此值）；性能场景用 default_perf。"
+    description: |
+      ais_bench 汇总器（--summarizer）。精度评测用 example，性能测试用 default_perf。
     example: example
 
   - name: merge_ds
     type: boolean
     required: false
     default: false
-    description: "是否给 ais_bench 传 `--merge-ds`（多个数据集结果合并成一张表）。旧平台 acc 默认开启；Argus 里由平台按 `labels.dataset` 聚合，因此默认 false——只有确实需要 ais_bench 原生合并表时才打开。"
+    description: |
+      是否给 ais_bench 传 --merge-ds（把多个数据集结果合并成一张表）。默认 false；平台会按 labels.dataset 聚合各数据集结果，只有需要 ais_bench 原生合并表时才打开。
     example: false
 
   - name: work_path
@@ -225,7 +186,8 @@ parameters:
     type: boolean
     required: false
     default: false
-    description: "true 时不把 ais_bench 输出实时打到 stdout（仍完整落盘 `logs/acc.log`）。默认 false；长跑日志量大时建议 true——平台日志框只装 stdout（§5.2）。"
+    description: |
+      true 时不把 ais_bench 输出实时打到 stdout（仍完整落盘到 logs/acc.log）。默认 false；长跑日志量大时可设 true 以减少实时输出。
     example: false
 
 # 运行期读取的环境变量（§12.4）：只声明，不绑定。凭据只走环境变量，不进参数文件、不进 argv。

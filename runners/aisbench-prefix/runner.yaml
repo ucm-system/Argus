@@ -1,102 +1,12 @@
 name: aisbench-prefix
-version: 0.3.0
+version: 0.3.1
 display_name: AISBench 前缀缓存性能测量
 description: |
-  用 AISBench（ais_bench）压被测推理服务，量**前缀缓存场景**下的延迟与吞吐，并按目标服务
-  /metrics 的 vllm:prefix_cache_* 计数器差分给出命中率。封装外部仓库
-  aisbench_auto_tools_prefix（vendored 在 tool/，来源 commit 与逐条本地改动见 tool/VENDORED.md）。
+  用 AISBench 压测 OpenAI 兼容推理服务，测量不同输入长度、前缀重复率与并发下的 TTFT、TPOT、端到端时延、吞吐及前缀缓存命中率（按目标服务 `/metrics` 的 `vllm:prefix_cache_*` 计数器前后差分）。
 
-  0.2.9 资源重估（同 aisbench-sla 0.8.3 的口径，真机 OOM 实证）：memory 4Gi→8Gi、
-  shm 8Gi→2Gi。本 Runner 的 placeholder 示例就有 input_len=131072 × data_num=128（约
-  1700 万 token）：ais_bench 在**进程内** tokenize 整个数据集（Python list[int] ≈36B/token、
-  原文 ≈4B/token，多进程分发再放大），加镜像基线（torch+transformers+tokenizer）~1.5Gi，
-  4Gi 会 OOMKilled——容器被杀后主进程继续走完、汇总器报 SUMM-FILE-001，表象是「汇总失败」
-  而不是内存不足。shm 是 memory-backed 卷，tmpfs 用量**计入容器内存 limit**（不进
-  requests/limits），不是「额外内存」。负载口径本身无默认值（0.2.6 起），大 input_len 组合
-  先按 resources 注释里的公式自查内存。
+  输入为 JSONL，每行是一个独立实验组：每组有自己的负载与 `concurrency` 阶梯（如 `[8,16,32]`），组内重复值会去重，跨组可重复；一次 Task 按组顺序执行并汇总到同一份产物。每行必填 `concurrency`、`input_len`、`output_len`、`data_num`、`request_rate`（0 = 不限速）、`repeat_rate`（`90`、`90%`、`0.9` 都表示 90%）、`prefix_num`、`prefix_test`（先预热前缀再测量；`false` 时不产出命中率）。可选 `seed`（默认 0 = 纯随机；大于 0 可复现）、`dataset_type`、`dp`、`dataset`、`work_path`、`metrics_info` 等。推荐 `request_rate: 0` 且 `data_num >= 4 × 最大并发` 以压满目标并发。完整示例见输入占位。
 
-  0.2.8 修 `hard_fail()` 形参错位（issue #237）：函数体声明 (message, note, code,
-  retryable) 而带码调用点按 (message, code, note, retryable) 传参，error.code 落成
-  中文提示语（ENDPOINT_UNREACHABLE / VALIDATION_ERROR 被平台拒收后吞成
-  RUNNER_NONZERO_EXIT）。冒烟新增两断言：服务不可达 → ENDPOINT_UNREACHABLE、
-  工具 exit 2 → VALIDATION_ERROR。配合服务端 #236（失败码贯通）一起生效。
-
-  0.2.7 修 `repeat_rate` 的口径与坏参数的报错方式（issue #233）：裸百分数 `90` 现在合法
-  （= `90%`——比率 >1 没有别的含义，此前会在**每个并发点**各炸一次裸 traceback、全部跑完
-  才下结论）；`concurrency` 缺失/空数组与 `repeat_rate` 超界的校验**前置到解析期**（带行号、
-  exit 2 + VALIDATION_ERROR，不用再白等 3 分钟可达性预检）；`input_len/output_len/data_num/
-  prefix_num/dp` 等声明「正整数」的字段真正拒绝 0（`prefix_num=0` 此前会在工具里除零）。
-  工具侧同步：参数错误按退出码 2（EXIT_USAGE）给一句话报错，不再裸 ValueError。
-
-  0.2.6 收紧负载口径 + 修 work_path 默认值（用户反馈）：`input_len/output_len/data_num/
-  request_rate/repeat_rate/prefix_num/prefix_test` 改为**每行必填、不再有默认值**——默认值会把
-  「忘了填」掩盖成一次口径错误的实验（input_len 静默按 2048 跑完，结果里看不出口径不对）。
-  `seed` 默认改为 0 = 纯随机（不播种、不可复现，留给「每次都要新数据」；>0 才承诺可复现）。
-  `work_path` 的默认 `/tmp/prefix-ws` 这次在 run.sh 里**真正生效**：0.2.5 只写在参数表里、
-  代码忘了应用，缺省会带着空路径失败（「work_path 不可用：（不存在且建不出来）」——路径位置
-  是空的），逼着用户每次手填；显式给 `/tmp/prefix-ws` 又能跑，就是这个问题。
-
-  0.2.5 新增 `metrics_info`（metrics 端点列表，完整 URL）：PD 分离时各 P 节点的 metrics
-  常在不同端口/路径，默认抓被测服务 host:port 往往一个也拿不到。给了就按这些端点做
-  前后快照差分，并**逐端点 + 合计**都上报（result.json 的 hit_rate 带 labels.endpoint，
-  result.html 出「按 metrics 端点」表）。旧的 `pods`（host:port）仍兼容，同时给时以
-  `metrics_info` 为准。
-
-  0.2.4 重写人读报告（用户反馈「result.html 根本看不清结果」）：多组实验的对比视图只留
-  **结论速览 + 阶梯对比**——每组的并发阶梯本来就可以不同，所以不做「行 = 并发、列 = 组」
-  的并集对齐（那会造出一半空格子），也不再有透视表/并集趋势图。组行带上写明该组的
-  参数口径（输入/输出长度、预埋率 repeat_rate、前缀数、dp、形态），阶梯表带 HBM 与
-  外部命中率两列（External 没采集到就是 —）。18 列全量折叠进每组明细。同一份阶梯表
-  同时以 `result.csv` 产出（平台 CSV 页直读）——多组实验下它才是最好横比的形态，由原来的
-  聚合 `aisbench_result.csv` **升格**而来（上游每点的原始 CSV 仍原样留在
-  `prefix_out/points/g*-c*/`）。另修一处报告缺陷：按阶段循环追加组条目导致同组表重复渲染。
-
-  0.2.1 修复（#159）：每组只给 1 个并发点时 result.html 的趋势图除零，连带 result.json 落盘
-  失败、跑完的指标全部丢失。现在单点组按散点呈现，且 result.html 出任何问题都不影响
-  result.json（图表异常只记进 notes）。
-
-  输入文件（JSONL）的语义是**每行 = 一个独立实验组**（0.2.0 起）：每组有自己的负载口径
-  （输入/输出长度、前缀重复率、数据条数、seed）与自己的 `concurrency` 阶梯，在同一 Job 内
-  按组顺序执行——比如 4 行分别给 input_len=2k/8k/16k/128k、各配 [8,16,32]，一次 Task 就得到
-  「输入长度对前缀缓存收益的影响」全表。组内逐点压（点与点之间不重新部署服务），默认
-  seed=0（纯随机）：每点各自随机生成数据集并预热前缀，各点的前缀互不相同、命中率可比；
-  给了 seed>0 则每点用 seed+全局序号，且同输入可复现。
-  结果**按组聚合进同一份产物**：result.csv 带 group 列（一行 = 组 × 并发 × 阶段）、
-  result.html 出结论速览 + 阶梯对比（组行带写明该组参数口径，含 HBM/外部命中率）、
-  result.json 的 metrics 用 labels.group + labels.point 区分组。
-  本 Runner 只回答「这个负载形态下，各并发的 TTFT/TPOT/E2E/吞吐/命中率是多少」，
-  不判定达标与否——是否合格由下游消费指标。
-
-  上游用法是「编辑 config.py → 跑 python aisbench_test.py」。Runner 的根文件系统只读，
-  所以 tool/config.py 被改写成**每一项都可被 AGP_* 环境变量覆盖**：站点信息
-  （被测地址、模型名、权重路径、数据集目录、aisbench 源码根、鉴权）全部走环境变量，
-  负载信息走命令行，调用方**不需要也不应该改任何配置文件**。
-  被测服务与模型是公共参数（§5.4.1）：AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH
-  由平台注入，不进输入文件。**AG_MODEL_PATH 是硬要求**（kind 真跑实测）：ais_bench 的
-  default_perf 汇总器自己会 `load_tokenizer(模型配置的 path)` 来算每条请求的 token 数，
-  缺了或路径不存在会在压测跑完之后才报 UTILS-CFG-002 / UTILS-FILE-003，白烧几分钟——
-  所以本 Runner 提前拦下并给 VALIDATION_ERROR。部署模式由 service-deploy 导出；
-  外接模式（`service:` 块）平台目前不注入，可在 Task 里给 `env: {AG_MODEL_PATH: /models/<模型名>}`
-  或按 D-63 配统一共享挂载。
-  另外 work_path 别写 /benchmark：平台 Job 根文件系统只读，run.sh 用
-  AIS_BENCH_DATASETS_CACHE + --config-dir 把 /tmp 下的影子源码根接给 ais_bench。
-
-  相对上游的四处行为修正（前三条是这轮反馈，第四条来自 kind 真跑）：
-  1. **picked_ids.txt 自动清理**：上游把挑题记录写在 CWD 且只增不减，攒够次数就报
-     `ERROR 生成数据集失败，请清空picked ids`（要人工删文件）。现在记录走 AGP_STATE_DIR，
-     默认每次运行前清掉（keep_pick_state=true 可保留），并且失败时**不再 exit(0)**
-     ——上游那种「报错但退出码 0」会让 Task 变成 succeeded + 零结论。
-  2. **seed 真的可复现**：上游 `--seed` 只喂给「前缀后插入的 3 个随机 token」，
-     GSM8K 挑题走的是未播种的全局 random → 同参数两次跑出的数据集不同。现在在数据集生成
-     入口先 `random.seed(seed)`，配合默认清理挑题记录，同一份输入两次跑得到同一份数据集。
-  3. **ais_bench 失败不再被 tee 吞掉**：上游用 `shell=True` 跑
-     `ais_bench … | tee … | tee …`，取的是最后一个 tee 的退出码，ais_bench 崩了也返回 0。
-     现在走 `bash -o pipefail`，并按进程组支持单点超时（run_timeout）。
-  4. **命中率与指标键**（kind 真跑发现）：上游要求 vllm 与 external 两组计数器齐全，而
-     vLLM 默认只暴露 `vllm:prefix_cache_*` → 真跑时整张命中率表被丢掉；现在 hbm 齐就出
-     hbm 命中率，external 缺失写进 notes（不编 0）。每个指标带 `labels.point`：平台硬规则
-     是 `name+statistic+labels` 必须唯一，两点阶梯的预热阶段并发相同（都= prefix_num），
-     少了这个维度整个 Task 会被判 RESULT_INVALID。
+  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`，其中 `AG_MODEL_PATH` 必须能加载 tokenizer，否则开跑前报 `VALIDATION_ERROR`；数据集配置由镜像或共享存储挂载提供。PD 分离时用 `metrics_info` 给出各 P 节点的完整 metrics URL。产物包含 `result.json`、`result.html`、`result.csv`、`logs/` 与 `prefix_out/`（每点原始结果）。长上下文按内存公式 `memory ≥ 1.5Gi + max(input_len × data_num) × 150B` 预留内存；`work_path` 不要指向 `/benchmark`。
 
 role: test
 
@@ -112,7 +22,7 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.0
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.1
 
 resources:
   # 内存按数据集规模给：ais_bench 进程内 tokenize（list[int] ≈36B/token + 原文 ≈4B/token，
@@ -171,7 +81,8 @@ parameters:
   - name: input_len
     type: integer
     required: true
-    description: "每条请求的输入长度（token 数）：生成数据集时按它截断/补齐。**必填**（无默认值）；变长场景用它当基准值，实际长度由 length_* 决定。现成数据集（dataset）也要求给——只进口径记录与产物命名，不影响请求。"
+    description: |
+      每条请求的输入长度（token 数，必填）：生成数据集时按它截断或补齐；变长场景作为基准值，实际长度由 length_* 决定。使用现成 dataset 时仍需填写，仅用于记录与产物命名。
     example: 2048
 
   - name: output_len
@@ -234,11 +145,7 @@ parameters:
     required: false
     default: 0
     description: |
-      随机种子。**默认 0 = 纯随机**：不播种，每轮数据集都不同（0.2.6 起改为缺省——
-      「每次都要新数据」是常态，想要可复现再显式给 seed）。0 与 seed_per_point 组合时
-      各点各自随机（不再有 seed+点序号的偏移可算）。
-      >0 时本 Runner 保证同输入同数据集：既播给 3 个随机 token（上游原有行为），
-      也播给 GSM8K 挑题（上游漏了，见 tool/VENDORED.md）。
+      随机种子，默认 0 = 纯随机（每轮数据集不同，不可复现）；大于 0 时同输入可复现。0 与 seed_per_point 组合时各点各自随机。
     example: 1
 
   - name: seed_per_point
@@ -270,14 +177,7 @@ parameters:
     required: false
     default: /tmp/prefix-ws
     description: |
-      ais_bench 的「影子源码根」：工具往它下面写
-      `ais_bench/benchmark/configs/models/vllm_api/vllm_api_chat_temp.py`（模型配置）与
-      `ais_bench/datasets/gsm8k/{train,test}.jsonl`（数据集软链）。默认 `/tmp/prefix-ws`
-      （0.2.6 起 run.sh 真正应用该默认，不填也能跑），目录不存在时 run.sh 会 mkdir -p；
-      建不出来或不可写 → 直接 failed（不再硬着头皮跑）。
-      **不要写 /benchmark**：官方镜像里它是 root 所有的源码根，而平台 Job 是 ReadOnlyRootFilesystem。
-      run.sh 自动做两处接线把它接给 ais_bench：`AIS_BENCH_DATASETS_CACHE=<work_path>` 与
-      `--config-dir <work_path>/ais_bench/benchmark/configs`。
+      ais_bench 的影子源码根，工具会在其下写模型配置与数据集软链。默认 /tmp/prefix-ws，目录不存在时会自动创建；不可写时直接失败。不要指向 /benchmark（平台根文件系统只读）。run.sh 会通过 AIS_BENCH_DATASETS_CACHE 与 --config-dir 把它接给 ais_bench。
     example: "/tmp/prefix-ws"
 
   - name: summarizer
@@ -376,10 +276,7 @@ parameters:
     required: false
     default: "0"
     description: |
-      透传给 ais_bench 的 `--num-warmups`。默认 `"0"`（上游硬编码的值，配合
-      `generation_kwargs.ignore_eos=True` 用）。留空 `""` = 完全不传该参数——
-      这正是上游 FAQ #3「旧版 ais_bench 报 unrecognized arguments: --num-warmups」的解法，
-      不用再去改源码。
+      透传给 ais_bench 的 --num-warmups。默认 "0"；留空 "" 表示完全不传该参数（适用于不识别该参数的 ais_bench 版本）。
     example: "0"
 
   - name: aisbench_cmd
@@ -408,18 +305,15 @@ parameters:
     required: false
     default: false
     description: |
-      保留 `picked_ids.txt`（GSM8K 挑题记录）。默认 false = 每次运行前清掉：
-      这既是上游 FAQ「删除 picked_ids.txt」的自动化，也是可复现性的前提（记录跨次累积时，
-      同一 seed 也会因为「历史挑过哪些行」不同而产出不同数据集）。
-      设 true 只在你**明确要跨运行不重复挑题**时用（例如连着跑很多轮、想让前缀始终不同），
-      此时数据集不再可复现。
+      保留 picked_ids.txt（GSM8K 挑题记录）。默认 false：每次运行前清空，保证同一 seed 可复现。设为 true 时跨运行不重复挑题，但数据集不再可复现。
     example: false
 
   - name: no_stream
     type: boolean
     required: false
     default: false
-    description: "true 时不把工具/ais_bench 的输出实时打到 stdout（仍完整落盘 logs/prefix.log）。默认 false；长跑日志量大时建议 true——平台日志框只装 stdout（§5.2）。"
+    description: |
+      true 时不把工具/ais_bench 的输出实时打到 stdout（仍完整落盘到 logs/prefix.log）。默认 false；长跑日志量大时可设 true 以减少实时输出。
     example: false
 
 # 运行期读取的环境变量（§12.4）：只声明，不绑定。凭据只走环境变量，不进参数文件、不进 argv。

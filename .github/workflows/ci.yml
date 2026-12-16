@@ -93,6 +93,9 @@ jobs:
           go build ./...
           go vet ./...
           go test ./...
+      - name: Runner description 质量门禁
+        working-directory: tools/runnerlint
+        run: go run . -root ../..
 
   contract:
     name: 契约（spec 侧：openapi ↔ design 50 端点）
