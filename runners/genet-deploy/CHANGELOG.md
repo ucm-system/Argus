@@ -2,6 +2,11 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.0.21（2026-12-16）
+
+- 就绪收尾前再取一次任务级队列状态：避免部署已成功、但最后一次定期抓取仍停在 `queued/blocked`，导致归档快照/页面显示“排队中”的矛盾。若队列端点失败仍保留上次水位，不影响部署成功。
+- 内容发生变化，`version` 与 `image` tag 同步从 1.0.20 升到 1.0.21；新镜像需由下一次 Runner 发布流水线构建。
+
 ## 1.0.20（2026-12-16）
 
 - 任务级调度队列观测：每 5 轮轮询（best-effort）除 `GET /api/open/queue` 全局水位外，再查 `GET /api/open/queue/services`，按 `releaseName == RELEASE_NAME` 且（namespace 已知时）`namespace == NAMESPACE` 匹配本任务；把 `queuePosition`（>0 才写真实位次，否则 `position: null`）、`queueStatus`、`phase`、`queueName`、`poolType`、`waitingSeconds`、`totalQueued`、`blockReason`、`podGroupName`、`podGroupConditions`（单行化、最多 8 条）写入 `deploy-state.queue`，并附 `observed_at`（RFC3339 UTC）与 `source`（`genet:/api/open/queue+services`；仅全局水位时为 `genet:/api/open/queue`）。

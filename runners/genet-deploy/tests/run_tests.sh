@@ -879,7 +879,7 @@ stop_stub
 # ============== S35 任务级队列（queued）：位次/状态/阻塞原因/条件 + 简洁日志 ==============
 echo "-- S35 任务级队列 queued：真实位次、状态、阻塞原因、水位进入 deploy-state.queue"
 CASE="s35"; RN="$(relname t-s35 1)"
-start_stub "${CASE}" --ready-after 2
+start_stub "${CASE}" --ready-after 2 --queue-force-queued
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
 run_deploy "${CASE}" "${PARAMS}" "t-s35" "AG_DEPLOY_TIMEOUT=60"; RC=$?
 check_eq "S35: exit=0（队列接口不阻断部署）" "0" "${RC}"
@@ -1009,7 +1009,7 @@ stop_stub
 # ============== S40 旧 /queue 形状 + 新 services：任务级字段仍可合并 ==============
 echo "-- S40 旧 /queue 形状 + 新 services：任务级位次/状态可合并，水位计数仍取全局"
 CASE="s40"
-start_stub "${CASE}" --ready-after 2 --legacy-queue
+start_stub "${CASE}" --ready-after 2 --legacy-queue --queue-force-queued
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
 run_deploy "${CASE}" "${PARAMS}" "t-s40" "AG_DEPLOY_TIMEOUT=60"; RC=$?
 check_eq "S40: exit=0" "0" "${RC}"
@@ -1023,6 +1023,24 @@ check_eq "S40: name/pool_type 回落到任务项" "genet-exclusive|exclusive" \
 check_eq "S40: 旧 /queue 的计数仍为 3|1|2" "3|1|2" \
   "$(jf "$F" 'str(d["queue"]["pending"])+"|"+str(d["queue"]["inqueue"])+"|"+str(d["queue"]["running"])')"
 check_eq "S40: source=+services" "genet:/api/open/queue+services" "$(jf "$F" 'd["queue"].get("source","")')"
+stop_stub
+
+# ============== S41 就绪瞬间队列状态切 running：收尾必须刷新，不能留下 queued ==============
+echo "-- S41 ready 与 running 同时发生：收尾补取队列，成功快照不停在 queued"
+CASE="s41"
+start_stub "${CASE}" --ready-after 4.5 --queue-running-after 4.5
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s41" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S41: exit=0" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S41: 成功快照 queue.status=running（不是就绪前最后的 queued）" "running" "$(jf "$F" 'd["queue"].get("status")')"
+check_eq "S41: 成功快照 queue.phase=Running" "Running" "$(jf "$F" 'd["queue"].get("phase")')"
+check_eq "S41: 成功快照 position=null（running 项省略位次）" "null" "$(jf "$F" 'd["queue"].get("position")')"
+check_eq "S41: 成功快照 source 仍为任务级" "genet:/api/open/queue+services" "$(jf "$F" 'd["queue"].get("source","")')"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S41: 用户日志记录运行中队列摘要" "队列 genet-exclusive：运行中" "${ULOG}"
+check_contains "S41: 用户日志也保留了就绪前的排队状态" "队列 genet-exclusive：排队中" "${ULOG}"
 stop_stub
 
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="

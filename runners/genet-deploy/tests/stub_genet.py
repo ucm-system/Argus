@@ -29,6 +29,7 @@ stub Genet —— 内置 deploy/clean Runner 冒烟测试用的假 Genet OpenAPI
   --legacy-queue           /api/open/queue 只返回旧形状 {enabled, queue:{state,pending,inqueue,running}}
   --queue-running-after SEC  release 创建后 SEC 秒，任务项即报 running（即使 release 仍 pending-install；
                            用于验证队列状态从 queued 变为 running 的日志/状态更新）
+  --queue-force-queued     任务项始终报 queued（即使 release 已 ready；用于验证排队字段/位次持久化）
 
 绑定 0.0.0.0（容器内经 host.docker.internal 访问宿主上的 stub），端口 0 时随机分配，
 绑定后向 stdout 打印 `STUB_PORT=<port>`（测试用该行取端口）。
@@ -142,7 +143,17 @@ class Store:
                 "workloadKind": "Deployment", "workloadName": f"{name}-mock-llm",
                 "podGroupName": f"{name}-engine-pg-0", "totalQueued": 5,
             }
-            if status == "deployed" or (status == "pending-install" and running_early):
+            if self.args.queue_force_queued:
+                item.update({
+                    "queueStatus": "queued", "phase": "Inqueue", "queuePosition": 3,
+                    "waitingSeconds": 42, "blockReason": "insufficient resources (stub)",
+                    "podGroupConditions": [
+                        {"type": "Unschedulable", "status": "True",
+                         "reason": "InsufficientResources",
+                         "message": "stub: not enough accelerators"},
+                    ],
+                })
+            elif status == "deployed" or (status == "pending-install" and running_early):
                 item.update({
                     "queueStatus": "running", "phase": "Running",
                     "podGroupConditions": [
@@ -361,6 +372,8 @@ def main():
                     help="GET /api/open/queue returns only the legacy watermark shape")
     ap.add_argument("--queue-running-after", type=float, default=0.0,
                     help="report the task queue item as running SEC seconds after release creation")
+    ap.add_argument("--queue-force-queued", action="store_true",
+                    help="keep the task queue item queued even after the release is ready")
     args = ap.parse_args()
 
     srv = make_server(args)

@@ -57,7 +57,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.20"
+VERSION="1.0.21"
 RUNNER_NAME="genet-deploy"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
@@ -1022,6 +1022,10 @@ classify_release() {  # 前提：parse_release 已执行
       if [ "${GENET_STATUS}" = "deployed" ] && [ -n "${EP_URL}" ]; then
         # 就绪两根轴（D-45）。AG_SERVED_MODEL_NAME 优先级：
         #   callInfo.model（非 release 兜底时）→ roles 脚本体 --served-model-name（启发式）→ 描述 model → releaseName。
+        # 队列状态在就绪瞬间会从 queued/blocked 变成 running；最后一次定期抓取可能还是
+        # 就绪前的旧值。收尾前补一次 best-effort 刷新，避免成功快照仍显示“排队中”。
+        fetch_queue
+        log_queue_update
         local model_src="genet"
         if [ "${EP_MODEL}" = "${RELEASE_NAME}" ] && [ -n "${SERVED_NAME}" ]; then
           EP_MODEL="${SERVED_NAME}"; model_src="spec(script served-model-name)"
