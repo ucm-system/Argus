@@ -30,6 +30,10 @@ stub Genet —— 内置 deploy/clean Runner 冒烟测试用的假 Genet OpenAPI
   --queue-running-after SEC  release 创建后 SEC 秒，任务项即报 running（即使 release 仍 pending-install；
                            用于验证队列状态从 queued 变为 running 的日志/状态更新）
   --queue-force-queued     任务项始终报 queued（即使 release 已 ready；用于验证排队字段/位次持久化）
+  --post-403 MODE           POST releases 恒返回 403：auth（{"error":"invalid or expired API key"}）|
+                           policy（{"error":"fullPool policy has no effective nodes in pool exclusive"}）
+                           （issue #377：403 鉴权 vs 非鉴权策略拒绝）
+  --get-403 MODE            GET release 恒返回 403，响应体同上（验证 GET 路径同样按响应体区分）
 
 绑定 0.0.0.0（容器内经 host.docker.internal 访问宿主上的 stub），端口 0 时随机分配，
 绑定后向 stdout 打印 `STUB_PORT=<port>`（测试用该行取端口）。
@@ -257,6 +261,8 @@ class Handler(BaseHTTPRequestHandler):
                 s.counters["get_release"] += 1
             if not self._authed():
                 return self._json(401, {"message": "invalid or missing API key"})
+            if s.args.get_403:
+                return self._json(403, {"error": self._forbidden_msg(s.args.get_403)})
             info = s.effective(m.group(1))
             if info is None:
                 return self._json(404, {"message": "helm release not found"})
@@ -292,6 +298,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"message": "releaseName is required"})
         if not REL_RE.match(name):
             return self._json(400, {"message": f"releaseName {name!r} must match {REL_RE.pattern}"})
+        if s.args.post_403:
+            return self._json(403, {"error": self._forbidden_msg(s.args.post_403)})
         # --fence N（issue #315A）：前 N 次 POST 返回 Genet namespace identity fence 500
         #（现场原文，含 "Helmet" 错拼），模拟同 namespace 并发提交被栅栏拒；此后正常。
         with s.lock:
@@ -322,6 +330,12 @@ class Handler(BaseHTTPRequestHandler):
                                 "namespace": s.args.namespace, "packageType": package_type,
                                 "chart": "mock-llm", "chartVersion": "0.1.0",
                                 "status": "pending-install"})
+
+    @staticmethod
+    def _forbidden_msg(mode):
+        if mode == "auth":
+            return "invalid or expired API key"
+        return "fullPool policy has no effective nodes in pool exclusive"
 
     def do_DELETE(self):
         s = self.store
@@ -374,6 +388,10 @@ def main():
                     help="report the task queue item as running SEC seconds after release creation")
     ap.add_argument("--queue-force-queued", action="store_true",
                     help="keep the task queue item queued even after the release is ready")
+    ap.add_argument("--post-403", choices=["auth", "policy"], default=None,
+                    help="return 403 from POST releases: auth (credential error) or policy (resource policy error)")
+    ap.add_argument("--get-403", choices=["auth", "policy"], default=None,
+                    help="return 403 from GET release: auth (credential error) or policy (resource policy error)")
     args = ap.parse_args()
 
     srv = make_server(args)

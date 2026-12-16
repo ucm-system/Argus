@@ -478,6 +478,7 @@ paths:
       summary: Task 列表（游标分页，按提交时间倒序）
       description: |
         列出 Task，可按 `status`、`submitter`、`runner` 过滤。游标编码 `(submitted_at, id)` 并倒序，客户端只回传不解析；**排序固定**，没有 `sort` 参数。未知过滤字段返回 400。多值过滤用逗号：`status=running,queued`。`status` 必须是合法 `TaskStatus`；`limit`/`page`/`page_size` 必须是范围内的整数，超界或非法返回 400（不静默回退默认值）。`page`/`page_size` 与 `cursor`/`limit` 互斥，混用返回 400。
+        所有字符串过滤值先按 URL 编码解码再校验：非法百分号编码、非法 UTF-8、NUL 或其他控制字符返回 400 `VALIDATION_ERROR`（不会作为数据库错误变成 500）。合法 Unicode 过滤值（如中文 `submitter`）正常生效。
       tags: [tasks]
       parameters:
         - name: status
@@ -551,6 +552,7 @@ paths:
         三个维度的**取值与计数**。过滤参数与 `GET /api/v1/tasks` 完全一致（同名的多值约定也一样），
         但计数**不受当前页限制**：它回答"在当前过滤条件下，这一列有哪些值、各多少条"。
         计数按维度独立计算（即每个维度只应用其它维度的过滤，不应用自己那维，标准的 facet 语义）。
+        字符串过滤值按与 `GET /api/v1/tasks` 相同的规则解码并校验：非法编码、非法 UTF-8、NUL 或控制字符返回 400 `VALIDATION_ERROR`。
       tags: [tasks]
       parameters:
         - name: status
@@ -2152,6 +2154,9 @@ paths:
       description: |
         集群概要，**不返回凭据**。`clusters.kubeconfig_key` 是挂载目录内的文件名，
         本投影不暴露；`last_check_result` 是最近一次连通性检查的结论（原文）。
+        按 `name` 升序做游标分页：`limit` 默认 50、范围 1..200，`cursor` 回传上一页的
+        `next_cursor`；`has_more=false` 时 `next_cursor` 为 null。非法 `limit`/`cursor`
+        或未知查询参数返回 400 `VALIDATION_ERROR`。
       tags: [clusters]
       parameters:
         - $ref: '#/components/parameters/Cursor'
@@ -2537,8 +2542,18 @@ paths:
         按 `(image,page)` 缓存 `AG_HARBOR_CACHE_TTL` + 单飞。`next_page` 缺省 = 没有下一页。
 
         `image` 必须是合法的 `project/repository` 仓库名，非法语法（如裸 `badname`、带 tag/digest）
-        返回 400；仓库不存在返回 200 + `available:false,reason:not_found`，不再误报凭据/权限问题。
-        `available:false` 的其余语义与 `/images` 一致（降级即数据）。
+        返回 400（`VALIDATION_ERROR`，`detail.field=image`）。失败一律 200 + `available:false`
+        并给出准确归因：
+        - `not_found`：项目不存在（`message` 指明 project）、仓库不存在（`message` 指明 repository），
+          或项目不存在/当前账号无权访问（Harbor 对非管理员不区分这两种情况）；不再误报为凭据问题；
+        - `auth_failed`：401 认证失败，或 403 账号无权读取该项目/仓库（文案指向账号的项目授权，
+          而不是凭据无效）；
+        - `registry_not_configured` / `tls_error` / `unreachable` / `upstream_error` 的语义与
+          `/images` 一致（降级即数据）。
+
+        artifacts 返回空页时，argusd 会再探测仓库元数据
+        `GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}`：只有确认仓库存在才返回
+        `available:true` + 空 `tags`；仓库不存在返回 `not_found`，不把缺失仓库伪装成可用空仓库。
       tags: [images]
       parameters:
         - name: image
@@ -4627,7 +4642,21 @@ components:
           type: [string, 'null']
         phase:
           type: [string, 'null']
-          description: K8s Pod phase 原值（只补不改状态）
+          description: |
+            K8s Pod phase 原值（只补不改状态）。runner 的 deploy-state.json 从
+            genet-deploy 1.0.22 起写入（Genet release 返回的 Pod phase）；采集器的
+            活集群快照（pods.json）有 phase 时优先，旧快照缺省时保留 runner 的值。
+        waiting_reason:
+          type: [string, 'null']
+          description: |
+            当前处于 waiting 的容器原因原文（K8s `containerStatuses[].state.waiting.reason`，
+            如 ImagePullBackOff / ContainerCreating / CreateContainerError / StartError）。
+            来自采集器的活集群快照；旧快照缺省。完整信息见 `containers[].waiting_reason`。
+        waiting_message:
+          type: [string, 'null']
+          description: |
+            当前 waiting 原因的详情原文（K8s `state.waiting.message`），原样透传供诊断；
+            没有等待原因时缺省。
         ready:
           type: boolean
           description: 就绪判定取 Pod conditions，平台不自行判定"服务可用"（Endpoint 是权威结果）
@@ -4759,6 +4788,15 @@ components:
           type: integer
           format: int32
           description: 容器最大重启次数（>0 会产生 gap）
+        phase:
+          type: [string, 'null']
+          description: K8s Pod phase 原值（采集器快照；旧快照缺省）
+        waiting_reason:
+          type: [string, 'null']
+          description: 当前 waiting 容器的原因原文（采集器快照；旧快照缺省）
+        waiting_message:
+          type: [string, 'null']
+          description: 当前 waiting 容器的详情原文（采集器快照；旧快照缺省）
         started_at:
           type: [string, 'null']
           format: date-time
@@ -4800,6 +4838,21 @@ components:
         log_error_since:
           type: string
           description: 该错误（log_error）首次出现的时间（RFC3339）
+        ready:
+          type: boolean
+          description: 该容器当前是否 Ready（K8s containerStatuses[].ready；旧采集器快照缺省）
+        state:
+          type: string
+          enum: [waiting, running, terminated]
+          description: 该容器当前状态原文（采集器快照；旧快照缺省）
+        waiting_reason:
+          type: string
+          description: |
+            容器处于 waiting 时的原因原文（K8s `state.waiting.reason`，如
+            ImagePullBackOff / ContainerCreating / CreateContainerError / StartError）。
+        waiting_message:
+          type: string
+          description: 容器处于 waiting 时的详情原文（K8s `state.waiting.message`），原样透传供诊断。
 
     DeployLogEntry:
       type: object
@@ -4902,7 +4955,7 @@ components:
 
     ClusterList:
       type: object
-      description: 集群分页信封
+      description: 集群分页信封（按 `name` 升序；`limit`/`cursor` 见 `GET /api/v1/clusters`）
       required: [items, has_more]
       additionalProperties: true
       properties:
@@ -7727,6 +7780,10 @@ components:
         reason:
           type: string
           enum: [registry_not_configured, auth_failed, tls_error, unreachable, upstream_error, not_found]
+          description: |
+            available=false 时的原因。`not_found` 表示项目或仓库不存在（`message` 会指出具体对象）；
+            由于 Harbor 对无权访问的私有项目可能与不存在表现相同，文案可能同时提示两种可能。
+            403 权限不足也归入 `auth_failed`，其 `message` 指向账号的项目授权而不是凭据无效。
         message:
           type: string
         registry:

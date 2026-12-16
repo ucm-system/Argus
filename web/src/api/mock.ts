@@ -3284,6 +3284,9 @@ export const mockApi: Api = {
       ready: pod.ready ?? false,
       // 故意让最后一个 Pod 重启过：这样 gap（此处不连续）在 UI 上一定看得到
       restarts: index === all.length - 1 ? 2 : (pod.restarts ?? 0),
+      ...(pod.phase ? { phase: pod.phase } : {}),
+      ...(pod.waiting_reason ? { waiting_reason: pod.waiting_reason } : {}),
+      ...(pod.waiting_message ? { waiting_message: pod.waiting_message } : {}),
       started_at: pod.started_at ?? iso(30),
       last_seen_at: iso(0),
       // 与真实服务端同口径：单容器 Pod 的日志流是默认容器（name 为空串，文件 <pod>.log）

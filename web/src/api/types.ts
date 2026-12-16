@@ -279,6 +279,12 @@ export interface DeployPod {
   node?: string | null
   restarts?: number
   ready?: boolean
+  /** K8s Pod phase 原值（runner 1.0.22+ 的 deploy-state 或采集器活集群快照；旧快照缺省） */
+  phase?: string | null
+  /** 当前 waiting 容器的原因原文（ImagePullBackOff / ContainerCreating / CreateContainerError / StartError…；采集器快照） */
+  waiting_reason?: string | null
+  /** 当前 waiting 容器的详情原文（采集器快照） */
+  waiting_message?: string | null
   started_at?: Timestamp | null
   last_seen_at?: Timestamp | null
   /** 采集器最新事实（与 `/deploy/logs` 的 `pods[].containers` 同形；旧快照可能缺省） */
@@ -342,6 +348,14 @@ export interface DeployLogContainer {
   name: string
   /** 该容器日志流（含滚段）的落盘字节数；尚未落盘为 0 */
   size_bytes?: number
+  /** 容器当前是否 Ready（K8s containerStatuses[].ready；旧采集器快照缺省） */
+  ready?: boolean
+  /** 容器当前状态原文：waiting | running | terminated（旧采集器快照缺省） */
+  state?: 'waiting' | 'running' | 'terminated' | string
+  /** 容器处于 waiting 时的原因原文（K8s state.waiting.reason） */
+  waiting_reason?: string
+  /** 容器处于 waiting 时的详情原文（K8s state.waiting.message） */
+  waiting_message?: string
   /** 采集器最近一次打开该容器日志流的失败原文；缺省 = 没有在失败 */
   log_error?: string
   /** `log_error` 首次出现的时间（RFC3339） */
@@ -355,6 +369,12 @@ export interface DeployLogPod {
   ready: boolean
   /** 容器最大重启次数（>0 会产生 gap） */
   restarts: number
+  /** K8s Pod phase 原值（采集器快照；旧快照缺省） */
+  phase?: string | null
+  /** 当前 waiting 容器的原因原文（采集器快照；旧快照缺省） */
+  waiting_reason?: string | null
+  /** 当前 waiting 容器的详情原文（采集器快照；旧快照缺省） */
+  waiting_message?: string | null
   started_at?: string | null
   last_seen_at?: string | null
   size_bytes?: number

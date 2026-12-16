@@ -142,6 +142,20 @@ func deployPodsWithCollector(statePods []any, logsDir string) []any {
 				merged[k] = val
 			}
 		}
+		// #373：采集器是活集群的 Pod 阶段事实来源（phase / 容器 waiting reason）。
+		// 只有新采集器快照带 phase 时才接管这三个字段（旧快照没有 phase，不能拿空值
+		// 冲掉 runner 写的 deploy-state.phase）；接管时 waiting_* 以采集器为准，
+		// 容器已不再 waiting 就清掉旧值，避免页面停在过期的「拉镜像」。
+		if phase, _ := v["phase"].(string); phase != "" {
+			merged["phase"] = phase
+			for _, k := range []string{"waiting_reason", "waiting_message"} {
+				if val, exists := v[k]; exists {
+					merged[k] = val
+				} else {
+					delete(merged, k)
+				}
+			}
+		}
 		if p.node != "" {
 			merged["node"] = p.node
 		}
