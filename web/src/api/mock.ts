@@ -1915,7 +1915,7 @@ function validateManifest(manifest: TaskManifest): ValidationIssue[] {
     issues.push({ path: 'task.service.url', code: 'VALIDATION_ERROR', message: 'service.url 必填' })
   }
   if ((body.runners?.length ?? 0) > 200) {
-    issues.push({ path: 'task.runners', code: 'TASK_TOO_LARGE', message: '单个 Task 最多 200 个 runner（§12.7）' })
+    issues.push({ path: 'task.runners', code: 'TASK_TOO_LARGE', message: '单个 Task 最多 200 个 Runner' })
   }
   body.runners?.forEach((spec, index) => {
     if (!spec.runner) {
@@ -2088,7 +2088,7 @@ function blockedDiagnosis(subject: string): BlockedDiagnosis {
     reason: '0/8 nodes are available: 8 Insufficient huawei.com/Ascend910.',
     source: 'k8s_event',
     since: iso(18),
-    hint: '需要 8 张 Ascend910（0/8 节点可调度）',
+    hint: '需要 8 张 Ascend910，当前 8 个节点都无法提供',
     evidence: [
       {
         source: 'k8s_event',
@@ -2317,7 +2317,7 @@ function mockBlocked(): BlockedStatus {
         reason: 'waiting for gpu',
         source: 'genet_release',
         since: iso(15),
-        hint: '服务端点被阻塞（Genet callInfo.endpoint.status=blocked）',
+        hint: '服务端点暂时不可用，Genet 仍在为其等待资源',
         evidence: [{ source: 'genet_release', at: iso(15), text: 'callInfo.endpoint.status=blocked: waiting for gpu' }],
         attribution: 'release',
       },
@@ -2523,7 +2523,7 @@ export const mockApi: Api = {
     const runner = findRunner(task, seq, attemptNo)
     if (runner.role === 'clean') {
       throw new ApiClientError(409, {
-        code: 'CONFLICT', message: 'clean 是收口动作，不能跳过', retryable: false,
+        code: 'CONFLICT', message: '清理是任务收尾步骤，不能跳过', retryable: false,
         detail: { reason: 'clean_not_skippable', seq },
       })
     }

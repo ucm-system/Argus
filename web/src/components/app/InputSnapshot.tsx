@@ -103,7 +103,7 @@ export function InputSnapshot({
       </summary>
       <div className="border-t border-line-soft px-2.5 py-2">
         <div className="flex flex-wrap items-center gap-2">
-          <p className="text-2xs text-fg-3">提交时冻结的输入原文（等宽只读，§5.7）</p>
+          <p className="text-2xs text-fg-3">提交时保存的输入原文（只读）</p>
           <div className="ml-auto flex items-center gap-1.5">
             {text != null ? (
               <button

@@ -15,10 +15,10 @@ const TITLES: Array<{ test: (path: string) => boolean; title: string; sub: strin
   { test: (p) => p === '/tasks' || p === '/runs', title: '概览', sub: '正在打开全部 Task…' },
   // 报告页必须排在 `/tasks/` 之前：否则 `/tasks/:id/report` 会被「Task 详情」先命中（B1）
   { test: (p) => /^\/tasks\/[^/]+\/report$/.test(p), title: '报告', sub: 'report.json 与产物' },
-  { test: (p) => p.startsWith('/tasks/'), title: 'Task 详情', sub: '状态由服务端推，UI 只读' },
+  { test: (p) => p.startsWith('/tasks/'), title: 'Task 详情', sub: '查看执行进度、结果与诊断' },
   { test: (p) => p === '/submit', title: '提交 Task', sub: '部署（Genet YAML）与外接（url / model_name / model_path）二选一' },
-  { test: (p) => p === '/runners' || p === '/testers', title: 'Runner 目录', sub: '随镜像内置，平台启动时扫描目录自动发现' },
-  { test: (p) => p === '/clusters', title: '集群与队列', sub: '只回答「卡在队列还是卡在平台槽位」' },
+  { test: (p) => p === '/runners' || p === '/testers', title: 'Runner 目录', sub: '平台启动时自动发现可用的 Runner' },
+  { test: (p) => p === '/clusters', title: '集群与队列', sub: '查看任务卡在队列还是平台并发名额' },
   { test: (p) => p === '/deploy-yamls', title: '部署 YAML 库', sub: '序号 / 模型 / 框架 / UCM / 机型 + 多版本部署 yaml（只增不改）' },
   { test: (p) => p === '/admin', title: '管理台', sub: 'Profile / 集群 / Secret 引用 / 审计（仅 admin）' },
   { test: (p) => p === '/404', title: '页面不存在', sub: '这个地址没有对应的页面' },

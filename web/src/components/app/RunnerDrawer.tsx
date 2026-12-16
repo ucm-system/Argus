@@ -9,6 +9,7 @@ import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/tabl
 import { LoadingBlock, ErrorState } from '@/components/ui/states'
 import { useAsync } from '@/hooks/useAsync'
 import { inputFormatLabel } from '@/lib/runner-format'
+import { RUNNER_FAILURE_LABEL, RUNNER_ROLE_LABEL } from '@/lib/roles'
 import { copyText } from '@/lib/utils'
 
 const INPUT_FORMAT_TONE = { jsonl: 'primary', yaml: 'info', text: 'muted' } as const
@@ -176,21 +177,21 @@ export function RunnerDrawer({
               <Badge
                 tone={detail.data.role === 'pre_check' ? 'primary' : detail.data.role === 'test' ? 'muted' : 'info'}
               >
-                {detail.data.role}
+                {RUNNER_ROLE_LABEL[detail.data.role]}
               </Badge>
               {detail.data.role === 'deploy' || detail.data.role === 'clean' ? (
                 <span className="ml-2 text-2xs text-fg-3">内置（不可手动引用）</span>
               ) : null}
             </dd>
             <dt className="text-fg-3">失败策略</dt>
-            <dd className="font-mono text-fg-2">{detail.data.on_failure}</dd>
+            <dd className="text-fg-2">{RUNNER_FAILURE_LABEL[detail.data.on_failure] ?? detail.data.on_failure}</dd>
             <dt className="text-fg-3">输入格式</dt>
             <dd>
               <Badge tone={INPUT_FORMAT_TONE[detail.data.input_format]}>
                 {inputFormatLabel(detail.data.input_format)}
               </Badge>
             </dd>
-            <dt className="text-fg-3">独占 Endpoint</dt>
+            <dt className="text-fg-3">独占服务端点</dt>
             <dd className="text-fg-2">{detail.data.exclusive ? '是' : '否'}</dd>
             <dt className="text-fg-3">镜像</dt>
             <dd className="break-all font-mono text-2xs text-fg-2">{detail.data.image}</dd>
@@ -198,16 +199,16 @@ export function RunnerDrawer({
             <dd className="break-all font-mono text-2xs text-fg-2">
               {detail.data.entry ? JSON.stringify(detail.data.entry) : '—'}
             </dd>
-            <dt className="text-fg-3">exports</dt>
+            <dt className="text-fg-3" title="Runner 执行结束后交给后续步骤的环境变量">导出参数（exports）</dt>
             <dd className="break-all font-mono text-2xs text-fg-2">{detail.data.exports?.join('、') || '—'}</dd>
-            <dt className="text-fg-3">consumes</dt>
+            <dt className="text-fg-3" title="Runner 从上游步骤获取的参数">上游参数（consumes）</dt>
             <dd className="break-all font-mono text-2xs text-fg-2">{detail.data.consumes?.join('、') || '—'}</dd>
           </dl>
 
           {detail.data.placeholder ? (
             <div>
               <div className="flex items-center gap-2">
-                <p className="text-xs font-medium text-fg-2">输入示例（与 input_format 同格式）</p>
+                <p className="text-xs font-medium text-fg-2">输入示例（格式与输入格式一致）</p>
                 <button
                   type="button"
                   data-testid="drawer-copy-placeholder"

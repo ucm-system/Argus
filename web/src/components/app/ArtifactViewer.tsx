@@ -402,8 +402,8 @@ export function ArtifactPreviewBody({
     if (kind === 'html') {
       return (
         <div className="flex flex-col gap-2">
-          <Banner tone="info" title="sandbox 渲染（脚本已禁用）">
-            Runner 自述内容按不可信文本处理：iframe 不带 allow-scripts / allow-same-origin。
+          <Banner tone="info" title="安全预览（脚本已禁用）">
+            HTML 在隔离环境中显示：脚本不会运行，也无法读取当前页面的数据。
           </Banner>
           <iframe
             data-testid="artifact-html-frame"
@@ -492,7 +492,7 @@ function kindLabel(kind: ArtifactViewKind): string {
     case 'csv':
       return 'CSV 表格'
     case 'html':
-      return 'HTML（sandbox）'
+      return 'HTML（安全预览）'
     case 'text':
       return '文本'
     case 'binary':

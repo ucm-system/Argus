@@ -30,11 +30,17 @@ test('① #160 结果视图：超时失败写明到点的时限与平台上界',
   const verdict = page.getByTestId('task-result-verdict')
   await expect(verdict).toBeVisible({ timeout: 20_000 })
   await expect(verdict).toContainText('失败')
-  // 到点的时限是用户提交的 600s（10m），平台上界 24h，来源 watchdog——三个事实都要在
+  // 到点的时限是用户提交的 600s（10m），平台上界 24h——三个事实都要在；
+  // 主文案用「平台终止」，不再把 watchdog / 内部环境变量名暴露给用户。
   await expect(verdict).toContainText('10m')
   await expect(verdict).toContainText('24h')
-  await expect(verdict).toContainText('平台 watchdog')
-  await expect(verdict).toContainText('timeout_seconds 或平台默认')
+  await expect(verdict).toContainText('执行达到 10m 时限后被平台终止')
+  await expect(verdict).toContainText('该时限来自提交时的超时设置（timeout_seconds）或平台默认值')
+  await expect(verdict).toContainText('平台允许的最长时限为 24h')
+  await expect(verdict).not.toContainText('watchdog')
+  await expect(verdict).not.toContainText('AG_RUNNER_TIMEOUT')
+  // 原始错误码仍在可折叠的「原始诊断信息」里
+  await expect(verdict).toContainText('RUNNER_TIMEOUT')
 })
 
 test('② #160 提交页：runner 超时输入进提交体并在详情页冻结；留空 = 平台默认', async ({ page }) => {

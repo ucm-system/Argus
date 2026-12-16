@@ -68,7 +68,7 @@ const NAV_ITEMS: Array<{ to: string; label: string; icon: LucideIcon; minRole?: 
   { to: '/', label: '概览', icon: Layers, keywords: 'overview dashboard home 首页 任务列表' },
   { to: '/submit', label: '提交 Task', icon: PlusCircle, keywords: '新建 create submit task' },
   { to: '/runners', label: 'Runner 目录', icon: Boxes, keywords: 'runner testers 目录 catalog' },
-  { to: '/clusters', label: '集群与队列', icon: Server, keywords: 'cluster queue volcano 队列 槽位' },
+  { to: '/clusters', label: '集群与队列', icon: Server, keywords: 'cluster queue volcano 队列 并发名额' },
   { to: '/deploy-yamls', label: '部署 YAML 库', icon: FileCode, keywords: 'deploy yaml values 部署 库 genet' },
   { to: '/docs', label: '文档', icon: BookOpen, keywords: 'docs help 手册 使用说明' },
   { to: '/api', label: 'API', icon: Terminal, keywords: 'openapi 接口 rest' },

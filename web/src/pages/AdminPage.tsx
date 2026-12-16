@@ -120,7 +120,7 @@ function ProfilesTab() {
       ) : profiles.loading && !profiles.data ? (
         <TableSkeleton rows={3} cols={6} />
       ) : (profiles.data ?? []).length === 0 ? (
-        <EmptyState title="还没有执行环境" description="至少需要一个，否则提交 Task 会 EXECUTION_PROFILE_NOT_FOUND。" />
+        <EmptyState title="还没有执行环境" description="提交 Task 前至少需要一个执行环境；没有可用环境时提交会被拒绝。" />
       ) : (
         <TableWrap>
           <Table>
@@ -542,7 +542,7 @@ metadata:
 spec:
   accessModes:
     - ReadOnlyMany
-  storageClassName: ""    # 静态绑定：留空表示不动态供给
+    storageClassName: ""    # 静态绑定：留空表示不自动创建存储卷
   resources:
     requests:
       storage: 500Gi

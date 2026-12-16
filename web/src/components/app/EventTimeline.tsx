@@ -89,28 +89,27 @@ function eventText(event: TaskEvent, runnerName: (seq: number | null | undefined
   const payload = event.payload ?? {}
   const text = typeof payload['text'] === 'string' ? payload['text'] : null
   const seq = event.runner_seq
-  const who = (fallback: string) => (seq != null ? (runnerName(seq) ?? `seq ${seq}`) : fallback)
+  const who = (fallback: string) => (seq != null ? (runnerName(seq) ?? `第 ${seq} 个 Runner`) : fallback)
   if (text) return text
 
   if (event.type === 'submitted') {
     const trigger = typeof payload['trigger'] === 'string' ? payload['trigger'] : null
-    if (trigger === 'retry') return `第 ${event.attempt_no ?? ''} 次尝试已创建（重试：重新部署并全量重跑）`
+    if (trigger === 'retry') return `第 ${event.attempt_no ?? ''} 次尝试已创建（重新部署并完整重跑）`
     const total = typeof payload['runner_count'] === 'number' ? payload['runner_count'] : null
-    return total == null ? '已提交，等待执行' : `已提交 · 管道共 ${total} 个 runner`
+    return total == null ? '已提交，等待执行' : `已提交 · 共 ${total} 个 Runner 将执行`
   }
   if (event.type === 'runner_finished') {
-    const code = typeof payload['error_code'] === 'string' ? payload['error_code'] : null
-    const base = `${who('runner')}：${tokenLabel(event, event.to)}`
-    return code ? `${base} · ${code}` : base
+    // 原始错误码只在原始诊断里展示；主文案先说结果。
+    return `${who('Runner')}：${tokenLabel(event, event.to)}`
   }
-  if (event.type === 'runner_started') return `${who('runner')} 开始执行`
-  if (event.type === 'exports_harvested') return `${who('runner')} 的 exports 已收集`
+  if (event.type === 'runner_started') return `${who('Runner')} 开始执行`
+  if (event.type === 'exports_harvested') return `${who('Runner')} 的导出参数已收集`
   if (event.type === 'task_finished') return `Task 已结束 · ${tokenLabel(event, event.to)}`
   if (event.type === 'report.written') return '报告已生成'
-  if (event.type === 'clean_finished') return 'service-clean 完成（拆除收口）'
-  if (event.type === 'cleanup_failed') return 'service-clean 失败（不影响 Task 终态，进重放清单）'
+  if (event.type === 'clean_finished') return '清理完成 · 已释放本次部署的服务资源'
+  if (event.type === 'cleanup_failed') return '清理失败（不影响任务结果，可重试清理）'
 
-  const base = EVENT_TYPE_CN[event.type] ?? event.type
+  const base = EVENT_TYPE_CN[event.type] ?? '其他事件'
   if (event.from || event.to) {
     return `${base}：${tokenLabel(event, event.from)} → ${tokenLabel(event, event.to)}`
   }

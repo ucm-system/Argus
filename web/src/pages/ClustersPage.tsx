@@ -4,6 +4,7 @@ import { RefreshCw } from 'lucide-react'
 import { api } from '@/api'
 import type { Cluster, QueueStatus } from '@/api/types'
 import { WaitingReasonTag } from '@/components/app/StatusBadge'
+import { runnerStatusMeta } from '@/lib/status'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
@@ -27,11 +28,11 @@ const POLL_MS = 30_000
 
 function volcanoUnavailableText(detail: string | null | undefined): string {
   switch (detail) {
-    case 'crd_missing': return '当前集群未安装或未启用 Volcano，无法读取调度队列；平台槽位信息仍然有效。'
+    case 'crd_missing': return '当前集群未安装或未启用 Volcano，无法读取调度队列；平台并发名额信息仍然有效。'
     case 'rbac_forbidden': return '当前账号没有读取 Volcano 队列的权限，请联系管理员补充只读权限。'
-    case 'scheduler_unavailable': return 'Volcano 调度器暂时不可用，请稍后刷新；平台槽位信息仍然有效。'
+    case 'scheduler_unavailable': return 'Volcano 调度器暂时不可用，请稍后刷新；平台并发名额信息仍然有效。'
     case 'disabled': return '当前环境未启用 Volcano 队列观测。'
-    default: return '暂时无法读取 Volcano 队列，请稍后刷新；未知不会按 0 排队处理。'
+    default: return '暂时无法读取 Volcano 队列，请稍后刷新；无法确认目前是否有人排队。'
   }
 }
 
@@ -112,9 +113,9 @@ export function ClustersPage() {
   const slotsFull = slots != null && slots.available === 0
   const verdictLine =
     waitingTotal > 0
-      ? `${waitingTotal} 个 runner 在排队${slotsFull ? '（平台槽位已满）' : slots ? `（槽位剩余 ${slots.available}/${slots.concurrency_max}）` : ''}`
+      ? `${waitingTotal} 个 Runner 正在排队${slotsFull ? '（平台并发名额已满）' : slots ? `（并发名额剩余 ${slots.available}/${slots.concurrency_max}）` : ''}`
       : slots
-        ? `没有排队 · 当前使用 ${slots.active}/${slots.concurrency_max} 个平台槽位`
+        ? `当前没有排队 · 已使用 ${slots.active}/${slots.concurrency_max} 个平台并发名额`
         : null
   const verdictTone: 'warn' | 'ok' | null = waitingTotal > 0 ? 'warn' : slots ? 'ok' : null
 
@@ -187,7 +188,7 @@ export function ClustersPage() {
 
       <Card>
         <CardHeader
-          title="平台槽位"
+          title="平台并发名额"
           actions={
             <Button
               variant="secondary"
@@ -215,7 +216,7 @@ export function ClustersPage() {
                   tone={slots.available === 0 ? 'warn' : undefined}
                   hint={slots.available === 0 ? '已满，新 runner 会排队' : undefined}
                 />
-                <StatTile label="端点互斥租约" value={(slots.endpoints ?? []).length} />
+                <StatTile label="服务占用" value={(slots.endpoints ?? []).length} hint="正在被 Task 使用的服务地址" />
               </dl>
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-xs text-fg-3">活跃 / 上限</span>
@@ -223,7 +224,7 @@ export function ClustersPage() {
               </div>
             </>
           ) : (
-            <p className="text-xs text-fg-3">没有槽位数据。</p>
+            <p className="text-xs text-fg-3">暂无并发名额数据。</p>
           )}
 
           {(slots?.endpoints ?? []).length > 0 ? (
@@ -231,9 +232,9 @@ export function ClustersPage() {
               <Table>
                 <THead>
                   <TR className="hover:bg-transparent">
-                    <TH>Endpoint 互斥键</TH>
-                    <TH>独占</TH>
-                    <TH>持有 Task</TH>
+                    <TH>服务地址</TH>
+                    <TH>使用方式</TH>
+                    <TH>使用中的 Task</TH>
                   </TR>
                 </THead>
                 <TBody>
@@ -257,19 +258,24 @@ export function ClustersPage() {
 
       <Card>
         <CardHeader
-          title="Volcano 队列"
-          sub={volcano?.available ? undefined : '队列观测不可用'}
-          actions={volcano?.stale ? <Badge tone="warn">曾采到过快照</Badge> : null}
+          title="调度队列（Volcano）"
+          sub={volcano?.available ? undefined : '暂时无法读取队列数据'}
+          actions={volcano?.stale ? <Badge tone="warn">不是最新数据</Badge> : null}
         />
         {!volcano ? null : !volcano.available ? (
           // 契约：available=false 时 queues 恒为 []，平台不回放历史数字 ——
           // 所以这里**不能**渲染成「0 排队 / 无排队」，只给降级说明。
           <CardBody className="flex flex-col gap-2">
             <p className="text-xs leading-5 text-fg-2">{volcanoUnavailableText(volcano.detail)}</p>
-            {volcano.detail ? <p className="font-mono text-2xs text-fg-3">诊断代码：{volcano.detail}</p> : null}
+            {volcano.detail ? (
+              <details>
+                <summary className="w-fit cursor-pointer text-2xs text-fg-3 hover:text-fg-2">查看诊断信息</summary>
+                <p className="mt-1 font-mono text-2xs text-fg-3">诊断代码：{volcano.detail}</p>
+              </details>
+            ) : null}
           </CardBody>
         ) : (volcano.queues ?? []).length === 0 ? (
-          <EmptyState title="采样成功，但没有登记任何队列" description="集群里还没有登记 Volcano Queue。" />
+          <EmptyState title="已成功读取，但没有登记任何队列" description="集群里还没有登记 Volcano 队列。" />
         ) : (
           <TableWrap>
             <Table>
@@ -277,7 +283,7 @@ export function ClustersPage() {
                 <TR className="hover:bg-transparent">
                   <TH>队列</TH>
                   <TH>状态</TH>
-                  <TH>排队 Job</TH>
+                  <TH>排队作业数</TH>
                   <TH>最长等待</TH>
                   <TH>主要原因</TH>
                 </TR>
@@ -310,7 +316,7 @@ export function ClustersPage() {
       </Card>
 
       <Card>
-        <CardHeader title="排队中的 runner" sub={waiting ? `共 ${waiting.total} 个` : undefined} />
+        <CardHeader title="排队中的 Runner" sub={waiting ? `共 ${waiting.total} 个` : undefined} />
         <CardBody className="flex flex-col gap-3">
           {(waiting?.runners ?? []).length === 0 ? (
             <p className="text-xs text-fg-3">暂无排队。</p>
@@ -319,7 +325,7 @@ export function ClustersPage() {
               <Table>
                 <THead>
                   <TR className="hover:bg-transparent">
-                    <TH>runner</TH>
+                    <TH>Runner</TH>
                     <TH>Task</TH>
                     <TH>状态</TH>
                     <TH>排队原因</TH>
@@ -334,7 +340,7 @@ export function ClustersPage() {
                           {runner.task_id}
                         </Link>
                       </TD>
-                      <TD className="text-xs">{runner.status}</TD>
+                      <TD className="text-xs">{runnerStatusMeta(runner.status).label}</TD>
                       <TD>
                         <WaitingReasonTag reason={runner.waiting_reason} />
                       </TD>

@@ -50,11 +50,11 @@ export const DEPLOY_STATE_META: Record<DeployState, StatusMeta> = {
 
 /** 排队原因的中文枚举（v2 5 值，D-32/D-69：precheck_gate 已取消；global_limit 保留）。 */
 export const WAITING_REASON_CN: Record<WaitingReason, string> = {
-  slot_waiting: '端点被占用或平台并发已满',
+  slot_waiting: '服务正被占用，或平台并发名额已满',
   global_limit: '全局并发已满',
   queue_full: '队列已满',
   insufficient_resources: '资源不足',
-  gang_pending: 'gang 未满足',
+  gang_pending: '等待整组资源同时就绪',
 }
 
 export function waitingReasonLabel(reason: string | null | undefined): string {
@@ -84,14 +84,14 @@ export function isTerminalTask(status: string): boolean {
 
 /** 事件类型 → 中文（事件时间线用；07 §7 / §12.6 的 v2 集合）。 */
 export const EVENT_TYPE_CN: Record<string, string> = {
-  submitted: 'Task 提交',
+  submitted: 'Task 已提交',
   state_changed: 'Task 状态变化',
-  runner_started: 'runner 开始执行',
-  runner_finished: 'runner 执行结束',
-  exports_harvested: 'exports 已收集',
+  runner_started: 'Runner 开始执行',
+  runner_finished: 'Runner 执行结束',
+  exports_harvested: '导出参数已收集',
   clean_finished: '清理完成',
   cleanup_failed: '清理失败',
   task_finished: 'Task 结束',
-  'report.written': '报告已写',
+  'report.written': '报告已生成',
   resync_required: '需要重建',
 }

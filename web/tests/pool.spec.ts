@@ -24,7 +24,7 @@ test('① 空池：池内无可用节点，页面无「0 卡」字样', async ({
   // 三种空语义之一：池内无可用节点（K8s 节点 0 且可用）
   await expect(page.getByTestId('pool-empty-nodes')).toBeVisible()
   await expect(page.getByTestId('pool-devices-empty')).toBeVisible()
-  await expect(page.getByTestId('pool-devices-empty')).toContainText('池内暂无设备口径')
+  await expect(page.getByTestId('pool-devices-empty')).toContainText('池内暂无设备数据')
 
   // 红线：任何降级/空态都不得出现「0 卡」（连同「剩 0 卡」）
   const body = await page.locator('body').innerText()
@@ -40,18 +40,18 @@ test('② tls_error：只降级 Genet 区块，K8s 数字仍在', async ({ page 
   // 降级横幅给出 tls_error 的对号文案 + 重试入口
   const banner = page.getByTestId('pool-degraded')
   await expect(banner).toBeVisible()
-  await expect(banner).toContainText('Genet 证书不受信任（检查 CA 配置）')
-  await expect(banner).toContainText('集群侧数字仍在')
+  await expect(banner).toContainText('Genet 的证书不受信任（请检查 CA 证书配置）')
+  await expect(banner).toContainText('集群侧数据仍然可用')
 
   // K8s 数字仍在：设备口径来自 K8s 节点 allocatable（Ascend910 物理 16）
   const card = page.getByTestId('pool-device-Ascend910')
   await expect(card).toBeVisible()
   await expect(card).toContainText('16')
 
-  // Genet 专属区块降级：服务清单不可用（不是「无服务」），阻塞面板给「未知 ≠ 无阻塞」
-  await expect(page.getByTestId('pool-services')).toContainText('服务清单来自 Genet')
+  // Genet 专属区块降级：服务清单不可用（不是「无服务」），阻塞面板说明「不代表没有阻塞」
+  await expect(page.getByTestId('pool-services')).toContainText('服务列表来自 Genet')
   await expect(page.getByTestId('pool-services')).not.toContainText('当前无服务')
-  await expect(page.getByTestId('pool-blocked')).toContainText('未知 ≠ 无阻塞')
+  await expect(page.getByTestId('pool-blocked')).toContainText('不代表没有阻塞')
 })
 
 test('③ 有阻塞：服务表出现阻塞层徽标，抽屉展示 evidence 三条', async ({ page }) => {
@@ -61,13 +61,14 @@ test('③ 有阻塞：服务表出现阻塞层徽标，抽屉展示 evidence 三
   // 服务区默认折叠：先展开再断言行内徽标与抽屉入口
   await page.getByTestId('pool-services-toggle').click()
 
-  // 服务表：阻塞层徽标（节点资源）+ 截断的原因原文
+  // 服务表：阻塞环节徽标（节点资源）+ 面向用户的原因说明（原文收进抽屉里的原始诊断）
   const row = page.getByTestId('pool-service-row').first()
   await expect(row).toBeVisible()
   const badge = row.getByTestId('pool-blocked-badge')
   await expect(badge).toBeVisible()
   await expect(badge).toContainText('节点资源')
-  await expect(row).toContainText('0/8 nodes are available')
+  await expect(row).toContainText('需要 8 张 Ascend910，当前 8 个节点都无法提供')
+  await expect(page.getByTestId('pool-blocked')).toContainText('2 条阻塞 · 可展开查看原始信息')
 
   // 阻塞面板：layer 分组 + 条目（第一条 genet_release 层、第二条 node_resource 层）
   await expect(page.getByTestId('pool-blocked')).toBeVisible()
