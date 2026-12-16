@@ -25,6 +25,9 @@ test('① 空池：池内无可用节点，页面无「0 卡」字样', async ({
   await expect(page.getByTestId('pool-empty-nodes')).toBeVisible()
   await expect(page.getByTestId('pool-devices-empty')).toBeVisible()
   await expect(page.getByTestId('pool-devices-empty')).toContainText('池内暂无设备数据')
+  await expect(page.getByTestId('pool-stat-nodes')).toContainText('0/0')
+  await expect(page.getByTestId('pool-stat-nodes')).toContainText('没有可用节点')
+  await expect(page.getByTestId('pool-stat-devices')).toContainText('—')
 
   // 红线：任何降级/空态都不得出现「0 卡」（连同「剩 0 卡」）
   const body = await page.locator('body').innerText()
@@ -42,6 +45,10 @@ test('② tls_error：只降级 Genet 区块，K8s 数字仍在', async ({ page 
   await expect(banner).toBeVisible()
   await expect(banner).toContainText('Genet 的证书不受信任（请检查 CA 证书配置）')
   await expect(banner).toContainText('集群数据仍可用')
+  await expect(page.getByTestId('pool-stat-nodes')).toContainText('9/9')
+  await expect(page.getByTestId('pool-stat-devices')).toContainText('—')
+  await expect(page.getByTestId('pool-stat-services')).toContainText('—')
+  await expect(page.getByTestId('pool-stat-blocked')).toContainText('—')
 
   // K8s 数字仍在：设备口径来自 K8s 节点 allocatable（Ascend910 物理 16）
   const card = page.getByTestId('pool-device-Ascend910')
@@ -57,6 +64,10 @@ test('② tls_error：只降级 Genet 区块，K8s 数字仍在', async ({ page 
 test('③ 有阻塞：服务表出现阻塞层徽标，抽屉展示 evidence 三条', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByTestId('pool-panel')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByTestId('pool-stat-nodes')).toContainText('9/9')
+  await expect(page.getByTestId('pool-stat-devices')).toContainText('56')
+  await expect(page.getByTestId('pool-stat-services')).toContainText('2')
+  await expect(page.getByTestId('pool-stat-blocked')).toContainText('2')
 
   // 服务区默认折叠：先展开再断言行内徽标与抽屉入口
   await page.getByTestId('pool-services-toggle').click()

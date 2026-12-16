@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronRight, RefreshCw } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { AlertTriangle, Boxes, ChevronRight, Cpu, RefreshCw, Server } from 'lucide-react'
 import { api } from '@/api'
 import type {
   ApiErrorBody,
@@ -213,7 +213,7 @@ export function PoolPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const stale = sources.genet.stale || sources.k8s.stale
 
   return (
-    <Card aria-label="资源池" data-testid="pool-panel">
+    <Card aria-label="资源池" data-testid="pool-panel" className="overflow-hidden">
       {/* 卡头：标题 + 双源状态（色点+文字）+ stale 角标 / 重试 */}
       <CardHeader
         title="资源池"
@@ -225,9 +225,13 @@ export function PoolPanel({ refreshKey = 0 }: { refreshKey?: number }) {
         }
         actions={
           <>
-            {stale ? (
-              <span className="text-xs tabular-nums text-fg-3" data-testid="pool-stale" title="页面显示的是上一次成功获取的数据，可能不是最新状态">
-                上次获取 {pool.generated_at ? formatClock(pool.generated_at) : '—'}（不是最新）
+            {pool.generated_at ? (
+              <span
+                className="text-xs tabular-nums text-fg-3"
+                data-testid={stale ? 'pool-stale' : undefined}
+                title={stale ? '页面显示的是上一次成功获取的数据，可能不是最新状态' : undefined}
+              >
+                {stale ? `上次获取 ${formatClock(pool.generated_at)}（不是最新）` : `更新于 ${formatClock(pool.generated_at)}`}
               </span>
             ) : null}
             {genetDown || k8sDown ? (
@@ -239,25 +243,21 @@ export function PoolPanel({ refreshKey = 0 }: { refreshKey?: number }) {
         }
       />
 
-      <CardBody className="flex flex-col p-0">
-        <DegradedBanners sources={sources} />
+      <CardBody className="flex flex-col gap-0 p-0">
+        <PoolOverview pool={pool} svcs={svcs} blocked={blocked} />
 
-        <DeviceSection
-          devices={pool.pool.devices}
-          devicesKnown={pool.pool.devices_known}
-          genetAvailable={sources.genet.available}
-          selectorWarning={pool.pool.nodes?.selector_warning}
-        />
-
-        <div className="border-t border-line-soft">
+        <div className="grid gap-5 px-5 py-5 sm:px-6 lg:grid-cols-2">
+          <DeviceSection
+            devices={pool.pool.devices}
+            devicesKnown={pool.pool.devices_known}
+            genetAvailable={sources.genet.available}
+            selectorWarning={pool.pool.nodes?.selector_warning}
+          />
           <QueueSection pool={pool} />
         </div>
 
-        <div className="border-t border-line-soft">
+        <div className="flex flex-col gap-3 border-t border-line-soft px-5 py-4 sm:px-6">
           <ServiceSection svcs={svcs} pool={pool} onOpen={setDrawer} />
-        </div>
-
-        <div className="border-t border-line-soft">
           <BlockedSection blocked={blocked} sources={sources} />
         </div>
       </CardBody>
@@ -282,41 +282,162 @@ function SourceState({ name, state, which }: { name: string; state: ObserveSourc
   )
 }
 
-function DegradedBanners({ sources }: { sources: ObserveSources }) {
+type OverviewTone = 'ok' | 'warn' | 'err' | 'muted'
+
+const OVERVIEW_TONE: Record<OverviewTone, { icon: string; value: string }> = {
+  ok: { icon: 'bg-success-chip text-success-text', value: 'text-fg' },
+  warn: { icon: 'bg-warn-chip text-warn-text', value: 'text-fg' },
+  err: { icon: 'bg-danger-chip text-danger-text', value: 'text-fg' },
+  muted: { icon: 'bg-surface-2 text-fg-3', value: 'text-fg-3' },
+}
+
+function OverviewTile({
+  icon: Icon,
+  label,
+  value,
+  detail,
+  tone,
+  testId,
+}: {
+  icon: typeof Server
+  label: string
+  value: string
+  detail: string
+  tone: OverviewTone
+  testId: string
+}) {
+  return (
+    <div data-testid={testId} className="flex min-w-0 items-start gap-3 rounded-lg border border-line-soft bg-surface p-4">
+      <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-md', OVERVIEW_TONE[tone].icon)} aria-hidden>
+        <Icon className="size-4" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-2xs font-medium text-fg-3">{label}</div>
+        <div className={cn('mt-1 truncate text-xl font-semibold leading-7 tabular-nums tracking-tight', OVERVIEW_TONE[tone].value)}>{value}</div>
+        <div className="mt-0.5 truncate text-2xs text-fg-3" title={detail}>
+          {detail}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function PoolOverview({ pool, svcs, blocked }: { pool: PoolStatus; svcs: ServicesStatus | null; blocked: BlockedStatus | null }) {
+  const sources = pool.sources
   const genetDown = !sources.genet.available
   const k8sDown = !sources.k8s.available
-  if (!genetDown && !k8sDown) return null
-
+  const p = pool.pool
   const genetText = degradedText(sources.genet, 'genet')
   const k8sText = degradedText(sources.k8s, 'k8s')
-  if (genetDown && k8sDown) {
-    return (
-      <div className="px-5 pb-1 pt-4">
-        <Banner tone="err" role="alert" title={`观测不可用：${genetText}，${k8sText}`} data-testid="pool-degraded">
-          设备、服务与阻塞情况暂无法确认；显示「—」不代表 0。
-        </Banner>
-      </div>
-    )
-  }
-  if (genetDown) {
-    return (
-      <div className="px-5 pb-1 pt-4">
-        <Banner tone="warn" title={`Genet 数据暂不可用：${genetText}`} data-testid="pool-degraded">
-          配额与服务列表显示为「—」；集群数据仍可用。
-        </Banner>
-      </div>
-    )
-  }
+  const anyDown = genetDown || k8sDown
+
+  const physicalDevices = p.devices.filter((device) => !device.is_share)
+  const schedulableKnown = p.devices_known && physicalDevices.length > 0 && physicalDevices.every((device) => device.schedulable >= 0)
+  const schedulable = schedulableKnown ? physicalDevices.reduce((sum, device) => sum + device.schedulable, 0) : -1
+
+  const serviceKnown = !genetDown && svcs != null && svcs.summary.total >= 0
+  const blockedKnown = !anyDown && blocked != null
+
+  const nodesTone: OverviewTone = k8sDown ? 'muted' : p.nodes.total === 0 || p.nodes.ready < p.nodes.total ? 'warn' : 'ok'
+  const nodesDetail = k8sDown
+    ? '数据暂不可用'
+    : p.nodes.total === 0
+      ? '没有可用节点'
+      : p.nodes.ready < p.nodes.total
+        ? '部分节点未就绪'
+        : '节点已就绪'
+
   return (
-    <div className="px-5 pb-1 pt-4">
-      <Banner tone="warn" title={`集群数据暂不可用：${k8sText}`} data-testid="pool-degraded">
-        可用数量与阻塞原因暂无法确认；Genet 数据仍可用。
-      </Banner>
+    <div className="flex flex-col gap-4 px-5 pb-5 pt-4 sm:px-6">
+      {anyDown ? (
+        <div
+          role="status"
+          data-testid="pool-degraded"
+          className={cn(
+            'flex items-start gap-3 rounded-lg border px-4 py-3',
+            genetDown && k8sDown ? 'border-danger/25 bg-danger-chip/60' : 'border-warn/25 bg-warn-chip/50',
+          )}
+        >
+          <AlertTriangle className={cn('mt-0.5 size-4 shrink-0', genetDown && k8sDown ? 'text-danger-text' : 'text-warn-text')} aria-hidden />
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-fg">{genetDown && k8sDown ? '观测暂不可用' : genetDown ? 'Genet 暂不可用' : '集群数据暂不可用'}</p>
+            <p className="mt-0.5 break-words text-xs leading-5 text-fg-2">
+              {genetDown && k8sDown
+                ? `${genetText}；${k8sText}。未知值不代表 0。`
+                : genetDown
+                  ? `${genetText}。配额、服务与阻塞暂无法确认；集群数据仍可用。`
+                  : `${k8sText}。可用数量与阻塞原因暂无法确认；Genet 数据仍可用。`}
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {!k8sDown && p.nodes.total === 0 ? (
+        <div
+          data-testid="pool-empty-nodes"
+          className={cn(
+            'flex items-start gap-3 rounded-lg border px-4 py-3',
+            anyDown ? 'border-line-soft bg-surface-2/40' : 'border-warn/25 bg-warn-chip/40',
+          )}
+        >
+          <AlertTriangle className={cn('mt-0.5 size-4 shrink-0', anyDown ? 'text-fg-3' : 'text-warn-text')} aria-hidden />
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-fg">池内没有可用节点</p>
+            <p className="mt-0.5 break-words text-xs leading-5 text-fg-2">
+              节点选择规则「{p.nodes.selector || '自动识别'}」没有匹配到节点；设备与负载暂不可用。
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="资源池概览">
+        <OverviewTile
+          icon={Server}
+          label="池节点"
+          value={k8sDown ? '—' : `${num(p.nodes.ready)}/${num(p.nodes.total)}`}
+          detail={nodesDetail}
+          tone={nodesTone}
+          testId="pool-stat-nodes"
+        />
+        <OverviewTile
+          icon={Cpu}
+          label="可用设备"
+          value={schedulableKnown ? String(schedulable) : '—'}
+          detail={schedulableKnown ? `${physicalDevices.length} 类设备` : p.devices_known ? '部分数据不可用' : '数据暂不可用'}
+          tone={schedulableKnown ? 'ok' : 'muted'}
+          testId="pool-stat-devices"
+        />
+        <OverviewTile
+          icon={Boxes}
+          label="服务"
+          value={serviceKnown ? String(svcs.summary.total) : '—'}
+          detail={serviceKnown ? (svcs.summary.total === 0 ? '当前无服务' : `就绪 ${svcs.summary.ready} · 阻塞 ${svcs.summary.blocked}`) : '数据暂不可用'}
+          tone={serviceKnown ? (svcs.summary.blocked > 0 ? 'warn' : 'ok') : 'muted'}
+          testId="pool-stat-services"
+        />
+        <OverviewTile
+          icon={AlertTriangle}
+          label="阻塞"
+          value={blockedKnown ? String(blocked.items.length) : '—'}
+          detail={blockedKnown ? (blocked.items.length > 0 ? '需要关注' : '当前没有阻塞') : '暂无法判断'}
+          tone={blockedKnown ? (blocked.items.length > 0 ? 'warn' : 'ok') : 'muted'}
+          testId="pool-stat-blocked"
+        />
+      </div>
     </div>
   )
 }
 
 /* ================================================================ 设备口径（无框瓦片） */
+
+function SectionHeading({ title, meta }: { title: string; meta?: ReactNode }) {
+  return (
+    <div className="flex min-h-6 items-center justify-between gap-3">
+      <h3 className="text-sm font-semibold text-fg">{title}</h3>
+      {meta ? <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">{meta}</div> : null}
+    </div>
+  )
+}
 
 function DeviceSection({
   devices,
@@ -335,26 +456,42 @@ function DeviceSection({
   if (!devicesKnown) {
     // 红线：不出现「0 卡」。区分两种语义。
     return (
-      <div className="px-5 py-4">
-        <p data-testid="pool-devices-empty" className="text-sm text-fg-3">
-          {genetAvailable ? '池内暂无设备数据（资源池为空或队列尚未创建）' : '设备数据暂不可用（Genet 不可用）'}
-        </p>
-      </div>
+      <section className="flex min-w-0 flex-col gap-3" aria-label="设备">
+        <SectionHeading title="设备" meta={<span className="text-xs text-fg-3">数据暂不可用</span>} />
+        <div
+          data-testid="pool-devices-empty"
+          className="flex min-h-[9.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-surface-2/30 px-4 py-6 text-center"
+        >
+          <span className="flex size-9 items-center justify-center rounded-full bg-surface-2 text-fg-3" aria-hidden>
+            <Cpu className="size-4" />
+          </span>
+          <p className="text-sm font-medium text-fg-2">{genetAvailable ? '池内暂无设备数据' : '设备数据暂不可用'}</p>
+          <p className="text-xs text-fg-3">{genetAvailable ? '资源池为空，或队列尚未创建' : 'Genet 不可用'}</p>
+        </div>
+      </section>
     )
   }
   return (
-    <div className="px-5 py-4">
+    <section className="flex min-w-0 flex-col gap-3" aria-label="设备">
+      <SectionHeading title="设备" meta={<span className="text-xs text-fg-3">{devices.length} 类</span>} />
       {selectorWarning ? (
-        <Banner tone="warn" title="尚未指定池节点，正在自动识别" data-testid="pool-selector-warning">
-          {selectorWarning}
-        </Banner>
+        <div
+          data-testid="pool-selector-warning"
+          className="flex items-start gap-2 rounded-lg border border-warn/25 bg-warn-chip/40 px-3 py-2 text-xs leading-5 text-fg-2"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warn-text" aria-hidden />
+          <span>
+            <span className="font-medium text-fg">自动识别池节点：</span>
+            {selectorWarning}
+          </span>
+        </div>
       ) : null}
-      <div className={selectorWarning ? 'mt-3 grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-x-6 gap-y-4' : 'grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-x-6 gap-y-4'} aria-label="设备数量">
+      <div className="grid gap-3 xl:grid-cols-2" aria-label="设备数量">
         {devices.map((d) => (
           <DeviceTile key={d.type} device={d} />
         ))}
       </div>
-    </div>
+    </section>
   )
 }
 
@@ -407,7 +544,7 @@ function DeviceTile({ device: d }: { device: DeviceView }) {
     ? `Genet 记录的物理数量是 ${d.physical}，与集群节点上报的数量不一致；两个来源的数据都保留，不自动判断哪个正确`
     : undefined
   return (
-    <div data-testid={`pool-device-${d.short}`} className="flex min-w-0 items-center gap-4">
+    <div data-testid={`pool-device-${d.short}`} className="flex min-w-0 items-center gap-4 rounded-lg border border-line-soft bg-surface-2/25 p-3.5">
       <CapacityRing device={d} />
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -459,93 +596,99 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
   ]
   const diff = p.workloads.genet.inqueue + p.workloads.genet.pending - (p.workloads.k8s.inqueue + p.workloads.k8s.pending)
   const known = genetDown || k8sDown ? false : p.workloads.genet.inqueue >= 0 && p.workloads.k8s.inqueue >= 0
+  const stateZh = p.queue_state === 'Open' ? '开放' : p.queue_state === 'Closed' ? '已关闭' : p.queue_state === 'Closing' ? '关闭中' : p.queue_state || ''
+  const queueName = genetDown ? '—' : p.queue_present === false ? `${p.queue || '—'}` : p.queue || '—'
 
   return (
-    <>
-      {/* 空语义横幅（红线）：折叠时也保持可见 */}
-      {!k8sDown && p.nodes.total === 0 ? (
-        <Banner tone="warn" title="池内无可用节点" data-testid="pool-empty-nodes">
-          选择规则「{p.nodes.selector || '自动识别'}」没有匹配到带加速卡的节点；设备与负载显示为「—」。
-        </Banner>
-      ) : null}
-      {!genetDown && p.queue_present === false ? (
-        <Banner tone="warn" title="队列尚未创建">
-          资源池 {p.type || '—'} 尚未创建队列 {p.queue}；这不代表队列空闲。
-        </Banner>
-      ) : null}
-
-      {/* 队列区默认折叠：摘要行带队列名 / 状态 / 调度器 / 节点数 */}
-      <details data-testid="pool-queue" className="group px-5 py-1">
-        <summary data-testid="pool-queue-toggle" className="flex h-9 cursor-pointer list-none flex-wrap items-center gap-2 text-sm [&::-webkit-details-marker]:hidden">
-          <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
-          <span className="font-medium text-fg-2">队列</span>
-          <span className="font-mono text-xs text-fg-2" data-testid="pool-queue-name">
-            {genetDown ? '数据暂不可用' : p.queue_present === false ? `${p.queue} 尚未创建` : `${p.queue || '—'} · ${p.queue_state || '—'}`}
-          </span>
-          <span className="text-xs text-fg-3">调度器 {p.scheduler || '—'}</span>
-          <span className="text-xs tabular-nums text-fg-3">节点 {num(p.nodes.ready)}/{num(p.nodes.total)}</span>
-          {p.overused ? <Badge tone="err">超用</Badge> : null}
-        </summary>
-
-      {/* 左：workload 双口径（口径含义放列头 tooltip）；右：调度器与池节点明细 */}
-      <div className="grid gap-x-10 gap-y-4 pb-3 md:grid-cols-2">
-        <div className="min-w-0">
-        <div className="mb-1 text-xs font-medium text-fg-3">任务数量（两个数据源）</div>
-        <div className="flex items-baseline border-b border-line-soft pb-1 text-xs" role="row" aria-label="任务数量（两个数据源）">
-          <span className="flex-1 text-fg-3" title="Genet 统计整个队列；集群只统计本资源池、按池队列过滤后的任务。两个数不能相加。">
-            状态
-          </span>
-          <span className="w-16 text-right text-fg-3" title="Genet：整个 Volcano 队列的任务数">
-            Genet
-          </span>
-          <span className="w-20 text-right text-fg-3" title="集群：本资源池内、按池队列过滤后的任务数">
-            集群
-          </span>
+    <section data-testid="pool-queue" className="flex min-w-0 flex-col gap-3" aria-label="队列">
+      <SectionHeading
+        title="队列"
+        meta={
+          <>
+            {p.overused ? <Badge tone="err">超用</Badge> : null}
+            <span className="text-xs tabular-nums text-fg-3">{p.type || '—'}</span>
+          </>
+        }
+      />
+      <div className="flex min-w-0 flex-col gap-4 rounded-lg border border-line-soft bg-surface-2/25 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-2xs text-fg-3">队列名称</div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <Tag mono data-testid="pool-queue-name" className="h-6 max-w-full truncate px-2 text-xs text-fg">
+                {queueName}
+              </Tag>
+              {genetDown ? (
+                <Badge tone="warn">暂不可用</Badge>
+              ) : p.queue_present === false ? (
+                <Badge tone="warn">尚未创建</Badge>
+              ) : (
+                <Badge tone={p.queue_state === 'Open' ? 'ok' : 'warn'}>{stateZh || '—'}</Badge>
+              )}
+            </div>
+          </div>
+          <dl className="grid shrink-0 grid-cols-2 gap-x-6 gap-y-1 text-right">
+            <div>
+              <dt className="text-2xs text-fg-3">调度器</dt>
+              <dd className="mt-0.5 text-xs text-fg-2">{k8sDown ? '—' : p.scheduler || '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-2xs text-fg-3">池节点</dt>
+              <dd className="mt-0.5 text-xs tabular-nums text-fg-2">
+                {num(p.nodes.ready)}/{num(p.nodes.total)}
+              </dd>
+            </div>
+          </dl>
         </div>
-        <div className="tabular-nums">
+
+        {!genetDown && p.queue_present === false ? (
+          <p className="rounded-md bg-warn-chip/40 px-3 py-2 text-xs leading-5 text-fg-2">
+            资源池 {p.type || '—'} 尚未创建队列 {p.queue || '—'}，这不代表队列空闲。
+          </p>
+        ) : null}
+
+        <div className="text-xs" role="table" aria-label="任务数量（两个数据源）">
+          <div className="grid grid-cols-[minmax(0,1fr)_4rem_4rem] items-center gap-x-2 text-2xs text-fg-3" role="row">
+            <span role="columnheader" className="py-1" title="Genet 统计整个队列；集群只统计本资源池、按池队列过滤后的任务。两个数不能相加。">
+              任务数量
+            </span>
+            <span role="columnheader" className="py-1 text-right" title="Genet：整个 Volcano 队列的任务数">
+              Genet
+            </span>
+            <span role="columnheader" className="py-1 text-right" title="集群：本资源池内、按池队列过滤后的任务数">
+              集群
+            </span>
+          </div>
           {counts.map((c) => (
-            <div key={c.label} className="flex items-baseline py-0.5 text-xs">
-              <span className="flex-1 text-fg-2" title={c.title}>{c.label}</span>
-              <span className="w-16 text-right text-fg" title={c.genet < 0 ? UNKNOWN_TITLE : undefined}>
+            <div key={c.label} className="grid grid-cols-[minmax(0,1fr)_4rem_4rem] items-center gap-x-2 border-t border-line-soft/70 py-2 tabular-nums" role="row">
+              <span role="cell" className="text-fg-2" title={c.title}>
+                {c.label}
+              </span>
+              <span role="cell" className="text-right font-medium text-fg" title={c.genet < 0 ? UNKNOWN_TITLE : undefined}>
                 {num(c.genet)}
               </span>
-              <span className="w-20 text-right text-fg" title={c.k8s < 0 ? UNKNOWN_TITLE : undefined}>
+              <span role="cell" className="text-right font-medium text-fg" title={c.k8s < 0 ? UNKNOWN_TITLE : undefined}>
                 {num(c.k8s)}
               </span>
             </div>
           ))}
         </div>
-          {known && diff !== 0 ? (
-            <p className="mt-2 text-2xs text-fg-3" data-testid="pool-workload-diff">
-              两个来源相差 {Math.abs(diff)}（统计范围不同）；长期不一致建议检查。
-            </p>
-          ) : null}
-        </div>
-
-        <div className="min-w-0">
-          <div className="mb-1 text-xs font-medium text-fg-3">调度器与池节点</div>
-          <dl className="flex flex-col gap-1 text-xs">
-            <div className="flex items-baseline gap-3">
-              <dt className="w-20 shrink-0 text-fg-3">调度器</dt>
-              <dd className="min-w-0 text-fg-2">{p.scheduler || '—'}</dd>
-            </div>
-            <div className="flex items-baseline gap-3">
-              <dt className="w-20 shrink-0 text-fg-3">池节点</dt>
-              <dd className="min-w-0 tabular-nums text-fg-2">
-                {num(p.nodes.ready)}/{num(p.nodes.total)} 就绪
-              </dd>
-            </div>
-            {p.nodes.names?.length ? (
-              <div className="flex items-baseline gap-3">
-                <dt className="w-20 shrink-0 text-fg-3">节点名</dt>
-                <dd className="min-w-0 break-all font-mono text-xs leading-5 text-fg-3">{p.nodes.names.join(', ')}</dd>
-              </div>
-            ) : null}
-          </dl>
-        </div>
-        </div>
-      </details>
-    </>
+        {known && diff !== 0 ? (
+          <p className="-mt-1 text-2xs text-fg-3" data-testid="pool-workload-diff">
+            两个来源相差 {Math.abs(diff)}（统计范围不同）。
+          </p>
+        ) : null}
+        {!k8sDown && p.nodes.names?.length ? (
+          <details className="group text-xs text-fg-3">
+            <summary className="flex w-fit cursor-pointer list-none items-center gap-1 hover:text-fg-2 [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" aria-hidden />
+              节点名单（{p.nodes.names.length}）
+            </summary>
+            <p className="mt-1.5 break-all font-mono text-2xs leading-5">{p.nodes.names.join(', ')}</p>
+          </details>
+        ) : null}
+      </div>
+    </section>
   )
 }
 
@@ -564,25 +707,25 @@ function ServiceSection({
   const items = svcs?.items ?? []
 
   return (
-    <div data-testid="pool-services">
-      <details className="group px-5 py-1">
-        <summary data-testid="pool-services-toggle" className="flex h-9 cursor-pointer list-none flex-wrap items-center gap-2 text-sm [&::-webkit-details-marker]:hidden">
+    <div data-testid="pool-services" className="rounded-lg border border-line-soft bg-surface">
+      <details className="group">
+        <summary data-testid="pool-services-toggle" className="flex min-h-12 cursor-pointer list-none flex-wrap items-center gap-2.5 px-4 py-3 text-sm [&::-webkit-details-marker]:hidden">
           <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
-          <span className="font-medium text-fg-2">服务</span>
+          <span className="font-semibold text-fg">服务</span>
           {genetDown ? (
-            <span className="text-xs text-fg-3">服务列表来自 Genet，暂不可用；集群 Pod 状态仍可查看</span>
+            <span className="ml-auto text-xs text-fg-3">服务列表来自 Genet，暂不可用</span>
           ) : svcs && svcs.summary.total === 0 ? (
-            <span className="text-xs text-fg-3">当前无服务（Genet 清单为空）</span>
+            <span className="ml-auto text-xs text-fg-3">当前无服务</span>
           ) : svcs && svcs.summary.total >= 0 ? (
-            <span className="text-xs tabular-nums text-fg-3">
+            <span className="ml-auto text-xs tabular-nums text-fg-3">
               共 {svcs.summary.total} · 就绪 {svcs.summary.ready} · 阻塞 {svcs.summary.blocked}
               {svcs.summary.unknown > 0 ? ` · 未知 ${svcs.summary.unknown}` : ''}
             </span>
           ) : (
-            <span className="text-xs text-fg-3">数量暂不可用（不代表没有服务）</span>
+            <span className="ml-auto text-xs text-fg-3">数据暂不可用</span>
           )}
         </summary>
-        <div className="pb-3">
+        <div className="border-t border-line-soft p-4">
           <TableWrap>
           <Table>
             <THead>
@@ -699,34 +842,33 @@ function BlockedSection({ blocked, sources }: { blocked: BlockedStatus | null; s
   const anyDown = !sources.genet.available || !sources.k8s.available
 
   return (
-    <div data-testid="pool-blocked">
-      <details className="group px-5 py-1">
-        <summary data-testid="pool-blocked-toggle" className="flex h-9 cursor-pointer list-none flex-wrap items-center gap-2 text-sm [&::-webkit-details-marker]:hidden">
+    <div data-testid="pool-blocked" className="rounded-lg border border-line-soft bg-surface">
+      <details className="group">
+        <summary data-testid="pool-blocked-toggle" className="flex min-h-12 cursor-pointer list-none flex-wrap items-center gap-2.5 px-4 py-3 text-sm [&::-webkit-details-marker]:hidden">
           <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
-          <span className="font-medium text-fg-2">阻塞原因</span>
+          <span className="font-semibold text-fg">阻塞原因</span>
           {anyDown ? (
-            <span className="text-xs text-fg-3">暂时无法判断（数据源不可用，不代表没有阻塞）</span>
+            <span className="ml-auto text-xs text-fg-3">暂无法判断（不代表没有阻塞）</span>
           ) : items.length > 0 ? (
-            <span className="text-xs tabular-nums text-fg-3">{items.length} 条阻塞 · 可展开查看原始信息</span>
+            <span className="ml-auto text-xs tabular-nums text-fg-3">{items.length} 条阻塞 · 可展开查看原始信息</span>
           ) : (
-            <span className="text-xs text-fg-3">当前没有发现阻塞</span>
+            <span className="ml-auto text-xs text-fg-3">当前没有发现阻塞</span>
           )}
         </summary>
         {items.length > 0 ? (
-        <div className="divide-y divide-line-soft">
+        <div className="flex flex-col gap-4 border-t border-line-soft p-4">
           {ordered.map(([layer, list]) => (
-            <details key={layer} className="group" open={ordered.length <= 3}>
-              <summary className="flex h-9 cursor-pointer list-none flex-wrap items-center gap-2 text-sm [&::-webkit-details-marker]:hidden">
-                <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
-                <span className="font-medium text-fg-2">{LAYER_LABEL[layer] ?? layer}</span>
-                <span className="text-xs tabular-nums text-fg-3">{list.length}</span>
-              </summary>
-              <div className="flex flex-col gap-3 pb-3 sm:pl-6">
+            <div key={layer} className="flex flex-col gap-2">
+              <div className="flex items-center gap-2 text-2xs text-fg-3">
+                <span className="font-medium">{LAYER_LABEL[layer] ?? layer}</span>
+                <span className="rounded-full bg-surface-2 px-1.5 py-0.5 tabular-nums text-fg-2">{list.length}</span>
+              </div>
+              <div className="flex flex-col gap-2">
                 {list.map((item) => (
                   <BlockedRow key={`${item.subject}/${item.kind}/${item.namespace ?? ''}`} item={item} />
                 ))}
               </div>
-            </details>
+            </div>
           ))}
         </div>
         ) : null}
@@ -738,8 +880,8 @@ function BlockedSection({ blocked, sources }: { blocked: BlockedStatus | null; s
 function BlockedRow({ item }: { item: BlockedItem }) {
   const hint = item.blocked.hint?.trim()
   return (
-    // 条目 = 左色条 + 内容（阻塞是注意态，但不套框——框中框是脏的最大来源）
-    <div data-testid="pool-blocked-item" className="border-l-[3px] border-warn py-0.5 pl-3">
+    // 注意态用柔和底色 + 图标徽标表达，不再靠彩色左竖条
+    <div data-testid="pool-blocked-item" className="rounded-lg border border-warn/20 bg-warn-chip/25 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="warn">{KIND_LABEL[item.kind] ?? item.kind}</Badge>
         {item.subject ? <span className="font-mono text-xs text-fg">{item.subject}</span> : <span className="text-xs text-fg-3">（池级）</span>}
@@ -750,7 +892,7 @@ function BlockedRow({ item }: { item: BlockedItem }) {
       </div>
       {hint ? <p className="mt-1 text-xs leading-5 text-fg-2">{hint}</p> : null}
       {item.blocked.reason || item.blocked.evidence.length > 0 ? (
-        <details className="group mt-1">
+        <details className="group mt-1.5">
           <summary
             className="inline-flex h-8 cursor-pointer list-none items-center gap-1 text-xs text-fg-3 hover:text-fg-2 [&::-webkit-details-marker]:hidden"
             data-testid="pool-evidence-toggle"
