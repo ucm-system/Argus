@@ -2287,9 +2287,66 @@ function mockPoolStatus(): PoolStatus {
         unit: 'count',
         is_share: false,
         quota: -1,
-        physical: 16,
-        allocated: 4,
-        schedulable: 12,
+        physical: 64,
+        allocated: 8,
+        schedulable: 56,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'k8s_node_requests',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'huawei.com/Ascend910C',
+        short: 'Ascend910C',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: -1,
+        physical: 8,
+        allocated: 3,
+        schedulable: 5,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'k8s_node_requests',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'huawei.com/Ascend950',
+        short: 'Ascend950',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: -1,
+        physical: 8,
+        allocated: 6,
+        schedulable: 2,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'k8s_node_requests',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'nvidia.com/gpu',
+        short: 'gpu',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: -1,
+        physical: 8,
+        allocated: 8,
+        schedulable: 0,
         overused: false,
         mismatch: false,
         sources: {
@@ -2301,6 +2358,40 @@ function mockPoolStatus(): PoolStatus {
       },
     ]
   } // empty → devices 保持 []
+  // 每个节点独立水位：CPU/内存每台一样；GPU 只在 gpu-1，Ascend910 只在 npu-1..8，
+  // 910C/950 又只分别出现在 npu-1 / npu-2（演示「总量够但单节点凑不齐」的差异）。
+  const nodeItems: NonNullable<PoolStatus['pool']['nodes']['items']> =
+    scenario === 'empty'
+      ? []
+      : Array.from({ length: 9 }, (_, index) => {
+          const name = index === 0 ? 'gpu-1' : `npu-${index}`
+          if (name === 'gpu-1') {
+            return {
+              name,
+              ready: true,
+              resources: [
+                { type: 'cpu', group: 'cpu' as const, unit: 'millicores' as const, total: 64_000, used: 32_000, available: 32_000 },
+                { type: 'memory', group: 'memory' as const, unit: 'bytes' as const, total: 128 * GiB, used: 96 * GiB, available: 32 * GiB },
+                { type: 'nvidia.com/gpu', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 8, available: 0 },
+              ],
+            }
+          }
+          return {
+            name,
+            ready: true,
+            resources: [
+              { type: 'cpu', group: 'cpu' as const, unit: 'millicores' as const, total: 64_000, used: 20_000, available: 44_000 },
+              { type: 'memory', group: 'memory' as const, unit: 'bytes' as const, total: 128 * GiB, used: 40.5 * GiB, available: 87.5 * GiB },
+              { type: 'huawei.com/Ascend910', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 1, available: 7 },
+              ...(name === 'npu-1'
+                ? [{ type: 'huawei.com/Ascend910C', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 3, available: 5 }]
+                : []),
+              ...(name === 'npu-2'
+                ? [{ type: 'huawei.com/Ascend950', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 6, available: 2 }]
+                : []),
+            ],
+          }
+        })
   const genetCounts = genetDown
     ? { running: -1, pending: -1, inqueue: -1, unknown: -1, completed: -1 }
     : { running: 1, pending: 0, inqueue: 2, unknown: 0, completed: 5 }
@@ -2318,8 +2409,8 @@ function mockPoolStatus(): PoolStatus {
       queue_present: !genetDown,
       nodes:
         scenario === 'empty'
-          ? { total: 0, ready: 0, selector: '', names: [] }
-          : { total: 9, ready: 9, selector: '', names: ['gpu-1', 'npu-1', 'npu-2', 'npu-3', 'npu-4', 'npu-5', 'npu-6', 'npu-7', 'npu-8'] },
+          ? { total: 0, ready: 0, selector: '', names: [], items: [] }
+          : { total: 9, ready: 9, selector: '', names: ['gpu-1', 'npu-1', 'npu-2', 'npu-3', 'npu-4', 'npu-5', 'npu-6', 'npu-7', 'npu-8'], items: nodeItems },
       devices,
       devices_known: devices.length > 0,
       workloads: {

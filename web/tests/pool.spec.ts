@@ -46,16 +46,20 @@ test('② tls_error：只降级 Genet 区块，K8s 数字仍在', async ({ page 
   await expect(banner).toContainText('Genet 的证书不受信任（请检查 CA 证书配置）')
   await expect(banner).toContainText('集群数据仍可用')
   await expect(page.getByTestId('pool-stat-nodes')).toContainText('9/9')
-  await expect(page.getByTestId('pool-stat-devices')).toContainText('全部充足')
+  await expect(page.getByTestId('pool-stat-devices')).toContainText('1 项不足')
   await expect(page.getByTestId('pool-stat-services')).toContainText('—')
   await expect(page.getByTestId('pool-stat-blocked')).toContainText('—')
 
-  // K8s 数字仍在：设备口径来自 K8s 节点 allocatable（Ascend910 物理 16）
+  // K8s 数字仍在：设备口径来自 K8s 节点 allocatable（Ascend910 物理 8 节点 × 8 = 64）
   const card = page.getByTestId('pool-device-Ascend910')
   await expect(card).toBeVisible()
-  await expect(card).toContainText('16')
+  await expect(card).toContainText('64')
   await expect(page.getByTestId('pool-device-CPU')).toContainText('384 核')
   await expect(page.getByTestId('pool-device-内存')).toContainText('732 GiB')
+  const matrix = page.getByTestId('pool-node-resources')
+  await expect(matrix).toBeVisible()
+  await expect(matrix).toContainText('9 个节点')
+  await expect(matrix.getByTestId('pool-node-gpu-1-nvidia.com/gpu')).toContainText('/ 8')
 
   // Genet 专属区块降级：服务清单不可用（不是「无服务」），阻塞面板说明「不代表没有阻塞」
   await expect(page.getByTestId('pool-services')).toContainText('服务列表来自 Genet')
@@ -86,6 +90,17 @@ test('③ 有阻塞：服务表出现阻塞层徽标，抽屉展示 evidence 三
   // 其他加速卡型号按资源键自动成卡，不需要前端白名单
   await expect(page.getByTestId('pool-device-Ascend910C')).toContainText('5')
   await expect(page.getByTestId('pool-device-Ascend950')).toContainText('2')
+
+  // 每节点单独水位：同一行才代表同机资源；GPU 在 gpu-1 已耗尽，Ascend910C/950 只落在特定节点。
+  const matrix = page.getByTestId('pool-node-resources')
+  await expect(matrix).toContainText('9 个节点')
+  const gpuNode = matrix.getByTestId('pool-node-gpu-1')
+  await expect(gpuNode.getByTestId('pool-node-gpu-1-nvidia.com/gpu')).toContainText('/ 8')
+  await expect(gpuNode.getByTestId('pool-node-gpu-1-nvidia.com/gpu')).toContainText('0')
+  const npu1 = matrix.getByTestId('pool-node-npu-1')
+  await expect(npu1.getByTestId('pool-node-npu-1-huawei.com/Ascend910C')).toContainText('5')
+  const npu2 = matrix.getByTestId('pool-node-npu-2')
+  await expect(npu2.getByTestId('pool-node-npu-2-huawei.com/Ascend950')).toContainText('2')
 
   // 服务表：阻塞环节徽标（节点资源）+ 面向用户的原因说明（原文收进抽屉里的原始诊断）
   const row = page.getByTestId('pool-service-row').first()

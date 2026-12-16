@@ -152,3 +152,90 @@ func TestPool_AutoRecognizesAscend910CAnd950(t *testing.T) {
 		t.Fatalf("Ascend950 资源水位错误: %+v", n)
 	}
 }
+
+// 每个节点单独计算水位：总量够但任意单节点都凑不齐 CPU/内存/卡时，节点矩阵能直接看出来。
+func TestPool_PerNodeResourceMatrix(t *testing.T) {
+	k := k8s.ObserveSnapshot{
+		Available: true,
+		Nodes: []k8s.NodeInfo{
+			{Name: "node-a", Ready: true, Allocatable: map[string]int64{
+				"cpu": 8000, "memory": 64 << 30, "nvidia.com/gpu": 8, "huawei.com/Ascend910C": 4,
+			}},
+			{Name: "node-b", Ready: true, Allocatable: map[string]int64{
+				"cpu": 16000, "memory": 128 << 30, "nvidia.com/gpu": 0,
+			}},
+		},
+		Pods: []k8s.PodInfo{
+			// node-a 的 8 张 GPU 已被占满，但 CPU/内存还有余量。
+			{Namespace: "argus-mock", Name: "pod-a-gpu", NodeName: "node-a", Phase: "Running",
+				Requests: map[string]int64{"cpu": 7000, "memory": 50 << 30, "nvidia.com/gpu": 8}},
+			{Namespace: "argus-mock", Name: "pod-a-small", NodeName: "node-a", Phase: "Running",
+				Requests: map[string]int64{"cpu": 1000, "memory": 1 << 30}},
+			{Namespace: "argus-mock", Name: "pod-b", NodeName: "node-b", Phase: "Running",
+				Requests: map[string]int64{"cpu": 2000, "memory": 20 << 30}},
+			// 已结束的 Pod 不占节点资源，不能计入 Used。
+			{Namespace: "argus-mock", Name: "pod-a-done", NodeName: "node-a", Phase: "Succeeded",
+				Requests: map[string]int64{"cpu": 8000, "memory": 64 << 30}},
+		},
+		ClusterRequests: map[string]int64{
+			"cpu": 10000, "memory": 71 << 30, "nvidia.com/gpu": 8, "huawei.com/Ascend910C": 0,
+		},
+	}
+	pool := BuildPool(genet.Snapshot{}, k, 0, time.Now()).Pool
+	if len(pool.Nodes.Items) != 2 {
+		t.Fatalf("每节点应有 2 条 NodeResourceView，得到 %+v", pool.Nodes.Items)
+	}
+	findNode := func(name string) *NodeResourceView {
+		for i := range pool.Nodes.Items {
+			if pool.Nodes.Items[i].Name == name {
+				return &pool.Nodes.Items[i]
+			}
+		}
+		return nil
+	}
+	findRes := func(node *NodeResourceView, key string) *NodeResourceValue {
+		for i := range node.Resources {
+			if node.Resources[i].Type == key {
+				return &node.Resources[i]
+			}
+		}
+		return nil
+	}
+	a := findNode("node-a")
+	if a == nil || len(a.Resources) != 4 {
+		t.Fatalf("node-a 应有 CPU/内存/GPU/Ascend910C 4 项资源: %+v", a)
+	}
+	if gpu := findRes(a, "nvidia.com/gpu"); gpu == nil || gpu.Total != 8 || gpu.Used != 8 || gpu.Available != 0 {
+		t.Fatalf("node-a GPU 应为 8 total / 8 used / 0 available: %+v", gpu)
+	}
+	if cpu := findRes(a, "cpu"); cpu == nil || cpu.Total != 8000 || cpu.Used != 8000 || cpu.Available != 0 {
+		t.Fatalf("node-a CPU 应为 8000 total / 8000 used / 0 available: %+v", cpu)
+	}
+	if mem := findRes(a, "memory"); mem == nil || mem.Total != 64<<30 || mem.Used != 51<<30 || mem.Available != 13<<30 {
+		t.Fatalf("node-a 内存水位错误: %+v", mem)
+	}
+	if c := findRes(a, "huawei.com/Ascend910C"); c == nil || c.Total != 4 || c.Used != 0 || c.Available != 4 || c.Group != "accelerator" || c.Unit != "count" {
+		t.Fatalf("node-a Ascend910C 水位错误: %+v", c)
+	}
+	b := findNode("node-b")
+	if b == nil || findRes(b, "nvidia.com/gpu") != nil {
+		t.Fatalf("node-b 没有 GPU 不应伪造 GPU 资源: %+v", b)
+	}
+	if cpu := findRes(b, "cpu"); cpu == nil || cpu.Total != 16000 || cpu.Used != 2000 || cpu.Available != 14000 {
+		t.Fatalf("node-b CPU 水位错误: %+v", cpu)
+	}
+	if mem := findRes(b, "memory"); mem == nil || mem.Total != 128<<30 || mem.Used != 20<<30 || mem.Available != 108<<30 {
+		t.Fatalf("node-b 内存水位错误: %+v", mem)
+	}
+
+	// ClusterRequests=nil（Pod 列表整体采集失败）→ Used/Available 保持未知 -1，不冒充 0。
+	k.ClusterRequests = nil
+	pool = BuildPool(genet.Snapshot{}, k, 0, time.Now()).Pool
+	for _, node := range pool.Nodes.Items {
+		for _, res := range node.Resources {
+			if res.Used != -1 || res.Available != -1 {
+				t.Fatalf("Pod 请求未知时节点水位应保持 -1: %+v", res)
+			}
+		}
+	}
+}

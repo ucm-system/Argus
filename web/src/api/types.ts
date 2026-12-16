@@ -1422,6 +1422,24 @@ export interface PoolNodes {
   selector_warning?: string
   /** 最多 10 个，自证 selector 是否圈对了节点 */
   names?: string[]
+  /** 每个池节点的分资源水位（CPU/内存/加速卡），按节点单独计算，不是集群总量摊分 */
+  items?: NodeResourceView[]
+}
+
+export interface NodeResourceValue {
+  type: string
+  group?: 'cpu' | 'memory' | 'accelerator' | 'share' | 'other'
+  unit?: 'millicores' | 'bytes' | 'count'
+  total: number
+  used: number
+  available: number
+}
+
+export interface NodeResourceView {
+  name: string
+  ready: boolean
+  taints?: string[]
+  resources: NodeResourceValue[]
 }
 
 /** `DeviceSources` schema：各口径的取值来源（genet_queue | k8s_node_allocatable | … | unknown）。 */

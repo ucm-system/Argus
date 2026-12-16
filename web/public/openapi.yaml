@@ -6760,6 +6760,59 @@ components:
           description: 节点名（最多 10 个，自证 selector 是否圈对了节点）
           items:
             type: string
+        items:
+          type: array
+          description: |
+            每个池节点的分资源水位（CPU、内存、GPU/NPU）。Available 按节点单独计算：
+            `max(0, total − 该节点仍占资源的 Pod requests − floor(total×reserve))`；
+            不是把集群总余量平均/摊分。某资源键不在该节点上时，该节点不包含该项（前端按 0 展示）。
+            Pod 请求量整体未知时 used/available 为 -1，不冒充 0。
+          items:
+            $ref: '#/components/schemas/NodeResourceView'
+
+    NodeResourceView:
+      type: object
+      description: 单个池节点的分资源水位；同一行同时展示 CPU、内存、加速卡，用于判断单节点能否放下一个部署。
+      required: [name, ready, resources]
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        ready:
+          type: boolean
+        taints:
+          type: array
+          items:
+            type: string
+        resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/NodeResourceValue'
+
+    NodeResourceValue:
+      type: object
+      description: 某节点上一类资源的物理量、已用请求量与单节点可用量；单位由 unit 标注（CPU=millicores、内存=bytes、加速卡=count）。
+      required: [type, total, used, available]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          description: 资源键，如 cpu、memory、nvidia.com/gpu、huawei.com/Ascend910C
+        group:
+          type: string
+          enum: [cpu, memory, accelerator, share, other]
+        unit:
+          type: string
+          enum: [millicores, bytes, count]
+        total:
+          type: integer
+          description: 节点 allocatable（按 unit）
+        used:
+          type: integer
+          description: 已调度到该节点且仍占资源的 Pod requests 之和；-1 = Pod 请求未知
+        available:
+          type: integer
+          description: 单节点可用量 max(0, total − used − floor(total×reserve))；-1 = 未知
 
     DeviceView:
       type: object

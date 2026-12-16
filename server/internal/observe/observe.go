@@ -90,6 +90,28 @@ type PoolNodes struct {
 	// 物理量与可调度余量随之偏大（现网踩过：8 卡的池显示成 48，还多出一种 GPU）。
 	SelectorWarning string   `json:"selector_warning,omitempty"`
 	Names           []string `json:"names"` // 最多 10 个（自证 selector 是否圈对了节点）
+	// Items 是每个池节点的分资源水位（CPU/内存/加速卡）；判断单节点能否放下部署
+	// 时只看这里的同一行，不能把集群总量当成单节点余量。
+	Items []NodeResourceView `json:"items,omitempty"`
+}
+
+// NodeResourceView 是一个池节点上各类可调度资源的独立水位。
+type NodeResourceView struct {
+	Name      string              `json:"name"`
+	Ready     bool                `json:"ready"`
+	Taints    []string            `json:"taints,omitempty"`
+	Resources []NodeResourceValue `json:"resources"`
+}
+
+// NodeResourceValue 是某节点上一类资源的物理量、已请求量与单节点可用量。
+// 数值单位跟 DeviceView 一致：CPU=millicores、内存=bytes、加速卡=count；-1 = 未知。
+type NodeResourceValue struct {
+	Type      string `json:"type"`
+	Group     string `json:"group,omitempty"`
+	Unit      string `json:"unit,omitempty"`
+	Total     int64  `json:"total"`
+	Used      int64  `json:"used"`
+	Available int64  `json:"available"`
 }
 
 // PoolSelectorAutoDetectWarning 是未配置 AG_K8S_POOL_NODE_SELECTOR 时 PoolNodes.selector_warning
@@ -393,6 +415,7 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 		}
 	}
 	pool.Nodes.Names = append([]string{}, pool.Nodes.Names...)
+	pool.Nodes.Items = buildNodeResourceViews(ks, reserve)
 
 	// K8s 侧每个键的物理总量与"是否有节点带该键"。
 	k8sPhysical := map[string]int64{}
@@ -544,6 +567,94 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 
 	resp.Pool = pool
 	return resp
+}
+
+// buildNodeResourceViews 计算每个节点的分资源水位：
+//   - Total = 节点 allocatable；
+//   - Used  = 已调度到该节点、仍占资源的 Pod requests 之和（终态 Pod 不计）；
+//   - Available = max(0, Total − Used − floor(Total×reserve))。
+//
+// 关键：这里按 node 单独计算，绝不把集群总可用量摊到每个节点。这样即使
+// Σ 可用量足够，也能一眼看到「没有任何一个节点同时有足够 CPU + 内存 + 卡」。
+// Pod 列表整体采集失败（ClusterRequests=nil）时 Used/Available 保持 -1，不伪装 0。
+func buildNodeResourceViews(ks k8s.ObserveSnapshot, reserve float64) []NodeResourceView {
+	if len(ks.Nodes) == 0 {
+		return nil
+	}
+	usedByNode := map[string]map[string]int64{}
+	if ks.ClusterRequests != nil {
+		for i := range ks.Pods {
+			p := ks.Pods[i]
+			if p.NodeName == "" || p.Phase == "Succeeded" || p.Phase == "Failed" {
+				continue
+			}
+			for key, value := range p.Requests {
+				if !k8s.IsSchedulingResourceKey(key) || k8s.IsShareResourceKey(key) {
+					continue
+				}
+				if usedByNode[p.NodeName] == nil {
+					usedByNode[p.NodeName] = map[string]int64{}
+				}
+				usedByNode[p.NodeName][key] += value
+			}
+		}
+	}
+	items := make([]NodeResourceView, 0, len(ks.Nodes))
+	for i := range ks.Nodes {
+		node := ks.Nodes[i]
+		view := NodeResourceView{
+			Name:      node.Name,
+			Ready:     node.Ready,
+			Taints:    append([]string{}, node.Taints...),
+			Resources: []NodeResourceValue{},
+		}
+		keys := make([]string, 0, len(node.Allocatable))
+		for key, value := range node.Allocatable {
+			if value > 0 && k8s.IsSchedulingResourceKey(key) && !k8s.IsShareResourceKey(key) {
+				keys = append(keys, key)
+			}
+		}
+		sort.SliceStable(keys, func(i, j int) bool {
+			ri, rj := nodeResourceGroupRank(genet.ResourceGroup(keys[i])), nodeResourceGroupRank(genet.ResourceGroup(keys[j]))
+			if ri != rj {
+				return ri < rj
+			}
+			return keys[i] < keys[j]
+		})
+		for _, key := range keys {
+			total := node.Allocatable[key]
+			used, available := int64(-1), int64(-1)
+			if ks.ClusterRequests != nil {
+				used = 0
+				if m := usedByNode[node.Name]; m != nil {
+					used = m[key]
+				}
+				available = total - used - int64(float64(total)*reserve)
+				if available < 0 {
+					available = 0
+				}
+			}
+			view.Resources = append(view.Resources, NodeResourceValue{
+				Type: key, Group: genet.ResourceGroup(key), Unit: genet.ResourceUnit(key),
+				Total: total, Used: used, Available: available,
+			})
+		}
+		items = append(items, view)
+	}
+	return items
+}
+
+func nodeResourceGroupRank(group string) int {
+	switch group {
+	case "cpu":
+		return 0
+	case "memory":
+		return 1
+	case "accelerator":
+		return 2
+	default:
+		return 3
+	}
 }
 
 // fillSchedulable 计算可调度余量：allocatable − 全集群请求 − floor(allocatable×reserve)，

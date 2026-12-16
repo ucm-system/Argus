@@ -6,6 +6,7 @@ import type {
   BlockedItem,
   BlockedStatus,
   DeviceView,
+  NodeResourceValue,
   ObserveSourceState,
   ObserveSources,
   PGItem,
@@ -256,6 +257,10 @@ export function PoolPanel({ refreshKey = 0 }: { refreshKey?: number }) {
           <QueueSection pool={pool} />
         </div>
 
+        <div className="border-t border-line-soft px-5 py-5 sm:px-6">
+          <NodeResourcesSection pool={pool} />
+        </div>
+
         <div className="flex flex-col gap-3 border-t border-line-soft px-5 py-4 sm:px-6">
           <ServiceSection svcs={svcs} pool={pool} onOpen={setDrawer} />
           <BlockedSection blocked={blocked} sources={sources} />
@@ -443,8 +448,9 @@ function SectionHeading({ title, meta }: { title: string; meta?: ReactNode }) {
 }
 
 type ResourceGroup = 'cpu' | 'memory' | 'accelerator' | 'share' | 'other'
+type ResourceRef = Pick<DeviceView, 'type' | 'group' | 'unit'> & { is_share?: boolean }
 
-function resourceGroupOf(d: DeviceView): ResourceGroup {
+function resourceGroupOf(d: ResourceRef): ResourceGroup {
   if (d.group) return d.group
   if (d.type === 'cpu') return 'cpu'
   if (d.type === 'memory') return 'memory'
@@ -454,7 +460,7 @@ function resourceGroupOf(d: DeviceView): ResourceGroup {
   return 'other'
 }
 
-function resourceUnitOf(d: DeviceView): 'millicores' | 'bytes' | 'count' {
+function resourceUnitOf(d: ResourceRef): 'millicores' | 'bytes' | 'count' {
   if (d.unit) return d.unit
   const group = resourceGroupOf(d)
   return group === 'cpu' ? 'millicores' : group === 'memory' ? 'bytes' : 'count'
@@ -464,7 +470,7 @@ function trimDecimal(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1).replace(/\.0$/, '')
 }
 
-function formatResourceValue(d: DeviceView, value: number): string {
+function formatResourceValue(d: ResourceRef, value: number): string {
   if (value < 0) return '—'
   const unit = resourceUnitOf(d)
   if (unit === 'millicores') return `${trimDecimal(value / 1000)} 核`
@@ -711,6 +717,147 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
           </details>
         ) : null}
       </div>
+    </section>
+  )
+}
+
+/* ================================================================ 节点资源矩阵 */
+
+interface NodeResourceColumn extends ResourceRef {
+  label: string
+}
+
+function NodeResourceCell({
+  nodeName,
+  column,
+  resource,
+}: {
+  nodeName: string
+  column: NodeResourceColumn
+  resource: NodeResourceValue | undefined
+}) {
+  const total = resource?.total ?? 0
+  if (!resource || total <= 0) {
+    return (
+      <TD className="align-top">
+        <span className="text-xs tabular-nums text-fg-3" title="该节点没有这类资源">
+          0
+        </span>
+      </TD>
+    )
+  }
+  const available = resource.available
+  const used = resource.used
+  const exhausted = available === 0 || (used >= 0 && used >= total)
+  const tight = available > 0 && available / total <= 0.1
+  const ratio = used >= 0 ? Math.min(used / total, 1) : null
+  return (
+    <TD className="align-top" data-testid={`pool-node-${nodeName}-${column.type}`}>
+      <div className="flex min-w-[6.5rem] flex-col gap-1.5">
+        <div
+          className="flex items-baseline gap-1 whitespace-nowrap tabular-nums"
+          title={`可用 ${available < 0 ? '—' : formatResourceValue(resource, available)}，已用 ${used < 0 ? '—' : formatResourceValue(resource, used)}，总量 ${formatResourceValue(resource, total)}`}
+        >
+          <span className={cn('text-xs font-medium', available < 0 ? 'text-fg-3' : exhausted ? 'text-danger-text' : tight ? 'text-warn-text' : 'text-fg')}>
+            {formatResourceValue(resource, available)}
+          </span>
+          <span className="text-2xs text-fg-3">/ {formatResourceValue({ ...column, type: resource.type, group: resource.group ?? column.group, unit: resource.unit ?? column.unit }, total)}</span>
+        </div>
+        <div className="h-1 w-full overflow-hidden rounded-full bg-surface-3" aria-hidden>
+          {ratio !== null ? (
+            <div className={cn('h-full rounded-full', exhausted ? 'bg-danger' : tight ? 'bg-warn' : 'bg-success')} style={{ width: `${Math.round(ratio * 100)}%` }} />
+          ) : null}
+        </div>
+      </div>
+    </TD>
+  )
+}
+
+function NodeResourcesSection({ pool }: { pool: PoolStatus }) {
+  const p = pool.pool
+  const k8sDown = !pool.sources.k8s.available
+  const items = p.nodes.items ?? []
+  const columns: NodeResourceColumn[] = p.devices
+    .filter((device) => resourceGroupOf(device) !== 'share')
+    .map((device) => ({
+      type: device.type,
+      label: device.short,
+      group: resourceGroupOf(device),
+      unit: resourceUnitOf(device),
+    }))
+  const seen = new Set(columns.map((column) => column.type))
+  for (const node of items) {
+    for (const resource of node.resources) {
+      if (seen.has(resource.type)) continue
+      seen.add(resource.type)
+      columns.push({
+        type: resource.type,
+        label: resource.type,
+        group: resource.group ?? resourceGroupOf(resource),
+        unit: resource.unit ?? resourceUnitOf(resource),
+      })
+    }
+  }
+
+  return (
+    <section className="rounded-lg border border-line-soft bg-surface p-4" aria-label="节点资源" data-testid="pool-node-resources">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-fg">节点资源</h3>
+          <p className="mt-1 text-2xs leading-4 text-fg-3">
+            每格：单节点可用 / 总量。单节点同时满足全部资源需求，部署才可能被调度。
+          </p>
+        </div>
+        <span className="text-xs tabular-nums text-fg-3">{items.length} 个节点</span>
+      </div>
+      {items.length === 0 ? (
+        <p className="mt-4 rounded-md border border-dashed border-line bg-surface-2/30 px-3 py-4 text-xs text-fg-3">
+          {k8sDown ? '集群观测暂不可用，暂无节点资源。' : '当前没有池节点资源数据。'}
+        </p>
+      ) : (
+        <div className="mt-3">
+          <TableWrap>
+            <Table>
+              <THead>
+                <TR className="hover:bg-transparent">
+                  <TH className="whitespace-nowrap">节点</TH>
+                  {columns.map((column) => (
+                    <TH key={column.type} className="whitespace-nowrap" title={column.type}>
+                      {column.label}
+                    </TH>
+                  ))}
+                </TR>
+              </THead>
+              <TBody>
+                {items.map((node) => {
+                  const byType = new Map(node.resources.map((resource) => [resource.type, resource]))
+                  return (
+                    <TR key={node.name} data-testid={`pool-node-${node.name}`}>
+                      <TD className="align-top">
+                        <div className="flex min-w-[8rem] flex-col gap-1">
+                          <span className="font-mono text-xs text-fg">{node.name}</span>
+                          <span className={cn('inline-flex items-center gap-1.5 text-2xs', node.ready ? 'text-success-text' : 'text-warn-text')}>
+                            <span className={cn('size-1.5 shrink-0 rounded-full', node.ready ? 'bg-success' : 'bg-warn')} aria-hidden />
+                            {node.ready ? '就绪' : '未就绪'}
+                          </span>
+                          {node.taints?.length ? (
+                            <span className="w-fit text-2xs text-warn-text" title={node.taints.join('\n')}>
+                              污点 {node.taints.length}
+                            </span>
+                          ) : null}
+                        </div>
+                      </TD>
+                      {columns.map((column) => (
+                        <NodeResourceCell key={column.type} nodeName={node.name} column={column} resource={byType.get(column.type)} />
+                      ))}
+                    </TR>
+                  )
+                })}
+              </TBody>
+            </Table>
+          </TableWrap>
+        </div>
+      )}
     </section>
   )
 }
