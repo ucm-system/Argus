@@ -104,7 +104,7 @@ test('排队时打开「服务 Pod 日志」：Pod 出现后不刷新页面，�
     })
   })
   await openDeployPods(page)
-  await expect(page.getByTestId('deploy-log-empty')).toContainText('部署排队中')
+  await expect(page.getByTestId('deploy-log-empty')).toContainText('已提交部署申请，等待 Genet 创建资源')
   await expect(page.getByTestId('deploy-log-pod-tab')).toHaveCount(0)
 
   // 部署就绪：不刷新页面，Pod 页签应在一个轮询周期内自己出现，随后开始读日志。
@@ -278,4 +278,63 @@ test('Pod 页签以 /deploy/logs 的权威 pods[] 为准：重启徽标来自采
   // 新发现的 Pod 可以直接点开，日志请求带它的 pod 名。
   await tabs.filter({ hasText: 'engine-new' }).click()
   await expect(page.getByTestId('deploy-log-line').first()).toHaveText('engine-new-line-1')
+})
+
+test('轮询 EOF 的空段不占 offset：随后同 offset 的真实日志完整显示，连续 chunk 合并成一个日志块', async ({ page }) => {
+  await asOperator(page, LIVE_RUN)
+  await page.evaluate(async () => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as {
+      mockApi: {
+        getTaskDeployLogs: (taskId: string, query: Record<string, unknown>) => Promise<Record<string, unknown>>
+      }
+    }
+    const original = mod.mockApi.getTaskDeployLogs.bind(mod.mockApi)
+    const w = window as unknown as { __logOffsets: number[]; __polls: number }
+    w.__logOffsets = []
+    w.__polls = 0
+    mod.mockApi.getTaskDeployLogs = async (taskId, query) => {
+      const base = await original(taskId, { ...query, offset: 0 })
+      const pod = String(query.pod ?? '')
+      const offset = Number(query.offset ?? 0)
+      w.__logOffsets.push(offset)
+      if (!query.offset) {
+        // 首屏：offset 0，一条真实行。
+        return { ...base, entries: [{ pod, container: '', offset: 0, line_count: 1, text: 'seed-line-0' }], truncated: false, next_offset: 0 }
+      }
+      w.__polls += 1
+      if (w.__polls === 1) {
+        // 旧服务端在 EOF 的占位：line_count=0 / 空 text。不能当成已消费。
+        return { ...base, entries: [{ pod, container: '', offset, line_count: 0, text: '' }], truncated: false, next_offset: offset }
+      }
+      if (w.__polls <= 4) {
+        const n = w.__polls - 1
+        return {
+          ...base,
+          entries: [{ pod, container: '', offset, line_count: 1, text: `real-line-${n}` }],
+          truncated: false,
+          next_offset: offset + 1,
+        }
+      }
+      return { ...base, entries: [], truncated: false, next_offset: 0 }
+    }
+  })
+  await openDeployPods(page)
+
+  const scroller = page.getByTestId('deploy-log-scroller')
+  await expect(scroller).toContainText('seed-line-0', { timeout: 20_000 })
+  await expect(scroller).toContainText('real-line-3', { timeout: 25_000 })
+  await expect(scroller).toContainText('real-line-1')
+  await expect(scroller).toContainText('real-line-2')
+
+  // 空段没有推进游标：空段的下一拍仍用同一个 offset 请求；之后按真实行逐个推进。
+  const offsets = await page.evaluate(() => (window as unknown as { __logOffsets: number[] }).__logOffsets)
+  const polls = offsets.filter((value) => value > 0)
+  expect(polls[0]).toBe(1)
+  expect(polls[1]).toBe(1)
+  expect(polls[2]).toBe(2)
+  expect(polls[3]).toBe(3)
+
+  // 连续 chunk 合并：整个终端只有一个日志块，没有反复出现的「从第 N 行」标题。
+  await expect(scroller.getByTestId('deploy-log-segment-header')).toHaveCount(0)
+  await expect(scroller).not.toContainText('从第')
 })

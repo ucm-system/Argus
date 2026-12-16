@@ -9,6 +9,7 @@ import { ErrorState, LoadingBlock } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { useAsync } from '@/hooks/useAsync'
 import { useInterval } from '@/hooks/useInterval'
+import { describeDeployWait } from '@/lib/deploy-wait'
 import type { Tone } from '@/lib/status'
 import { cn, formatDuration } from '@/lib/utils'
 
@@ -189,7 +190,13 @@ function failureContextOf(deploy: Deploy | null, snapshot: DeploySnapshot | null
   return { message, nextAction, reasonToken, rawReason, errorCode, failure, detailReason: text(failureDetail?.reason) }
 }
 
-function deployOutcome(deploy: Deploy | null, snapshot: DeploySnapshot | null, runner: RunnerExecution): Outcome {
+function deployOutcome(
+  deploy: Deploy | null,
+  snapshot: DeploySnapshot | null,
+  runner: RunnerExecution,
+  pods: DeployPod[],
+  waited: number | null,
+): Outcome {
   const ctx = failureContextOf(deploy, snapshot, runner)
   const phase = deploy?.phase ?? null
 
@@ -247,7 +254,10 @@ function deployOutcome(deploy: Deploy | null, snapshot: DeploySnapshot | null, r
     }
   }
 
-  // 还在进行：用 phase 说明现在到哪一步；runner.status 可能是 pending/queued/preparing/running。
+  // 还在进行：用 phase / queue 水位 / pods 事实归并成统一等待阶段（#373）；
+  // runner.status 可能是 pending/queued/preparing/running。
+  const wait = describeDeployWait(deploy, pods, waited)
+  if (wait) return { tone: wait.tone, title: wait.title, description: wait.description, next: wait.next }
   const base = { next: '可先查看部署日志了解进度；无需重复提交。' }
   switch (phase) {
     case 'queued':
@@ -323,10 +333,20 @@ function phaseLabel(phase: string): string {
   }
 }
 
-function podsEmptyMessage(deploy: Deploy | null, runner: RunnerExecution, phase: string | null): string {
+function podsEmptyMessage(
+  deploy: Deploy | null,
+  runner: RunnerExecution,
+  phase: string | null,
+  wait: ReturnType<typeof describeDeployWait>,
+): string {
   if (!deploy) return '该步骤没有集群 Pod 信息。'
   if (runner.status === 'skipped') return '部署没有执行，因此没有 Pod。'
   if (runner.status === 'canceled') return '部署已取消，没有可用的 Pod 状态。'
+  if (wait && wait.pods.length === 0) {
+    if (wait.kind === 'queue') return 'Pod 尚未创建：正在队列等待调度。'
+    if (wait.kind === 'requested') return 'Pod 尚未创建：已提交部署申请，等待 Genet 创建资源。'
+    if (wait.kind === 'finalizing' && deploy.pod_count !== 0) return '部署已就绪，当前快照里还没有 Pod 明细。'
+  }
   if (phase === 'queued') return '部署排队中，Pod 尚未创建。'
   if (phase === 'accepted' || phase === 'deploying') return 'Pod 尚未创建或还没有上报状态。'
   if (deploy.pod_count === 0) return runner.status === 'failed' || phase === 'blocked'
@@ -356,12 +376,17 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
   const deploy = data?.deploy ?? task.deploy ?? null
   const pods = useMemo<DeployPod[]>(() => data?.pods ?? [], [data])
   const endpoint = deploy?.endpoint ?? task.endpoint ?? null
-  const outcome = runner.role === 'clean'
-    ? cleanOutcome(deploy, data ?? null, runner)
-    : deployOutcome(deploy, data ?? null, runner)
-
   const elapsed = elapsedSeconds(runner)
   const waited = waitedSecondsOf(deploy, active, runner)
+  /** #373：等待阶段（Pod 行状态 / 空态文案与结论共用同一套事实映射）。 */
+  const wait = useMemo(
+    () => (runner.role === 'deploy' ? describeDeployWait(deploy, pods, waited) : null),
+    [runner.role, deploy, pods, waited],
+  )
+  const outcome = runner.role === 'clean'
+    ? cleanOutcome(deploy, data ?? null, runner)
+    : deployOutcome(deploy, data ?? null, runner, pods, waited)
+
   const release = text(deploy?.release_name)
   const namespace = text(deploy?.namespace)
   const modelName = text(endpoint?.model_name) ?? text(deploy?.served_model_name) ?? text(data?.served_model_name)
@@ -391,6 +416,8 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
     add('步骤错误信息', failure?.message)
     add('失败归类', failureDetail?.reason ?? failureDetail?.reason_code)
     add('部署阶段', deploy?.phase)
+    add('队列阶段原文', deploy?.queue?.phase)
+    add('队列名称', deploy?.queue ? '暂未获取' : undefined)
     add('部署状态原文', deploy?.genet_status)
     add('原因原文', deploy?.reason)
     add('原因代码', deploy?.reason_code)
@@ -405,6 +432,7 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
     deploy?.failure?.message,
     deploy?.genet_status,
     deploy?.phase,
+    deploy?.queue?.phase,
     deploy?.reason,
     deploy?.reason_code,
     failure?.code,
@@ -504,13 +532,13 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
                     <TR key={pod.name} data-testid="deploy-summary-pod-row">
                       <TD className="break-all font-mono text-xs">{pod.name}</TD>
                       <TD>{pod.role ?? '—'}</TD>
-                      <TD>{pod.ready ? '已就绪' : '未就绪'}</TD>
+                      <TD>{wait?.pods.find((item) => item.name === pod.name)?.stateLabel ?? (pod.ready ? '已就绪' : '未就绪')}</TD>
                       <TD>
                         <span data-tone={(pod.restarts ?? 0) > 0 ? 'warn' : undefined}>
                           {pod.restarts ?? 0}{(pod.restarts ?? 0) > 0 ? ' 次' : ''}
                         </span>
                       </TD>
-                      <TD>{pod.node ?? '—'}</TD>
+                      <TD>{pod.node || '—'}</TD>
                     </TR>
                   ))}
                 </TBody>
@@ -518,7 +546,7 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
             </TableWrap>
           ) : (
             <p className="text-xs text-fg-3" data-testid="deploy-summary-pods-empty">
-              {podsEmptyMessage(deploy, runner, phase)}
+              {podsEmptyMessage(deploy, runner, phase, wait)}
             </p>
           )}
         </section>

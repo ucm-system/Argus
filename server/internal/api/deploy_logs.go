@@ -183,7 +183,7 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 		"task_id":     taskID,
 		"attempt_no":  attemptNo,
 		"pods":        deployLogPods(pods, logsDir),
-		"entries":     []map[string]any{{"pod": podParam, "container": stream.container, "offset": offset, "line_count": len(lines), "text": strings.Join(lines, "\n")}},
+		"entries":     deployLogEntriesFor(podParam, stream.container, offset, lines),
 		"gaps":        deployPodGaps(logsDir, podParam, snap),
 		"window":      window,
 		"truncated":   truncated,
@@ -203,6 +203,26 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// deployLogEntriesFor 把本次窗口（offset 起 / tail 末尾）读到的行包成 entries。
+//
+// lines 为空（offset 已到 EOF、轮询没有新行，或 tail 请求确实无行）时返回空切片，
+// 不构造 line_count=0 的占位 entry（issue #372）：前端按 `${pod}:${offset}` 去重并
+// 推进游标，一个占位 entry 会让同一 offset 稍后追加的真实行被当成"已消费"而永久丢弃。
+// 有行时仍恰一条连续段（window=full 的既有契约）。
+func deployLogEntriesFor(pod, container string, offset int, lines []string) []map[string]any {
+	entries := make([]map[string]any, 0, 1)
+	if len(lines) == 0 {
+		return entries
+	}
+	return append(entries, map[string]any{
+		"pod":        pod,
+		"container":  container,
+		"offset":     offset,
+		"line_count": len(lines),
+		"text":       strings.Join(lines, "\n"),
+	})
 }
 
 // onlyMarkerLines 报告这些行是不是**只有**采集器标记行（`--- [ … ] ---`）与空行——

@@ -16,6 +16,8 @@ import { Input } from '@/components/ui/input'
 import { EmptyState, ErrorState, LoadingBlock } from '@/components/ui/states'
 import { Tabs, tabPanelProps } from '@/components/ui/tabs'
 import { useAsync } from '@/hooks/useAsync'
+import { useInterval } from '@/hooks/useInterval'
+import { describeDeployWait } from '@/lib/deploy-wait'
 import { isTerminalTask } from '@/lib/status'
 import { errorCopy } from '@/lib/error-copy'
 import { cn, formatDuration } from '@/lib/utils'
@@ -135,12 +137,29 @@ export function TaskWorkspace({
   const failed = task.runners.find((item) => item.status === 'failed') ?? null
   const active = task.runners.find((item) => item.status === 'running' || item.status === 'preparing') ?? null
   const summary = summaryOf(task, failed, active)
+  const terminal = isTerminalTask(task.status)
+  const deployRunner = task.runners.find((item) => item.role === 'deploy') ?? null
+  const deployStillRunning = deployRunner != null && !['succeeded', 'failed', 'skipped', 'canceled'].includes(deployRunner.status)
+  /** #373：任务还在等待部署时，顶层结论也给出统一等待阶段（队列水位 / Pod 调度 / 启动进度）。 */
+  const deploySnapshot = useAsync(
+    () => (!terminal && deployStillRunning ? api.getTaskDeploy(task.id) : Promise.resolve(null)),
+    [task.id, version, terminal, deployStillRunning],
+  )
+  useInterval(() => void deploySnapshot.reload(), !terminal && deployStillRunning ? 5000 : null)
+  const deployDoc = deploySnapshot.data?.deploy ?? task.deploy ?? null
+  const deployPods = deploySnapshot.data?.pods ?? []
+  const deployWait = !terminal && deployStillRunning
+    ? describeDeployWait(deployDoc, deployPods, deployDoc?.waited_seconds ?? null)
+    : null
+  const waitIsCurrent = deployWait != null && (!active || active.role === 'deploy')
+  const verdict = waitIsCurrent && deployWait
+    ? { tone: deployWait.tone, title: deployWait.title, description: deployWait.description }
+    : summary
   const artifacts = useAsync(
     () => runner ? api.listRunnerArtifacts(task.id, runner.seq) : Promise.resolve({ items: [] }),
     [task.id, runner?.seq, version],
   )
   const files = useMemo(() => uniqueRunnerArtifacts(artifacts.data?.items ?? [], runner?.seq ?? 0), [artifacts.data, runner?.seq])
-  const terminal = isTerminalTask(task.status)
 
   const downloadBundle = async () => {
     setDownloadError(null)
@@ -167,11 +186,11 @@ export function TaskWorkspace({
 
   return (
     <>
-      <Card data-testid="task-result-verdict" className={cn('border-l-[3px]', summary.tone === 'err' ? 'border-l-danger' : summary.tone === 'ok' ? 'border-l-success' : summary.tone === 'info' ? 'border-l-primary' : 'border-l-fg-3')}>
+      <Card data-testid="task-result-verdict" className={cn('border-l-[3px]', verdict.tone === 'err' ? 'border-l-danger' : verdict.tone === 'ok' ? 'border-l-success' : verdict.tone === 'info' ? 'border-l-primary' : 'border-l-fg-3')}>
         <CardBody className="flex flex-wrap items-center gap-4">
           <div className="min-w-0 flex-1 basis-80">
-            <h2 className="text-base font-semibold">{summary.title}</h2>
-            <p className="mt-1 text-xs text-fg-2">{summary.description}</p>
+            <h2 className="text-base font-semibold">{verdict.title}</h2>
+            <p className="mt-1 text-xs text-fg-2">{verdict.description}</p>
             <p className="mt-2 text-xs tabular-nums text-fg-3">
               已结束 {(task.runner_counts?.succeeded ?? 0) + (task.runner_counts?.failed ?? 0) + (task.runner_counts?.skipped ?? 0) + (task.runner_counts?.canceled ?? 0)} / {task.runner_counts?.total ?? task.runners.length}
               {' · '}成功 {task.runner_counts?.succeeded ?? 0}
@@ -183,6 +202,19 @@ export function TaskWorkspace({
               <details className="mt-2">
                 <summary className="flex min-h-8 w-fit cursor-pointer items-center text-xs text-fg-3 hover:text-fg-2">查看诊断信息</summary>
                 <p className="mt-1 break-all font-mono text-xs text-fg-3">{(task.error ?? failed?.error)?.code} · {(task.error ?? failed?.error)?.message}</p>
+              </details>
+            ) : null}
+            {waitIsCurrent && deployWait && deployWait.diagnostics.length > 0 ? (
+              <details className="mt-2" data-testid="task-deploy-diagnostics">
+                <summary className="flex min-h-8 w-fit cursor-pointer items-center text-xs text-fg-3 hover:text-fg-2">查看诊断信息</summary>
+                <dl className="mt-1 flex max-w-4xl flex-col gap-1.5 border-t border-line-soft pt-2">
+                  {deployWait.diagnostics.map((row) => (
+                    <div key={`${row.label}-${row.value}`} className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:gap-3">
+                      <dt className="w-28 shrink-0 text-2xs text-fg-3">{row.label}</dt>
+                      <dd className="min-w-0 break-all whitespace-pre-wrap font-mono text-2xs leading-[18px] text-fg-3">{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
               </details>
             ) : null}
           </div>

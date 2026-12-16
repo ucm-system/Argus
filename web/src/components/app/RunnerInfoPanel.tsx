@@ -3,13 +3,20 @@ import type { RunnerExecution, TaskDetail } from '@/api/types'
 import { InputSnapshot } from '@/components/app/InputSnapshot'
 import { DeployStateBadge } from '@/components/app/StatusBadge'
 import { KV } from '@/components/ui/input'
-import { ErrorState, LoadingBlock } from '@/components/ui/states'
+import { Banner, ErrorState, LoadingBlock } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { useAsync } from '@/hooks/useAsync'
+import { useInterval } from '@/hooks/useInterval'
+import { describeDeployWait } from '@/lib/deploy-wait'
 import { formatDuration } from '@/lib/utils'
 
 export function RunnerInfoPanel({ task, runner }: { task: TaskDetail; runner: RunnerExecution }) {
   const deploy = useAsync(() => runner.role === 'deploy' ? api.getTaskDeploy(task.id) : Promise.resolve(null), [task.id, runner.role])
+  const runnerActive = !['succeeded', 'failed', 'skipped', 'canceled'].includes(runner.status)
+  useInterval(() => void deploy.reload(), runner.role === 'deploy' && runnerActive ? 5000 : null)
+  const deployDoc = deploy.data?.deploy ?? task.deploy ?? null
+  /** #373：执行信息页与部署摘要 / 日志空态共用同一套等待阶段。 */
+  const wait = runner.role === 'deploy' && runnerActive ? describeDeployWait(deployDoc, deploy.data?.pods ?? []) : null
   return (
     <div className="flex flex-col gap-5" data-testid="runner-info">
       <dl className="grid gap-x-8 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -40,17 +47,28 @@ export function RunnerInfoPanel({ task, runner }: { task: TaskDetail; runner: Ru
           {task.endpoint?.url ? <p className="break-all font-mono text-xs text-fg-3">Endpoint：{task.endpoint.url}</p> : null}
           {deploy.error ? <ErrorState error={deploy.error} onRetry={deploy.reload} compact /> : null}
           {deploy.loading && !deploy.data ? <LoadingBlock label="加载部署快照…" /> : null}
+          {wait ? (
+            <Banner
+              tone={wait.tone === 'warn' || wait.tone === 'err' ? wait.tone : 'info'}
+              title={wait.title}
+              data-testid="deploy-info-wait"
+            >
+              {wait.description}
+            </Banner>
+          ) : null}
           <div data-testid="deploy-pods">
-            {(deploy.data?.pods.length ?? 0) === 0 ? <p className="text-xs text-fg-3">暂无 Pod</p> : (
+            {(deploy.data?.pods.length ?? 0) === 0 ? (
+              <p className="text-xs text-fg-3">{wait ? `${wait.title}，暂无 Pod 可显示。` : '暂无 Pod'}</p>
+            ) : (
               <TableWrap>
                 <Table>
                   <THead><TR className="hover:bg-transparent"><TH>Pod</TH><TH>角色</TH><TH>状态</TH><TH>重启</TH><TH>节点</TH></TR></THead>
                   <TBody>{deploy.data?.pods.map((pod) => (
                     <TR key={pod.name}>
                       <TD className="break-all font-mono text-xs">{pod.name}</TD><TD>{pod.role ?? '—'}</TD>
-                      <TD>{pod.ready ? '已就绪' : '未就绪'}</TD>
+                      <TD>{wait?.pods.find((item) => item.name === pod.name)?.stateLabel ?? (pod.ready ? '已就绪' : '未就绪')}</TD>
                       <TD><span data-tone={(pod.restarts ?? 0) > 0 ? 'warn' : undefined}>{pod.restarts ?? 0}{(pod.restarts ?? 0) > 0 ? ' 次' : ''}</span></TD>
-                      <TD>{pod.node ?? '—'}</TD>
+                      <TD>{pod.node || '—'}</TD>
                     </TR>
                   ))}</TBody>
                 </Table>

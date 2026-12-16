@@ -4,9 +4,11 @@ import type { DeployPod, RunnerExecution, TaskDetail } from '@/api/types'
 import { DeployLogsPanel } from '@/components/app/DeployLogsPanel'
 import { LogViewer, isLogNotReady } from '@/components/app/LogViewer'
 import { Segmented } from '@/components/ui/segmented'
+import { Banner } from '@/components/ui/states'
 import { useInterval } from '@/hooks/useInterval'
 import { useLogTail } from '@/hooks/useLogTail'
 import { useAsync } from '@/hooks/useAsync'
+import { describeDeployWait } from '@/lib/deploy-wait'
 import { podPendingEvents, podPendingLines } from '@/lib/runner-pod'
 import { fileViewerUrl } from '@/lib/file-viewer'
 
@@ -38,6 +40,13 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
   const pollingPods = live && isDeploy && source === 'pods'
   useInterval(() => void deploy.reload(), pollingPods ? DEPLOY_PODS_POLL_INTERVAL_MS : null)
   const logPath = runner.log_ref ?? ''
+  const deployDoc = deploy.data?.deploy ?? task.deploy ?? null
+  const deployPods = (deploy.data?.pods ?? []) as DeployPod[]
+  /** #373：Runner 日志页与 Pod 日志页共用同一套等待阶段（队列水位 / 未调度 / 启动中 / 就绪）。 */
+  const wait = useMemo(
+    () => (isDeploy ? describeDeployWait(deployDoc, deployPods) : null),
+    [isDeploy, deployDoc, deployPods],
+  )
 
   return (
     <div className="flex flex-col gap-3">
@@ -49,6 +58,15 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
           onChange={setSource}
           options={[{ value: 'runner', label: 'Runner 日志' }, { value: 'pods', label: '服务 Pod 日志' }]}
         />
+      ) : null}
+      {isDeploy && live && wait && (source === 'runner' || wait.pods.length > 0) ? (
+        <Banner
+          tone={wait.tone === 'warn' || wait.tone === 'err' ? wait.tone : 'info'}
+          title={wait.title}
+          data-testid="deploy-log-wait-banner"
+        >
+          {wait.description}
+        </Banner>
       ) : null}
       {!isDeploy || source === 'runner' ? (
         <LogViewer
@@ -75,7 +93,8 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
         <DeployLogsPanel
           taskId={task.id}
           deployState={task.deploy?.phase ?? null}
-          pods={(deploy.data?.pods ?? []) as DeployPod[]}
+          pods={deployPods}
+          deploy={deployDoc}
           podsMessage={deploy.data?.pods_message ?? null}
           live={live}
         />

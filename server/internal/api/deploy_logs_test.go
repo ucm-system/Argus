@@ -436,3 +436,59 @@ func TestDeployLogsWithoutEntriesIncludesGaps(t *testing.T) {
 		t.Fatalf("0 Pod 路径 gaps 应为空切片：%v", out["gaps"])
 	}
 }
+
+// issue #372：offset 已到 EOF（没有新行）时 entries 必须是空数组，不能构造
+// line_count=0 的占位 entry——前端按 offset 去重/推进游标，占位 entry 会让同一 offset
+// 稍后追加的真实日志被当作"已消费"而永久丢失。文件追加后同一 offset 必须能读回新行。
+func TestDeployLogEntriesEmptyAtEOFThenAppendReadable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pod.log")
+	if err := os.WriteFile(path, []byte("line-1\nline-2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{path}
+
+	// offset=2 即 EOF：本次窗口没有行 → entries 为空（不是一条空段）。
+	eofLines := linesFromOffset(files, 2, 200)
+	if len(eofLines) != 0 {
+		t.Fatalf("EOF 时 lines 应为空：%v", eofLines)
+	}
+	for _, entries := range [][]map[string]any{
+		deployLogEntriesFor("pod", "", 2, eofLines),
+		deployLogEntriesFor("pod", "vllm", 2, eofLines),
+	} {
+		if entries == nil || len(entries) != 0 {
+			t.Fatalf("EOF 空窗口应返回空 entries 切片（不能是 line_count=0 占位）：%#v", entries)
+		}
+	}
+
+	// tail 请求确实没有可读行时同样返回空 entries（不破坏窗口字段）。
+	if entries := deployLogEntriesFor("pod", "", 0, tailLinesOf([]string{filepath.Join(dir, "missing.log")}, 40)); entries == nil || len(entries) != 0 {
+		t.Fatalf("tail 无行时应返回空 entries：%#v", entries)
+	}
+
+	// 文件继续追加：同一个 offset 再看，必须拿到真实的新行。
+	if err := os.WriteFile(path, []byte("line-1\nline-2\nline-3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nextLines := linesFromOffset(files, 2, 200)
+	entries := deployLogEntriesFor("pod", "", 2, nextLines)
+	if len(entries) != 1 {
+		t.Fatalf("追加后同 offset 应得到一条真实段：%#v", entries)
+	}
+	entry := entries[0]
+	if entry["offset"] != 2 || entry["line_count"] != 1 || entry["text"] != "line-3" || entry["pod"] != "pod" || entry["container"] != "" {
+		t.Fatalf("追加后的 entry 字段不符：%#v", entry)
+	}
+
+	// 行数足够时 full 窗口仍是一条连续段（window=full 既有契约）。
+	all := deployLogEntriesFor("pod", "", 0, linesFromOffset(files, 0, 200))
+	if len(all) != 1 || all[0]["line_count"] != 3 || all[0]["offset"] != 0 {
+		t.Fatalf("正常窗口应恰一条：%#v", all)
+	}
+	// tail 窗口有行时也是一条（offset 基准是本次窗口，不续页）。
+	tail := deployLogEntriesFor("pod", "", 0, tailLinesOf(files, 2))
+	if len(tail) != 1 || tail[0]["line_count"] != 2 || !strings.Contains(tail[0]["text"].(string), "line-3") {
+		t.Fatalf("tail 窗口有行时应恰一条末段：%#v", tail)
+	}
+}

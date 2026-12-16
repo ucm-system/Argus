@@ -813,3 +813,80 @@ func TestIT_DeployLogsEmptyReasonsAndContainers(t *testing.T) {
 		t.Fatalf("只有标记行时 message 应给出真实原因（权限）：%q", msg)
 	}
 }
+
+// issue #372：运行中轮询到 EOF（没有新行）时 entries 为空——不能构造 line_count=0 的
+// 占位 entry；同一 offset 在文件追加后必须读得到真实新行（tail 窗口无行同样为空）。
+func TestIT_DeployLogsEOFEmptyThenAppend(t *testing.T) {
+	srv, _, _, root := newCollectEnv(t)
+	rec := srv.do(t, http.MethodPost, "/api/v1/tasks", collectManifest)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("提交应 202: %d %s", rec.Code, rec.Body.String())
+	}
+	taskID, _ := decodeBody(t, rec)["task"].(map[string]any)["id"].(string)
+	logsDir := filepath.Join(root, taskID, filepath.FromSlash(artifactpath.RunnerDir("service-deploy")), "logs")
+	if err := os.MkdirAll(logsDir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	podLog := filepath.Join(logsDir, collectPodName+".log")
+	if err := os.WriteFile(podLog, []byte("line-1\nline-2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string) map[string]any {
+		t.Helper()
+		res := srv.do(t, http.MethodGet, "/api/v1/tasks/"+taskID+"/deploy/logs"+query, "")
+		return requireStatus(t, res, http.StatusOK)
+	}
+	entriesOf := func(body map[string]any) []any {
+		t.Helper()
+		entries, ok := body["entries"].([]any)
+		if !ok {
+			t.Fatalf("entries 应为数组：%v", body["entries"])
+		}
+		return entries
+	}
+
+	// 一次正常读到全部行。
+	body := get("?pod=" + collectPodName + "&offset=0")
+	entries := entriesOf(body)
+	if len(entries) != 1 || entries[0].(map[string]any)["line_count"].(float64) != 2 {
+		t.Fatalf("offset=0 应返回一条两行段：%v", body["entries"])
+	}
+	if truncated, _ := body["truncated"].(bool); truncated {
+		t.Fatalf("读尽后不应 truncated：%v", body)
+	}
+
+	// offset=2 即 EOF：没有新行 → entries 为空（不是 line_count=0 占位）。
+	body = get("?pod=" + collectPodName + "&offset=2")
+	if entries = entriesOf(body); len(entries) != 0 {
+		t.Fatalf("EOF 空窗口 entries 应为空，得到：%v", body["entries"])
+	}
+	if next, _ := body["next_offset"].(float64); next != 0 {
+		t.Fatalf("EOF 时 next_offset 应为 0：%v", body["next_offset"])
+	}
+
+	// 追加日志后同一个 offset 必须读到真实行。
+	if err := os.WriteFile(podLog, []byte("line-1\nline-2\nline-3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body = get("?pod=" + collectPodName + "&offset=2")
+	entries = entriesOf(body)
+	if len(entries) != 1 {
+		t.Fatalf("追加后同 offset 应返回一条真实段，得到：%v", body["entries"])
+	}
+	entry := entries[0].(map[string]any)
+	if entry["offset"].(float64) != 2 || entry["line_count"].(float64) != 1 || entry["text"] != "line-3" {
+		t.Fatalf("追加后 entry 字段不符：%v", entry)
+	}
+
+	// tail 窗口有行时一条；tail 不续页。
+	body = get("?pod=" + collectPodName + "&tail_lines=2")
+	if entries = entriesOf(body); len(entries) != 1 {
+		t.Fatalf("tail 有行时应恰一条：%v", body["entries"])
+	}
+	if window, _ := body["window"].(string); window != "tail" {
+		t.Fatalf("window 应为 tail：%v", body["window"])
+	}
+	if truncated, _ := body["truncated"].(bool); truncated {
+		t.Fatalf("tail 窗口不应 truncated：%v", body)
+	}
+}

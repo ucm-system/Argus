@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, Download, Loader2 } from 'lucide-react'
 import { api, isApiClientError } from '@/api'
 import { toApiError } from '@/api/client'
-import type { ApiErrorBody, DeployLogEntry, DeployLogPod, DeployLogs, DeployPod } from '@/api/types'
+import type { ApiErrorBody, Deploy, DeployLogEntry, DeployLogPod, DeployLogs, DeployPod } from '@/api/types'
 import { LogToolbar } from '@/components/app/LogToolbar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,7 @@ import { Banner, EmptyState, ErrorState } from '@/components/ui/states'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
 import { LOG_POLL_INTERVAL_MS } from '@/hooks/useLogTail'
 import { formatBytes, saveBlob } from '@/lib/download'
+import { describeDeployWait } from '@/lib/deploy-wait'
 import { stripErrorCodePrefix } from '@/lib/error-format'
 import { logMarkerTone } from '@/lib/log-markers'
 import { isTqdmProgressLine, splitLogLines } from '@/lib/log-text'
@@ -84,15 +85,68 @@ function LogBlock({ entry }: { entry: DeployLogEntry }) {
   )
 }
 
+/**
+ * 一条真实日志段：服务端只在有行时返回 entry（line_count>0 且正文非空）。
+ * 空段（旧服务端在 EOF 返回的 line_count=0 占位）不是可消费的日志——它不能占用 offset（#372）。
+ */
+function isRealEntry(entry: DeployLogEntry): boolean {
+  return entry.line_count > 0 && typeof entry.text === 'string' && entry.text.length > 0
+}
+
 /** 已消费到的行号（下一页 / 下一轮轮询的游标） */
 function cursorOf(entries: DeployLogEntry[]): number {
   return entries.reduce((max, entry) => Math.max(max, entry.offset + entry.line_count), 0)
 }
 
-/** 追加去重：`pod + offset` 是这条 entry 的身份 */
+/**
+ * 把同一 Pod/容器且 offset 连续的相邻段合并成一个日志块（#372）：
+ * 轮询拿到的多个小 chunk 不该在终端里反复插"从第 N 行"标题；
+ * 只有换 Pod/容器、或 offset 不连续（有缺口）时才保留为独立段。
+ */
+function mergeEntries(entries: DeployLogEntry[]): DeployLogEntry[] {
+  const out: DeployLogEntry[] = []
+  for (const entry of entries) {
+    if (!isRealEntry(entry)) continue
+    const last = out[out.length - 1]
+    if (
+      last &&
+      last.pod === entry.pod &&
+      (last.container ?? '') === (entry.container ?? '') &&
+      last.offset + last.line_count === entry.offset
+    ) {
+      out[out.length - 1] = {
+        ...last,
+        line_count: last.line_count + entry.line_count,
+        text: `${last.text}\n${entry.text}`,
+      }
+    } else {
+      out.push({ ...entry })
+    }
+  }
+  return out
+}
+
+/** 归一化一次响应：丢掉空段，合并连续段。 */
+function normalizeEntries(entries: DeployLogEntry[]): DeployLogEntry[] {
+  return mergeEntries(entries)
+}
+
+/** 已消费的段是否覆盖了 next 的整段行区间（合并后的段可能覆盖多个原始 offset）。 */
+function coversEntry(previous: DeployLogEntry, next: DeployLogEntry): boolean {
+  if (previous.pod !== next.pod || (previous.container ?? '') !== (next.container ?? '')) return false
+  return next.offset >= previous.offset && next.offset + next.line_count <= previous.offset + previous.line_count
+}
+
+/**
+ * 追加去重（#372）：
+ *  - 空段 / line_count<=0 的占位 entry 不进入结果，也不占用 offset；
+ *  - 去重按同一 Pod/容器内"已消费的行区间"判断，不只看起始 offset；
+ *  - 同一 Pod/容器且 offset 连续的相邻段合并为一个日志块。
+ */
 function appendEntries(previous: DeployLogEntry[], next: DeployLogEntry[]): DeployLogEntry[] {
-  const seen = new Set(previous.map((entry) => `${entry.pod}:${entry.offset}`))
-  return [...previous, ...next.filter((entry) => !seen.has(`${entry.pod}:${entry.offset}`))]
+  const kept = normalizeEntries(previous)
+  const fresh = normalizeEntries(next).filter((entry) => !kept.some((existing) => coversEntry(existing, entry)))
+  return normalizeEntries([...kept, ...fresh])
 }
 
 interface DeployLogView {
@@ -119,7 +173,7 @@ function containerParam(container: string | null): { container?: string } {
 function toView(data: DeployLogs): DeployLogView {
   return {
     task_id: data.task_id,
-    entries: data.entries,
+    entries: normalizeEntries(data.entries),
     gaps: data.gaps,
     truncated: data.truncated,
     next_offset: data.next_offset,
@@ -132,7 +186,7 @@ function toView(data: DeployLogs): DeployLogView {
 
 /** 这次响应有没有带来日志行（"最后更新"只跟真正的日志行走，空响应不算刷新） */
 function hasLogLines(entries: DeployLogEntry[]): boolean {
-  return entries.some((entry) => entry.line_count > 0)
+  return entries.some(isRealEntry)
 }
 
 export interface DeployLogsPanelProps {
@@ -143,6 +197,8 @@ export interface DeployLogsPanelProps {
   deployState: string | null
   /** `GET /tasks/{id}/deploy` 的 pods：有 Pod 才请求日志端点 */
   pods: DeployPod[]
+  /** `/deploy` 的 deploy 摘要（phase / queue 水位 / waited_seconds）：等待阶段与空态用 */
+  deploy?: Deploy | null
   /** `GET /tasks/{id}/deploy` 的 `pods_message`：pods 为空时服务端给出的原因 */
   podsMessage?: string | null
   /** Task 是否仍在运行：运行中才轮询（终态停止，避免长尾请求） */
@@ -158,6 +214,7 @@ export function DeployLogsPanel({
   attempt,
   deployState,
   pods,
+  deploy = null,
   podsMessage = null,
   live = false,
   pod: podProp = null,
@@ -254,6 +311,13 @@ export function DeployLogsPanel({
   /** 当前展示的容器页签（第一条流的下标即服务端不带 `container` 时取的那一条） */
   const selectedContainer = container && containerNames.includes(container) ? container : (containerNames[0] ?? null)
 
+  /** 部署等待阶段（#373）：无 Pod 的空态、Pod 尚未调度时的说明与摘要页共用同一套映射。 */
+  const deployDoc = useMemo(
+    () => deploy ?? (deployState ? ({ phase: deployState as Deploy['phase'] }) : null),
+    [deploy, deployState],
+  )
+  const wait = useMemo(() => describeDeployWait(deployDoc, pods), [deployDoc, pods])
+
   // 切 Pod 时容器选择回到该 Pod 的第一个
   useEffect(() => {
     setContainer(null)
@@ -326,7 +390,8 @@ export function DeployLogsPanel({
       .then(
         (next) => {
           if (!alive) return
-          cursorRef.current = cursorOf(next.entries)
+          // 游标只按真实返回行推进（空段 / line_count<=0 不算消费）。
+          cursorRef.current = cursorOf(normalizeEntries(next.entries))
           putData(toView(next), selectedPod)
           setSwitching(false)
           setLoading(false)
@@ -358,7 +423,8 @@ export function DeployLogsPanel({
           attempt, pod: selectedPod, ...containerParam(container), offset: cursorRef.current,
         })
         if (!alive) return
-        cursorRef.current = Math.max(cursorRef.current, cursorOf(next.entries))
+        const realEntries = normalizeEntries(next.entries)
+        cursorRef.current = Math.max(cursorRef.current, cursorOf(realEntries))
         const previous = dataRef.current
         const merged = previous
           ? {
@@ -371,14 +437,14 @@ export function DeployLogsPanel({
               pods: next.pods?.length ? next.pods : previous.pods,
               logDir: next.log_dir ?? previous.logDir,
               // 新日志行到达后，之前"尚未落盘"的说明就不该再挂着。
-              message: next.message ?? (next.entries.length > 0 ? undefined : previous.message),
+              message: next.message ?? (realEntries.length > 0 ? undefined : previous.message),
               // 采集器的错误以最新一次响应为准：授权修好后它消失，横幅随之收起。
               collectorError: next.collector_error,
             }
           : toView(next)
         putData(merged, selectedPod)
-        setAppended((count) => count + next.entries.reduce((sum, entry) => sum + entry.line_count, 0))
-        if (hasLogLines(next.entries)) setLastUpdatedAt(Date.now())
+        setAppended((count) => count + realEntries.reduce((sum, entry) => sum + entry.line_count, 0))
+        if (hasLogLines(realEntries)) setLastUpdatedAt(Date.now())
         setError(null)
       } catch (e) {
         if (!alive) return
@@ -456,7 +522,7 @@ export function DeployLogsPanel({
       })
       // 期间切了 Pod / Task：这次「加载更多」属于旧流，丢弃——否则会把旧 Pod 的内容写回新流
       if (streamKeyRef.current !== streamAtStart) return
-      cursorRef.current = Math.max(cursorRef.current, cursorOf(next.entries))
+      cursorRef.current = Math.max(cursorRef.current, cursorOf(normalizeEntries(next.entries)))
       // 与轮询**同一条提交路径**（putData）：只 setData 不更新 dataRef 的话，下一拍轮询会用
       // 旧快照重建 data，刚加载的行被冲掉——而 cursor 已经前进，不会再拉回来（丢日志）。
       const previous = dataRef.current
@@ -482,16 +548,57 @@ export function DeployLogsPanel({
     }
   }
 
-  /* 没有 Pod：不发请求，按 deploy 状态说清楚为什么没有日志 */
+  /* 没有 Pod：不发请求，按统一等待阶段说清楚为什么没有日志（#373） */
   if (tabPods.length === 0) {
-    const queued = deployState === 'queued' || deployState === 'accepted' || deployState === 'deploying'
+    // 运行中的等待阶段用统一映射；原始英文原因 / 字段只进折叠诊断。
+    if (live && wait) {
+      if (wait.kind === 'finalizing' && deploy?.pod_count === 0) {
+        return (
+          <div className="px-5 py-4" data-testid="deploy-log-empty">
+            <Banner tone="info" title="部署已就绪，不创建集群 Pod" data-testid="deploy-log-wait">
+              本次部署不创建集群 Pod，因此没有服务 Pod 日志。
+            </Banner>
+          </div>
+        )
+      }
+      const rows = [
+        ...wait.diagnostics,
+        ...(podsMessage ? [{ label: 'Pod 快照说明', value: podsMessage }] : []),
+      ]
+      return (
+        <div className="px-5 py-4" data-testid="deploy-log-empty">
+          <Banner tone="info" title={wait.title} data-testid="deploy-log-wait">
+            {wait.description}
+          </Banner>
+          {rows.length > 0 ? (
+            <details className="mt-2" data-testid="deploy-log-wait-diagnostics">
+              <summary className="flex min-h-8 w-fit cursor-pointer items-center text-xs text-fg-3 hover:text-fg-2">查看诊断信息</summary>
+              <dl className="mt-1 flex max-w-4xl flex-col gap-1.5 border-t border-line-soft pt-2">
+                {rows.map((row) => (
+                  <div key={`${row.label}-${row.value}`} className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:gap-3">
+                    <dt className="w-28 shrink-0 text-2xs text-fg-3">{row.label}</dt>
+                    <dd className="min-w-0 break-all whitespace-pre-wrap font-mono text-2xs leading-[18px] text-fg-3">{row.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          ) : null}
+        </div>
+      )
+    }
+    const unfinished = deployState === 'queued' || deployState === 'accepted' || deployState === 'deploying'
+    if (!live && unfinished) {
+      return (
+        <div className="px-5 py-4" data-testid="deploy-log-empty">
+          <Banner tone="warn" title="部署已结束，没有可查看的服务 Pod">
+            {podsMessage ?? '本次部署没有产出可查看的服务 Pod。'}
+          </Banner>
+        </div>
+      )
+    }
     return (
       <div className="px-5 py-4" data-testid="deploy-log-empty">
-        {queued ? (
-          <Banner tone="warn" title="部署排队中，Pod 起来后才有日志">
-            {podsMessage ?? undefined}
-          </Banner>
-        ) : live ? (
+        {live ? (
           // 部署已被受理但还没有可看的 Pod：原因由服务端给出（快照未归档 / 尚未产出 Pod），运行中会自动刷新。
           <Banner tone="warn" title="还没有可查看的服务 Pod">
             {podsMessage ?? '部署快照尚未产生 Pod，出现后这里会自动显示。'}
@@ -516,13 +623,35 @@ export function DeployLogsPanel({
 
   const gaps = data.gaps.filter((gap) => gap.pod === selectedPod)
   const lineCount = data.entries.reduce((sum, entry) => sum + entry.line_count, 0)
+  /**
+   * Pod 已创建但还没有容器日志时，先按 /deploy 的 Pod 事实说准确原因（#373）：
+   * 尚未调度 ≠ 采集器没解析到 ≠ 容器没有输出。只有运行中才用这套判断，
+   * 已结束任务的 data.message（采集已停止、无权限等）仍是权威说明。
+   */
+  const waitPod = live ? (wait?.pods.find((pod) => pod.name === selectedPod) ?? null) : null
+  const podUnscheduled = waitPod?.stateLabel === '尚未调度'
+  const podScheduledNotReady = waitPod?.stateLabel === '已调度，尚未就绪'
+  const pendingPodNotice =
+    data.entries.length === 0 && !data.collectorError && podUnscheduled
+      ? {
+          title: 'Pod 尚未被调度，暂无容器日志',
+          description: '等待集群为它分配节点；调度成功后会自动开始采集日志。',
+        }
+      : data.entries.length === 0 && !data.collectorError && podScheduledNotReady
+        ? {
+            title: 'Pod 已调度，服务正在启动，暂无容器日志',
+            description: '正在拉取镜像、启动容器或加载模型，容器有输出后日志会自动出现。',
+          }
+        : null
   // 采集器报出的错误（没有读取 Pod 日志的权限等）用横幅说明：日志根本没在采集，不是"容器还没输出"，
   // 不能只在终端里留一行灰字。Task 已结束却一行都没有，同样值得一条明确说明。
-  const collectorNotice = data.collectorError
-    ? { tone: 'warn' as const, title: '服务 Pod 日志没有被采集', testId: 'deploy-log-collector-error' }
-    : !live && lineCount === 0 && data.message
-      ? { tone: 'info' as const, title: '没有采集到这个 Pod 的日志', testId: 'deploy-log-no-log' }
-      : null
+  const collectorNotice = pendingPodNotice
+    ? null
+    : data.collectorError
+      ? { tone: 'warn' as const, title: '服务 Pod 日志没有被采集', testId: 'deploy-log-collector-error' }
+      : !live && lineCount === 0 && data.message
+        ? { tone: 'info' as const, title: '没有采集到这个 Pod 的日志', testId: 'deploy-log-no-log' }
+        : null
 
   const panel = (
     <div ref={panelRef} className={cn('flex flex-col gap-2', expanded ? 'min-h-0 flex-1' : 'px-5 py-4')}>
@@ -651,23 +780,48 @@ export function DeployLogsPanel({
             switching && 'opacity-60',
           )}
         >
-          {data.entries.length === 0 ? (
+          {data.entries.length === 0 && pendingPodNotice ? (
+            <div className="py-6 text-center font-mono text-xs text-log-muted" data-testid="deploy-log-empty-entries">
+              <p className="text-terminal-fg">{pendingPodNotice.title}</p>
+              <p className="mt-1">{pendingPodNotice.description}</p>
+              {data.message || (wait?.diagnostics.length ?? 0) > 0 ? (
+                <details className="mt-2 text-left">
+                  <summary className="cursor-pointer text-log-muted hover:text-terminal-fg">查看诊断信息</summary>
+                  <div className="mt-1 whitespace-pre-wrap break-all text-2xs">
+                    {wait?.diagnostics.map((row) => (
+                      <p key={`${row.label}-${row.value}`}>{row.label}：{row.value}</p>
+                    ))}
+                    {data.message ? <p>日志接口说明：{data.message}</p> : null}
+                  </div>
+                </details>
+              ) : null}
+            </div>
+          ) : data.entries.length === 0 ? (
             // 服务端给了原因（日志尚未落盘等）就原样转述，别只留一句"没有日志行"让人猜；
             // 已经用横幅说明过的（采集器错误 / Task 已结束）这里不再重复。
             <p className="py-6 text-center font-mono text-xs text-log-muted" data-testid="deploy-log-empty-entries">
               {data.message && !collectorNotice ? `（${data.message}）` : '（没有可显示的日志行）'}
             </p>
           ) : (
-            data.entries.map((entry, index) => (
-              <div key={`${entry.pod}-${entry.offset}`}>
-                {index > 0 ? (
-                  <p className="mb-1 font-mono text-2xs text-log-muted">
-                    ── {entry.pod}{entry.container ? ` · ${entry.container}` : ''} · 从第 {entry.offset} 行 ──
-                  </p>
-                ) : null}
-                <LogBlock entry={entry} />
-              </div>
-            ))
+            data.entries.map((entry, index) => {
+              const previous = index > 0 ? data.entries[index - 1] : null
+              // 只有换 Pod/容器、或 offset 不连续（真有缺口）才分隔；连续 chunk 已在 appendEntries 合并。
+              const discontinuous =
+                previous != null &&
+                (previous.pod !== entry.pod ||
+                  (previous.container ?? '') !== (entry.container ?? '') ||
+                  previous.offset + previous.line_count !== entry.offset)
+              return (
+                <div key={`${entry.pod}-${entry.container ?? ''}-${entry.offset}`}>
+                  {discontinuous ? (
+                    <p className="mb-1 font-mono text-2xs text-log-muted" data-testid="deploy-log-segment-header">
+                      ── {entry.pod}{entry.container ? ` · ${entry.container}` : ''} · 从第 {entry.offset} 行 ──
+                    </p>
+                  ) : null}
+                  <LogBlock entry={entry} />
+                </div>
+              )
+            })
           )}
           {/* 事实缺口：显式插一条，不假装连续（与终端里的标记行同一种分隔样式，不再套虚线框） */}
           {gaps.map((gap, index) => (

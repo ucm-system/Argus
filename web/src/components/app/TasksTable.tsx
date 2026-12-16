@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { PAGE_SIZES, Pagination } from '@/components/ui/pagination'
 import { TableSkeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
+import { describeDeployWait } from '@/lib/deploy-wait'
 import { taskStatusMeta } from '@/lib/status'
 import { cn, formatDateTime, formatDuration, formatRelative, runDuration } from '@/lib/utils'
 
@@ -79,11 +80,14 @@ function ProgressCell({ task }: { task: Task }) {
 
   if (deployQueued) {
     const waited = task.deploy?.waited_seconds != null ? formatDuration(task.deploy.waited_seconds) : '—'
+    const deployWait = describeDeployWait(task.deploy ?? null, [], task.deploy?.waited_seconds ?? null)
+    // 列表只有摘要，Pod 事实在任务详情里；tooltip 给出当前等待阶段与水位，详情页能看到 Pod 状态。
+    const hint = deployWait ? `${deployWait.title}：${deployWait.description}` : '部署排队中：Runner 尚未开始调度'
     return (
       <span
         className="whitespace-nowrap text-xs text-warn-text"
         data-testid={`task-progress-${task.id}`}
-        title="部署排队中：Runner 尚未开始调度"
+        title={hint}
       >
         排队 · {waited}
       </span>
