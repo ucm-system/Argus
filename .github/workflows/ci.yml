@@ -107,9 +107,12 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: tools/contract/go.sum
       # 不需要后端：spec 侧校验 openapi 形状、设计端点基线（count + sha256）、白名单
-      - name: contract --mode spec
+      - name: contract --mode spec（含面向使用者的 description/summary 门禁）
         working-directory: tools/contract
         run: go run . --mode spec
+      - name: openapi description/summary 面向使用者检查（可失败性单测）
+        working-directory: tools/contract
+        run: go test ./... -run 'TestRealSpecUserFacingDocsClean|TestUserFacingDocsGate' -count=1
       - name: openapi lint（redocly）
         run: npx --yes @redocly/cli@latest lint server/api/openapi.yaml
 
