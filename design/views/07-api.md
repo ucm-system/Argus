@@ -196,8 +196,11 @@ RBAC 与人类用户同一套（§2.3）；Bearer 通道天然免 CSRF。
 | 504 | `RUNNER_TIMEOUT` |
 | 507 | `ARTIFACT_QUOTA_EXCEEDED` |
 
-校验失败时 `detail.issues[] = [{path, code, message}]`，`path` 用 `runners[2].input` 形式（jsonl 输入带
-`line` 行号），供 UI 定位。
+校验失败时 `detail.issues[] = [{path, code, message}]`，`path` 用 `runners[2].input` 形式；jsonl 输入问题
+另带 `line`（行号，从 1 起）与 `field`（字段名），供 UI 定位。issue 级 `code` 是稳定契约：jsonl 输入校验用
+`INPUT_SYNTAX`（逐行解析失败，或该行不是 JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、
+`REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）；exports 重名用
+`EXPORT_KEY_DUP`（与顶层 `Error.code` 不是同一套命名空间）。
 
 > **产物契约（D-74，三选一）**：test / pre_check 的 runner 产出 `result.json` / `result.html` / `result.csv`
 > **至少其一**，由 Runner 决定，**不强求 `result.json`**。`RESULT_MISSING` 重定义为"退出码 0 但三选一产物

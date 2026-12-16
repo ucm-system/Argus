@@ -44,7 +44,7 @@ info:
 
     # 错误
 
-    所有 JSON 错误使用统一信封 `{code, message, detail, retryable, trace_id}`；`code` 取 `ErrorCode` 枚举。校验失败时 `detail.issues[]` 逐项给出 `{path, code, message}`（jsonl 输入校验失败带行号）。请求结构或引用不合法统一返回 400 `VALIDATION_ERROR`，不返回 422。未知路径（404）、不支持的方法（405）和超过 1 MiB 的请求体（413）同样返回该 JSON 信封。
+    所有 JSON 错误使用统一信封 `{code, message, detail, retryable, trace_id}`；`code` 取 `ErrorCode` 枚举。校验失败时 `detail.issues[]` 逐项给出 `{path, code, message}`（jsonl 输入校验失败另带 `line` 行号与 `field` 字段名）。请求结构或引用不合法统一返回 400 `VALIDATION_ERROR`，不返回 422。未知路径（404）、不支持的方法（405）和超过 1 MiB 的请求体（413）同样返回该 JSON 信封。
 
     # 分页
 
@@ -3559,8 +3559,9 @@ components:
             detail:
               issues:
                 - path: runners[0].input
-                  code: INPUT_TYPE_MISMATCH
-                  message: 第 2 行字段 limit 期望 integer，实际 string
+                  code: TYPE_MISMATCH
+                  field: limit
+                  message: '第 2 行字段 "limit" 类型为 string，声明为 integer'
                   line: 2
             retryable: false
             trace_id: 01J8Z0S9K4Y6N3Q2R1T0V5W8XZ
@@ -3732,7 +3733,7 @@ components:
         detail:
           type: object
           additionalProperties: true
-          description: '结构化补充；校验失败时为 `{issues: [{path, code, message, line}]}`'
+          description: '结构化补充；校验失败时为 `{issues: [{path, code, message, line, field}]}`'
         retryable:
           type: boolean
           description: "该错误是否可重试；用于重放与告警分级。"
@@ -3742,7 +3743,7 @@ components:
 
     ValidationIssue:
       type: object
-      description: "提交校验的字段级问题；`path` 用 `runners[2].input` 形式（jsonl 带 `line`），供 UI 定位"
+      description: "提交校验的字段级问题；`path` 用 `runners[2].input` 形式（jsonl 问题另带 `line` 与 `field`），供 UI 定位"
       required: [path, code, message]
       additionalProperties: true
       properties:
@@ -3754,19 +3755,24 @@ components:
           type: string
           description: |
             issue 级错误码，与顶层 `Error.code` 不是同一套命名空间（顶层统一 `VALIDATION_ERROR`，
-            具体原因在这里定位）。jsonl 输入结构校验的取值如 `INPUT_JSON_SYNTAX`（逐行 parse 失败）、
-            `INPUT_TYPE_MISMATCH`（字段类型不符）、`INPUT_REQUIRED_MISSING`（required 字段缺失）、
-            `EXPORT_KEY_CONFLICT`（两个 runner 导出同名 key）；故名 free-form，不收紧成 `ErrorCode`。
-          example: INPUT_TYPE_MISMATCH
+            具体原因在这里定位）。jsonl 输入校验的稳定取值：`INPUT_SYNTAX`（逐行解析失败，或该行不是
+            JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、`REQUIRED`（缺少必填字段）、
+            `INPUT_TOO_LARGE`（行数或单行字节数超限）；两个 runner 导出同名 key 时为 `EXPORT_KEY_DUP`。
+            该字段是自由字符串，不收紧成 `ErrorCode`。
+          example: TYPE_MISMATCH
         line:
           type: integer
           minimum: 1
-          description: jsonl 输入出错行号（从 1 起）；非逐行校验失败时缺省
+          description: jsonl 输入问题的行号（从 1 起）；缺省表示不是 jsonl 输入问题
           example: 2
+        field:
+          type: string
+          description: 出错字段名（jsonl 字段级问题时给出）；非字段级问题缺省
+          example: limit
         message:
           type: string
           description: 该字段为什么不合法
-          example: 第 2 行字段 limit 期望 integer，实际 string
+          example: '第 2 行字段 "limit" 类型为 string，声明为 integer'
 
     Failure:
       type: object

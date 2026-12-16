@@ -179,15 +179,17 @@ curl -sS -X POST "$API/api/v1/tasks" \
 
 ```json
 { "code": "VALIDATION_ERROR", "message": "Manifest 校验未通过", "retryable": false,
-  "detail": { "issues": [ { "path": "runners[1].input", "code": "INPUT_TYPE_MISMATCH",
-             "line": 2, "message": "第 2 行字段 input 期望 integer，实际 string" } ] },
+  "detail": { "issues": [ { "path": "runners[1].input", "code": "TYPE_MISMATCH",
+             "line": 2, "field": "input", "message": "第 2 行字段 \"input\" 类型为 string，声明为 integer" } ] },
   "trace_id": "..." }
 ```
 
-处理循环：读 `detail.issues[].path`（`runners[2].input` 形式）与 `line`（jsonl 行号，从 1 起）→
-对照第 1 步拿到的 `parameters` 修 Manifest → 重发。issue 级码常见：
-`INPUT_JSON_SYNTAX`（逐行 parse 失败）、`INPUT_TYPE_MISMATCH`、`INPUT_REQUIRED_MISSING`、
-`EXPORT_KEY_CONFLICT`（两个 runner 导出同名 key）。
+处理循环：读 `detail.issues[].path`（`runners[2].input` 形式）、`field`（jsonl 字段名）与
+`line`（jsonl 行号，从 1 起）→ 对照第 1 步拿到的 `parameters` 修 Manifest → 重发。
+issue 级 `code` 是稳定契约，常见取值：
+`INPUT_SYNTAX`（逐行解析失败，或该行不是 JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、
+`REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）、
+`EXPORT_KEY_DUP`（两个 runner 导出同名 key）。
 
 MCP：`argus_submit_task`（支持 dry_run=true）。CLI：`argus submit -f task.yaml --json`。
 
