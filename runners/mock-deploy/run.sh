@@ -35,7 +35,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.2.8"
+VERSION="1.2.10"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -201,7 +201,14 @@ done
 
 # --- 模型名补全（仅未填时；已填的直接用，不校验列表）---------------------------
 if [ -z "$MODEL_NAME" ]; then
-  MODEL_NAME="$(printf '%s\n' "$MODELS" | sed '/^$/d' | head -n 1)"
+  # sed -n '1p' 会读完整个输入后只打印首行；不要换成 head，它提前关闭管道会让
+  # 上游 sed 收到 SIGPIPE(141)，在 set -euo pipefail 下会直接终止脚本（#369）。
+  if ! MODEL_NAME="$(printf '%s\n' "$MODELS" | sed '/^$/d' | sed -n '1p')"; then
+    log "读取 /models 首项失败 → DEPLOY_FAILED"
+    write_state "blocked" "models_parse_failed" "DEPLOY_FAILED" "models_parse_failed" \
+      "无法从 ${PROBE_URL} 的响应中读取模型名首项"
+    exit 2
+  fi
   if [ -n "$MODEL_NAME" ]; then
     log "未给 model_name，取服务端 /models 首项：${MODEL_NAME}"
   else

@@ -162,7 +162,7 @@ var errorHints = map[string]Hint{
 	"DEPLOY_BLOCKED": {
 		Code: "DEPLOY_BLOCKED", Retryable: true,
 		NextAction: "看 /tasks/{id}/deploy 的 phase 与水位（或 /queue-status volcano 块），等队列前进；需要重试走 argus retry",
-		Hint:       "reason 原文在 deploy-state 的 failure.detail.reason；只有水位没有位次（D-46）",
+		Hint:       "reason 原文在 deploy-state 的 failure.detail.reason；队列状态看 deploy.queue（旧后端只有水位、无位次；Genet 提供任务级队列时可见位次/阻塞原因）",
 	},
 	// SERVICE_UNAVAILABLE 是 Task 终态（不是 ErrorCode），但 wait/status 需要同一份提示。
 	"SERVICE_UNAVAILABLE": {

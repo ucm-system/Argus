@@ -79,6 +79,7 @@ function normalizeQueueStatus(raw: unknown): QueueStatus {
   const rec = (raw ?? {}) as Record<string, unknown>
   const slots = (rec['slots'] ?? {}) as Record<string, unknown>
   const waiting = (rec['waiting'] ?? {}) as Record<string, unknown>
+  const reasons = (waiting['by_reason'] ?? {}) as Partial<WaitingReasonCounts>
   return {
     generated_at: typeof rec['generated_at'] === 'string' ? rec['generated_at'] : undefined,
     slots: {
@@ -89,12 +90,14 @@ function normalizeQueueStatus(raw: unknown): QueueStatus {
     },
     waiting: {
       total: Number(waiting['total'] ?? 0),
-      by_reason: (waiting['by_reason'] ?? {
-        slot_waiting: 0,
-        queue_full: 0,
-        insufficient_resources: 0,
-        gang_pending: 0,
-      }) as WaitingReasonCounts,
+      // 老响应可能缺 global_limit 或整个 by_reason：逐键补 0，保证固定列不出现 undefined。
+      by_reason: {
+        slot_waiting: Number(reasons.slot_waiting ?? 0),
+        global_limit: Number(reasons.global_limit ?? 0),
+        queue_full: Number(reasons.queue_full ?? 0),
+        insufficient_resources: Number(reasons.insufficient_resources ?? 0),
+        gang_pending: Number(reasons.gang_pending ?? 0),
+      },
       runners: Array.isArray(waiting['runners']) ? (waiting['runners'] as QueueStatus['waiting']['runners']) : [],
     },
     volcano: (rec['volcano'] ?? undefined) as QueueStatus['volcano'],
@@ -519,9 +522,9 @@ export const realApi: Api = {
         ['failed', 'service_unavailable'].includes(t.status) &&
         new Date(t.submitted_at).getTime() >= dayAgo,
     ).length
-    const queuedRunners =
-      queue?.waiting?.total ??
-      items.reduce((sum, t) => sum + (t.runner_counts?.pending ?? 0), 0)
+    // queued 只认 queue-status 的口径；Task.runner_counts.pending 是 pending+queued 的混合数，
+    // 不能拿来兜底（会把后续串行阶段误算成排队）。
+    const queuedRunners = queue?.waiting?.total ?? 0
 
     return {
       active_tasks: active.length,

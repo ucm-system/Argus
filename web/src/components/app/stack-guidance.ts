@@ -82,6 +82,8 @@ export interface StackHint {
   /** 提示归属：roles / service / environment */
   scope: 'roles' | 'service' | 'environment'
   text: string
+  /** 排查用的详细原因（hover title）；主文案只说该改什么 */
+  detail?: string
 }
 
 /**
@@ -97,12 +99,17 @@ export function stackHints(view: StackView): StackHint[] {
   const queue = typeof environment['queue'] === 'string' ? (environment['queue'] as string) : ''
 
   if (view.roles.length === 0) {
-    hints.push({ scope: 'roles', text: '还没有角色：至少要有一个角色（例：engine），否则 Genet 会拒绝部署' })
+    hints.push({
+      scope: 'roles',
+      text: '还没有角色；至少添加一个，否则无法部署',
+      detail: '至少要有一个角色（例：engine），否则 Genet 会拒绝部署',
+    })
   }
   if (!serviceRole) {
     hints.push({
       scope: 'service',
-      text: '缺 service.role：Genet 只认它生成的 <release>-api Service，没有就永远等不到就绪（runner 会在提交前直接拒绝）',
+      text: '缺 service.role：指向服务入口角色，否则无法就绪',
+      detail: 'Genet 只认它生成的 <release>-api Service，没有就永远等不到就绪（runner 会在提交前直接拒绝）',
     })
   } else if (!roleNames.includes(serviceRole)) {
     hints.push({ scope: 'service', text: `service.role 指向 ${serviceRole}，但角色列表里没有这个名字` })
@@ -110,11 +117,16 @@ export function stackHints(view: StackView): StackHint[] {
   if (view.roles.length > 0 && !view.roles.some((role) => asArray(asObject(role['http'])['ports']).length > 0)) {
     hints.push({
       scope: 'roles',
-      text: '没有任何角色声明 http.ports：runner 预检会直接拒绝（hostNetwork 下端口就是节点端口）',
+      text: '没有任何角色声明 http.ports；至少给一个角色配置端口',
+      detail: 'runner 预检会直接拒绝（hostNetwork 下端口就是节点端口）',
     })
   }
   if (!queue) {
-    hints.push({ scope: 'environment', text: '缺 environment.queue：Volcano 队列不存在时 Pod 会永久 Pending' })
+    hints.push({
+      scope: 'environment',
+      text: '缺 environment.queue；不填 Pod 会一直 Pending',
+      detail: 'Volcano 队列不存在时 Pod 会永久 Pending',
+    })
   }
   for (const role of view.roles) {
     if (typeof role['image'] !== 'string' || !(role['image'] as string).trim()) {
@@ -125,7 +137,11 @@ export function stackHints(view: StackView): StackHint[] {
     const paths = typeof script === 'string' ? [script] : Object.values(asObject(script)).filter((v): v is string => typeof v === 'string')
     for (const path of paths) {
       if (path && !(path in files)) {
-        hints.push({ scope: 'roles', text: `角色 ${role.name} 的启动命令 ${path} 不在「文件」里，Genet 渲染时找不到它` })
+        hints.push({
+          scope: 'roles',
+          text: `角色 ${role.name} 的启动命令 ${path} 不在「文件」里`,
+          detail: 'Genet 渲染时找不到它',
+        })
       }
     }
     const resources = asObject(role['resources'])
@@ -135,7 +151,8 @@ export function stackHints(view: StackView): StackHint[] {
     if (/(engine|prefill|decode)/.test(role.name) && !hasAccelerator) {
       hints.push({
         scope: 'roles',
-        text: `角色 ${role.name} 的资源里没有加速卡：compute 角色按名字判定，缺卡会被 Genet 拒（400 compute role requires an accelerator）`,
+        text: `角色 ${role.name} 的资源里没有加速卡，部署会被拒绝`,
+        detail: 'compute 角色按名字判定，缺卡会被 Genet 拒（400 compute role requires an accelerator）',
       })
     }
   }

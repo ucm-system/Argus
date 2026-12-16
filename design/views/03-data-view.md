@@ -57,7 +57,7 @@ erDiagram
 | `manifest` | jsonb | 否 | 创建 | 提交原文快照（嵌套 `task:`，§4.1）；之后**只读** |
 | `resolved` | jsonb | 否 | 创建 | 冻结解析结果（precheck、注入的 runner 序、输入快照摘要，§4.2）；之后只读 |
 | `endpoint` | jsonb | 是 | deploy exports 收割 / service 提交 | 公共参数投影来源；`key` 用于外接模式互斥（§4.3） |
-| `deploy` | jsonb | 是 | 创建冻结 + deploy runner 运行期刷新 | 部署描述快照 + `deploy-state.json` 副本合成（§4.4）；`queue.position` 恒 null（D-46）；终态后只读 |
+| `deploy` | jsonb | 是 | 创建冻结 + deploy runner 运行期刷新 | 部署描述快照 + `deploy-state.json` 副本合成（§4.4）；`queue` 含全局水位与任务级队列状态，`queue.position` 仅在 Genet 提供真实位次时有值（旧后端/缺失为 null，D-46 旧裁决保留）；终态后只读 |
 | `env` / `secret_env` | jsonb | 否 | 创建 | **Task 级**明文 / 引用（§12.4）；渲染时展开到该 Task 全部 runner |
 | `submitted_by` | text | 否 | 创建 | 身份源 subject；审计用 |
 | `submitted_at` | timestamptz | 否 | 创建 | 排序键（列表按它倒序） |
@@ -123,6 +123,7 @@ erDiagram
 - runner 容器重启：把 `previous=true` 的日志补写到同一文件，并写 `--- [container restarted #N at <RFC3339>, previous exit: <reason>] ---` 标记；
 - Deploy 的 Pod 消失写 `--- [pod terminated at <RFC3339>] ---`；流中断写 `--- [log gap: <from> – <to>, <reason>] ---`（**宁可标缺口也不伪造连续**，`execution.md §7.2`）；单文件超 200MB 滚到 `<pod>.1.log`；
 - Pod 拓扑快照（名称、角色、节点、重启次数）由 service-deploy runner **周期写入 `deploy-state.json` 的 `pods` 字段**（§9.1/§9.2，取代 v1 的 `deploy/pods.json`），平台归档；日志分段覆盖区间由平台 collector 登记进 `artifacts` 索引（`kind='log'`）；
+- 采集器另按 deploy runner 的日志目录写 `logs/pods.json`（最新 `ready` / `restarts` / `containers` / `segments` / `started_at` / `last_seen_at`）；`/deploy` 返回时合并其 Pod 事实（同名覆盖旧计数并按名字追加新发现 Pod），`/deploy/logs` 的 `gaps[]` 由日志重启/断流/采集中断标记与 `segments` 推导（不伪造正常结束缺口）；
 - `/tasks/{id}/deploy/logs`、`/artifacts`、`/bundle` 三个读取口都**优先读盘**；盘上缺失才降级实时读 `pods/log`，并在响应里标注"实时窗口，Pod 回收后不可得"。
 
 **`task_attempts`**（Task 级 attempt 聚合行；v1 的 `attempts` 表重新定义，D-68）
@@ -195,7 +196,7 @@ CREATE TABLE tasks (
   manifest         jsonb NOT NULL,                          -- 提交原文（嵌套 task:，secrets 只有引用）
   resolved         jsonb NOT NULL,                          -- 冻结解析结果（见 §4.2）
   endpoint         jsonb,                                   -- 见 §4.3
-  deploy           jsonb,                                   -- 见 §4.4（含 deploy-state 副本合成；queue.position 恒 null，D-46）
+deploy           jsonb,                                   -- 见 §4.4（含 deploy-state 副本合成；queue.position 缺失为 null，新 Genet 可提供真实位次）
   env              jsonb NOT NULL DEFAULT '{}',             -- Task 级明文；可回显（§12.4）
   secret_env       jsonb NOT NULL DEFAULT '[]',             -- [{name, secret_ref}]
   submitted_by     text NOT NULL,
@@ -616,7 +617,8 @@ CREATE INDEX audit_object_idx ON audit_log (object_type, object_id);
 
 v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-deploy runner 执行，它周期改写
 `deploy-state.json`（`genet_status` / `phase ∈ queued|accepted|deploying|ready|blocked` / `reason` /
-`waited_seconds` / `pod_count` / `label_selector` / `pods[]` / `exports`），平台按 attempt 归档副本。
+`waited_seconds` / `pod_count` / `label_selector` / `pods[]` / `exports`，以及可读展示字段
+`served_model_name` / `model_path` / `endpoint_status`；失败含 `failure.code/reason/reason_code/message/next_action`），平台按 attempt 归档副本。
 `tasks.deploy` 因此是两部分的合成：**提交时冻结的 deploy Runner 引用与输入** + **最新归档的部署状态副本摘要**。
 
 ```jsonc
@@ -636,12 +638,20 @@ v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-dep
   "phase": "ready",                         // queued|accepted|deploying|ready|blocked（deploy-state.phase 原值）
   "genet_status": "deployed",               // helm 原值：pending-install|deployed|failed|superseded|…
   "reason": null,
+  "served_model_name": "Qwen3-32B",         // 展示字段（deploy-state 原值）
+  "model_path": "/models/Qwen3-32B",
+  "endpoint_status": "ready",
   "waited_seconds": 4188,                   // 部署排队/执行已等待时长（UI 展示用）
   "pod_count": 1,
   "label_selector": "argus.io/task=t-20261110-0001",
 
-  // ---- 队列：只有水位，没有位次 ----
-  "queue": {"phase": "Inqueue", "pending": 3, "inqueue": 2, "running": 12, "position": null},
+  // ---- 队列观测：全局水位 + 任务级队列状态（旧后端/旧 runner 可能只有水位）----
+  "queue": {"phase": "Inqueue", "pending": 3, "inqueue": 2, "running": 12, "position": 3,
+            "status": "queued", "name": "genet-exclusive", "pool_type": "exclusive",
+            "waiting_seconds": 42, "total_queued": 5, "block_reason": "...",
+            "pod_group_name": "arg-3f9c1a2b7d40-engine-pg-0",
+            "conditions": [{"type": "Unschedulable", "status": "True", "reason": "...", "message": "..."}],
+            "observed_at": "2026-12-16T10:00:00Z", "source": "genet:/api/open/queue+services"},
 
   // ---- Endpoint（deploy exports 收割后回填；§4.3）----
   "endpoint": {"url": "http://10.0.0.10:8000/v1", "model_name": "Qwen3-32B",
@@ -652,8 +662,8 @@ v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-dep
   "ready_at": null,
 
   // ---- 失败 / 取消 ----
-  "failure": {"code": "DEPLOY_BLOCKED", "message": "该实例调用入口不可用：…", "retryable": true,
-              "detail": {"reason": "blocked"}},
+  "failure": {"code": "DEPLOY_BLOCKED", "message": "部署未完成：…", "retryable": true,
+              "detail": {"reason": "blocked", "reason_code": "release_failed", "next_action": "请检查部署配置后重试任务。"}},
   "cancel_requested_at": null
 }
 ```
@@ -662,11 +672,11 @@ v2 里平台**不再直连 Genet**（D-70）：部署动作由内置 service-dep
 |---|---|---|
 | `provider` / `spec` / `spec_digest` / `package_type` | 提交冻结（`deploy.spec` 是 Genet 部署描述原文，平台不解析） | 复现"部署了什么"与泄漏重放（§9.3）必须能拿到原样输入；`spec_digest` 供比对 |
 | `namespace` / `release_name` | 平台派生；`release_name = "arg-" + sha256(task_id:attempt_no)[:12]`，满足 `^[a-z][a-z0-9-]{0,52}$`，必须 `noWait=true`（D-44） | 重试产生新 attempt → 新 release 名，历史 attempt 的部署不被复用（fresh deploy，§7.8）；Genet 侧一切查询/删除靠 `namespace + release_name` |
-| `deploy_state_ref` / `phase` / `genet_status` / `reason` / `waited_seconds` / `pod_count` / `label_selector` | service-deploy runner 周期写入 `deploy-state.json`，平台归档后摘要进本行（D-70；D-31/D-46/D-47 语义保留、载体变更） | 部署排队可见性（D-46：水位有、位次无）与 `blocked` 折叠（D-47）的落库面；重启后仍能回答"为什么还在排队" |
-| `queue{phase,pending,inqueue,running,position}` | `deploy-state.json` 原值 | **`position` 一律 null**（D-46：键保留仅为兼容前端与 openapi，不是漏算）；UI 只展示"已等待时长 + 水位" |
+| `deploy_state_ref` / `phase` / `genet_status` / `reason` / `waited_seconds` / `pod_count` / `label_selector` | service-deploy runner 周期写入 `deploy-state.json`，平台归档后摘要进本行（D-70；D-31/D-46/D-47 语义保留、载体变更） | 部署排队可见性（D-46：旧 Genet 水位有、位次无；新接口补任务级队列状态）与 `blocked` 折叠（D-47）的落库面；重启后仍能回答"为什么还在排队" |
+| `queue{phase,pending,inqueue,running,position,status,name,pool_type,waiting_seconds,total_queued,block_reason,pod_group_name,conditions[],observed_at,source}` | `deploy-state.json` 原值（`deploystate.Project` 逐字段投影） | 全局水位来自 `/api/open/queue`；任务级状态/位次/阻塞原因/条件来自 `/api/open/queue/services`。`position` 仅在 Genet 给出 `queuePosition>0` 时有值，旧后端/缺失/降级为 `null`；`status` 等缺失则省略，UI 不编造。旧快照仍兼容（只有水位 + `position:null`） |
 | `endpoint{…}` | deploy exports 收割回填（§4.3） | `tasks.endpoint` 与 runner `endpoint_key` 的唯一来源 |
 | `queued_at` / `ready_at` | 取自 `deploy-state.json` 时间线 | 排队时长展示、部署总窗口判定（默认 72h，超窗判该 runner 失败 `DEPLOY_BLOCKED(detail.reason=timeout)`，§7.4） |
-| `failure{code,message,retryable}` | deploy runner 失败时写 | 只有两个码（附录 D）：`DEPLOY_FAILED`（不可重试，Genet 调用失败）→ Task `failed`；`DEPLOY_BLOCKED`（可重试，`blocked` 或超窗）→ Task `service_unavailable`；细分靠 `detail.reason ∈ {blocked,timeout,superseded,uninstalling,uninstalled}`（D-47） |
+| `failure{code,message,retryable}` + `detail.reason_code/next_action` | deploy runner 失败或平台终态兜底时写 | 只有两个码（附录 D）：`DEPLOY_FAILED`（不可重试，Genet 调用失败）→ Task `failed`；`DEPLOY_BLOCKED`（可重试，`blocked` 或超窗）→ Task `service_unavailable`；`message` 为面向提交者的可读结论，`detail.reason` 保留旧归类 token `{blocked,timeout,superseded,uninstalling,uninstalled}`，`detail.reason_code` 给细分机器原因（如 `release_failed`/`terminated`/`deploy_timeout`），`detail.next_action` 给下一步建议（旧快照可缺省） |
 | `cancel_requested_at` | 用户取消时先落库 | 取消意图先落库再由 service-clean / 对账收口（Genet DELETE 在 release 尚未出现时只回 404，D-50） |
 
 > 卸载收口（v1 `deploy.uninstall`）由 service-clean runner 承载：clean 失败**不改 Task 终态**，只记

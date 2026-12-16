@@ -606,7 +606,9 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 	k := rr.Key()
 
 	// 先把 Pod 日志落盘（终态推进后异步删 Job，日志必须先落地）。
-	if o.Phase != "canceled" {
+	// 仅当本回调仍是该执行记录的收口者时才采集：已被取消/跳过/看门狗先落库的行，
+	// Job 可能正在被 Foreground 删除，晚到采集只能读到 containerd 错误文本（#363）。
+	if o.Phase != "canceled" && runnerLogCaptureAllowed(rr) {
 		s.captureRunnerLogs(k, o, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 	}
 
@@ -627,6 +629,11 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 			}
 			return err
 		}
+		if rr.Role == domain.RoleDeploy {
+			if got, gerr := s.st.RunnerRuns.Get(ctx, nil, k); gerr == nil {
+				s.archiveOneDeployState(ctx, got) // #361：取消终态也把部署快照收口为 blocked
+			}
+		}
 		return s.settleCancel(ctx, k.TaskID)
 	default: // failed | timeout | unknown
 		// 失败归因优先级（issue #259 / #253）——从"谁该负责"出发，平台/节点侧事实优先：
@@ -639,11 +646,13 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		//     ——executor 在两处以 INTERNAL_ERROR 前缀开头（messageFor / reasonCodeFromPods），
 		//     带着那道闸门会把 runner 自报的码丢掉，等于收窄 #236。
 		//  4. 兜底：outcome 相位归因（failureFromOutcome）。
-		// role=deploy 且 K8s 判定是 deadline 杀掉：Job 的 activeDeadlineSeconds 到点时容器被
-		// SIGKILL，observe.go 看到的是 phase=failed / K8sReason=DeadlineExceeded，轮不到下面的
-		// phase=="timeout" 分支——先按快照收口成部署超窗。
-		if rr.Role == domain.RoleDeploy && o.K8sReason == "DeadlineExceeded" {
-			if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
+		// role=deploy 的超窗归类**只认明确的超时事实**：Job 的 activeDeadlineSeconds 到点
+		// （observe.go 报 phase=timeout 或 K8sReason=DeadlineExceeded）。普通 failed
+		// （例如外部删 Job 后 runner 收到 SIGTERM → exit 143）绝不能因为"没自报失败"
+		// 就被当成部署超窗——那会把 235s 的终止误写成 DEPLOY_BLOCKED(timeout)，
+		// 且 waited_seconds 与 timeout_seconds 对不上（#361）。
+		if src := deployTimeoutSource(rr, o); src != "" {
+			if f := s.deployTimeoutFailure(rr, src); f != nil {
 				return s.finishFailed(ctx, k, *f, exitCode)
 			}
 		}
@@ -652,27 +661,31 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		// 不查产物，避免残留 result.json 把节点故障改写成 runner 自报码（#259 家族）。
 		podAbnormal := o.K8sReason != "" || executor.OutcomeCode(o) == domain.CodeExecutorPodError
 		if !podAbnormal {
-			if o.Phase == "timeout" {
-				if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
-					return s.finishFailed(ctx, k, *f, exitCode)
-				}
-			} else if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" {
+			if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" {
 				dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 				if f := s.validator.ClassifyRunnerFailure(ctx, k, rr.Role, dir, o.ExitCode); f != nil {
 					return s.finishFailed(ctx, k, *f, exitCode)
 				}
-				// 产物里没有自报失败、部署也没做完：平台侧终止（Job deadline / Pod 被杀）——
-				// 按部署超窗收口，而不是 RUNNER_NONZERO_EXIT（不可重试 → Task failed）。
-				if rr.Role == domain.RoleDeploy {
-					if f := s.deployTimeoutFailure(rr, "executor"); f != nil {
-						return s.finishFailed(ctx, k, *f, exitCode)
-					}
-				}
+				// 产物里没有自报失败：按观测相位归因（RUNNER_NONZERO_EXIT / INTERNAL_ERROR），
+				// 不凭空升级成部署超窗。#361：SIGTERM exit 143 走这里时不再是 timeout。
 			}
 		}
 		f := s.failureFromOutcome(rr, o)
 		return s.finishFailed(ctx, k, f, exitCode)
 	}
+}
+
+// runnerLogCaptureAllowed 判断 JobFinished 是否仍应采集 runner 日志（#363）。
+//
+// 只有执行记录仍在准备/运行、且没有取消意图时，Job 才还没进入删除流程。
+// 取消（CancelTask 置 cancel_requested / 已落 canceled）、手动跳过（skipped）、
+// 看门狗超时（已先落 failed 再删 Job）等路径的晚到回调不得再读容器日志——
+// Pod 已被删除时 kubelet/containerd 返回的是错误文本，不是日志。
+func runnerLogCaptureAllowed(rr *store.RunnerRun) bool {
+	if rr == nil || rr.CancelRequested {
+		return false
+	}
+	return rr.Status == string(domain.RunnerPreparing) || rr.Status == string(domain.RunnerRunning)
 }
 
 // finishSucceeded 处理成功的 runner：产物校验（D-74）→ exports 收割（C-5.4）→ 推进。
@@ -1125,6 +1138,9 @@ func (s *Scheduler) archiveOneDeployState(ctx context.Context, rr *store.RunnerR
 	if err != nil || len(raw) == 0 {
 		return // runner 还没写第一份快照：下轮再读
 	}
+	// #361：终态收口时若 runner 的快照仍停在 deploying（OOMKill/SIGKILL/平台先落终态），
+	// 按平台已知终态事实覆盖成 blocked/ready，保证 UI 不再显示"部署中"。
+	raw = terminalDeployStateOverlay(raw, rr, s.deployOverlayNow())
 	// 归档副本位置与读取端（/deploy）共用同一个定义（artifactpath.DeployStateRef）。
 	ref := artifactpath.DeployStateRef(rr.AttemptNo, artifactName)
 	// 归档副本（temp + rename 原子落盘，产物直落 NFS）**无条件先落**：`/deploy` 的 pods[]
@@ -1207,6 +1223,13 @@ func (s *Scheduler) cancelActiveRunner(ctx context.Context, k domain.RunnerKey) 
 	if _, err := s.mach.Runners.Cancel(ctx, k, "system:orchestrator"); err != nil {
 		if !errors.Is(err, domain.ErrConflict) && !errors.Is(err, domain.ErrPrecondition) {
 			s.logf("orchestrator: cancel runner %s: %v", k.ID(), err)
+		}
+	}
+	// #361：取消/超时收口后立刻重采并覆盖归档快照（canceled → phase=blocked），
+	// 不能等 RUNNING 采样（那会停在 deploying）。
+	if rr.Role == domain.RoleDeploy {
+		if got, gerr := s.st.RunnerRuns.Get(ctx, nil, k); gerr == nil {
+			s.archiveOneDeployState(ctx, got)
 		}
 	}
 }
@@ -1306,22 +1329,41 @@ func (s *Scheduler) settleCancelling(ctx context.Context) error {
 	return nil
 }
 
-// cancelJobAsync 异步删除 Job（Foreground 兜底；失败只记 CLEANUP_FAILED 语义的 WARN，
+// cancelJobAsync 异步删除 Job（Foreground 兜底；失败只记 CLEANUP_FAILED 语义的日志，
 // 不回滚状态，C-6.4）。
+//
+// 清理不能继承 HTTP 请求的取消信号：skip 等接口返回后请求 ctx 会立刻取消，若直接拿它
+// 做 WithTimeout，K8s 删除请求会被连带取消并留下继续运行的 Job/Pod（#338）。这里保留
+// ctx 值但剥离取消/截止时间，每次尝试使用独立超时；短暂失败后再做有限次重试。
 func (s *Scheduler) cancelJobAsync(parent context.Context, jobID string) {
 	if jobID == "" {
 		return
 	}
+	base := context.WithoutCancel(parent)
 	go func() {
-		ctx, cancel := context.WithTimeout(parent, jobCancelTimeout)
-		defer cancel()
 		h := ports.JobHandle{Namespace: s.cfg.Namespace, JobName: jobID}
-		if err := s.exec.Cancel(ctx, h); err != nil {
-			s.logf("orchestrator: WARN cleanup_failed: cancel job %s: %v", jobID, err)
-			if derr := s.exec.Delete(ctx, h, ports.DeleteForeground); derr != nil {
-				s.logf("orchestrator: WARN cleanup_failed: foreground delete job %s: %v", jobID, derr)
+		const maxAttempts = 3
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			ctx, cancel := context.WithTimeout(base, jobCancelTimeout)
+			err := s.exec.Cancel(ctx, h)
+			if err == nil {
+				cancel()
+				return
+			}
+			s.logf("orchestrator: WARN cleanup_failed: cancel job %s (attempt %d/%d): %v",
+				jobID, attempt, maxAttempts, err)
+			derr := s.exec.Delete(ctx, h, ports.DeleteForeground)
+			cancel()
+			if derr == nil {
+				return
+			}
+			s.logf("orchestrator: WARN cleanup_failed: foreground delete job %s (attempt %d/%d): %v",
+				jobID, attempt, maxAttempts, derr)
+			if attempt < maxAttempts {
+				time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
 			}
 		}
+		s.logf("orchestrator: ERROR cleanup_failed: job %s still not cleaned after %d attempts", jobID, maxAttempts)
 	}()
 }
 
@@ -1373,6 +1415,11 @@ func (s *Scheduler) SkipRunner(ctx context.Context, k domain.RunnerKey, actor st
 	}
 	if res.Applied {
 		s.logf("orchestrator: runner %s skipped by %s (was %s)", k.ID(), actor, rr.Status)
+		if rr.Role == domain.RoleDeploy {
+			if got, gerr := s.st.RunnerRuns.Get(ctx, nil, k); gerr == nil {
+				s.archiveOneDeployState(ctx, got) // #361：跳过也是终态，快照不得停在 deploying
+			}
+		}
 		if res.WasActive && jobName != "" {
 			s.cancelJobAsync(ctx, jobName)
 		}

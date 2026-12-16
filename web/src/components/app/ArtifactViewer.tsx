@@ -138,7 +138,7 @@ function JsonNode({ name, value, depth }: { name?: string; value: unknown; depth
           ))}
           {truncated ? (
             <p className="pl-3 text-2xs text-fg-3">
-              还有 {entries.length - TREE_CHILDREN_LIMIT} 项未展开（展示前 {TREE_CHILDREN_LIMIT} 项，完整内容请下载）
+              还有 {entries.length - TREE_CHILDREN_LIMIT} 项未展开；完整内容请下载
             </p>
           ) : null}
         </div>
@@ -389,8 +389,8 @@ export function ArtifactPreviewBody({
           <div className="flex items-center justify-between gap-2">
             <p data-testid="artifact-csv-summary" className="text-2xs text-fg-3">
               {parsed.headers.length} 列 × {parsed.rows.length} 行
-              {parsed.truncated ? `（只渲染前 ${parsed.rows.length} 行，完整数据请下载）` : ''}
-              {parsed.headers.length > 8 ? ' · 表格可横向滚动查看右侧列' : ''}
+              {parsed.truncated ? `（仅显示前 ${parsed.rows.length} 行，完整数据请下载）` : ''}
+              {parsed.headers.length > 8 ? ' · 可横向滚动' : ''}
             </p>
             {/* 表格里没有可供全选的文本层：复制原文（CSV 行）走这里，与 JSON 预览同一入口 */}
             <CopyButton value={content.text ?? ''} label="复制 CSV 原文" testId="artifact-csv-copy" />
@@ -402,8 +402,8 @@ export function ArtifactPreviewBody({
     if (kind === 'html') {
       return (
         <div className="flex flex-col gap-2">
-          <Banner tone="info" title="sandbox 渲染（脚本已禁用）">
-            Runner 自述内容按不可信文本处理：iframe 不带 allow-scripts / allow-same-origin。
+          <Banner tone="info" title="安全预览（脚本已禁用）">
+            脚本不会运行，也无法读取当前页面的数据。
           </Banner>
           <iframe
             data-testid="artifact-html-frame"
@@ -477,7 +477,7 @@ export function ArtifactViewerDialog({
     >
       {resolvedFrom ? (
         <Banner tone="info" title={`链接指向目录 ${resolvedFrom}，已定位到其中的文件`} className="mb-3">
-          目录本身不是文件（下载会被后端拒绝）；按产物清单取到目录下的第一个文件。
+          已改为查看该目录下的第一个文件。
         </Banner>
       ) : null}
       {artifact ? <ArtifactPreviewBody taskId={taskId} artifact={artifact} stretch /> : null}
@@ -492,7 +492,7 @@ function kindLabel(kind: ArtifactViewKind): string {
     case 'csv':
       return 'CSV 表格'
     case 'html':
-      return 'HTML（sandbox）'
+      return 'HTML（安全预览）'
     case 'text':
       return '文本'
     case 'binary':

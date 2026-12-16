@@ -50,7 +50,7 @@ test('Runner 导航随真实执行记录渲染，单节点也可读', async ({ p
       return { ...task, runners: runners.slice(0, 1), runner_counts: { total: 1, succeeded: 1 } }
     }
   })
-  await page.getByRole('link', { name: '概览' }).first().click()
+  await page.getByRole('link', { name: 'Task 列表' }).first().click()
   await page.locator('tbody a[href="/tasks/t-20261105-0002"]').first().click()
   await expect(page.locator('[data-chain-node]')).toHaveCount(1)
   await expect(page.getByTestId('runner-workspace-panel')).toBeVisible()

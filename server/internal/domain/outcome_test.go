@@ -95,9 +95,11 @@ func TestDecideTaskOutcome(t *testing.T) {
 			want: TaskFailed,
 		},
 		{
-			name: "全部 skipped → failed",
+			// D-84：skipped 不计入 executed、不影响 Task 成败；全部手动跳过等价于
+			// “所有实际执行的非 clean runner 都成功”，Task 落 succeeded。
+			name: "全部 skipped → succeeded",
 			in:   TaskOutcomeInput{Runners: []RunnerSummary{skippedRunner}},
-			want: TaskFailed,
+			want: TaskSucceeded,
 		},
 	}
 	for _, c := range cases {

@@ -29,11 +29,15 @@ func FailureFromState(ds *DeployState) *domain.Failure {
 	code := ds.FailureCode()
 	msg := ""
 	reason := kind
+	reasonCode := ""
+	nextAction := ""
 	if f := ds.Failure; f != nil {
 		msg = f.Message
 		if f.Reason != "" {
 			reason = f.Reason
 		}
+		reasonCode = f.ReasonCode
+		nextAction = f.NextAction
 	}
 	if msg == "" {
 		msg = ds.Reason
@@ -49,6 +53,12 @@ func FailureFromState(ds *DeployState) *domain.Failure {
 	}
 	if ds.WaitedSeconds > 0 {
 		f.Detail["waited_seconds"] = ds.WaitedSeconds
+	}
+	if reasonCode != "" {
+		f.Detail["reason_code"] = reasonCode
+	}
+	if nextAction != "" {
+		f.Detail["next_action"] = nextAction
 	}
 	return f
 }

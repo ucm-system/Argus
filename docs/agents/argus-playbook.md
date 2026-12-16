@@ -13,7 +13,7 @@
 **OIDC 生产部署（D-83，PAT）**：告诉用户登录 Argus Web，在顶栏用户下拉的「访问令牌」入口创建 PAT。
 201 应答里的 `token` 字段（`ag_pat_…`）**只出现一次**，之后只能看到 preview；让用户立即把它安全注入
 `AG_TOKEN`，或通过自己的 Secret 管理工具提供给 CLI `--token`。令牌可随时吊销，TTL 上限默认 90 天。
-提交、取消、重试等写操作至少需要 `operator`；`viewer` 只能读。Bearer 调用不需要 CSRF 头。
+`viewer` 及以上角色都可以在 Web 查看并管理自己的 PAT（创建、查看 preview、吊销）；但 `viewer` 令牌仍是只读，不能提交、取消或重试 Task——这些写操作至少需要 `operator`。Bearer 调用不需要 CSRF 头。
 
 - 401：检查控制面地址、令牌完整性、过期与吊销状态；不要原样重试。
 - 403：检查用户角色；需要写操作时请用户换用具备 `operator` 及以上角色的账号创建令牌。
@@ -179,15 +179,17 @@ curl -sS -X POST "$API/api/v1/tasks" \
 
 ```json
 { "code": "VALIDATION_ERROR", "message": "Manifest 校验未通过", "retryable": false,
-  "detail": { "issues": [ { "path": "runners[1].input", "code": "INPUT_TYPE_MISMATCH",
-             "line": 2, "message": "第 2 行字段 input 期望 integer，实际 string" } ] },
+  "detail": { "issues": [ { "path": "runners[1].input", "code": "TYPE_MISMATCH",
+             "line": 2, "field": "input", "message": "第 2 行字段 \"input\" 类型为 string，声明为 integer" } ] },
   "trace_id": "..." }
 ```
 
-处理循环：读 `detail.issues[].path`（`runners[2].input` 形式）与 `line`（jsonl 行号，从 1 起）→
-对照第 1 步拿到的 `parameters` 修 Manifest → 重发。issue 级码常见：
-`INPUT_JSON_SYNTAX`（逐行 parse 失败）、`INPUT_TYPE_MISMATCH`、`INPUT_REQUIRED_MISSING`、
-`EXPORT_KEY_CONFLICT`（两个 runner 导出同名 key）。
+处理循环：读 `detail.issues[].path`（`runners[2].input` 形式）、`field`（jsonl 字段名）与
+`line`（jsonl 行号，从 1 起）→ 对照第 1 步拿到的 `parameters` 修 Manifest → 重发。
+issue 级 `code` 是稳定契约，常见取值：
+`INPUT_SYNTAX`（逐行解析失败，或该行不是 JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、
+`REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）、
+`EXPORT_KEY_DUP`（两个 runner 导出同名 key）。
 
 MCP：`argus_submit_task`（支持 dry_run=true）。CLI：`argus submit -f task.yaml --json`。
 

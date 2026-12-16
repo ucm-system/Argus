@@ -34,8 +34,12 @@ type DeployDoc struct {
 	WaitedSeconds  *int64 `json:"waited_seconds,omitempty"`
 	PodCount       *int64 `json:"pod_count,omitempty"`
 	LabelSelector  string `json:"label_selector,omitempty"`
+	// ---- 可读的部署展示字段（来自 deploy-state.json；供结果页摘要/排障展示） ----
+	ServedModelName string `json:"served_model_name,omitempty"`
+	ModelPath       string `json:"model_path,omitempty"`
+	EndpointStatus  string `json:"endpoint_status,omitempty"`
 
-	// ---- 队列：只有水位，没有位次 ----
+	// ---- 队列观测：全局水位 + 任务级队列状态（旧平台/旧 runner 可能只有水位）----
 	Queue *DeployQueue `json:"queue,omitempty"`
 
 	// ---- Endpoint（deploy exports 收割后回填，§4.3）----
@@ -50,13 +54,36 @@ type DeployDoc struct {
 	CancelRequestedAt *time.Time `json:"cancel_requested_at,omitempty"`
 }
 
-// DeployQueue 是队列水位（只有计数，没有位次；D-46：position 恒 null）。
+// DeployQueue 是部署任务的队列观测快照。
+//
+// pending/inqueue/running 是全局队列水位计数；其余字段来自 Genet 任务级队列项
+// （GET /api/open/queue/services）。旧平台没有任务级接口：position 缺失为 null，
+// status/name/pool_type/waiting_seconds/block_reason 等省略；新接口给出 queuePosition
+// 时透传真实位次（正整数），缺失仍为 null，不伪造。
 type DeployQueue struct {
-	Phase    string `json:"phase,omitempty"` // PodGroup phase：Pending|Inqueue|Running|…
-	Pending  int    `json:"pending"`
-	Inqueue  int    `json:"inqueue"`
-	Running  int    `json:"running"`
-	Position *int   `json:"position"` // 恒 null；键保留仅为兼容前端与 openapi
+	Phase          string                 `json:"phase,omitempty"` // 任务项 phase（如 Inqueue/Running）；缺失回落全局 queue.state
+	Pending        int                    `json:"pending"`
+	Inqueue        int                    `json:"inqueue"`
+	Running        int                    `json:"running"`
+	Position       *int                   `json:"position"` // 本任务位次；未提供/旧后端为 null
+	Status         string                 `json:"status,omitempty"`
+	Name           string                 `json:"name,omitempty"`
+	PoolType       string                 `json:"pool_type,omitempty"`
+	WaitingSeconds *int64                 `json:"waiting_seconds,omitempty"`
+	TotalQueued    *int                   `json:"total_queued,omitempty"`
+	BlockReason    string                 `json:"block_reason,omitempty"`
+	PodGroupName   string                 `json:"pod_group_name,omitempty"`
+	Conditions     []DeployQueueCondition `json:"conditions,omitempty"`
+	ObservedAt     string                 `json:"observed_at,omitempty"`
+	Source         string                 `json:"source,omitempty"`
+}
+
+// DeployQueueCondition 是任务级队列项的 PodGroup 条件（展示用：type/status/reason/message）。
+type DeployQueueCondition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
 }
 
 // DeployStatePhase 是 service-deploy 写入 deploy-state.json 的 phase 枚举（§9.1）。

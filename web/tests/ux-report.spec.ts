@@ -66,14 +66,17 @@ test('失败 Task 默认定位失败 Runner 日志；deploy 可看服务 Pod 日
   await expect(page.getByTestId('deploy-log-scroller')).toBeVisible()
 })
 
-test('TQDM 的 CR 刷新只保留最终进度，ANSI 不进入 DOM；宽行使用横向滚动', async ({ page }) => {
+test('TQDM 的 CR 刷新只保留最终进度，ANSI 不进入 DOM；关闭自动换行后宽行横向滚动', async ({ page }) => {
   await openTask(page, 't-20261105-0007')
   const progress = page.locator('[data-log-progress="tqdm"]')
   await expect(progress).toHaveCount(1)
   await expect(progress).toContainText('100%')
   await expect(progress).not.toContainText('12%')
   await expect(progress).not.toContainText('\u001b')
-  await expect(progress).toHaveCSS('white-space', 'pre')
+  // 默认自动换行；关闭后长行回到 pre + 横向滚动。
+  await page.getByTestId('runner-log-settings').click()
+  await page.getByTestId('log-line-wrap').uncheck()
+  await expect(progress.locator('div').first()).toHaveCSS('white-space', 'pre')
 
   const normalized = await page.evaluate(async () => {
     const mod = await import('/src/lib/log-text.ts')

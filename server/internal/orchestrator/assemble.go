@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -161,9 +162,39 @@ func (a *Assembler) defaults() {
 func ParseManifest(raw []byte) (*Manifest, error) {
 	var m Manifest
 	if err := yaml.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("Manifest 不是合法的 YAML/JSON: %w", err)
+		return nil, fmt.Errorf("Manifest 解析失败：%s", readableManifestParseError(err))
 	}
 	return &m, nil
+}
+
+// readableManifestParseError 把 yaml/json 解析器的内部类型名与 Go 字段细节改写成
+// 面向提交者的字段级提示，避免把 orchestrator.Manifest 这类实现类型泄露到 API。
+func readableManifestParseError(err error) string {
+	msg := err.Error()
+	switch {
+	case (strings.Contains(msg, "cannot unmarshal") || strings.Contains(msg, "cannot parse")) &&
+		(strings.Contains(msg, "orchestrator.Manifest") || strings.Contains(msg, "!!seq") || strings.Contains(msg, "!!str")):
+		return "Manifest 顶层必须是对象（YAML 映射 / JSON object，包含 task 字段）"
+	case strings.Contains(msg, "Go struct field"):
+		field := ""
+		if i := strings.Index(msg, "Go struct field "); i >= 0 {
+			rest := msg[i+len("Go struct field "):]
+			if j := strings.Index(rest, " of type "); j >= 0 {
+				field = rest[:j]
+				if k := strings.IndexByte(field, '.'); k >= 0 {
+					field = field[k+1:]
+				}
+			}
+		}
+		if field != "" {
+			return fmt.Sprintf("Manifest 字段 %s 的类型或格式不正确", field)
+		}
+		return "Manifest 字段类型或格式不正确"
+	case strings.Contains(msg, "orchestrator.") || strings.Contains(msg, "Go value of type"):
+		return "Manifest 结构不正确，请检查顶层 task 与各字段类型"
+	default:
+		return msg
+	}
 }
 
 // Pipeline 是组装结果：store.SubmitTask 的直接输入。
@@ -267,6 +298,15 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 	}
 	if (m.Task.Deploy == nil) == (m.Task.Service == nil) {
 		ve.Add("task", domain.IssueCodeDeployService, "deploy 与 service 必须二选一（两者都缺或都给都拒绝）")
+	}
+	if m.Task.Service != nil {
+		rawURL := strings.TrimSpace(m.Task.Service.URL)
+		if rawURL == "" {
+			ve.Add("task.service.url", domain.IssueCodeRequired, "service.url 必填（已有服务的 base URL，如 http://host:port/v1）")
+		} else if u, err := url.Parse(rawURL); err != nil ||
+			(u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			ve.Add("task.service.url", domain.IssueCodeInputSyntax, "service.url 必须是合法的 http/https URL（含主机名）")
+		}
 	}
 	if len(m.Task.Runners) > a.MaxRunners {
 		return nil, domain.NewFailureError(domain.CodeTaskTooLarge,

@@ -116,7 +116,11 @@ func DecideTaskOutcome(in TaskOutcomeInput) TaskStatus {
 			allSucceeded = false
 		}
 	}
-	if executed > 0 && allSucceeded {
+	// 手动跳过（D-84）：skipped 不计入 executed，被跳过的 runner 不影响 Task 成败。
+	// 因此全部非 clean runner 都被跳过（executed==0）或没有测试类 runner 时，同样按
+	// “所有实际执行的 runner 都成功”判 succeeded；存在失败 runner 时 allSucceeded=false，
+	// 仍落 failed。上游 abort/cancel 传播另有 failed/取消路径，不会误落入这里。
+	if allSucceeded {
 		return TaskSucceeded
 	}
 	return TaskFailed

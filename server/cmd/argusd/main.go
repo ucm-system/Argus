@@ -44,6 +44,12 @@ import (
 // version 由 -ldflags "-X main.version=..." 注入。
 var version = "0.1.0-dev"
 
+// reportWrittenPayload 是 report.written 事件的负载（issue #352）：只暴露 Task 目录内
+// 的相对路径，不把 storage-root 的绝对路径写进事件（会随事件流/打包泄露主机目录）。
+func reportWrittenPayload(reportPath string) map[string]any {
+	return map[string]any{"path": filepath.Base(filepath.Clean(reportPath))}
+}
+
 func main() {
 	if err := run(); err != nil {
 		slog.Default().Error("启动失败", "err", err)
@@ -174,7 +180,7 @@ func run() error {
 			return
 		}
 		if _, err := st.EmitTaskEvent(ctx, taskID, domain.EventReportWritten,
-			map[string]any{"path": path}, "system:report"); err != nil {
+			reportWrittenPayload(path), "system:report"); err != nil {
 			logger.Warn("写 report.written 事件失败", "err", err, "task_id", taskID)
 		}
 	})

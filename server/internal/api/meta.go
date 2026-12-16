@@ -143,7 +143,7 @@ func toClusterDTO(c store.Cluster) clusterDTO {
 // 平台槽位 + 等待原因分桶 + Volcano 只读快照（三层互不换算，C-4.8）。
 //
 // v2 口径：active 是 runner 执行记录的 preparing|running 计数（C-4.4）；
-// waiting 按 waiting_reason 四值分桶（C-4.7：queued 必带原因）；
+// waiting 只统计真正等待调度的 queued，按 waiting_reason 五值分桶（C-4.7）；
 // waiting.runners 是等待中执行记录的 DB 明细（store.RunnerRuns.ListWaiting，
 // 与 by_reason 同 WHERE 口径、FIFO 排序）。等待中的记录还没有 Job（Claim 时才创建），
 // 天然没有 Task→Job→PodGroup 关联——明细只取真实存在的列，不造数（C-4.8.4 #4）。
@@ -211,9 +211,10 @@ func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
 		endpoints = append(endpoints, *slotIndex[k])
 	}
 
-	// 四个键必须齐全（openapi WaitingReasonCounts additionalProperties: false）。
+	// 五个键必须齐全（openapi WaitingReasonCounts additionalProperties: false）。
 	reasonCounts := map[string]int{
 		domain.WaitSlotWaiting:           0,
+		domain.WaitGlobalLimit:           0,
 		domain.WaitQueueFull:             0,
 		domain.WaitInsufficientResources: 0,
 		domain.WaitGangPending:           0,
@@ -226,7 +227,7 @@ func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	waitingDetail := "waiting.runners 是等待中（pending/queued）执行记录的 DB 明细（最多 " +
+	waitingDetail := "waiting.runners 是等待调度（queued）执行记录的 DB 明细（最多 " +
 		itoa(waitingRunnersLimit) + " 条）；这些记录还没有 Job（Claim 时才创建），因此没有 PodGroup 关联——不造数（C-4.8.4 #4）"
 	if waitingTruncated {
 		waitingDetail += "；明细已截断，total 以 by_reason 为准"

@@ -161,11 +161,15 @@ type podsJSONDoc struct {
 }
 
 type podJSONEntry struct {
-	Name       string          `json:"name"`
-	Role       string          `json:"role,omitempty"`
-	Node       string          `json:"node,omitempty"`
-	Ready      bool            `json:"ready"`
-	Restarts   int32           `json:"restarts"`
+	Name     string `json:"name"`
+	Role     string `json:"role,omitempty"`
+	Node     string `json:"node,omitempty"`
+	Ready    bool   `json:"ready"`
+	Restarts int32  `json:"restarts"`
+	// StartedAt 是 Pod 的创建时间（K8s metadata.creationTimestamp）；LastSeenAt 是这份
+	// 快照观测到该 Pod 的时间。二者是读取端推导"日志覆盖从何时开始"的事实依据。
+	StartedAt  string          `json:"started_at,omitempty"`
+	LastSeenAt string          `json:"last_seen_at,omitempty"`
 	Containers []containerJSON `json:"containers,omitempty"`
 	Segments   []segmentInfo   `json:"segments"`
 }
@@ -194,8 +198,9 @@ func (s *session) writePodsJSON(matched []ports.PodInfo) {
 	}
 	s.mu.Unlock()
 
+	now := time.Now().UTC()
 	doc := podsJSONDoc{
-		GeneratedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		GeneratedAt: now.Format(time.RFC3339Nano),
 		Namespace:   ns,
 		Selector:    selector,
 		AccessError: s.mgr.NamespaceError(ns),
@@ -207,11 +212,17 @@ func (s *session) writePodsJSON(matched []ports.PodInfo) {
 			return
 		}
 		seen[p.Name] = true
+		startedAt := ""
+		if !p.CreatedAt.IsZero() {
+			startedAt = p.CreatedAt.UTC().Format(time.RFC3339Nano)
+		}
 		e := podJSONEntry{
-			Name:  p.Name,
-			Role:  podRole(p.Name),
-			Node:  p.Node,
-			Ready: p.Ready,
+			Name:       p.Name,
+			Role:       podRole(p.Name),
+			Node:       p.Node,
+			Ready:      p.Ready,
+			StartedAt:  startedAt,
+			LastSeenAt: now.Format(time.RFC3339Nano),
 		}
 		for _, c := range p.Containers {
 			cj := containerJSON{Name: c.Name, Restarts: c.Restarts, LastExit: c.LastExit}

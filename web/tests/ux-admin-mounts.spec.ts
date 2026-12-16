@@ -71,14 +71,14 @@ test('① 页签可切换 + 空态文案 + 页内说明（不能填 NFS 地址 /
 
   // 页内说明压成一行（用户 2026-11-11）：解释与 YAML 收进弹窗，点按钮才展开
   const explainer = page.getByTestId('mounts-explainer')
-  await expect(explainer).toContainText('claim_name')
+  await expect(explainer).toContainText('PVC')
   await expect(explainer).not.toContainText('kind: PersistentVolume')
 
   // 弹窗：Pod 里不能直接填 NFS 地址（用户最容易误解的地方）+ 可复制的 PV + PVC YAML
   await page.getByTestId('mounts-help-open').click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('Pod 里不能直接填 NFS 地址')
-  await expect(dialog).toContainText('restricted')
+  await expect(dialog).toContainText('安全策略')
   const yaml = page.getByTestId('pv-pvc-yaml')
   await expect(yaml).toContainText('kind: PersistentVolume')
   await expect(yaml).toContainText('ReadOnlyMany')
@@ -170,7 +170,7 @@ test('④ 删除要二次确认：先弹确认框，确认后才消失', async (
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('只影响之后提交的 Task')
-  await expect(dialog).toContainText('已提交 Task 的 runner 快照已冻结')
+  await expect(dialog).toContainText('已提交的不受影响')
   await page.getByRole('button', { name: '取消' }).click()
   await expect(page.getByTestId('mount-row-to-delete')).toBeVisible()
 

@@ -442,6 +442,57 @@ func TestAssembleValidationErrors(t *testing.T) {
 	}
 }
 
+// issue #371：Assemble 返回的 jsonl 输入 issue code 必须与公开文档一致（TYPE_MISMATCH / REQUIRED）。
+func TestAssembleJSONLInputIssueCodes(t *testing.T) {
+	c := catalogWithBuiltin()
+	spec := testSpec("typed-runner", "1.0.0", "test")
+	spec.Parameters = []domain.Param{
+		{Name: "dataset", Type: "string", Required: true},
+		{Name: "limit", Type: "integer", Required: true},
+		{Name: "mode", Type: "string", Required: true},
+	}
+	c.specs["typed-runner@1.0.0"] = spec
+
+	m := baseManifest()
+	m.Task.Runners = []RunnerInput{{
+		Name:      "typed",
+		Runner:    "typed-runner",
+		Version:   "1.0.0",
+		Execution: ExecutionSpec{Profile: "k8s-npu"},
+		Input:     `{"dataset":123,"limit":"ten"}`,
+	}}
+	_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-GGGG", "dev", "", nil)
+	var ve *domain.ValidationError
+	if !errAs(err, &ve) {
+		t.Fatalf("期望 ValidationError，实际 %T %v", err, err)
+	}
+	want := map[string]bool{
+		"TYPE_MISMATCH:dataset": false,
+		"TYPE_MISMATCH:limit":   false,
+		"REQUIRED:mode":         false,
+	}
+	for _, is := range ve.Issues {
+		if is.Path != "runners[0].input" {
+			t.Errorf("path = %q，期望 runners[0].input", is.Path)
+		}
+		if is.Line != 1 {
+			t.Errorf("line = %d，期望 1（%+v）", is.Line, is)
+		}
+		key := is.Code + ":" + is.Field
+		if _, ok := want[key]; ok {
+			want[key] = true
+		}
+	}
+	for key, seen := range want {
+		if !seen {
+			t.Errorf("缺少 issue %s；实际 issues = %+v", key, ve.Issues)
+		}
+	}
+	if len(ve.Issues) != len(want) {
+		t.Errorf("issues 数量 = %d，期望 %d：%+v", len(ve.Issues), len(want), ve.Issues)
+	}
+}
+
 func TestAssembleExportKeyDup(t *testing.T) {
 	c := catalogWithBuiltin()
 	c.specs["dup-a@1.0.0"] = func() domain.RunnerSpec {

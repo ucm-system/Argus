@@ -1,14 +1,12 @@
 name: endpoint-probe
-version: 1.0.7
+version: 1.0.8
 display_name: 服务就绪探测
 description: |
-  对已部署的 LLM 服务执行生成型探活：POST <url>/chat/completions，max_tokens=1、stream=true，
-  首包 token 一到即判定可服务，避免慢模型/长思考模型「等到 EOS 才返回」被误判为未就绪。
-  只回答「服务此刻能不能出字」；部署是否 ready/blocked 由内置 service-deploy runner 与 Genet 负责（§9）。
-  输入要点：url / model_name 不在输入文件里——由平台以 AG_SERVED_URL / AG_SERVED_MODEL_NAME
-  注入；探活路径由本 Runner 自行拼 /chat/completions 与 /models，不单独暴露 path 参数。
-  1.0.3 起 placeholder 收敛为单行合法 JSONL（跨行美化 JSON 复制/填示例即报行号错误，D-67）。
-  1.0.6 资源清理：去掉装饰性 shm 声明（shell+curl+jq 不用共享内存，tmpfs 用量反而计入容器内存 limit）。
+  对已部署的 OpenAI 兼容服务执行生成型就绪探测：向 `{AG_SERVED_URL}/chat/completions` 发送 `max_tokens=1` 请求，`stream=true` 时收到首个 token 即通过，避免慢模型或长思考模型因等待 EOS 而被误判为未就绪。只回答「服务此刻能否返回内容」，不评估回答质量。
+
+  输入为 JSONL：`wait_timeout_seconds`（就绪等待总窗口，默认 600 秒，0 = 只探一次；PD 分离或慢模型加载可设到 18000）、`retry_interval_seconds`（默认 15，至少 1）、`max_tokens`（默认 1，不建议调大）、`stream`（默认 true）。服务地址和模型名由平台通过 `AG_SERVED_URL`/`AG_SERVED_MODEL_NAME` 注入，不写进输入；鉴权用 Task secrets 中的 `ENDPOINT_API_KEY`。
+
+  本 Runner 作为 `pre_check` 在就绪探测失败时会中止后续测试；探测路径由 Runner 自行拼接 `/chat/completions` 与 `/models`。产物为 `result.json` 与日志。
 
 role: pre_check
 
@@ -27,7 +25,7 @@ post_run: /runner/post_run.sh
 
 # 镜像由 CI 构建产出（见 build/Dockerfile 与 README 的构建节）。平台与任何运行环境都不 build（§6.2）。
 # 镜像引用形态不限（tag / digest 都行）：平台原样交给 K8s，不做解析也不强制钉版本（§5.6）。
-image: ghcr.io/ucm-system/argus-runner-endpoint-probe:1.0.7
+image: ghcr.io/ucm-system/argus-runner-endpoint-probe:1.0.8
 
 resources:
   cpu: "1"
@@ -63,8 +61,8 @@ parameters:
     type: integer
     required: false
     default: 600
-    description: "就绪等待总窗口（秒），0 表示只探一次。常规服务 600；PD 分离或慢模型加载可到 18000。该窗口由本 Runner 内部消化，不与 Task 级重试混用（§5.11、§7.8）。"
-
+    description: |
+      就绪等待总窗口（秒），0 表示只探一次。常规服务 600 秒；PD 分离或慢模型加载可设到 18000。等待在本 Runner 内部完成。
   - name: retry_interval_seconds
     type: integer
     required: false

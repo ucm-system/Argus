@@ -114,7 +114,7 @@ export function TaskDetailPage() {
     try {
       await api.cancelTask(taskId)
       setConfirmOpen(false)
-      toast({ title: '已提交取消请求', description: '先终止当前 Runner，再执行清理，最后落 canceled', tone: 'warn' })
+      toast({ title: '已提交取消请求', description: '将终止运行中的 Runner 并清理已部署资源。', tone: 'warn' })
       task.reload()
     } catch (error) {
       setActionError(toApiError(error))

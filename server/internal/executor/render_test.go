@@ -270,6 +270,19 @@ func TestRenderMatchesDesignSection22(t *testing.T) {
 	if got := job.Labels[LabelJobID]; got != JobID("t-0001", 1, 2) {
 		t.Errorf("job-id label = %q, want %q", got, JobID("t-0001", 1, 2))
 	}
+	// Pod 模板同步 Job 的定位标签，runner Pod 快照才能按标签找到真实 Pod（#340）。
+	for k, want := range map[string]string{
+		LabelManaged:   "true",
+		LabelJobID:     JobID("t-0001", 1, 2),
+		LabelTask:      "t-0001",
+		LabelAttempt:   "1",
+		LabelRunnerSeq: "2",
+		LabelRole:      "pre_check",
+	} {
+		if got := job.Spec.Template.Labels[k]; got != want {
+			t.Errorf("pod template label %s = %q, want %q", k, got, want)
+		}
+	}
 	for _, k := range []string{AnnSpecHash, AnnRunnerVersion, AnnTimeoutSeconds, AnnRequestedBy} {
 		if job.Annotations[k] == "" {
 			t.Errorf("annotation %s missing", k)

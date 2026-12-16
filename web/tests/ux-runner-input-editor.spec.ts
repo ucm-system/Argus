@@ -41,7 +41,7 @@ async function openRichSchemaSubmit(page: Page): Promise<void> {
         : runner)
     }
   })
-  await page.getByRole('link', { name: '概览' }).click()
+  await page.getByRole('link', { name: 'Task 列表' }).click()
   await page.getByRole('link', { name: '提交 Task' }).click()
   await page.getByTestId('input-mode-1').getByRole('button', { name: '结构化' }).click()
   await expect(page.getByTestId('runner-structured-input-1')).toBeVisible({ timeout: 15_000 })

@@ -3,13 +3,14 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -64,8 +65,9 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	// 外接模式（无部署）：200 + 空列表 + message（不是 404，openapi 明确）。
-	if deployRow == nil {
+	// 外接模式（无部署）：task.Deploy 为空或该 attempt 没有 deploy runner，
+	// 200 + 空列表 + message（不是 404，openapi 明确）。与 /deploy 同口径。
+	if deployRow == nil || len(task.Deploy) == 0 {
 		writeJSON(w, http.StatusOK, deployLogsEmpty(taskID, attemptNo, "",
 			"该 Task 是外接模式（无部署），没有 Deploy Pod 日志"))
 		return
@@ -125,7 +127,7 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	if podParam == "" {
 		// 0 Pod：说明是哪一种"没有日志"，运维不必再猜断在哪一环。
-		writeJSON(w, http.StatusOK, s.deployLogsWithoutEntries(taskID, attemptNo, logDir, logsDir, nil, snap,
+		writeJSON(w, http.StatusOK, s.deployLogsWithoutEntries(taskID, attemptNo, logDir, logsDir, nil, snap, "",
 			s.deployLogsEmptyMessage(ctx, taskID, attemptNo, logsDir, snap)))
 		return
 	}
@@ -149,8 +151,8 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		// 日志文件还没落盘：原因以采集器快照为准（没有权限 / 开流失败 / 采集已结束），不再一律
 		// 归为"还没写出"。响应带上采集器已发现的容器拓扑，前端据此拼文件名、给容器页签。
-		writeJSON(w, http.StatusOK, s.deployLogsWithoutEntries(taskID, attemptNo, logDir, logsDir, pods, snap,
-			s.deployNotCollectedMessage(podParam, "Pod "+podParam+" 的日志文件尚未落盘", snap, domain.TaskStatus(task.Status).IsTerminal())))
+		writeJSON(w, http.StatusOK, s.deployLogsWithoutEntries(taskID, attemptNo, logDir, logsDir, pods, snap, podParam,
+			s.deployNotCollectedMessage(podParam, snap, domain.TaskStatus(task.Status).IsTerminal())))
 		return
 	}
 	files := stream.files
@@ -180,8 +182,8 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 		"task_id":     taskID,
 		"attempt_no":  attemptNo,
 		"pods":        deployLogPods(pods, logsDir),
-		"entries":     []map[string]any{{"pod": podParam, "container": stream.container, "offset": offset, "line_count": len(lines), "text": strings.Join(lines, "\n")}},
-		"gaps":        []any{},
+		"entries":     deployLogEntriesFor(podParam, stream.container, offset, lines),
+		"gaps":        deployPodGaps(logsDir, podParam, snap),
 		"window":      window,
 		"truncated":   truncated,
 		"next_offset": next,
@@ -194,12 +196,31 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 	// 文件存在但**只有标记行**（采集窗口里没采到任何真实日志，如整段无权限、容器没输出）：
 	// 正文解释不了"为什么没有内容"，message 给出真实原因——现场恰恰是任务结束后来看。
 	if window == "full" && offset == 0 && onlyMarkerLines(lines) {
-		lead := "Pod " + podParam + " 的日志只有采集标记、没有可读内容"
-		if msg := s.deployNotCollectedMessage(podParam, lead, snap, domain.TaskStatus(task.Status).IsTerminal()); msg != "" {
+		if msg := s.deployNotCollectedMessage(podParam, snap, domain.TaskStatus(task.Status).IsTerminal()); msg != "" {
 			out["message"] = msg
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// deployLogEntriesFor 把本次窗口（offset 起 / tail 末尾）读到的行包成 entries。
+//
+// lines 为空（offset 已到 EOF、轮询没有新行，或 tail 请求确实无行）时返回空切片，
+// 不构造 line_count=0 的占位 entry（issue #372）：前端按 `${pod}:${offset}` 去重并
+// 推进游标，一个占位 entry 会让同一 offset 稍后追加的真实行被当成"已消费"而永久丢弃。
+// 有行时仍恰一条连续段（window=full 的既有契约）。
+func deployLogEntriesFor(pod, container string, offset int, lines []string) []map[string]any {
+	entries := make([]map[string]any, 0, 1)
+	if len(lines) == 0 {
+		return entries
+	}
+	return append(entries, map[string]any{
+		"pod":        pod,
+		"container":  container,
+		"offset":     offset,
+		"line_count": len(lines),
+		"text":       strings.Join(lines, "\n"),
+	})
 }
 
 // onlyMarkerLines 报告这些行是不是**只有**采集器标记行（`--- [ … ] ---`）与空行——
@@ -215,6 +236,303 @@ func onlyMarkerLines(lines []string) bool {
 		}
 	}
 	return true
+}
+
+// ---- DeployLogGap 推导（issue #367）---------------------------------------------------
+//
+// gaps[] 是事实缺口，不是错误。采集器在日志文件里写有结构化标记（execution §7.2）：
+//   - `--- [container restarted #N at <t>, previous exit: <reason>] ---`
+//   - `--- [pod already restarted #N before collection started at <t>] ---`
+//   - `--- [log gap: <from> – <to>, <reason>] ---`（流异常断开 / previous 段不可用）
+//   - `--- [collection stopped: <reason> at <t>] ---` / `--- [pod terminated at <t>] ---`
+//
+// 这些是"真的断过"的直接证据。这里按 Pod 的每个容器流扫描全部段（含滚档），解析出
+// 时间区间；没有显式 gap 字段的老快照也能从日志标记推导。标记被滚档截掉、只剩
+// pods.json 的 restarts>0 时，退回到快照区间（started_at/last_seen_at，其次段区间 /
+// generated_at）做保守回退：只说明"这段观测里发生过重启"，不编造精确的断流时刻。
+//
+// 输出保持 OpenAPI DeployLogGap 的必填四字段（pod/from/to/reason）；container 是可选
+// 扩展（日志流容器名，空/缺省 = 默认容器 <pod>.log），向后兼容。
+type deployLogGapView struct {
+	Pod       string `json:"pod"`
+	Container string `json:"container,omitempty"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Reason    string `json:"reason"`
+}
+
+const gapReasonPodRestarted = "pod restarted"
+
+var (
+	deployRestartMarkerRe  = regexp.MustCompile(`^--- \[container restarted #\d+ at ([^,\]]+), previous exit: .*\] ---$`)
+	deployAlreadyRestartRe = regexp.MustCompile(`^--- \[pod already restarted #\d+ before collection started at ([^\]]+)\] ---$`)
+	deployLogGapMarkerRe   = regexp.MustCompile(`^--- \[log gap: (.+?) [–-] (.+?), (.*)\] ---$`)
+	deployCollectionStopRe = regexp.MustCompile(`^--- \[collection stopped: (.*) at ([^\]]+)\] ---$`)
+	deployPodTerminatedRe  = regexp.MustCompile(`^--- \[pod terminated at ([^\]]+)\] ---$`)
+)
+
+func gapTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
+// deployLogLineTime 从 K8s timestamps=true 的日志行前缀取时间（标记行没有这个前缀）。
+func deployLogLineTime(line string) (time.Time, bool) {
+	i := strings.IndexByte(line, ' ')
+	if i <= 0 {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, line[:i])
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
+// segmentBounds 返回该 Pod 某个日志流（stream 为空 = 默认容器）已记录段的最早 start 与
+// 最晚 end（RFC3339Nano）；没有可解析的段区间时返回空串。
+func (p *deployPodSnap) segmentBounds(stream string) (earliest, latest string) {
+	if p == nil {
+		return "", ""
+	}
+	var e, l time.Time
+	for _, s := range p.segments {
+		c := s.container
+		if len(p.containers) <= 1 {
+			c = ""
+		}
+		if c != stream {
+			continue
+		}
+		if t, ok := gapTime(s.start); ok && (e.IsZero() || t.Before(e)) {
+			e = t
+		}
+		if t, ok := gapTime(s.end); ok && (l.IsZero() || t.After(l)) {
+			l = t
+		}
+	}
+	if e.IsZero() || l.IsZero() {
+		return "", ""
+	}
+	return e.Format(time.RFC3339Nano), l.Format(time.RFC3339Nano)
+}
+
+// deployPodGaps 推导某个 Pod 当前的事实缺口（所有容器流）。没有事实就返回空切片。
+func deployPodGaps(logsDir, pod string, snap *deployPodsSnapshot) []deployLogGapView {
+	gaps := make([]deployLogGapView, 0)
+	if pod == "" {
+		return gaps
+	}
+	p := snap.pod(pod)
+	restartWitnessed := map[string]bool{}
+	add := func(container, from, to, reason string) {
+		fromT, okFrom := gapTime(from)
+		toT, okTo := gapTime(to)
+		if !okFrom && !okTo {
+			return
+		}
+		if !okFrom {
+			fromT = toT
+		}
+		if !okTo {
+			toT = fromT
+		}
+		if fromT.After(toT) {
+			fromT, toT = toT, fromT
+		}
+		reason = strings.TrimSpace(reason)
+		if reason == "" {
+			reason = "log gap"
+		}
+		gaps = append(gaps, deployLogGapView{
+			Pod: pod, Container: container, From: fromT.UTC().Format(time.RFC3339Nano),
+			To: toT.UTC().Format(time.RFC3339Nano), Reason: reason,
+		})
+	}
+
+	for _, stream := range deployPodStreams(logsDir, pod) {
+		container := stream.container
+		var lastLog time.Time
+		haveLast := false
+		// 采集中断：collection stopped / pod terminated 之后又出现了新的日志行 —— 中间
+		// 没有采集器的这段时间就是真实缺口。正常收尾（后面没有行）不会产生 gap。
+		var pendFrom time.Time
+		pendReason := ""
+		havePend := false
+		for _, f := range stream.files {
+			raw, err := os.ReadFile(f)
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(raw), "\n") {
+				line = strings.TrimRight(line, "\r")
+				if t, ok := deployLogLineTime(line); ok {
+					if havePend && t.After(pendFrom) {
+						add(container, pendFrom.Format(time.RFC3339Nano), t.Format(time.RFC3339Nano), pendReason)
+						havePend = false
+					}
+					lastLog, haveLast = t, true
+					continue
+				}
+				if !strings.HasPrefix(line, "--- [") {
+					continue
+				}
+				if m := deployRestartMarkerRe.FindStringSubmatch(line); m != nil {
+					at, ok := gapTime(m[1])
+					if !ok {
+						continue
+					}
+					from := at
+					if haveLast && !lastLog.After(at) {
+						from = lastLog
+					}
+					add(container, from.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), gapReasonPodRestarted)
+					restartWitnessed[container] = true
+					continue
+				}
+				if m := deployAlreadyRestartRe.FindStringSubmatch(line); m != nil {
+					at, ok := gapTime(m[1])
+					if !ok {
+						continue
+					}
+					from := at
+					if p != nil {
+						if t, ok := gapTime(p.startedAt); ok && !t.After(at) {
+							from = t
+						}
+					}
+					add(container, from.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), gapReasonPodRestarted)
+					restartWitnessed[container] = true
+					continue
+				}
+				if m := deployLogGapMarkerRe.FindStringSubmatch(line); m != nil {
+					add(container, m[1], m[2], m[3])
+					continue
+				}
+				if m := deployCollectionStopRe.FindStringSubmatch(line); m != nil {
+					at, ok := gapTime(m[2])
+					if ok && !havePend {
+						havePend = true
+						pendFrom = at
+						reason := strings.TrimSpace(m[1])
+						if reason == "" {
+							pendReason = "collection stopped"
+						} else {
+							pendReason = "collection stopped: " + reason
+						}
+					}
+					continue
+				}
+				if m := deployPodTerminatedRe.FindStringSubmatch(line); m != nil {
+					at, ok := gapTime(m[1])
+					if ok && !havePend {
+						havePend = true
+						pendFrom = at
+						pendReason = "pod terminated"
+					}
+				}
+			}
+		}
+	}
+
+	// 回退：快照明确记录 restarts>0，但日志里没有可解析的重启/断流标记（老数据、
+	// 标记随滚档被丢弃、或日志还没落盘）。只用快照里真实存在的时间事实。
+	if p != nil {
+		anyContainerRestart := false
+		for _, c := range p.containers {
+			if c.restarts > 0 {
+				anyContainerRestart = true
+				break
+			}
+		}
+		if p.restarts > 0 || anyContainerRestart {
+			fallback := func(stream string) {
+				if restartWitnessed[stream] {
+					return
+				}
+				from, to := "", ""
+				if t, ok := gapTime(p.startedAt); ok {
+					from = t.Format(time.RFC3339Nano)
+				}
+				if t, ok := gapTime(p.lastSeenAt); ok {
+					to = t.Format(time.RFC3339Nano)
+				}
+				if s, e := p.segmentBounds(stream); s != "" {
+					if from == "" {
+						from = s
+					}
+					if to == "" {
+						to = e
+					}
+				}
+				if g, ok := gapTime(snap.generatedAt); ok {
+					if from == "" {
+						from = g.Format(time.RFC3339Nano)
+					}
+					if to == "" {
+						to = g.Format(time.RFC3339Nano)
+					}
+				}
+				if from == "" || to == "" {
+					return
+				}
+				add(stream, from, to, gapReasonPodRestarted)
+				restartWitnessed[stream] = true
+			}
+			for _, c := range p.containers {
+				if c.restarts <= 0 {
+					continue
+				}
+				anyContainerRestart = true
+				stream := c.name
+				if len(p.containers) == 1 {
+					stream = ""
+				}
+				fallback(stream)
+			}
+			// 旧快照只有 Pod 级 restarts（容器级计数缺失）：按默认容器出一条保守缺口；
+			// 已有 witnessed 重启标记时不重复添加。
+			if !anyContainerRestart && len(restartWitnessed) == 0 {
+				fallback("")
+			}
+		}
+	}
+
+	// 确定性顺序：按起点、终点、容器、原因。去重（同一个事实可能由多条路径得到）。
+	sort.SliceStable(gaps, func(i, j int) bool {
+		fi, _ := gapTime(gaps[i].From)
+		fj, _ := gapTime(gaps[j].From)
+		if !fi.Equal(fj) {
+			return fi.Before(fj)
+		}
+		ti, _ := gapTime(gaps[i].To)
+		tj, _ := gapTime(gaps[j].To)
+		if !ti.Equal(tj) {
+			return ti.Before(tj)
+		}
+		if gaps[i].Container != gaps[j].Container {
+			return gaps[i].Container < gaps[j].Container
+		}
+		return gaps[i].Reason < gaps[j].Reason
+	})
+	out := gaps[:0]
+	seen := map[string]bool{}
+	for _, g := range gaps {
+		key := g.Container + "\x00" + g.From + "\x00" + g.To + "\x00" + g.Reason
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, g)
+	}
+	return out
 }
 
 // deployLogsEmpty 是"没有日志可读"的 200 响应（排队期 / 外接模式 / 尚未落盘 / Pod 已回收）。
@@ -243,10 +561,13 @@ func deployLogsEmpty(taskID string, attemptNo int, logDir, message string) map[s
 //   - collector_error 原样带出采集器记录的命名空间级错误（没有权限等）。
 //
 // snap 为 nil（采集器没写过快照）时与 deployLogsEmpty 相同。
+// targetPod 非空时（带 ?pod= 读到尚未落盘的 Pod）同样返回该 Pod 的事实缺口——空 entries
+// 不代表"没有断过"，重启/断流事实在日志文件还没写出来时也要可见。
 func (s *Server) deployLogsWithoutEntries(taskID string, attemptNo int, logDir, logsDir string, pods []string,
-	snap *deployPodsSnapshot, message string) map[string]any {
+	snap *deployPodsSnapshot, targetPod, message string) map[string]any {
 
 	out := deployLogsEmpty(taskID, attemptNo, logDir, message)
+	out["gaps"] = deployPodGaps(logsDir, targetPod, snap)
 	if snap == nil {
 		return out
 	}
@@ -262,16 +583,8 @@ func (s *Server) deployLogsWithoutEntries(taskID string, attemptNo int, logDir, 
 // expectedDeployPods 是归档的 deploy-state.json 里记录的 Pod 名（runner 写的权威拓扑，
 // 与 /deploy 的 pods[] 同源）：采集器还没跟上时，用它判断一个 Pod 是否属于该部署。
 func (s *Server) expectedDeployPods(ctx context.Context, taskID string, attemptNo int) []string {
-	pods, _, _ := readDeployStatePods(s.cfg.StorageRoot, taskID, s.deployStateCandidates(ctx, taskID, attemptNo))
-	names := []string{}
-	for _, p := range pods {
-		if m, ok := p.(map[string]any); ok {
-			if n, _ := m["name"].(string); n != "" {
-				names = append(names, n)
-			}
-		}
-	}
-	return names
+	state, _ := readDeployStateSnapshot(s.cfg.StorageRoot, taskID, s.deployStateCandidates(ctx, taskID, attemptNo))
+	return deployStatePodNames(state)
 }
 
 // deployPodsReserved 是平台/runner 自身占用的日志文件名（不是 Pod 日志）：
@@ -330,20 +643,37 @@ func listDeployPodsWith(logsDir string, snap *deployPodsSnapshot) []string {
 // 没有这两项 = 采集器没有在失败（文件没落盘只可能是还没解析到部署 / 容器还没输出）。
 
 type deployPodsSnapshot struct {
-	namespace string
-	accessErr string
-	pods      map[string]*deployPodSnap
+	namespace   string
+	accessErr   string
+	generatedAt string
+	pods        map[string]*deployPodSnap
 }
 
 type deployPodSnap struct {
 	name       string
+	role       string
+	node       string
 	ready      bool
 	restarts   int
+	startedAt  string
+	lastSeenAt string
 	containers []deployContainerSnap
+	segments   []deploySegmentSnap
+}
+
+// deploySegmentSnap 是 pods.json 里的一段区间事实（segmentInfo 的读取端子集）。
+type deploySegmentSnap struct {
+	container string
+	start     string
+	end       string
+	restarts  int
+	truncated bool
 }
 
 type deployContainerSnap struct {
 	name          string // 采集器看到的容器名（单容器 Pod 的日志流对应默认容器 ""）
+	restarts      int
+	lastExit      string
 	logError      string
 	logErrorSince string
 }
@@ -418,30 +748,50 @@ func readDeployPodsSnapshot(logsDir string) *deployPodsSnapshot {
 		return nil
 	}
 	var doc struct {
+		GeneratedAt string `json:"generated_at"`
 		Namespace   string `json:"namespace"`
 		AccessError string `json:"access_error"`
 		Pods        []struct {
 			Name       string `json:"name"`
+			Role       string `json:"role"`
+			Node       string `json:"node"`
 			Ready      bool   `json:"ready"`
 			Restarts   int    `json:"restarts"`
+			StartedAt  string `json:"started_at"`
+			LastSeenAt string `json:"last_seen_at"`
 			Containers []struct {
 				Name          string `json:"name"`
+				Restarts      int    `json:"restarts"`
+				LastExit      string `json:"last_exit"`
 				LogError      string `json:"log_error"`
 				LogErrorSince string `json:"log_error_since"`
 			} `json:"containers"`
+			Segments []struct {
+				Container string `json:"container"`
+				Start     string `json:"start"`
+				End       string `json:"end"`
+				Restarts  int    `json:"restarts"`
+				Truncated bool   `json:"truncated"`
+			} `json:"segments"`
 		} `json:"pods"`
 	}
 	if json.Unmarshal(raw, &doc) != nil {
 		return nil
 	}
-	snap := &deployPodsSnapshot{namespace: doc.Namespace, accessErr: doc.AccessError, pods: map[string]*deployPodSnap{}}
+	snap := &deployPodsSnapshot{namespace: doc.Namespace, accessErr: doc.AccessError, generatedAt: doc.GeneratedAt, pods: map[string]*deployPodSnap{}}
 	for _, p := range doc.Pods {
 		if p.Name == "" {
 			continue
 		}
-		e := &deployPodSnap{name: p.Name, ready: p.Ready, restarts: p.Restarts}
+		e := &deployPodSnap{name: p.Name, role: p.Role, node: p.Node, ready: p.Ready, restarts: p.Restarts,
+			startedAt: p.StartedAt, lastSeenAt: p.LastSeenAt}
 		for _, c := range p.Containers {
-			e.containers = append(e.containers, deployContainerSnap{name: c.Name, logError: c.LogError, logErrorSince: c.LogErrorSince})
+			e.containers = append(e.containers, deployContainerSnap{name: c.Name, restarts: c.Restarts, lastExit: c.LastExit,
+				logError: c.LogError, logErrorSince: c.LogErrorSince})
+		}
+		for _, s := range p.Segments {
+			e.segments = append(e.segments, deploySegmentSnap{container: s.Container, start: s.Start, end: s.End,
+				restarts: s.Restarts, truncated: s.Truncated})
 		}
 		snap.pods[p.Name] = e
 	}
@@ -654,11 +1004,20 @@ func deployLogPods(pods []string, logsDir string) []map[string]any {
 		if fct != nil {
 			ready, restarts = fct.ready, fct.restarts
 		}
-		out = append(out, map[string]any{
+		podView := map[string]any{
 			"name": p, "ready": ready, "restarts": restarts,
 			"size_bytes": size,
 			"containers": containers,
-		})
+		}
+		if fct != nil {
+			if fct.startedAt != "" {
+				podView["started_at"] = fct.startedAt
+			}
+			if fct.lastSeenAt != "" {
+				podView["last_seen_at"] = fct.lastSeenAt
+			}
+		}
+		out = append(out, podView)
 	}
 	return out
 }
@@ -703,50 +1062,37 @@ func (p *deployPodSnap) streamErrors() []string {
 	return out
 }
 
-// podLogAccessRemedy 是"没有 pods/log get 权限"的修复指引（服务 Pod 在 Genet 的命名空间，
-// chart 的命名空间级 Role 管不到，必须是集群级授权）。
-const podLogAccessRemedy = "请给 argusd 的 ServiceAccount 授予该命名空间 pods/log 的 get 权限" +
-	"（Helm chart：保持 rbac.clusterRead 开启并升级 chart，<release>-view ClusterRole 已包含；也可自行绑定 Role / ClusterRole），" +
-	"授权后运行中的任务会自动开始采集"
-
 // collectorDisabled：argusd 没有配置存储根时编排层不构造采集器（orchestrator.New），不会有人写 Pod 日志。
 func (s *Server) collectorDisabled() bool { return s.cfg == nil || s.cfg.StorageRoot == "" }
 
-// deployNotCollectedMessage 解释"Pod 已知但拿不到日志内容"（lead 区分"文件还没落盘"与
-// "文件只有采集标记"两种形态），原因以采集器快照为准：
+// deployNotCollectedMessage 解释"Pod 已知但拿不到日志内容"。用户主文案只说人话，
+// 一行内说清原因/下一步；原始权限错误与容器开流错误留在 collector_error / pods[].containers[].log_error：
 //   - 采集器未启用（没配存储根）；
 //   - 命名空间级没有读取 Pod 日志的权限（access_error；它同时会让每个容器的开流失败，
 //     所以排在容器错误之前——权限是可修复的原因，容器的 forbidden 只是它的表现）；
 //   - 该 Pod 的日志流打不开（快照记了每个容器的 log_error）；
 //   - Task 已结束、采集已停止：这段日志无法补采；
 //   - 其余：采集器还没跟上，落盘后自动显示。
-func (s *Server) deployNotCollectedMessage(pod, lead string, snap *deployPodsSnapshot, taskEnded bool) string {
+func (s *Server) deployNotCollectedMessage(pod string, snap *deployPodsSnapshot, taskEnded bool) string {
 	if s.collectorDisabled() {
-		return lead + "：部署 Pod 日志采集器未启用（argusd 没有配置存储根 storage_root），服务 Pod 日志不会被采集"
+		return "未启用日志采集。"
 	}
 	if accessErr := snap.accessError(); accessErr != "" {
-		ns := snap.namespace
-		if ns == "" {
-			ns = "服务所在"
-		}
-		msg := lead + "：采集器没有读取 " + ns + " 命名空间 Pod 日志的权限（pods/log get；" + accessErr + "）"
-		// 快照里各容器的开流失败是 Kubernetes 的原话（带 ServiceAccount 与资源名），管理员照着就能改 RBAC。
-		if errs := snap.pod(pod).streamErrors(); len(errs) > 0 {
-			msg += "。Kubernetes 返回：" + strings.Join(errs, "；")
-		}
-		return msg + "。" + podLogAccessRemedy + "；已结束任务的这段日志无法补采"
+		return "没有读取服务 Pod 日志的权限，请联系管理员授权 pods/log。"
 	}
 	if errs := snap.pod(pod).streamErrors(); len(errs) > 0 {
-		return lead + "：采集器打不开它的日志流（" + strings.Join(errs, "；") + "）"
+		return "暂时打不开这个 Pod 的日志流，稍后再试。"
 	}
 	if taskEnded {
-		return lead + "：Task 已结束、采集已停止，这个 Pod 运行期间采集器没有写出它的日志" +
-			"（采集器未运行、尚未解析到部署，或容器没有输出），这段日志无法补采"
+		return "任务结束前没有采集到日志，无法补采。"
 	}
-	return lead + "：采集器还没写出这个 Pod 的日志（尚未解析到部署，或容器还没有输出），落盘后自动显示"
+	return "Pod 日志还没出现，稍后会自动显示。"
 }
 
 // deployLogsEmptyMessage 区分三种"没有 Pod 日志"，说明断在哪一环：
+//   - 归档 deploy-state 已就绪且不创建集群 Pod（phase=ready / pod_count=0，如 mock-deploy）：
+//     没有 Deploy Pod 日志（不是排队）；
+//   - 其他已归档状态（blocked / queued / deploying 等）：按实际 phase/reason 说明；
 //   - 采集器已解析部署（写出了 pods.json）但没匹配到 Pod：服务还没起来，或 label_selector 没命中；
 //   - runner 的 deploy-state.json 已记录 Pod，但日志目录里还没有任何 <pod>.log：采集器没跟上
 //     （未启用、刚启动、或还没解析到部署）；
@@ -754,21 +1100,27 @@ func (s *Server) deployNotCollectedMessage(pod, lead string, snap *deployPodsSna
 func (s *Server) deployLogsEmptyMessage(ctx context.Context, taskID string, attemptNo int, logsDir string,
 	snap *deployPodsSnapshot) string {
 
-	if s.collectorDisabled() {
-		return "部署 Pod 日志采集器未启用（argusd 没有配置存储根 storage_root），服务 Pod 日志不会被采集"
+	root := ""
+	if s.cfg != nil {
+		root = s.cfg.StorageRoot
 	}
-	if snap != nil {
-		msg := "采集器已启动但还没有匹配到服务 Pod：服务尚未就绪，或 deploy-state.json 的 label_selector 没有命中任何 Pod"
-		if accessErr := snap.accessError(); accessErr != "" {
-			msg += "。另外采集器没有读取 Pod 所在命名空间日志的权限，匹配到 Pod 后也读不到日志——" + accessErr + "。" + podLogAccessRemedy
-		}
+	state, found := readDeployStateSnapshot(root, taskID, s.deployStateCandidates(ctx, taskID, attemptNo))
+	if msg := deployStateLogsEmptyMessage(state, found); msg != "" {
 		return msg
 	}
-	if names := s.expectedDeployPods(ctx, taskID, attemptNo); len(names) > 0 {
-		return fmt.Sprintf("部署已记录 %d 个 Pod（%s），但采集器还没有写出日志：logcollect 未运行、尚未解析到部署，或 Pod 日志尚未落盘",
-			len(names), strings.Join(names, ", "))
+	if s.collectorDisabled() {
+		return "未启用日志采集。"
 	}
-	return "当前没有 Deploy Pod（排队中或 Pod 已回收）"
+	if snap != nil {
+		if accessErr := snap.accessError(); accessErr != "" {
+			return "没有读取服务 Pod 日志的权限，请联系管理员授权 pods/log。"
+		}
+		return "采集器还没找到服务 Pod，稍后会自动刷新。"
+	}
+	if names := deployStatePodNames(state); len(names) > 0 {
+		return "日志还没开始采集，稍后会自动刷新。"
+	}
+	return "当前没有可读取的部署 Pod。"
 }
 
 // deployPodFacts 读 pods.json 的 name → {ready, restarts, containers}（读不到时空表）。

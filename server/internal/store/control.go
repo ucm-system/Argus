@@ -556,9 +556,6 @@ func (s *Store) SkipRunnerRun(ctx context.Context, k domain.RunnerKey, actor str
 		if err != nil {
 			return err
 		}
-		if domain.TaskStatus(t.Status()).IsTerminal() {
-			return fmt.Errorf("store: skip runner %s: task 已终态: %w", k.ID(), domain.ErrConflict)
-		}
 		rr, err := s.RunnerRuns.Get(ctx, tx, k)
 		if err != nil {
 			return err
@@ -569,6 +566,11 @@ func (s *Store) SkipRunnerRun(ctx context.Context, k domain.RunnerKey, actor str
 		status := domain.RunnerStatus(rr.Status)
 		if status == domain.RunnerSkipped && rr.StatusReason != nil && *rr.StatusReason == domain.SkipManual {
 			return nil // 幂等：已是手动跳过，状态不变
+		}
+		// 幂等分支必须先于 Task 终态检查：跳过最后一个 runner 后 Task 已经收口，
+		// 此时重复 skip 仍应返回 200 + applied=false（07 §8），而不是 409。
+		if domain.TaskStatus(t.Status()).IsTerminal() {
+			return fmt.Errorf("store: skip runner %s: task 已终态: %w", k.ID(), domain.ErrConflict)
 		}
 		if status.IsTerminal() {
 			return fmt.Errorf("store: skip runner %s: 已终态 %s: %w", k.ID(), status, domain.ErrConflict)

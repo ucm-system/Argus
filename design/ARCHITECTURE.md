@@ -965,7 +965,7 @@ Genet 是**部署模式**下服务部署与拆除的唯一职责方，其部署�
 
 1. 读取 `/workspace/input/params.yaml`（Genet 部署描述，`input_format: yaml`，平台不解析语义）；
 2. 调 Genet OpenAPI 创建 release（`POST /api/open/helm/uc-packages/{stack|pd}/releases`，D-53）；
-3. **轮询部署状态并周期改写 `AG_OUTPUT_DIR/deploy-state.json`**：`{genet_status, phase ∈ queued|accepted|deploying|ready|blocked, reason, waited_seconds, pod_count, label_selector, exports}`——这是部署排队可见性（D-46：水位有、位次无）与 `blocked` 折叠（D-47）的承载者；
+3. **轮询部署状态并周期改写 `AG_OUTPUT_DIR/deploy-state.json`**：`{genet_status, phase ∈ queued|accepted|deploying|ready|blocked, reason, waited_seconds, pod_count, label_selector, queue, exports}`——这是部署排队可见性（D-46：旧 Genet 只有水位、没有位次；新 Genet `GET /api/open/queue/services` 提供任务级队列状态与可选位次，runner 采集进 `queue` 新字段，缺失/旧接口时仍只展示水位）与 `blocked` 折叠（D-47）的承载者；
 4. 服务 ready → 导出 `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME` / `AG_MODEL_PATH` / `AG_DEPLOY_REF`（releaseName 等），退出 0；
 5. 失败 → 在 `deploy-state.json` 写明归类（`genet_call_failed` → `DEPLOY_FAILED`；`blocked/timeout` → `DEPLOY_BLOCKED`），退出 1 或 2。平台据此映射 Task 终态（§7.5）。
 
@@ -1140,7 +1140,7 @@ task:
 | 日志查看 | 只读，按 runner 与 attempt 定位；部署 Pod 日志在 deploy 节点下按 Pod 分页签，标注"测试期间仍在追加" |
 | 提交 Task | **一张卡片两个形态**：部署（填 Genet YAML）XOR 外接（填 `url` / `model_name` / `model_path`）；通用 JSONL runner 输入提供软换行原文 / schema 驱动结构化双模式（D-88），声明了 `input_view` 的 YAML runner 提供原文 / 结构化双模式（D-90），不预填参数值（照上次配置再来一次除外，D-62） |
 | 环境变量与凭据 | **Task 级填一次**，注入该 Task 全部 runner（§12.4） |
-| 部署状态展示 | 读最新 `deploy-state.json`：`phase` / 水位 / 已等待时长 / Pod 清单；不展示位次（D-46） |
+| 部署状态展示 | 读最新 `deploy-state.json`：`phase` / 全局水位 / 任务级队列状态（状态、阻塞原因、条件；Genet 提供真实位次时展示） / 已等待时长 / Pod 清单；位次缺失为 null 时不展示、不编造（D-46 旧裁决：旧后端无位次） |
 | Runner 目录 | 浏览已注册 Runner、角色、版本、`input_format`、参数说明、exports/consumes |
 | 取消 / 重试 | 取消 Task（先 clean 后终态）；重试 = 新 attempt 全量重跑，需二次确认"将重新部署" |
 | 看板 | 集群与队列（Volcano）快照、运行概况、最近 Task（P1，§11.4） |
@@ -1714,7 +1714,7 @@ placeholder: |
 | D-43 | MVP 执行环境 = 宿主 Kind + `kind load docker-image`；Genet 由本地假 Genet（genet-local）顶替 | §9.1、impl/execution |
 | D-44 | Genet 部署单元是 Helm release；`releaseName = "arg-" + sha256(task_id:attempt)[:12]`（v1 前缀 `tp-`），必须 `noWait=true` | §9.1、impl/execution |
 | D-45 | `endpoint.status=ready` 只代表地址可解析，必须再过 pre_check 服务门 | §7.4、§9.1 |
-| D-46 | 部署排队不承诺位次，只有水位 | §7.4、§9.1 |
+| D-46 | 部署排队不承诺位次，只有水位（历史裁决：旧 Genet 只有全局水位）。**增补**：新 Genet 的 `/api/open/queue/services` 提供任务级队列状态与可选 `queuePosition`，runner 采集进 `deploy-state.queue`；接口缺失/旧后端/失败时回退水位，`position:null`，不伪造 | §7.4、§9.1 |
 | D-47 | Genet 失败终态折叠为 `blocked` | §7.5、§9.1 |
 | D-48 | Genet 身份两类：控制面用 Open API Key，Web 用统一身份源 OIDC | §12.1、§12.2 |
 | D-49 | Volcano 队列直接读 CRD，不经 Genet；轮询 + 15s TTL | §6.9 |
@@ -1767,4 +1767,3 @@ placeholder: |
 | **D-89** | **部署 YAML 库（平台内建）**：现场每次部署都要手写 / 复制一整份 Genet values，平台无沉淀——Agent 每次提交必须内联整份 `deploy.input`，人也查不到"哪种模型 / 框架 / UCM / 机型跑过哪份 yaml"。新增 `deploy_yaml_entries` + `deploy_yaml_versions` 两张表与 7 个端点（views/07 §5.8）：① **yaml 原文对平台不透明**——只做语法级校验 + 100 KiB 上限（与 `deploy.input` 透传口径一致），语义归 Runner 与 Genet；② **版本追加式不可变**——只有追加端点，没有任何改写 / 删除版本的路径（"上次跑的是哪份 yaml"永远答得出来），每版带 `sha256`；③ **条目删除 = 归档**（软删，行与全部版本保留），`seq` 是稳定序号（创建时取 MAX+1，归档不重排、不复用）；④ **读 viewer+ / 写 operator+**（平台第一个 operator 可写的非 Task 资源），写操作与 `audit_log` 同事务；⑤ 元数据（模型 / 框架 / UCM / 机型）是自由文本，不做枚举字典；⑥ 与提交页的联动只做在 Web（页面带 entry/version 跳 `/submit` 预填），**服务端不记 provenance**；⑦ Agent 用 PAT 读原文即可直接当 `deploy.input`，不加 CLI 子命令 / MCP 工具（REST + 文档足够）。**不做**：版本 diff、恢复归档、raw 端点、游标分页（库是低频配置资源） | views/03 §3.1/§3.2/§4.6.1/§8、views/07 §2.3/§5.8、views/02 §1.2、impl/control-plane C-2.2、openapi.yaml、web/public/llms.txt |
 | **D-90** | **YAML runner 可声明结构化输入视图（`input_view`）+ 只读镜像目录**：Genet 在 uc-stack-v3 上线了 Stack 部署向导（角色列表图形化表单 + Registry 镜像选择器），而 Argus 的 `genet-deploy` 只能整份 values 原文手写，`runner.yaml` 里「写 values 的要点」只能靠说明文字传达。裁决：① **`runner.yaml` 新增可选 `input_view`**（仅 `input_format: yaml`，白名单取值，当前只有 `uc-stack-v3`；空 / 缺省 = 不挂载）——**由 Runner 声明**用哪种结构化视图，前端按声明挂载，平台不按 Runner 名硬编码（对 D-88「不做 Runner 专属手写或嵌套业务表单」开一个**声明式**例外：例外的是"视图由 Runner 声明"这件事，不是"平台理解 values 语义"）；② **提交契约不变**——仍是同一个 `deploy.input` / `runners[].input` 原始字符串，Agent / CLI / API / Runner 与服务端 dry-run、D-67 校验职责均不变；平台仍只做 YAML 语法级校验，values 语义（`service.role`、`roles[].http.ports` 等）仍归 Runner 预检；③ **默认视图是原文 YAML**，结构化是可选切换，沿用 D-88 的解析护栏（原文解析失败 / 顶层不是映射 / `roles` 不是列表时禁止切入，不得静默转换）；④ **YAML 无损口径**：结构化编辑打在 YAML AST 上，**语义、注释、锚点 / alias、merge key、键序不得丢失**；与 jsonl 双模式的差别是**不保证字节级格式**（整份文档重序列化会重排缩进与引号），原文始终是唯一事实；⑤ **第一版视图范围**：角色列表（名称 / 镜像 / 规模 / `http.ports` / 资源 / 启动与文件 / 依赖）+ 方案关系（`service` / `gang` / `monitoring` / `environment.queue`）+ 通用字段树（增删键、类型切换、列表排序、删除 = 恢复继承、`null` 与删除区分）；其余字段一律留在字段树或原文；⑥ **只读镜像目录**（viewer+）：`GET /api/v1/images` 与 `GET /api/v1/images/tags` 代理 Harbor，凭据只进 argusd（env / K8s Secret），**不经浏览器、不进 `secrets` 表**；不可用（未配置 / 鉴权失败 / TLS / 不可达 / 上游错误）时**降级即数据**：200 + `available:false` + `reason`，前端退回手填。⑦ **指引来自 Runner 自己**：结构化视图不编造说明——`runner.yaml.description`（「写 values 的要点」）渲染成默认展开的「怎么填」面板，`runner.yaml.placeholder`（实测跑通的一份 values）解析成**示例值**（字段占位、资源键候选、「按示例补全这个角色」、工具栏「填入示例」）；工具栏另有「从部署 YAML 库选择」（D-89 条目 → 回填最新版本原文）。字段文案只解释语义、不给具体值；
 ⑧ **提交前提示是非拦截的**：缺 `service.role` / 没有任何 `roles[].http.ports` / 缺 `environment.queue` / 角色缺镜像 / 启动命令指向的文件不存在 / compute 角色缺加速卡 —— 只提醒，不挡提交，语义校验仍归 Runner 预检与 Genet。**不做**：storage 七种卷来源 / affinity 选点 / leader-worker 差异 / 节点环境变量预览 / Genet 模板库与 dry-run 预览、平台侧 values 语义校验（拦截）、`enum_source` 扩展、镜像仓写操作与存在性校验 | §5.4、§10.1、§11.2、§11.4、§13.2、附录 C、views/01 §8、impl/web-and-delivery.md §4.1、openapi.yaml、GLOSSARY.md（端点目录条目随实现同步落到 views/07 §5） |
-

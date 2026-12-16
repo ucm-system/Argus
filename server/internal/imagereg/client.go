@@ -441,6 +441,14 @@ func (c *Client) Tags(ctx context.Context, image string, page int) ([]string, in
 		url.PathEscape(project), repo, page, pageSize)
 	body, _, err := c.get(ctx, path)
 	if err != nil {
+		// Harbor 对不可见/不存在的仓库可能先回 401/403；再探一次项目元数据，项目不存在
+		// 则明确归为 ErrNotFound（API 层报 not_found），不要把“仓库不存在”误报成凭据问题。
+		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
+			projectPath := "/api/v2.0/projects/" + url.PathEscape(project)
+			if _, _, perr := c.get(ctx, projectPath); errors.Is(perr, ErrNotFound) {
+				return nil, 0, fmt.Errorf("%w: project %q not found", ErrNotFound, project)
+			}
+		}
 		return nil, 0, err
 	}
 	var items []harborArtifact

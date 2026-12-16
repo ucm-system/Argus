@@ -16,7 +16,7 @@
 cd tools/contract
 go test ./...
 
-go run . --mode spec              # 15 项规格检查，不需要控制面
+go run . --mode spec              # 18 项规格检查，不需要控制面
 go run . --mode live              # 34 个 operation 逐个打，默认 http://127.0.0.1:8080
 go run . --mode all --json-out ../../.data/contract.json
 go run . --mode spec --allow-missing none   # 严格比对：白名单里的 16 条也判红
@@ -34,7 +34,7 @@ go build -o ../../bin/contract .
 ../../bin/contract --mode all
 ```
 
-## 规格侧检查（15 项）
+## 规格侧检查（18 项）
 
 | 检查 | 断言 |
 |---|---|
@@ -42,6 +42,8 @@ go build -o ../../bin/contract .
 | `spec.design_endpoints_parsed` | 从 `07-api.md` §5（+§2.4/§5.5）解析出非空端点集合 |
 | `spec.operation_count` | openapi operation 数 = 设计端点数 − 白名单放行数 |
 | `spec.design_endpoints_present` | “设计有、openapi 无”的端点全部登记在白名单并写理由，否则判红 |
+| `spec.allow_missing_not_implemented` | 白名单里的端点确实仍未在 openapi 中实现（实现后必须删白名单） |
+| `spec.design_endpoint_baseline` | 设计端点数量与集合 sha256 不低于 `design-baseline.txt` 基线 |
 | `spec.openapi_endpoints_in_design` | openapi 的每个 method+path 都能在设计文档找到（多出来判红） |
 | `spec.endpoints_match_design` | 上面两个方向的差集都为空（白名单放行不算空） |
 | `spec.operation_ids` | `operationId` 非空且唯一 |
@@ -53,6 +55,7 @@ go build -o ../../bin/contract .
 | `spec.path_params_declared` | 每个 `{param}` 都有 `in: path` 参数声明（支持 `$ref`） |
 | `spec.refs_resolvable` | 全文档 `$ref` 可解析、无循环 |
 | `spec.error_codes` | `ErrorCode` 枚举 ≥20 个且包含关键码 |
+| `spec.user_facing_docs` | 所有 `description` / `summary` 非空，且不出现内部决策编号（D-xx/C-xx）、设计章节、设计文档名/附录、issue/PR 编号与内部行话（口径、落档、收割、兜底等）；Web `/api` 会原样渲染这些文字 |
 
 **差集报告**：每次都会把“设计有、openapi 无（白名单放行 N 条，带理由）”作为 warning
 打印；白名单里登记了但设计文档已不存在的条目也会 warning 提示清理。
@@ -99,11 +102,11 @@ stdout 一行 JSON（`checks[]` 逐项给 detail），stderr 人类摘要；`--j
 
 ## 当前状态（2026-11-05，P1 端点收口）
 
-- 规格侧：**17/17 通过**（`go run . --mode spec`）；设计 50 个端点，openapi **50** 个，
+- 规格侧：**18/18 通过**（`go run . --mode spec`，含 `spec.user_facing_docs`）；设计 50 个端点，openapi **50** 个，
   白名单 **0** 条（设计端点全部实现），实现有设计无 0；`design-baseline.txt` 同时锁 count=50 与端点集合 sha256。
 - 实现侧：**63/63 通过**，覆盖全部 **50** 个 operation；新增 retry-plan/retry-run/retry-task、deploy/logs、
   `GET /secrets`、`/admin/*` 12 个 operation 全部被探针命中。
-- 合计 `--mode all`：**81/81 通过**（spec 17/17 + live 64/64；总检查数由实际 operation/探针推导）。
+- 合计 `--mode all`：**82/82 通过**（spec 18/18 + live 64/64；总检查数由实际 operation/探针推导）。
 - `deploy/logs` live 用 deploy fixture：`?pod=` 必选，缺 pod 断言 400，带 pod 断言 200 + pods/entries 形状。
 - `/files` live 同时探两种 path 形态：run 相对与 artifacts 原始带 `<run_id>/` 前缀；
   fixture 到终态后两者均 200（artifact drill 另证 shell 删除 Pod/重启后 sha256 一致）。
@@ -128,6 +131,5 @@ stdout 一行 JSON（`checks[]` 逐项给 detail），stderr 人类摘要；`--j
 - **为什么允许状态相关 404 要区分状态**：`/report` 在 Run 未结束前按 07 §5.1 就是
   404 + `Retry-After`；但终态 Run 还 404 就是 bug。因此只在非终态 fixture 上放行 404，
   终态必须 200；404 本身仍要过 Error 形状校验。
-
 
 

@@ -177,7 +177,9 @@ func TestEffectsForTransition(t *testing.T) {
 		{"task 取消收口", EntityTask, TaskRunning.Status(), TaskCancelling.Status(), EffectSkipUnfinished, true},
 		{"task 取消标记", EntityTask, TaskRunning.Status(), TaskCancelling.Status(), EffectMarkCancelRequested, true},
 		{"task 平台失败收口", EntityTask, TaskRunning.Status(), TaskFailed.Status(), EffectCloseActive, true},
-		{"task 终态写报告意图", EntityTask, TaskRunning.Status(), TaskSucceeded.Status(), EffectWriteReportIntent, true},
+		// issue #352：report.written 由终态提交后的报告 hook 在实际写盘成功后发出，
+		// 状态机事务内不能再预写 report intent（旧 EffectKind 名为 write_report_intent）。
+		{"task 终态不写报告前置事件", EntityTask, TaskRunning.Status(), TaskSucceeded.Status(), EffectKind("write_report_intent"), false},
 		{"task 入队无副作用", EntityTask, TaskSubmitted.Status(), TaskQueued.Status(), EffectReleaseLeases, false},
 	}
 	for _, c := range cases {
@@ -188,6 +190,20 @@ func TestEffectsForTransition(t *testing.T) {
 					Effects(c.entity, c.from, c.to))
 			}
 		})
+	}
+}
+
+// issue #352：success / service_unavailable 等任何 Task 终态都不得再产生报告前置副作用；
+// 唯一一条 report.written 必须来自报告写盘成功后的 hook。
+func TestTerminalTaskEffectsDoNotWriteReportIntent(t *testing.T) {
+	for _, from := range []TaskStatus{TaskRunning, TaskCancelling} {
+		for _, to := range []TaskStatus{TaskSucceeded, TaskFailed, TaskServiceUnavailable, TaskCanceled} {
+			for _, e := range Effects(EntityTask, from.Status(), to.Status()) {
+				if e == EffectKind("write_report_intent") {
+					t.Fatalf("Effects(task %s→%s) 不应再包含 write_report_intent：%v", from, to, Effects(EntityTask, from.Status(), to.Status()))
+				}
+			}
+		}
 	}
 }
 

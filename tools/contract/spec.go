@@ -450,6 +450,12 @@ func (s *Spec) StaticChecks() (checks []check, warnings []string) {
 	add("spec.error_codes", len(s.ErrorCodes) >= 20 && len(missingCodes) == 0,
 		fmt.Sprintf("ErrorCode 枚举 %d 个；缺关键码 %v", len(s.ErrorCodes), missingCodes))
 
+	// 12) 面向 API 使用者的 description / summary：不得夹带内部决策编号、设计章节、
+	//     issue 号或内部行话；Web /api 页会原样渲染这些文字。
+	docIssues := s.userFacingDocIssues()
+	add("spec.user_facing_docs", len(docIssues) == 0,
+		firstN(docIssues, 5, fmt.Sprintf("%d 个 description/summary 均面向 API 使用者，无内部编号或内部用语", len(s.userFacingDocTexts()))))
+
 	return checks, warnings
 }
 

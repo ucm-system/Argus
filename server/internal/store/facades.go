@@ -111,13 +111,37 @@ func (m *TaskMachine) Cancel(ctx context.Context, taskID, actor string) (domain.
 }
 
 // Canceled 执行 cancelling → canceled（调用方确认 clean 已收口或超时兜底）。
+// 与 Task 终态同一事务收口当前 attempt，避免取消后 attempt 仍停在 running。
 func (m *TaskMachine) Canceled(ctx context.Context, taskID, actor string) (domain.Applied, error) {
-	return m.apply(ctx, domain.Transition{
-		Entity: domain.EntityTask, ID: taskID,
-		From:    []domain.Status{domain.TaskCancelling.Status()},
-		To:      domain.TaskCanceled.Status(),
-		Command: "canceled", Actor: actor,
+	var applied domain.Applied
+	err := m.s.InTx(ctx, func(tx pgx.Tx) error {
+		if _, err := m.s.Tasks.Lock(ctx, tx, taskID); err != nil {
+			return err
+		}
+		t, err := m.s.Tasks.Get(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		a, err := m.s.Apply(ctx, tx, domain.Transition{
+			Entity: domain.EntityTask, ID: taskID,
+			From:    []domain.Status{domain.TaskCancelling.Status()},
+			To:      domain.TaskCanceled.Status(),
+			Command: "canceled", Actor: actor,
+		})
+		if err != nil {
+			return err
+		}
+		applied = a
+		return m.s.Attempts.SetStatus(ctx, tx, taskID, t.CurrentAttempt, domain.AttemptCanceled, nil)
 	})
+	if err != nil {
+		return domain.Applied{}, err
+	}
+	afterCommit(m.notifier, applied, taskID)
+	if !applied.Noop {
+		m.s.fireTaskFinished(taskID)
+	}
+	return applied, nil
 }
 
 // Fail 执行任意非终态 → failed（平台侧不可恢复错误）。

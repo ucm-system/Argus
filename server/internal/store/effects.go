@@ -34,10 +34,6 @@ func (s *Store) applyEffects(ctx context.Context, tx pgx.Tx, tr domain.Transitio
 			if err := s.effectCloseActive(ctx, tx, tr, at); err != nil {
 				return err
 			}
-		case domain.EffectWriteReportIntent:
-			if err := s.effectWriteReportIntent(ctx, tx, tr, at); err != nil {
-				return err
-			}
 		default:
 			return fmt.Errorf("store: effects: 未知副作用 %q: %w", kind, domain.ErrIllegalState)
 		}
@@ -192,26 +188,6 @@ func (s *Store) effectCloseActive(ctx context.Context, tx pgx.Tx, tr domain.Tran
 			tr.ID, k.no, k.seq); err != nil {
 			return fmt.Errorf("store: effects: release lease %s@%d/%d: %w", tr.ID, k.no, k.seq, err)
 		}
-	}
-	return nil
-}
-
-// effectWriteReportIntent 写一条 report.written 前置事件，报告 writer 据此生成 Task 报告。
-func (s *Store) effectWriteReportIntent(ctx context.Context, tx pgx.Tx, tr domain.Transition, at time.Time) error {
-	if tr.Entity != domain.EntityTask {
-		return nil
-	}
-	seq, err := s.nextSeq(ctx, tx, tr.ID)
-	if err != nil {
-		return err
-	}
-	payload, _ := json.Marshal(map[string]any{"task_id": tr.ID})
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO state_events
-		  (task_id, seq, type, payload, actor, created_at)
-		VALUES ($1, $2, $3, $4, 'system:kernel', $5)`,
-		tr.ID, seq, domain.EventReportWritten, payload, at); err != nil {
-		return fmt.Errorf("store: effects: report intent event %s: %w", tr.ID, err)
 	}
 	return nil
 }

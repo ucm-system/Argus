@@ -94,7 +94,9 @@ ingress:
   enabled: true
   className: nginx
   annotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: "1m"   # 请求体上限 1 MiB（07 §9）
+    # 1 MiB 上限由 argusd 统一强制并返回 JSON 413；ingress 关闭自己的超限 HTML 413
+    #（07 §9，issue #346）。不要把这里设回 1m，否则超限请求会被 ingress 用 HTML 拒绝。
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"  # SSE 长连接
     nginx.ingress.kubernetes.io/proxy-buffering: "off"      # SSE 不能被缓冲
   hosts:

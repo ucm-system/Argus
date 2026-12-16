@@ -28,17 +28,20 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
     [task.id, runner.seq, notReady],
   )
   const pendingInfo = useMemo(() => podPendingLines(pod.data), [pod.data])
+  // Runner 日志页也要显示任务级调度队列状态，所以两种日志来源都取部署快照（运行中轮询）。
+  const shouldLoadDeploy = isDeploy && (live || source === 'pods')
   const deploy = useAsync(
-    () => isDeploy && source === 'pods' ? api.getTaskDeploy(task.id) : Promise.resolve(null),
-    [task.id, runner.seq, source, isDeploy],
+    () => shouldLoadDeploy ? api.getTaskDeploy(task.id) : Promise.resolve(null),
+    [task.id, runner.seq, source, isDeploy, live],
   )
   // 服务在 clean 之前一直在变（Pod 起来、扩缩、重启），而 DeployLogsPanel 只在 pods 非空时才发
   // 日志请求：打开页签时部署还在排队的话，清单不刷新就永远停在"排队中"。运行中（含取消中）
   // 按固定节奏重取，Pod 出现后下方的首屏 effect 会自动接上；Task 结束后不再轮询。
-  const pollingPods = live && isDeploy && source === 'pods'
-  useInterval(() => void deploy.reload(), pollingPods ? DEPLOY_PODS_POLL_INTERVAL_MS : null)
+  const pollingDeploy = live && isDeploy
+  useInterval(() => void deploy.reload(), pollingDeploy ? DEPLOY_PODS_POLL_INTERVAL_MS : null)
   const logPath = runner.log_ref ?? ''
-
+  const deployDoc = deploy.data?.deploy ?? task.deploy ?? null
+  const deployPods = (deploy.data?.pods ?? []) as DeployPod[]
   return (
     <div className="flex flex-col gap-3">
       {isDeploy ? (
@@ -75,7 +78,8 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
         <DeployLogsPanel
           taskId={task.id}
           deployState={task.deploy?.phase ?? null}
-          pods={(deploy.data?.pods ?? []) as DeployPod[]}
+          pods={deployPods}
+          deploy={deployDoc}
           podsMessage={deploy.data?.pods_message ?? null}
           live={live}
         />

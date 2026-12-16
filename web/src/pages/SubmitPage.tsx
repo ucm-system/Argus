@@ -247,12 +247,23 @@ export function SubmitPage() {
           // D-79：exist-deploy 属「已有服务」形态；其余 deploy runner 落「平台部署」
           setSourceMode(t.deploy!.runner === 'exist-deploy' ? 'service' : 'deploy')
         } else {
-          // 外接（或历史数据无 deploy）：回填 service 三元组；两者都没有时落外接模式
-          setDeployRunnerName('')
+          // 外接（或历史数据无 deploy）：回填 service 三元组；两者都没有时落外接模式。
           setSourceMode('service')
           setServiceUrl(t.service?.url ?? '')
           setModelName(t.service?.model_name ?? '')
           setModelPath(t.service?.model_path ?? '')
+          if (existDeployRunner && t.service) {
+            // D-79：目录里有内置 exist-deploy 时，「已有服务」表单读的是它的 deploy.input
+            // （JSONL），不是下面这组兼容三元组 state。只填三元组会被自动补选切到
+            // exist-deploy 的空表单；这里把原值映射成一条 JSONL 输入并直接选中它。
+            const input: Record<string, string> = { url: t.service.url }
+            if (t.service.model_name !== undefined) input.model_name = t.service.model_name
+            if (t.service.model_path !== undefined) input.model_path = t.service.model_path
+            setDeployInputs((prev) => ({ ...prev, [existDeployRunner.name]: JSON.stringify(input) }))
+            setDeployRunnerName(existDeployRunner.name)
+          } else {
+            setDeployRunnerName('')
+          }
         }
         setPrecheck(t.precheck === 'off' ? 'off' : 'auto')
         setEnvRows(Object.entries(t.env ?? {}).map(([key, value]) => ({ key, value: String(value ?? '') })))
@@ -1344,7 +1355,7 @@ export function SubmitPage() {
               data-testid="runner-empty-hint"
               className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-2xs leading-[16px] text-fg-3"
             >
-              未添加测试 runner：本次只执行 服务来源 → precheck（auto 时）→ clean，适合验证服务能否启动
+              未添加测试 Runner：不执行测试，适合验证服务能否启动。
             </p>
           ) : null}
 
@@ -1354,7 +1365,7 @@ export function SubmitPage() {
               data-testid="runner-empty-registered"
               className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-2xs leading-[16px] text-fg-3"
             >
-              目录里暂无测试类 Runner；可只提交服务来源 + precheck（auto 注入）
+              还没有测试类 Runner；仍可提交，只部署并检查服务。
             </p>
           ) : null}
 
@@ -1554,8 +1565,8 @@ export function SubmitPage() {
                 </div>
                 {/* 平台默认绑定（2026-12-05）：管理员登记同名凭据引用后，用户不必手填 GENET_API_KEY 这类必填凭据 */}
                 <p className="text-xs leading-5 text-fg-3">
-                  Runner 必填的凭据（如 genet-deploy 的 <code className="font-mono">GENET_API_KEY</code>）若管理员已登记同名凭据引用
-                  （管理台 → 凭据引用），提交时由平台自动绑定，这里可以不填；显式填写始终优先。
+                  管理员登记同名凭据引用后（管理台 → 凭据引用），Runner 必填的凭据（如 genet-deploy 的{' '}
+                  <code className="font-mono">GENET_API_KEY</code>）会自动绑定，可留空；手填优先。
                 </p>
                 {envRows.map((row, index) => (
                   // 窄屏三行（键 / 值 / 删除），宽屏一行：固定 192px 的键列在 390px 下会把值输入框挤到 ~54px

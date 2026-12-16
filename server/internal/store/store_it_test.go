@@ -77,6 +77,21 @@ func (s *Store) mustTaskFin(t *testing.T, taskID string) domain.TaskStatus {
 	return domain.TaskStatus(tk.Status)
 }
 
+// assertNoKernelReportWritten 断言 Task 终态事务本身不再预写 report.written
+// （issue #352：唯一事件由报告写盘成功后的 hook 发出）。
+func (s *Store) assertNoKernelReportWritten(t *testing.T, ctx context.Context, taskID string) {
+	t.Helper()
+	evs, err := s.Events.AllByTask(ctx, nil, taskID)
+	if err != nil {
+		t.Fatalf("Events.AllByTask: %v", err)
+	}
+	for _, ev := range evs {
+		if ev.Type == domain.EventReportWritten {
+			t.Fatalf("Task %s 终态事务不应预写 report.written（应由成功 hook 发出）：%+v", taskID, ev)
+		}
+	}
+}
+
 func ptrStr(s string) *string                     { return &s }
 func ptrInt(i int) *int                           { return &i }
 func failurePtr(f domain.Failure) *domain.Failure { return &f }
@@ -182,6 +197,7 @@ func TestIT_SubmitPipelineFinish(t *testing.T) {
 	if tk.Status != string(domain.TaskServiceUnavailable) {
 		t.Fatalf("task status = %s", tk.Status)
 	}
+	s.assertNoKernelReportWritten(t, ctx, task.ID)
 }
 
 func TestIT_ContinuePipelineAndRetry(t *testing.T) {
@@ -250,6 +266,7 @@ func TestIT_ContinuePipelineAndRetry(t *testing.T) {
 	if tk.Status != string(domain.TaskSucceeded) {
 		t.Fatalf("task status = %s, want succeeded", tk.Status)
 	}
+	s.assertNoKernelReportWritten(t, ctx, task.ID)
 
 	no, err := s.RetryTask(ctx, task.ID, "it", "operator", 3)
 	if err != nil {

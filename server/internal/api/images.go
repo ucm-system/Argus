@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -34,6 +35,14 @@ const (
 	imageTreeDefaultLimit = 200
 	imageTreeMaxLimit     = 1000
 )
+
+// imageNameRe 约束 /images/tags 的 image 参数为 Harbor 仓库名（project/repository，
+// 可含多级路径；不含 registry host、tag 或 digest）。非法语法在进入代理前直接 400（#348）。
+var imageNameRe = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+$`)
+
+func validImageName(image string) bool {
+	return len(image) <= 255 && imageNameRe.MatchString(image)
+}
 
 // handleListImages 是 GET /api/v1/images?keyword=&limit=（viewer+）。
 func (s *Server) handleListImages(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +102,12 @@ func (s *Server) handleListImageTags(w http.ResponseWriter, r *http.Request) {
 	if image == "" {
 		s.rejectValidation(w, r, "list_image_tags", "image_tags", "",
 			"缺少 ?image=：需要 project/repository 形态的镜像名", map[string]any{"field": "image"})
+		return
+	}
+	if !validImageName(image) {
+		s.rejectValidation(w, r, "list_image_tags", "image_tags", image,
+			"image 必须是 project/repository 形态的仓库名（小写字母/数字/._-，不含 registry host、tag 或 digest）",
+			map[string]any{"field": "image", "value": image})
 		return
 	}
 	page := 1
@@ -156,7 +171,7 @@ func classifyImageError(err error) (reason, message string) {
 	case errors.Is(err, imagereg.ErrTimeout), errors.Is(err, imagereg.ErrNetwork):
 		return "unreachable", "镜像仓不可达或超时（检查 AG_HARBOR_URL 与网络策略）"
 	case errors.Is(err, imagereg.ErrNotFound):
-		return "upstream_error", "镜像仓返回 404（项目 / 仓库不存在或账号看不到）"
+		return "not_found", "镜像仓库不存在（请确认 project/repository 名称；无权限请检查账号授权）"
 	case errors.Is(err, imagereg.ErrUpstream), errors.Is(err, imagereg.ErrBadResponse):
 		return "upstream_error", "镜像仓返回异常响应（详情看控制面日志）"
 	default:

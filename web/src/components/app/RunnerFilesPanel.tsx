@@ -13,7 +13,7 @@ import { formatBytes, saveBlob } from '@/lib/download'
 
 const PAGE_SIZE = 50
 const KIND_LABEL: Record<Artifact['kind'], string> = {
-  result: '结果', log: '日志', raw: '原始数据', export: 'exports', report: '报告', other: '其它',
+  result: '结果', log: '日志', raw: '原始数据', export: '导出参数', report: '报告', other: '其它',
 }
 
 /** Runner 目录下的路径去掉存储实现前缀；Attempt 不再暴露在用户文件结构里。 */
@@ -76,7 +76,7 @@ export function RunnerFilesPanel({ taskId, runner, artifacts }: { taskId: string
         >
           <option value="all">全部类型</option>
           <option value="result">结果</option><option value="log">日志</option>
-          <option value="raw">原始数据</option><option value="export">exports</option><option value="other">其它</option>
+          <option value="raw">原始数据</option><option value="export">导出参数</option><option value="other">其它</option>
         </select>
       </div>
       <p className="text-xs text-fg-3">仅显示当前 Runner 的文件 · 路径已省略存储前缀</p>

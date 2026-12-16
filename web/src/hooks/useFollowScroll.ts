@@ -8,6 +8,8 @@ export interface FollowScroll {
   ref: RefObject<HTMLDivElement | null>
   /** 是否跟随最新（用户上滚会自动变 false） */
   following: boolean
+  /** 暂停跟随期间新到的日志行数（加载更多 / 切换流不算；恢复跟随时清零） */
+  unread: number
   onScroll: () => void
   /** 「回到底部」/ 打开开关：恢复跟随并立即滚到底 */
   resume: () => void
@@ -24,9 +26,11 @@ export interface FollowScroll {
  * - 用户自己滚回底部 → 自动恢复跟随；
  * - 组件卸载 / 切页签时 ref 自然释放，没有额外定时器。
  */
-export function useFollowScroll(contentKey: unknown, enabled = true): FollowScroll {
+export function useFollowScroll(contentKey: unknown, enabled = true, newLines = 0): FollowScroll {
   const ref = useRef<HTMLDivElement | null>(null)
   const [following, setFollowingState] = useState(true)
+  const [unread, setUnread] = useState(0)
+  const previousNewLines = useRef(newLines)
 
   useEffect(() => {
     if (!enabled || !following) return
@@ -35,15 +39,33 @@ export function useFollowScroll(contentKey: unknown, enabled = true): FollowScro
     element.scrollTop = element.scrollHeight
   }, [contentKey, enabled, following])
 
+  /**
+   * `newLines` 是单调递增的「新到日志行数」（首屏与加载更多不计）。
+   * 变小说明换流 / 重读了：直接清零。暂停跟随时把增量累加成未读提示。
+   */
+  useEffect(() => {
+    const previous = previousNewLines.current
+    previousNewLines.current = newLines
+    if (newLines < previous) {
+      setUnread(0)
+      return
+    }
+    const delta = newLines - previous
+    if (delta > 0 && enabled && !following) setUnread((count) => count + delta)
+  }, [newLines, enabled, following])
+
   const onScroll = useCallback(() => {
     const element = ref.current
     if (!element) return
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight
-    setFollowingState(distance <= BOTTOM_TOLERANCE)
+    const atBottom = distance <= BOTTOM_TOLERANCE
+    setFollowingState(atBottom)
+    if (atBottom) setUnread(0)
   }, [])
 
   const resume = useCallback(() => {
     setFollowingState(true)
+    setUnread(0)
     const element = ref.current
     if (element) element.scrollTop = element.scrollHeight
   }, [])
@@ -56,5 +78,5 @@ export function useFollowScroll(contentKey: unknown, enabled = true): FollowScro
     [resume],
   )
 
-  return { ref, following, onScroll, resume, setFollowing }
+  return { ref, following, unread, onScroll, resume, setFollowing }
 }

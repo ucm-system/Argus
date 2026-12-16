@@ -114,7 +114,7 @@ test('Deploy 日志面板：Pod 分页签 + gap 显式标记', async ({ page }) 
   await expect(page.locator('[data-testid="deploy-log-pod-tab"]').first()).toBeVisible()
   // 终端正文：等宽 + 有时间戳（注意别选到上面的 manifest YAML pre）
   await expect(page.getByText(/deploy accepted for/).first()).toBeVisible()
-  await expect(page.locator('pre', { hasText: /Successfully pulled image/ }).first()).toBeVisible()
+  await expect(page.locator('[data-testid="deploy-log-line"]', { hasText: /Successfully pulled image/ }).first()).toBeVisible()
   // gap：Pod 重启过 → 必须显式标「此处不连续」
   await expect(page.getByText('此处不连续', { exact: false }).first()).toBeVisible()
 

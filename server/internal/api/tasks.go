@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,29 +22,84 @@ import (
 // Task 端点族（openapi /api/v1/tasks*）：列表 / facets / 详情 / 取消 / 重试 /
 // clean 重放 / 事件历史 / 报告 / Manifest / runner 执行记录投影。
 
-// parseTaskFilter 解析列表与 facets 共用的过滤参数（同一语义，D-61）。
-func parseTaskFilter(r *http.Request) (store.TaskFilter, int, int, bool) {
+// parseTaskFilter 解析并严格校验列表与 facets 共用的过滤/分页参数（同一语义，D-61）。
+// #357：未知参数、非法枚举、非法/越界 limit/page、混用两套分页参数一律 400，不静默回退。
+func parseTaskFilter(r *http.Request) (store.TaskFilter, int, int, error) {
 	q := r.URL.Query()
+	allowed := map[string]bool{
+		"status": true, "submitter": true, "runner": true,
+		"cursor": true, "limit": true, "page": true, "page_size": true,
+	}
+	for key := range q {
+		if !allowed[key] {
+			return store.TaskFilter{}, 0, 0, domain.NewFailureError(domain.CodeValidationError,
+				"未知的查询参数："+key, map[string]any{"param": key})
+		}
+	}
+	validationErr := func(message string, detail map[string]any) error {
+		return domain.NewFailureError(domain.CodeValidationError, message, detail)
+	}
+	parseInt := func(name string, def, min, max int) (int, error) {
+		if !q.Has(name) {
+			return def, nil
+		}
+		raw := strings.TrimSpace(q.Get(name))
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < min || (max > 0 && n > max) {
+			rangeText := "≥" + strconv.Itoa(min)
+			if max > 0 {
+				rangeText = strconv.Itoa(min) + " 到 " + strconv.Itoa(max)
+			}
+			return 0, validationErr(name+" 必须是 "+rangeText+" 的整数",
+				map[string]any{"param": name, "value": raw, "min": min, "max": max})
+		}
+		return n, nil
+	}
+
+	statuses := splitCSV(q.Get("status"))
+	if q.Has("status") && len(statuses) == 0 {
+		return store.TaskFilter{}, 0, 0, validationErr("status 不能为空", map[string]any{"param": "status"})
+	}
+	for _, st := range statuses {
+		if !domain.ValidTaskStatus(domain.Status(st)) {
+			return store.TaskFilter{}, 0, 0, validationErr("status 不是合法的 TaskStatus："+st,
+				map[string]any{"param": "status", "value": st})
+		}
+	}
+	submitters := splitCSV(q.Get("submitter"))
+	for i := range submitters {
+		submitters[i] = normalizeSubmitterFilter(submitters[i])
+	}
 	f := store.TaskFilter{
-		Statuses:   splitCSV(q.Get("status")),
+		Statuses:   statuses,
 		Runners:    splitCSV(q.Get("runner")),
-		Submitters: splitCSV(q.Get("submitter")),
+		Submitters: submitters,
 		Cursor:     q.Get("cursor"),
-		Limit:      atoiDefault(q.Get("limit"), 50),
 	}
-	page := atoiDefault(q.Get("page"), 0)
-	pageSize := atoiDefault(q.Get("page_size"), 0)
-	if page < 0 || pageSize < 0 {
-		return f, 0, 0, false
+	offsetMode := q.Has("page") || q.Has("page_size")
+	cursorMode := q.Has("cursor") || q.Has("limit")
+	if offsetMode && cursorMode {
+		return store.TaskFilter{}, 0, 0, validationErr(
+			"page/page_size（offset 分页）与 cursor/limit（游标分页）互斥，不能同时给出",
+			map[string]any{"params": []string{"page", "page_size", "cursor", "limit"}})
 	}
-	// 默认 20、上限 100（07 §5.1）；>100 收敛到 100，避免一页拉爆。
-	if pageSize == 0 {
-		pageSize = 20
+	page, pageSize := 0, 20
+	if offsetMode {
+		page = 1
+		var err error
+		if page, err = parseInt("page", 1, 1, 0); err != nil {
+			return store.TaskFilter{}, 0, 0, err
+		}
+		if pageSize, err = parseInt("page_size", 20, 1, 100); err != nil {
+			return store.TaskFilter{}, 0, 0, err
+		}
 	}
-	if pageSize > 100 {
-		pageSize = 100
+	limit, err := parseInt("limit", 50, 1, 200)
+	if err != nil {
+		return store.TaskFilter{}, 0, 0, err
 	}
-	return f, page, pageSize, true
+	f.Limit = limit
+	return f, page, pageSize, nil
 }
 
 // fillTaskDTOs 把 store 行投影成 DTO 并补 runner_counts（一次批量查询，不 N+1）。
@@ -71,7 +128,7 @@ func (s *Server) fillTaskDTOs(ctx context.Context, items []store.Task, out []tas
 func toRunnerCounts(c store.RunnerCounts) *runnerCounts {
 	return &runnerCounts{
 		Total: c.Total, Pending: c.Pending, Running: c.Running,
-		Succeeded: c.Succeeded, Failed: c.Failed, Skipped: c.Skipped,
+		Succeeded: c.Succeeded, Failed: c.Failed, Skipped: c.Skipped, Canceled: c.Canceled,
 	}
 }
 
@@ -80,10 +137,9 @@ func toRunnerCounts(c store.RunnerCounts) *runnerCounts {
 // offset 模式（page/page_size）用"逐页游标推进"实现：第 N 页的起点游标 =
 // 前一页末行的 (submitted_at, id)。total 通过 ListPage 的计数取得。
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
-	f, page, pageSize, ok := parseTaskFilter(r)
-	if !ok {
-		fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
-			"page/page_size 不能为负", nil, false)
+	f, page, pageSize, err := parseTaskFilter(r)
+	if err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 
@@ -177,10 +233,9 @@ func (s *Server) listTasksPage(ctx context.Context, f store.TaskFilter, page, pa
 // 实现走 store 侧 GROUP BY 出口（store.Tasks.Facets）：与列表 WHERE 共用同一份
 // taskFilterConds，口径互洽；单维度桶数上限 200（facetValueCap）。
 func (s *Server) handleTaskFacets(w http.ResponseWriter, r *http.Request) {
-	f, _, _, ok := parseTaskFilter(r)
-	if !ok {
-		fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
-			"page/page_size 不能为负", nil, false)
+	f, _, _, err := parseTaskFilter(r)
+	if err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	facets, err := s.st.Tasks.Facets(r.Context(), nil, f)
@@ -292,7 +347,9 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if status.IsTerminal() {
-		writeFailure(w, r, domain.NewFailure(domain.CodeCanceled,
+		// 409 表示“当前状态不允许取消”，与 retry 的终态冲突同用 CONFLICT；
+		// CANCELED 只表示操作对象已被取消，不能拿来描述“无法取消”（#347）。
+		writeFailure(w, r, domain.NewFailure(domain.CodeConflict,
 			"Task 已结束，无法取消", map[string]any{"task_id": taskID, "status": task.Status}))
 		return
 	}
@@ -353,8 +410,14 @@ func (s *Server) handleReplayClean(w http.ResponseWriter, r *http.Request) {
 		Attempt int  `json:"attempt"`
 		Force   bool `json:"force"`
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
+	raw, err := io.ReadAll(r.Body)
 	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
+				"请求体超过 1 MiB", map[string]any{"limit_bytes": maxBodyBytes}, false)
+			return
+		}
 		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "读取请求体失败", nil, false)
 		return
 	}
@@ -394,10 +457,10 @@ func (s *Server) handleTaskEventsHistory(w http.ResponseWriter, r *http.Request)
 		s.failErr(w, r, err)
 		return
 	}
-	since := int64(atoiDefault(r.URL.Query().Get("since_seq"), 0))
-	limit := atoiDefault(r.URL.Query().Get("limit"), 200)
-	if limit <= 0 || limit > sseReplayLimit {
-		limit = sseReplayLimit
+	since, limit, err := parseEventHistoryQuery(r.URL.Query())
+	if err != nil {
+		s.failErr(w, r, err)
+		return
 	}
 	events, err := s.st.Events.ListByTask(ctx, nil, taskID, since, limit)
 	if err != nil {
@@ -420,6 +483,39 @@ func (s *Server) handleTaskEventsHistory(w http.ResponseWriter, r *http.Request)
 		next = &v
 	}
 	writeJSON(w, http.StatusOK, paged[eventDTO]{Items: out, NextCursor: next, HasMore: hasMore})
+}
+
+// parseEventHistoryQuery 严格解析事件历史的 since_seq / limit（#357）：
+// since_seq ≥0（缺省 0），limit 1..1000（缺省 200），未知参数或非法值返回 400。
+func parseEventHistoryQuery(q url.Values) (int64, int, error) {
+	for key := range q {
+		if key != "since_seq" && key != "limit" {
+			return 0, 0, domain.NewFailureError(domain.CodeValidationError,
+				"未知的查询参数："+key, map[string]any{"param": key})
+		}
+	}
+	var since int64
+	if q.Has("since_seq") {
+		raw := strings.TrimSpace(q.Get("since_seq"))
+		n, perr := strconv.ParseInt(raw, 10, 64)
+		if perr != nil || n < 0 {
+			return 0, 0, domain.NewFailureError(domain.CodeValidationError,
+				"since_seq 必须是 ≥0 的整数", map[string]any{"param": "since_seq", "value": raw})
+		}
+		since = n
+	}
+	limit := 200
+	if q.Has("limit") {
+		raw := strings.TrimSpace(q.Get("limit"))
+		n, aerr := strconv.Atoi(raw)
+		if aerr != nil || n < 1 || n > sseReplayLimit {
+			return 0, 0, domain.NewFailureError(domain.CodeValidationError,
+				"limit 必须是 1 到 "+strconv.Itoa(sseReplayLimit)+" 的整数",
+				map[string]any{"param": "limit", "value": raw, "min": 1, "max": sseReplayLimit})
+		}
+		limit = n
+	}
+	return since, limit, nil
 }
 
 // handleTaskManifest 是 GET /api/v1/tasks/{task_id}/manifest（openapi ManifestSnapshot）。

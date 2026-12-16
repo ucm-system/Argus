@@ -254,7 +254,11 @@ func (s *Store) applyRunnerRun(ctx context.Context, tx pgx.Tx, tr domain.Transit
 		UPDATE task_runners
 		   SET status          = $2,
 		       status_reason   = NULLIF($3, ''),
-		       waiting_reason  = CASE WHEN $2 = 'queued' OR $2 = ANY($8) THEN NULL ELSE waiting_reason END,
+		       waiting_reason  = CASE
+		                               WHEN $2 = 'queued' THEN 'slot_waiting'
+		                               WHEN $2 IN ('preparing','running') OR $2 = ANY($8) THEN NULL
+		                               ELSE waiting_reason
+		                           END,
 		       error_code      = CASE WHEN $2 = 'succeeded' THEN NULL
 		                              ELSE COALESCE(NULLIF($4, ''), error_code) END,
 		       error           = CASE WHEN $2 = 'succeeded' THEN NULL

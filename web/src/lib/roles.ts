@@ -42,3 +42,9 @@ export const RUNNER_ROLE_LABEL: Record<RunnerRole, string> = {
   clean: '清理',
   pre_check: '就绪检查',
 }
+
+/** Runner 失败后的处理方式（中文，单一来源；原始值 continue / abort_task 留给诊断）。 */
+export const RUNNER_FAILURE_LABEL: Record<'continue' | 'abort_task', string> = {
+  continue: '继续后续',
+  abort_task: '终止后续',
+}

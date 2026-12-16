@@ -23,8 +23,6 @@ const (
 	// EffectCloseActive 把同 Task 内仍进行中的 runner 强制收口为 canceled，
 	// 保证"Task 终态时所有 runner 终态"（02 §5）。
 	EffectCloseActive EffectKind = "close_active"
-	// EffectWriteReportIntent 插一条 report.written 前置事件，供报告 writer 消费。
-	EffectWriteReportIntent EffectKind = "write_report_intent"
 )
 
 // Effects 返回 from→to 需要执行的同事务副作用；顺序即执行顺序。
@@ -33,7 +31,9 @@ const (
 //   - releaseLeases：runner 终态；
 //   - skipUnfinished / markCancelRequested：Task cancelling 的收口；
 //   - closeActive：Task canceled / failed（平台侧）终态前强制收口；
-//   - writeReportIntent：Task 落终态。
+//
+// report.written 不是状态转移副作用：报告由 Task 终态事务提交后的 hook 异步写入，
+// 成功后由 hook 发出唯一一条事件（issue #352），状态机事务内不预写该事件。
 func Effects(entity EntityType, from, to Status) []EffectKind {
 	switch entity {
 	case EntityRunnerRun:
@@ -53,7 +53,7 @@ func Effects(entity EntityType, from, to Status) []EffectKind {
 			return []EffectKind{EffectSkipUnfinished, EffectCloseActive}
 		case TaskSucceeded, TaskServiceUnavailable:
 			// **任何终态**都必须收口（02 §5）；对正常路径是 no-op（进入终态前管道已全终态）。
-			return []EffectKind{EffectSkipUnfinished, EffectCloseActive, EffectWriteReportIntent}
+			return []EffectKind{EffectSkipUnfinished, EffectCloseActive}
 		}
 	}
 	return nil

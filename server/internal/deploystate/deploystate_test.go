@@ -182,6 +182,10 @@ func TestProject(t *testing.T) {
 		if doc.LabelSelector != "helm-release-name=arg-9f3a1c2b7d40" {
 			t.Errorf("label_selector = %q", doc.LabelSelector)
 		}
+		if doc.ServedModelName != "Qwen3-32B" || doc.ModelPath != "/mnt/model/Qwen3-32B" || doc.EndpointStatus != "ready" {
+			t.Errorf("部署展示字段未投影: model=%q path=%q endpoint_status=%q",
+				doc.ServedModelName, doc.ModelPath, doc.EndpointStatus)
+		}
 		if doc.Queue == nil {
 			t.Fatal("queue must be projected")
 		}

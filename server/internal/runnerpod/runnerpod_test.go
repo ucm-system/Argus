@@ -11,12 +11,14 @@ import (
 )
 
 type fakeSource struct {
-	pods   []corev1.Pod
-	events []corev1.Event
-	err    error
+	pods         []corev1.Pod
+	events       []corev1.Event
+	err          error
+	lastSelector string
 }
 
-func (f *fakeSource) ListPods(context.Context, string, string) ([]corev1.Pod, error) {
+func (f *fakeSource) ListPods(_ context.Context, _ string, selector string) ([]corev1.Pod, error) {
+	f.lastSelector = selector
 	return f.pods, f.err
 }
 func (f *fakeSource) ListEvents(context.Context, string, string) ([]corev1.Event, error) {
@@ -75,6 +77,16 @@ func TestNoPodYetIsAvailable(t *testing.T) {
 	}
 	if s.Blocking != "job_not_submitted_or_pod_not_created" {
 		t.Fatalf("blocking = %q", s.Blocking)
+	}
+}
+
+func TestSnapshotUsesExecutorTaskLabel(t *testing.T) {
+	src := &fakeSource{}
+	o := New(src, "argus")
+	_ = o.SnapshotOf(context.Background(), "t-1", 2, 3)
+	want := "argus.io/task=t-1,argus.io/attempt=2,argus.io/runner-seq=3"
+	if src.lastSelector != want {
+		t.Fatalf("Pod 查询 selector = %q, want %q（必须与 executor 的 Pod 模板标签一致）", src.lastSelector, want)
 	}
 }
 

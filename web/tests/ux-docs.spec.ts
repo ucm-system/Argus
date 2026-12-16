@@ -104,10 +104,13 @@ test('② /docs：五节真内容都在，目录锚点可跳', async ({ page }) 
   })
   expect(inViewport, '点目录后该节应当滚进视口').toBe(true)
 
-  // 每节都有"在仓库里看完整设计"的外链
-  const designLinks = page.getByRole('link', { name: /在仓库里看完整设计/ })
-  await expect(designLinks).toHaveCount(7)
-  await expect(designLinks.first()).toHaveAttribute('href', /github\.com\/ucm-system\/argus\/blob\/main\/design\//)
+  // 每节都有默认折叠的「开发与设计说明」，需要时再展开到仓库看完整设计
+  const designDetails = page.locator('[data-testid^="doc-design-"]')
+  await expect(designDetails).toHaveCount(7)
+  const firstDesignLink = designDetails.first().locator('a')
+  await expect(firstDesignLink).toHaveAttribute('href', /github\.com\/ucm-system\/argus\/blob\/main\/design\//)
+  await designDetails.first().locator('summary').click()
+  await expect(designDetails.first().getByRole('link', { name: /在仓库里看完整设计/ })).toBeVisible()
 
   await page.screenshot({ path: join(OUT_DIR, 'docs-1440.png'), fullPage: true })
 })

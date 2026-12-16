@@ -308,11 +308,13 @@ func (r *RunnerRunRepo) WaitingBreakdown(ctx context.Context, tx pgx.Tx) (map[st
 		domain.WaitSlotWaiting: 0, domain.WaitGlobalLimit: 0, domain.WaitQueueFull: 0,
 		domain.WaitInsufficientResources: 0, domain.WaitGangPending: 0,
 	}
-	// 只统计**非终态 Task** 下的执行记录：历史脏数据不得灌进 KPI/等待列表。
+	// 只统计**真正等待调度**的 queued 行（且 Task 非终态）：pending 是串行管道里还没轮到
+	// 的后续阶段，不属排队；running 的 waiting_reason 无展示意义。历史 queued 行若原因为空，
+	// 按入队默认 slot_waiting 归类，绝不输出枚举外的 unknown。
 	rows, err := r.s.db(tx).Query(ctx, `
-		SELECT COALESCE(rr.waiting_reason, 'unknown'), count(*)
+		SELECT COALESCE(rr.waiting_reason, 'slot_waiting'), count(*)
 		  FROM task_runners rr JOIN tasks t ON t.id = rr.task_id
-		 WHERE rr.status IN ('pending','queued')
+		 WHERE rr.status = 'queued'
 		   AND NOT (t.status = ANY($1))
 		 GROUP BY 1`, domain.TerminalTaskStatusStrings())
 	if err != nil {
@@ -327,8 +329,6 @@ func (r *RunnerRunRepo) WaitingBreakdown(ctx context.Context, tx pgx.Tx) (map[st
 		}
 		if _, known := out[reason]; known {
 			out[reason] = n
-		} else {
-			out["unknown"] += n
 		}
 	}
 	return out, rows.Err()
@@ -347,10 +347,10 @@ type WaitingRunner struct {
 	Since         *time.Time `json:"since"` // 进入当前状态的 updated_at（C-4.6 FIFO 观测）
 }
 
-// ListWaiting 返回等待中（pending/queued）执行记录的明细，按 (t.submitted_at, seq)
+// ListWaiting 返回等待调度（queued）执行记录的明细，按 (t.submitted_at, seq)
 // 升序 = 调度 FIFO 顺序（C-4.6，openapi WaitingSummary.runners 的排序口径）。
 //
-// WHERE 口径与 WaitingBreakdown 逐字一致（pending+queued 且 Task 非终态），
+// WHERE 口径与 WaitingBreakdown 逐字一致（仅 queued 且 Task 非终态），
 // 因此 by_reason 分桶与 runners 明细可对账。等待中的执行记录还没有 Job
 // （Job 在 Claim 时才创建），天然没有 Task→Job→PodGroup 链路——明细只来自
 // task_runners 本身，不造数（C-4.8.4 #4）。
@@ -360,9 +360,9 @@ func (r *RunnerRunRepo) ListWaiting(ctx context.Context, tx pgx.Tx, limit int) (
 	}
 	rows, err := r.s.db(tx).Query(ctx, `
 		SELECT rr.task_id, rr.attempt_no, rr.seq, rr.name, rr.runner_name, rr.status,
-		       COALESCE(rr.waiting_reason, 'unknown'), rr.endpoint_key, rr.updated_at
+		       COALESCE(rr.waiting_reason, 'slot_waiting'), rr.endpoint_key, rr.updated_at
 		  FROM task_runners rr JOIN tasks t ON t.id = rr.task_id
-		 WHERE rr.status IN ('pending','queued')
+		 WHERE rr.status = 'queued'
 		   AND NOT (t.status = ANY($1))
 		 ORDER BY t.submitted_at ASC, rr.seq ASC
 		 LIMIT $2`, domain.TerminalTaskStatusStrings(), limit)

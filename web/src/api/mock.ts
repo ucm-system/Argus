@@ -38,6 +38,7 @@ import type {
   DeployLogs,
   DeployPod,
   DeploySnapshot,
+  DeployUninstall,
   DeployYamlCreateRequest,
   DeployYamlDetail,
   DeployYamlEntry,
@@ -101,6 +102,7 @@ import type {
   TaskStatus,
   ValidationIssue,
   WaitingReason,
+  WaitingReasonCounts,
   WaitingTask,
 } from './types'
 import { normalizeRunner } from './normalize'
@@ -303,13 +305,13 @@ function endpointKeyOf(url: string): string {
   }
 }
 
-function endpointOf(url: string, modelName: string, source: Endpoint['source'], deployRef?: string): Endpoint {
+function endpointOf(url: string, modelName: string, source: Endpoint['source'], deployRef?: string, modelPath = ''): Endpoint {
   return {
     url,
     key: endpointKeyOf(url),
     source,
     model_name: modelName,
-    model_path: '',
+    model_path: modelPath,
     protocol: 'http',
     deploy_ref: deployRef ?? null,
   }
@@ -669,9 +671,22 @@ interface TaskSeed {
   durationSec?: number
   /** deploy 模式（含 Genet 部署描述原文）；不填则看 service */
   deploySpec?: string
+  /** 部署方 runner（默认 genet-deploy；mock-deploy 用于验证 ready 但 pod_count=0） */
+  deployRunner?: string
+  /** mock 部署成功后回填的模型名 / 模型路径（endpoint 的可见事实） */
+  modelName?: string
+  modelPath?: string
   deployState?: 'queued' | 'accepted' | 'deploying' | 'ready' | 'blocked'
   waitedSeconds?: number
   pods?: DeployPod[]
+  /** #362 / #360 fixture：部署失败归类与可选的人读字段（旧后端没有 message/next_action 时也要可读） */
+  deployReason?: string | null
+  deployReasonCode?: string | null
+  deployMessage?: string | null
+  deployNextAction?: string | null
+  deployFailure?: Failure | null
+  /** 拆除收口覆盖（clean 失败 fixture）；undefined = 按原种子规则（genet 终态即 verified） */
+  uninstall?: DeployUninstall | null
   /** 外接模式（service）：直接给已有服务 */
   service?: { url: string; model_name?: string; model_path?: string }
   error?: Failure
@@ -803,7 +818,9 @@ function isTerminalTask(status: TaskStatus): boolean {
 function seedTask(seed: TaskSeed): TaskDetail {
   const taskId = seed.id
   const endpoint: Endpoint | null = seed.deploySpec
-    ? endpointOf('http://10.0.1.20:8000/v1', 'Qwen3-32B', 'genet', 'arg-mock0001')
+    ? (seed.deployState ?? 'ready') === 'ready'
+      ? endpointOf('http://10.0.1.20:8000/v1', seed.modelName ?? 'Qwen3-32B', 'genet', 'arg-mock0001', seed.modelPath ?? '/models/Qwen3-32B')
+      : null
     : seed.service
       ? endpointOf(seed.service.url, seed.service.model_name ?? 'Qwen3-32B', 'service')
       : null
@@ -852,8 +869,8 @@ function seedTask(seed: TaskSeed): TaskDetail {
     task_id: taskId,
     deploy: seed.deploySpec
       ? {
-          runner: 'genet-deploy',
-          version: '1.0.0',
+          runner: seed.deployRunner ?? 'genet-deploy',
+          version: seed.deployRunner === 'mock-deploy' ? '1.2.0' : '1.0.0',
           input: seed.deploySpec,
           spec_digest: 'sha256:9f2a',
           namespace: 'argus',
@@ -861,7 +878,10 @@ function seedTask(seed: TaskSeed): TaskDetail {
           deploy_state_ref: `attempts/${attemptNo}/deploy-state.json`,
           phase: seed.deployState ?? 'ready',
           genet_status: (seed.deployState ?? 'ready') === 'ready' ? 'deployed' : 'pending-install',
-          reason: seed.deployState === 'blocked' ? 'timeout' : null,
+          reason: seed.deployReason !== undefined ? seed.deployReason : seed.deployState === 'blocked' ? 'timeout' : null,
+          reason_code: seed.deployReasonCode ?? null,
+          message: seed.deployMessage ?? null,
+          next_action: seed.deployNextAction ?? null,
           waited_seconds: seed.waitedSeconds ?? null,
           pod_count: seed.pods?.length ?? null,
           label_selector: 'app=genet-qwen3-32b',
@@ -873,11 +893,13 @@ function seedTask(seed: TaskSeed): TaskDetail {
           queued_at: iso(seed.submittedMinAgo),
           ready_at: seed.deployState === 'ready' ? iso(Math.max(0, seed.submittedMinAgo - 4)) : null,
           cancel_requested_at: null,
-          failure: null,
+          failure: seed.deployFailure ?? null,
           uninstall:
-            isTerminalTask(seed.status) && seed.deploySpec
-              ? { state: seed.status === 'canceled' ? 'verified' : 'verified', verified_at: iso(1), cleanup_errors: [] }
-              : null,
+            seed.uninstall !== undefined
+              ? seed.uninstall
+              : isTerminalTask(seed.status) && seed.deploySpec && seed.deployRunner !== 'mock-deploy'
+                ? { state: 'verified', verified_at: iso(1), cleanup_errors: [] }
+                : null,
         }
       : null,
     pods: clone(seed.pods ?? []),
@@ -913,7 +935,7 @@ function seedTask(seed: TaskSeed): TaskDetail {
   state.manifests[taskId] = {
     task: {
       name: seed.name,
-      ...(seed.deploySpec ? { deploy: { runner: 'genet-deploy', version: '1.0.0', input: seed.deploySpec } } : {}),
+      ...(seed.deploySpec ? { deploy: { runner: seed.deployRunner ?? 'genet-deploy', version: seed.deployRunner === 'mock-deploy' ? '1.2.0' : '1.0.0', input: seed.deploySpec } } : {}),
       ...(seed.service ? { service: seed.service } : {}),
       precheck: 'auto',
       env: seed.env ?? {},
@@ -1253,6 +1275,159 @@ function seedAll(): void {
       },
     ],
   })
+
+  // #362：deploy 失败（被阻塞 / 超时）。#360 计划新增的 message / next_action / reason_code 在这里是 fixture：
+  // 摘要应优先展示可读 message / next_action；失败码与原始英文只进折叠诊断。
+  seedTask({
+    id: 't-20261105-0010',
+    name: 'qwen3-32b-deploy-timeout',
+    status: 'service_unavailable',
+    submittedBy: '陈一鸣',
+    submittedMinAgo: 48,
+    durationSec: 1814,
+    deploySpec: spec,
+    deployState: 'blocked',
+    waitedSeconds: 1800,
+    pods: [],
+    deployReason: 'timeout',
+    deployReasonCode: 'timeout',
+    deployMessage: '部署在时限内仍未就绪：集群没有足够的 NPU 资源创建服务 Pod。',
+    deployNextAction: '确认 NPU 资源释放后重新提交，或调低服务 Pod 的资源规格。',
+    deployFailure: {
+      code: 'DEPLOY_BLOCKED',
+      message: '部署超过部署窗口仍未就绪（deploy-state 最近快照 phase=deploying）',
+      detail: { reason: 'timeout', deploy_phase: 'deploying' },
+      retryable: true,
+    },
+    error: {
+      code: 'DEPLOY_BLOCKED',
+      message: '部署超过部署窗口仍未就绪（deploy-state 最近快照 phase=deploying）',
+      detail: { reason: 'timeout', deploy_phase: 'deploying' },
+      retryable: true,
+    },
+    runners: [
+      {
+        name: 'service-deploy', runner: 'genet-internal', role: 'deploy', status: 'failed',
+        startedMinAgo: 47, durationSec: 1800,
+        error: {
+          code: 'DEPLOY_BLOCKED',
+          message: '部署超过部署窗口仍未就绪（deploy-state 最近快照 phase=deploying）',
+          detail: { reason: 'timeout', deploy_phase: 'deploying' },
+          retryable: true,
+        },
+      },
+      { name: 'precheck', runner: 'endpoint-probe', role: 'pre_check', status: 'skipped', statusReason: 'upstream_abort' },
+      { name: 'accuracy-dataset-a', runner: 'aisbench-acc', status: 'skipped', statusReason: 'upstream_abort' },
+      { name: 'service-clean', runner: 'genet-internal', role: 'clean', status: 'succeeded', startedMinAgo: 16, durationSec: 14 },
+    ],
+    uninstall: { state: 'verified', verified_at: iso(16), cleanup_errors: [] },
+  })
+
+  // #362：deploy 失败，只有内部英文 reason（旧后端没有 message / next_action）——主文案按归类给中文，英文进诊断。
+  seedTask({
+    id: 't-20261105-0011',
+    name: 'qwen3-32b-deploy-failed',
+    status: 'failed',
+    submittedBy: '林知微',
+    submittedMinAgo: 72,
+    durationSec: 145,
+    deploySpec: spec,
+    deployState: 'blocked',
+    waitedSeconds: 125,
+    pods: [],
+    deployReason: 'genet call failed: release arg-bad-0001 is not visible (HTTP 500)',
+    deployFailure: {
+      code: 'DEPLOY_FAILED',
+      message: 'genet call failed: /api/open/helm/releases returned 500',
+      detail: { reason: 'genet_call_failed', deploy_phase: 'accepted' },
+      retryable: false,
+    },
+    error: {
+      code: 'DEPLOY_FAILED',
+      message: 'genet call failed: release arg-bad-0001 is not visible (HTTP 500)',
+      detail: { reason: 'genet_call_failed', deploy_phase: 'accepted' },
+      retryable: false,
+    },
+    runners: [
+      {
+        name: 'service-deploy', runner: 'genet-internal', role: 'deploy', status: 'failed',
+        startedMinAgo: 71, durationSec: 125,
+        error: {
+          code: 'DEPLOY_FAILED',
+          message: 'genet call failed: release arg-bad-0001 is not visible (HTTP 500)',
+          detail: { reason: 'genet_call_failed', deploy_phase: 'accepted' },
+          retryable: false,
+        },
+      },
+      { name: 'precheck', runner: 'endpoint-probe', role: 'pre_check', status: 'skipped', statusReason: 'upstream_abort' },
+      { name: 'accuracy-dataset-a', runner: 'aisbench-acc', status: 'skipped', statusReason: 'upstream_abort' },
+      { name: 'service-clean', runner: 'genet-internal', role: 'clean', status: 'succeeded', startedMinAgo: 57, durationSec: 13 },
+    ],
+    uninstall: { state: 'verified', verified_at: iso(57), cleanup_errors: [] },
+  })
+
+  // #362：测试通过但 clean 失败——清理失败不回溯 Task 终态，但结果页与结论都要说清“资源可能仍有残留”。
+  seedTask({
+    id: 't-20261105-0012',
+    name: 'qwen3-32b-clean-failed',
+    status: 'succeeded',
+    submittedBy: '林知微',
+    submittedMinAgo: 52,
+    durationSec: 200,
+    deploySpec: spec,
+    deployState: 'ready',
+    waitedSeconds: 36,
+    pods: PODS_SINGLE,
+    runners: [
+      { name: 'service-deploy', runner: 'genet-internal', role: 'deploy', status: 'succeeded', startedMinAgo: 51, durationSec: 30 },
+      { name: 'precheck', runner: 'endpoint-probe', role: 'pre_check', status: 'succeeded', startedMinAgo: 51, durationSec: 5 },
+      {
+        name: 'accuracy-dataset-a', runner: 'aisbench-acc', status: 'succeeded',
+        input: '{"dataset":"/data/gsm8k.jsonl","limit":200}', startedMinAgo: 50, durationSec: 120,
+      },
+      {
+        name: 'service-clean', runner: 'genet-internal', role: 'clean', status: 'failed', startedMinAgo: 47, durationSec: 16,
+        error: {
+          code: 'CLEANUP_FAILED',
+          message: '清理未通过校验：部署资源仍未完全释放',
+          detail: { reason: 'cleanup_verify_failed' },
+          retryable: true,
+        },
+      },
+    ],
+    uninstall: {
+      state: 'failed',
+      verified_at: null,
+      cleanup_errors: [
+        'release arg-mock0001 is still visible: GET /releases/arg-mock0001 -> 200',
+        'pod genet-qwen3-32b-0 is still running',
+      ],
+    },
+  })
+
+  // #362：mock-deploy 就绪但不创建集群 Pod（pod_count=0）——空 Pod 表要说“无需查看”，不是“还在排队”。
+  seedTask({
+    id: 't-20261105-0013',
+    name: 'mock-llm-smoke',
+    status: 'succeeded',
+    submittedBy: 'dev',
+    submittedMinAgo: 36,
+    durationSec: 48,
+    deploySpec: '{}',
+    deployRunner: 'mock-deploy',
+    deployState: 'ready',
+    waitedSeconds: 6,
+    modelName: 'mock-llm',
+    modelPath: '',
+    pods: [],
+    uninstall: null,
+    runners: [
+      { name: 'mock-deploy', runner: 'mock-deploy', role: 'deploy', status: 'succeeded', startedMinAgo: 35, durationSec: 6 },
+      { name: 'precheck', runner: 'endpoint-probe', role: 'pre_check', status: 'succeeded', startedMinAgo: 35, durationSec: 3 },
+      { name: 'smoke-acc', runner: 'aisbench-perf', status: 'succeeded', input: '{"concurrency":8}', startedMinAgo: 35, durationSec: 32 },
+    ],
+  })
+
   // 5) 服务不可用（pre_check 失败）
   seedTask({
     id: 't-20261105-0002',
@@ -1740,7 +1915,7 @@ function validateManifest(manifest: TaskManifest): ValidationIssue[] {
     issues.push({ path: 'task.service.url', code: 'VALIDATION_ERROR', message: 'service.url 必填' })
   }
   if ((body.runners?.length ?? 0) > 200) {
-    issues.push({ path: 'task.runners', code: 'TASK_TOO_LARGE', message: '单个 Task 最多 200 个 runner（§12.7）' })
+    issues.push({ path: 'task.runners', code: 'TASK_TOO_LARGE', message: '单个 Task 最多 200 个 Runner' })
   }
   body.runners?.forEach((spec, index) => {
     if (!spec.runner) {
@@ -1913,7 +2088,7 @@ function blockedDiagnosis(subject: string): BlockedDiagnosis {
     reason: '0/8 nodes are available: 8 Insufficient huawei.com/Ascend910.',
     source: 'k8s_event',
     since: iso(18),
-    hint: '需要 8 张 Ascend910（0/8 节点可调度）',
+    hint: '需要 8 张 Ascend910，当前 8 个节点都无法提供',
     evidence: [
       {
         source: 'k8s_event',
@@ -1930,12 +2105,53 @@ function blockedDiagnosis(subject: string): BlockedDiagnosis {
 function mockPoolStatus(): PoolStatus {
   const scenario = mockPoolScenario()
   const genetDown = scenario === 'tls_error'
+  const GiB = 1024 ** 3
   let devices: PoolStatus['pool']['devices'] = []
   if (scenario === 'blocked') {
     devices = [
       {
+        type: 'cpu',
+        short: 'CPU',
+        group: 'cpu',
+        unit: 'millicores',
+        is_share: false,
+        quota: 640_000,
+        physical: 576_000,
+        allocated: 192_000,
+        schedulable: 384_000,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'genet_queue',
+          quota: 'genet_queue',
+          allocated: 'genet_queue',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'memory',
+        short: '内存',
+        group: 'memory',
+        unit: 'bytes',
+        is_share: false,
+        quota: 1280 * GiB,
+        physical: 1152 * GiB,
+        allocated: 420 * GiB,
+        schedulable: 732 * GiB,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'genet_queue',
+          quota: 'genet_queue',
+          allocated: 'genet_queue',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
         type: 'huawei.com/Ascend910',
         short: 'Ascend910',
+        group: 'accelerator',
+        unit: 'count',
         is_share: false,
         quota: -1,
         physical: 64,
@@ -1951,8 +2167,67 @@ function mockPoolStatus(): PoolStatus {
         },
       },
       {
+        type: 'nvidia.com/gpu',
+        short: 'gpu',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: 8,
+        physical: 8,
+        allocated: 8,
+        schedulable: 0,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'genet_queue',
+          quota: 'genet_queue',
+          allocated: 'genet_queue',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'huawei.com/Ascend910C',
+        short: 'Ascend910C',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: 8,
+        physical: 8,
+        allocated: 3,
+        schedulable: 5,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'genet_queue',
+          quota: 'genet_queue',
+          allocated: 'genet_queue',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'huawei.com/Ascend950',
+        short: 'Ascend950',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: 8,
+        physical: 8,
+        allocated: 6,
+        schedulable: 2,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'genet_queue',
+          quota: 'genet_queue',
+          allocated: 'genet_queue',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
         type: 'genet.io/share-huawei.com-Ascend910',
         short: 'share-Ascend910',
+        group: 'share',
+        unit: 'count',
         is_share: true,
         quota: 32,
         physical: 32,
@@ -1968,19 +2243,155 @@ function mockPoolStatus(): PoolStatus {
     // 与后端 BuildPool 的行为一致：设备口径来自 K8s 节点 allocatable。
     devices = [
       {
-        type: 'huawei.com/Ascend910',
-        short: 'Ascend910',
+        type: 'cpu',
+        short: 'CPU',
+        group: 'cpu',
+        unit: 'millicores',
         is_share: false,
         quota: -1,
-        physical: 16,
-        allocated: -1,
-        schedulable: -1,
+        physical: 576_000,
+        allocated: 192_000,
+        schedulable: 384_000,
         overused: false,
         mismatch: false,
-        sources: { physical: 'k8s_node_allocatable', quota: 'unknown', allocated: 'unknown', schedulable: 'unknown' },
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'k8s_node_requests',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'memory',
+        short: '内存',
+        group: 'memory',
+        unit: 'bytes',
+        is_share: false,
+        quota: -1,
+        physical: 1152 * GiB,
+        allocated: 420 * GiB,
+        schedulable: 732 * GiB,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'k8s_node_requests',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'huawei.com/Ascend910',
+        short: 'Ascend910',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: -1,
+        physical: 64,
+        allocated: 8,
+        schedulable: 56,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'k8s_node_requests',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'huawei.com/Ascend910C',
+        short: 'Ascend910C',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: -1,
+        physical: 8,
+        allocated: 3,
+        schedulable: 5,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'k8s_node_requests',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'huawei.com/Ascend950',
+        short: 'Ascend950',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: -1,
+        physical: 8,
+        allocated: 6,
+        schedulable: 2,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'k8s_node_requests',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
+      },
+      {
+        type: 'nvidia.com/gpu',
+        short: 'gpu',
+        group: 'accelerator',
+        unit: 'count',
+        is_share: false,
+        quota: -1,
+        physical: 8,
+        allocated: 8,
+        schedulable: 0,
+        overused: false,
+        mismatch: false,
+        sources: {
+          physical: 'k8s_node_allocatable',
+          quota: 'unknown',
+          allocated: 'k8s_node_requests',
+          schedulable: 'k8s_node_allocatable_minus_requests',
+        },
       },
     ]
   } // empty → devices 保持 []
+  // 每个节点独立水位：CPU/内存每台一样；GPU 只在 gpu-1，Ascend910 只在 npu-1..8，
+  // 910C/950 又只分别出现在 npu-1 / npu-2（演示「总量够但单节点凑不齐」的差异）。
+  const nodeItems: NonNullable<PoolStatus['pool']['nodes']['items']> =
+    scenario === 'empty'
+      ? []
+      : Array.from({ length: 9 }, (_, index) => {
+          const name = index === 0 ? 'gpu-1' : `npu-${index}`
+          if (name === 'gpu-1') {
+            return {
+              name,
+              ready: true,
+              resources: [
+                { type: 'cpu', group: 'cpu' as const, unit: 'millicores' as const, total: 64_000, used: 32_000, available: 32_000 },
+                { type: 'memory', group: 'memory' as const, unit: 'bytes' as const, total: 128 * GiB, used: 96 * GiB, available: 32 * GiB },
+                { type: 'nvidia.com/gpu', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 8, available: 0 },
+              ],
+            }
+          }
+          return {
+            name,
+            ready: true,
+            resources: [
+              { type: 'cpu', group: 'cpu' as const, unit: 'millicores' as const, total: 64_000, used: 20_000, available: 44_000 },
+              { type: 'memory', group: 'memory' as const, unit: 'bytes' as const, total: 128 * GiB, used: 40.5 * GiB, available: 87.5 * GiB },
+              { type: 'huawei.com/Ascend910', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 1, available: 7 },
+              ...(name === 'npu-1'
+                ? [{ type: 'huawei.com/Ascend910C', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 3, available: 5 }]
+                : []),
+              ...(name === 'npu-2'
+                ? [{ type: 'huawei.com/Ascend950', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 6, available: 2 }]
+                : []),
+            ],
+          }
+        })
   const genetCounts = genetDown
     ? { running: -1, pending: -1, inqueue: -1, unknown: -1, completed: -1 }
     : { running: 1, pending: 0, inqueue: 2, unknown: 0, completed: 5 }
@@ -1998,8 +2409,8 @@ function mockPoolStatus(): PoolStatus {
       queue_present: !genetDown,
       nodes:
         scenario === 'empty'
-          ? { total: 0, ready: 0, selector: '', names: [] }
-          : { total: 9, ready: 9, selector: '', names: ['gpu-1', 'npu-1', 'npu-2', 'npu-3', 'npu-4', 'npu-5', 'npu-6', 'npu-7', 'npu-8'] },
+          ? { total: 0, ready: 0, selector: '', names: [], items: [] }
+          : { total: 9, ready: 9, selector: '', names: ['gpu-1', 'npu-1', 'npu-2', 'npu-3', 'npu-4', 'npu-5', 'npu-6', 'npu-7', 'npu-8'], items: nodeItems },
       devices,
       devices_known: devices.length > 0,
       workloads: {
@@ -2142,7 +2553,7 @@ function mockBlocked(): BlockedStatus {
         reason: 'waiting for gpu',
         source: 'genet_release',
         since: iso(15),
-        hint: '服务端点被阻塞（Genet callInfo.endpoint.status=blocked）',
+        hint: '服务端点暂时不可用，Genet 仍在为其等待资源',
         evidence: [{ source: 'genet_release', at: iso(15), text: 'callInfo.endpoint.status=blocked: waiting for gpu' }],
         attribution: 'release',
       },
@@ -2348,7 +2759,7 @@ export const mockApi: Api = {
     const runner = findRunner(task, seq, attemptNo)
     if (runner.role === 'clean') {
       throw new ApiClientError(409, {
-        code: 'CONFLICT', message: 'clean 是收口动作，不能跳过', retryable: false,
+        code: 'CONFLICT', message: '清理是任务收尾步骤，不能跳过', retryable: false,
         detail: { reason: 'clean_not_skippable', seq },
       })
     }
@@ -2895,17 +3306,17 @@ export const mockApi: Api = {
         truncated: false,
         next_offset: 0,
         message: deploying
-          ? '部署还在排队（Genet / Volcano 层），Pod 尚未创建 —— 等 Pod 起来后这里会按 Pod 分页签显示日志。'
+          ? 'Pod 还没创建，稍后会自动刷新。'
           : task.deploy
-            ? 'Pod 已被回收，日志随 Pod 一起消失（MVP 未落盘）。'
-            : '外接模式（无部署），没有部署 Pod 日志。',
+            ? 'Pod 已回收，没有可查看的日志。'
+            : '外接模式，没有部署 Pod 日志。',
       }
     }
 
     if (pods.length >= 2 && !query.pod) {
       throw new ApiClientError(409, {
         code: 'CONFLICT',
-        message: '该部署有多个 Pod，必须指定 pod 参数',
+        message: '请选择一个 Pod 查看日志。',
         detail: { reason: 'pod_ambiguous', available_pods: pods.map((pod) => pod.name) },
         retryable: false,
       })
@@ -3007,7 +3418,13 @@ export const mockApi: Api = {
         })
       }
     }
-    const byReason = { slot_waiting: 0, queue_full: 0, insufficient_resources: 0, gang_pending: 0 }
+    const byReason: WaitingReasonCounts = {
+      slot_waiting: 0,
+      global_limit: 0,
+      queue_full: 0,
+      insufficient_resources: 0,
+      gang_pending: 0,
+    }
     for (const runner of waitingRunners) byReason[runner.waiting_reason] += 1
 
     const active = Object.values(state.tasks).filter((t) => t.status === 'running').length

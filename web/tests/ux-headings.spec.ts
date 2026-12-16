@@ -11,10 +11,10 @@ import { expect, test } from '@playwright/test'
  */
 
 const ROUTES: Array<{ path: string; title: string }> = [
-  { path: '/', title: '概览' },
+  { path: '/', title: 'Task 列表' },
   { path: '/submit', title: '提交 Task' },
   { path: '/runners', title: 'Runner 目录' },
-  { path: '/clusters', title: '集群与队列' },
+  { path: '/clusters', title: '集群概览' },
   { path: '/deploy-yamls', title: '部署 YAML 库' },
   { path: '/docs', title: '文档' },
   { path: '/api', title: 'API' },

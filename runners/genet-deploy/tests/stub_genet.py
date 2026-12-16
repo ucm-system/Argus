@@ -9,7 +9,8 @@ stub Genet —— 内置 deploy/clean Runner 冒烟测试用的假 Genet OpenAPI
   GET    /api/open/helm/releases/{name}[?light=true]    → 200 {status, callInfo.endpoint, pods, ...} / 404
   GET    /api/open/helm/releases/{name}/pods            → 200 {items:[...]}（已删后仍可查，返回空）
   DELETE /api/open/helm/releases/{name}?keepHistory=&force= → 200 {message} / 404
-  GET    /api/open/queue                                → 200 {enabled, queue:{state,pending,inqueue,running}}
+  GET    /api/open/queue                                → 200 {enabled, queue:{state,pending,inqueue,running,...}}
+  GET    /api/open/queue/services                       → 200 {items:[QueueServiceItem]}（按当前 release 状态给 queued/running/blocked 项）
   GET    /__counters                                    → 各端点命中计数（测试断言用，免鉴权）
 
 鉴权：/api/open/* 需要 `Authorization: Bearer <--token>`，否则 401。
@@ -23,6 +24,12 @@ stub Genet —— 内置 deploy/clean Runner 冒烟测试用的假 Genet OpenAPI
   --delete-pending SEC     DELETE 后 SEC 秒 release 才真正消失（删除后验证循环）
   --pods-500               /pods 端点恒 500（R9：查询失败 ≠ 为空）
   --preinstall NAME        启动时预置一个已就绪 release（恢复场景 / clean 需删除场景）
+  --queue-services MODE    /api/open/queue/services 行为：auto（默认，按 release 状态返回项）|
+                           404 | 500 | missing（200 但 items 为空，模拟任务项缺失）
+  --legacy-queue           /api/open/queue 只返回旧形状 {enabled, queue:{state,pending,inqueue,running}}
+  --queue-running-after SEC  release 创建后 SEC 秒，任务项即报 running（即使 release 仍 pending-install；
+                           用于验证队列状态从 queued 变为 running 的日志/状态更新）
+  --queue-force-queued     任务项始终报 queued（即使 release 已 ready；用于验证排队字段/位次持久化）
 
 绑定 0.0.0.0（容器内经 host.docker.internal 访问宿主上的 stub），端口 0 时随机分配，
 绑定后向 stdout 打印 `STUB_PORT=<port>`（测试用该行取端口）。
@@ -45,7 +52,8 @@ class Store:
         self.args = args
         self.lock = threading.Lock()
         self.releases = {}   # name -> dict(created_at, ready_at, fail_at, delete_at)
-        self.counters = {"get_release": 0, "post_install": 0, "delete": 0, "get_pods": 0, "get_queue": 0, "fence_reject": 0}
+        self.counters = {"get_release": 0, "post_install": 0, "delete": 0, "get_pods": 0,
+                         "get_queue": 0, "get_queue_services": 0, "fence_reject": 0}
         for name in args.preinstall or []:
             self.releases[name] = {
                 "created_at": time.time(),
@@ -104,6 +112,77 @@ class Store:
                 "endpoint": {"status": "pending", "source": "service",
                              "message": "waiting for pods to become ready"}}
 
+    def queue_global(self):
+        """GET /api/open/queue：新形状带 queueName/poolType/queue 细节；--legacy-queue 回旧形状。"""
+        if self.args.legacy_queue:
+            return {"enabled": True, "schedulerName": "volcano",
+                    "queue": {"state": "Pending", "pending": 3, "inqueue": 1, "running": 2}}
+        return {"enabled": True, "schedulerName": "volcano", "metricsAvailable": True,
+                "poolType": "exclusive", "queueName": "genet-exclusive",
+                "queue": {"name": "genet-exclusive", "state": "Pending", "capability": "8",
+                          "allocated": 4, "pending": 3, "inqueue": 1, "running": 2,
+                          "runningServices": 1, "queuedServices": 2}}
+
+    def queue_items(self):
+        """GET /api/open/queue/services：按当前 release 状态返回任务级队列项。"""
+        out = []
+        now = time.time()
+        with self.lock:
+            names = list(self.releases.keys())
+        for name in names:
+            info = self.effective(name, now)
+            if info is None:
+                continue
+            status = info["status"]
+            running_early = (self.args.queue_running_after > 0
+                             and now - self.releases[name]["created_at"] >= self.args.queue_running_after)
+            item = {
+                "releaseName": name, "namespace": self.args.namespace,
+                "queueName": "genet-exclusive", "poolType": "exclusive",
+                "serviceType": "llm", "serviceName": f"{name}-mock-llm",
+                "workloadKind": "Deployment", "workloadName": f"{name}-mock-llm",
+                "podGroupName": f"{name}-engine-pg-0", "totalQueued": 5,
+            }
+            if self.args.queue_force_queued:
+                item.update({
+                    "queueStatus": "queued", "phase": "Inqueue", "queuePosition": 3,
+                    "waitingSeconds": 42, "blockReason": "insufficient resources (stub)",
+                    "podGroupConditions": [
+                        {"type": "Unschedulable", "status": "True",
+                         "reason": "InsufficientResources",
+                         "message": "stub: not enough accelerators"},
+                    ],
+                })
+            elif status == "deployed" or (status == "pending-install" and running_early):
+                item.update({
+                    "queueStatus": "running", "phase": "Running",
+                    "podGroupConditions": [
+                        {"type": "Ready", "status": "True", "reason": "PodGroupReady",
+                         "message": "all pods ready (stub)"},
+                    ],
+                })
+            elif status == "failed":
+                item.update({
+                    "queueStatus": "blocked", "phase": "Failed",
+                    "blockReason": "install failed (stub)",
+                    "podGroupConditions": [
+                        {"type": "Failed", "status": "True", "reason": "InstallFailed",
+                         "message": "install chart timeout (stub)"},
+                    ],
+                })
+            else:
+                item.update({
+                    "queueStatus": "queued", "phase": "Inqueue", "queuePosition": 3,
+                    "waitingSeconds": 42, "blockReason": "insufficient resources (stub)",
+                    "podGroupConditions": [
+                        {"type": "Unschedulable", "status": "True",
+                         "reason": "InsufficientResources",
+                         "message": "stub: not enough accelerators"},
+                    ],
+                })
+            out.append(item)
+        return out
+
 
 class Handler(BaseHTTPRequestHandler):
     store: Store = None  # 由 make_server 注入
@@ -147,9 +226,20 @@ class Handler(BaseHTTPRequestHandler):
                 s.counters["get_queue"] += 1
             if not self._authed():
                 return self._json(401, {"message": "invalid or missing API key"})
-            return self._json(200, {"enabled": True, "schedulerName": "volcano",
-                                    "queue": {"state": "Pending", "pending": 3,
-                                              "inqueue": 1, "running": 2}})
+            return self._json(200, s.queue_global())
+        if path == "/api/open/queue/services":
+            with s.lock:
+                s.counters["get_queue_services"] += 1
+            if not self._authed():
+                return self._json(401, {"message": "invalid or missing API key"})
+            mode = s.args.queue_services
+            if mode == "404":
+                return self._json(404, {"message": "unknown path (queue services not available in this Genet)"})
+            if mode == "500":
+                return self._json(500, {"message": "simulated queue services failure (stub)"})
+            if mode == "missing":
+                return self._json(200, {"items": []})
+            return self._json(200, {"items": s.queue_items()})
         m = re.fullmatch(r"/api/open/helm/releases/([^/]+)/pods", path)
         if m:
             with s.lock:
@@ -276,6 +366,14 @@ def main():
     ap.add_argument("--pods-500", action="store_true")
     ap.add_argument("--fence", type=int, default=0)   # 前 N 次 POST 返回 500 栅栏拒绝（issue #315A）
     ap.add_argument("--preinstall", action="append", default=[])
+    ap.add_argument("--queue-services", choices=["auto", "404", "500", "missing"], default="auto",
+                    help="/api/open/queue/services behavior (default: auto → task items from release state)")
+    ap.add_argument("--legacy-queue", action="store_true",
+                    help="GET /api/open/queue returns only the legacy watermark shape")
+    ap.add_argument("--queue-running-after", type=float, default=0.0,
+                    help="report the task queue item as running SEC seconds after release creation")
+    ap.add_argument("--queue-force-queued", action="store_true",
+                    help="keep the task queue item queued even after the release is ready")
     args = ap.parse_args()
 
     srv = make_server(args)
@@ -285,6 +383,8 @@ def main():
           f"ready-after={args.ready_after} fail-after={args.fail_after} "
           f"endpoint-blocked={args.endpoint_blocked} delayed-visible={args.delayed_visible} "
           f"delete-pending={args.delete_pending} pods-500={args.pods_500} "
+          f"queue-services={args.queue_services} legacy-queue={args.legacy_queue} "
+          f"queue-running-after={args.queue_running_after} "
           f"preinstall={args.preinstall}", flush=True)
     try:
         srv.serve_forever()

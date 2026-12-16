@@ -90,7 +90,7 @@ export function toApiError(e: unknown): ApiErrorBody {
     // fetch 在网络层失败时抛 TypeError：后端没起 / 代理不通
     return {
       code: 'ENDPOINT_UNREACHABLE',
-      message: '连不上控制面（检查后端是否在 8080，或 vite 代理）',
+      message: '连不上控制面，请检查网络后重试',
       detail: { reason: e.message },
       retryable: true,
     }
@@ -111,7 +111,7 @@ function fallbackForStatus(status: number): ApiErrorBody {
     409: ['CONFLICT', '对象状态已变化，请刷新后重试', false],
     413: ['VALIDATION_ERROR', '请求体超过 1 MiB', false],
     422: ['VALIDATION_ERROR', '请求内容校验未通过', false],
-    429: ['RESOURCE_EXHAUSTED', '请求过于频繁或槽位已满', true],
+    429: ['RESOURCE_EXHAUSTED', '请求过于频繁，或平台并发名额已满', true],
     500: ['INTERNAL_ERROR', '服务端内部错误', false],
     502: ['ENDPOINT_UNREACHABLE', '下游服务不可达', true],
     503: ['EXECUTOR_UNAVAILABLE', '执行侧不可用', true],

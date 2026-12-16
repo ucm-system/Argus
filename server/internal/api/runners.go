@@ -92,6 +92,10 @@ func (s *Server) handleGetRunnerVersion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	dto := toRunnerDTO(row)
-	dto.Latest = false
+	// 与 /runners 列表、/runners/{name} 共用同一判据：按语义化版本比较是否命中当前最新。
+	// 不能硬编码 false——最新版本详情也必须返回 latest:true（#349）。
+	if latest, lerr := s.st.Runners.GetLatest(ctx, nil, name); lerr == nil {
+		dto.Latest = latest.Version == row.Version
+	}
 	writeJSON(w, http.StatusOK, dto)
 }

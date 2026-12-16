@@ -781,7 +781,7 @@ func TestConnectErrorIsClean(t *testing.T) {
 func TestSubmitRejected(t *testing.T) {
 	f := newHappyPlane()
 	f.submitStatus = http.StatusBadRequest
-	f.submitBody = []byte(`{"code":"VALIDATION_ERROR","message":"runners[0].input 非法","detail":{"issues":[{"path":"runners[0].input","code":"INPUT_TYPE_MISMATCH","line":2,"message":"第 2 行字段 limit 期望 integer，实际 string"}]},"retryable":false,"trace_id":"tx"}`)
+	f.submitBody = []byte(`{"code":"VALIDATION_ERROR","message":"runners[0].input 非法","detail":{"issues":[{"path":"runners[0].input","code":"TYPE_MISMATCH","field":"limit","line":2,"message":"第 2 行字段 \"limit\" 类型为 string，声明为 integer"}]},"retryable":false,"trace_id":"tx"}`)
 	ts := startFake(t, f)
 
 	code, res, stderr := runCommand(t, []string{

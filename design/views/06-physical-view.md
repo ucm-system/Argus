@@ -79,7 +79,7 @@ flowchart LR
 | 单位 | 并发 permit 计数（默认 20） | 资源配额（卡 / CPU / 内存） |
 | 归责 / 动作 | 平台内（等独占 runner 结束、调 `AG_CONCURRENCY_MAX`） | 集群侧（找管理员扩卡 / 开队列 / 调 `minMember`） |
 | 可用性 | 永远可读 | 可能 `scheduler_unavailable` |
-| 第三类（部署排队） | 由 genet-deploy 的 `deploy-state.json` 承载（水位 + 已等待时长，无位次，D-46），在 Task 详情呈现，**不进本端点** | — |
+| 第三类（部署排队） | 由 genet-deploy 的 `deploy-state.json` 承载（全局水位 + 任务级队列状态 + 已等待时长；Genet 提供真实位次时展示，缺失为 null 不编造，D-46 旧裁决），在 Task 详情呈现，**不进本端点** | — |
 
 合成一张卡或一个"总排队 N"是**错的**：它会让"队列 Open 但本 runner 实际卡在端点独占"这种情况
 把用户支去扩队列。UI 上两张卡并列、标题带归属（`平台槽位（Argus）` / `Volcano 队列（只读快照，15s）`），

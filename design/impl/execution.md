@@ -398,7 +398,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 | `releaseName` 由调用方自造，正则 `^[a-z][a-z0-9-]{0,52}$`，Genet 不加 namespace 前缀 | runner 派生确定性 releaseName：`arg- + sha256(task_id:attempt_no)[:12]`，提交者非空时追加 `-<片段>`（issue #310/#334：**片段 = 邮箱前缀 slug 优先**（`domain.UserSlug`，截 16、超长 `-<sha8>` 尾缀），缺失回落工号片段——userName 合法进 podName，Pod 名前缀自带提交者；**hash 前缀不变**，幂等键与泄漏重放（§9.6）语义不变；邮箱快照冻结在 tasks（submitted_email），名字不随改名漂移；0.14.1 起平台另经 `AG_DEPLOY_RELEASE_NAME` 下发权威值，runner 优先采用）（**D-44，v1 前缀 `tp-` 废止**）；同 Task 同 attempt 恒等、跨 attempt 必不同 | `<G>/backend/internal/handlers/helm.go:36`、`:2696-2698`；`R-G:74` |
 | 拉起异步：202 后后台 goroutine 跑 `helm upgrade --install`，无作业号 | runner 只能凭自起 releaseName 轮询；POST 超时不代表没创建（先落 deploy-state 再轮询） | `helm.go:2981-2990`；`R-G:70`、`R-G:320` |
 | 同名再 POST → 400（`already has protected metadata`），不是幂等成功 | runner 恢复流程：先 `GET /releases/{name}`，200 → 直接轮询；404 且未过宽限 → 等待不重发 POST | `helm.go:2700-2718`；`R-G:320` |
-| 排队发生在 Volcano/PodGroup 层，Genet 只给水位计数、无位次 | deploy-state.json 不存位次（`queue{phase,pending,inqueue,running}`）；`queue_full/gang_pending/insufficient_resources` 平台从 CRD 读（§11） | `R-G:98-106`、`R-G:294` |
+| 排队发生在 Volcano/PodGroup 层；旧 Genet 只给全局水位计数、无位次；新 Genet 提供 `GET /api/open/queue/services`（read scope）返回任务级队列项：`queueStatus`、`phase`、`queuePosition`（可选，>0）、`waitingSeconds`、`blockReason`、`podGroupName`、`podGroupConditions` 等 | runner 低频采集任务级队列项（按 `releaseName` 匹配，namespace 已知时同时匹配 `namespace`），写进 `deploy-state.queue` 新字段；缺失/旧接口/失败时只保留全局水位（`position: null`，不伪造）；`queue_full/gang_pending/insufficient_resources` 平台仍从 CRD 读（§11） | `R-G:98-106`、`R-G:294`；Genet `backend/internal/models/queue_service_view.go`、`handlers/queue_service.go` |
 | 鉴权 `Authorization: Bearer <Open API Key>`（scope read/write）；无限流 | runner 5s connect / 10s 总超时；`values` 控在 100KB 内并写 digest 进 deploy-state | `<G>/backend/internal/auth/apikey.go:37-49`；`R-G:239-249` |
 | `values` / `templatePath` / `templateId` 三者不能全空（本地实测 400） | 平台提交校验不拦（语义归 runner），runner 在参数预检期发现全空 → 退出码 2（`DEPLOY_FAILED`，detail 记 Genet 原文） | §9.2 旧实测；`R-G` |
 | `package_type` 决定装哪个固定 chart（`stack` / `pd`） | `deploy` 描述里的包类型原样透传；本地/CI 一律 `stack`（D-53） | `<G>/helm.go`；实测 202→deployed→ready |
@@ -420,7 +420,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 1. 派生 `release_name = "arg-" + hex(sha256(task_id + ":" + attempt_no))[:12]`，提交者非空时追加 `-<片段>`（issue #310：userName 合法进 podName，与 domain.ReleaseNameWithUser 同式）；
 2. `GET /api/open/helm/releases/{name}`：200 → 进入轮询（恢复场景）；404 → `POST /api/open/helm/uc-packages/{stack|pd}/releases`（`noWait=true`）；POST 400 且文案含 `already has protected metadata` → 视为已存在，回到 GET；**Genet namespace identity fence 类 5xx 退避重试**（5 次/~60s，issue #315A：同 namespace 并发提交被栅栏拒，~1s 即释放——旧版只轮询必变 `release_not_visible` 且真因被掩盖）；其它 5xx/超时不断定未创建，进轮询；`release_not_visible` 终态的 failure.message 必须带 POST 失败上下文；
-3. **轮询**（单飞；前 30s 每 1s，之后 5s 起指数退避上限 15s；单请求 10s；404 宽限 `accepted_at + 180s` 按时间窗）每次改写 `$AG_OUTPUT_DIR/deploy-state.json`（temp + rename，≈30s 一份保底）：
+3. **轮询**（单飞；前 30s 每 1s，之后 5s 起指数退避上限 15s；单请求 10s；404 宽限 `accepted_at + 180s` 按时间窗）每次改写 `$AG_OUTPUT_DIR/deploy-state.json`（temp + rename，≈30s 一份保底）；每 5 轮一次 best-effort 队列观测：`GET /api/open/queue`（全局水位）+ `GET /api/open/queue/services`（任务级队列项，兼容降级）：
 
 ```json
 {
@@ -434,7 +434,15 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
   "model_path": "/mnt/model/X", "model_path_source": "spec_top_key",
   "served_model_name": "",                 // 只读展示字段，任何 phase 都写（issue #315B）
   "pods": [{ "name": "...", "role": "engine", "node": "...", "restarts": 0, "ready": false }],
-  "queue": { "phase": "Pending", "pending": 3, "inqueue": 1, "running": 2 },   // 无位次（D-46）
+  "queue": {
+    "phase": "Inqueue", "pending": 3, "inqueue": 1, "running": 2,
+    "position": 3,                          // 旧 Genet 无位次时为 null；新接口 queuePosition>0 时透传
+    "status": "queued", "name": "genet-exclusive", "pool_type": "exclusive",
+    "waiting_seconds": 42, "total_queued": 5,
+    "block_reason": "insufficient resources", "pod_group_name": "arg-xxx-engine-pg-0",
+    "conditions": [{ "type": "Unschedulable", "status": "True", "reason": "InsufficientResources", "message": "..." }],
+    "observed_at": "2026-12-16T10:00:00Z", "source": "genet:/api/open/queue+services"
+  },                                         // 任务级字段缺失时省略；旧快照仍可只有水位 + position:null
   "exports": null,
   "failure": null
 }
@@ -442,9 +450,9 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 4. 状态合成沿用 v1 调研结论（两根轴：helm `release.status` × `callInfo.endpoint.status`；`deployed` + `endpoint.status=pending` **不可**当 ready；`failed/superseded/uninstalling/uninstalled` 折叠为 `blocked`——平台五值没有 deploy `failed` 子态，D-47）；
 5. **ready**：`exports = {AG_SERVED_URL, AG_SERVED_MODEL_NAME, AG_DEPLOY_REF(=release_name+namespace)} + AG_MODEL_PATH（仅当解析到模型路径；未解析到不导出空值，issue #306）` 写进 deploy-state 并同时写 `$AG_OUTPUT_DIR/exports.env`，退出 **0**；
-6. **失败**：`failure = {code: DEPLOY_FAILED | DEPLOY_BLOCKED, reason, message}` 写进 deploy-state，退出 **1**（blocked / 不可用类）或 **2**（参数/凭据类错误）；平台按 §7.5 映射 Task 终态（`DEPLOY_FAILED` → `failed`；`DEPLOY_BLOCKED` → `service_unavailable`）。
+6. **失败**：`failure = {code: DEPLOY_FAILED | DEPLOY_BLOCKED, reason, reason_code, message, next_action}` 写进 deploy-state，退出 **1**（blocked / 不可用类）或 **2**（参数/凭据类错误）；平台按 §7.5 映射 Task 终态（`DEPLOY_FAILED` → `failed`；`DEPLOY_BLOCKED` → `service_unavailable`）。`reason` 保留旧归类 token，`reason_code` 给细分机器原因，`message` 为中文可读结论，`next_action` 为下一步建议；旧快照可缺省后两者。用户日志只输出进度/等待/可读结论，接口路径/原始响应/设计编号等写入 `raw/diagnostics.log`（`AG_DEPLOY_DEBUG=1` 同步 stderr）。
 
-**超窗**：runner 自己不再判超时——部署窗口是 runner 的执行时限（`AG_DEPLOY_TIMEOUT` 默认 72h），由平台 watchdog 终止（`RUNNER_TIMEOUT`）并按 deploy-state 最近快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（C-5.3）。
+**超时与终止**：部署窗口是 runner 的执行时限（`AG_DEPLOY_TIMEOUT` 默认 72h），由平台 watchdog / Job deadline 终止；只有明确的超时相位或 `DeadlineExceeded` 才按 `DEPLOY_BLOCKED(detail.reason=timeout, detail.reason_code=deploy_timeout)` 归类。runner 收到 SIGTERM/SIGINT 时先原子写终态快照（`phase=blocked` + 可读失败/终止原因、最后阶段、实际 `waited_seconds`）再退出，未到部署窗口不得伪称超时（`reason_code=terminated`/`interrupted`，用户取消为 `canceled`）；平台在取消/跳过/OOM/SIGKILL 等终态兜底时，也会把仍停在 `queued/accepted/deploying` 的可解析快照覆盖为 `blocked`，已有 `blocked`/`ready` 原样保留。普通 failed（如 SIGTERM exit 143）不得仅因快照没有 failure 就归因为部署超时（#361）。
 
 ### 9.3.1 exist-deploy 行为契约（外接服务接入，D-79）
 
@@ -487,7 +495,7 @@ type DeployState struct {
     WaitedSeconds                 int
     LabelSelector                 string   // 部署 Pod 日志采集（E-7.2）与 pods.json 的发现依据
     Pods                          []PodRef
-    Queue                         QueueWatermark   // 无位次
+    Queue                         QueueWatermark   // 全局水位 + 任务级队列状态（position 缺失为 nil；旧后端无位次）
     Exports                       map[string]string
     Failure                       *DeployFailure
 }
@@ -495,7 +503,7 @@ func Parse(b []byte) (*DeployState, error)          // 词法/结构校验；坏
 func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) error // 归档 deploy-state.json
 ```
 
-- controller 在 deploy runner `running` 期间每 ≈30s 读一次 runner 输出目录（NFS 直读）；成功读取即归档 + 比对 `phase` 变化发 `deploy.state_changed` 事件（水位/等待时长进 payload，无位次）；
+- controller 在 deploy runner `running` 期间每 ≈30s 读一次 runner 输出目录（NFS 直读）；成功读取即归档 + 比对 `phase` 变化发 `deploy.state_changed` 事件（水位/任务级队列状态/等待时长进 payload；位次缺失为 null，不伪造）；
 - 部署排队可见性（§6.9）由此承载：平台 `QUEUED` 的 `waiting_reason` 只表达平台侧等待，Genet 排队在 deploy 节点详情呈现；
 - `endpoint.status=ready` ≠ 可用（D-45）：服务门由管道下一个 runner（pre_check）承担（C-5.3.3）。
 
@@ -508,7 +516,7 @@ func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) 
 
 ### 9.7 genet-local（本地联调后端，D-43 沿用）
 
-- 形态：与真实 Genet 相同形状的 OpenAPI 假后端（`POST /api/open/helm/uc-packages/{type}/releases`、`GET/DELETE /api/open/helm/releases/{name}`、`/pods`、`/queue`），kind 环境里以 Pod 或宿主进程运行；
+- 形态：与真实 Genet 相同形状的 OpenAPI 假后端（`POST /api/open/helm/uc-packages/{type}/releases`、`GET/DELETE /api/open/helm/releases/{name}`、`/pods`、`/queue`、`/queue/services`），kind 环境里以 Pod 或宿主进程运行；
 - runner 经 env 指向它（`AG_GENET_LOCAL_URL` 类 runner 级配置，不是平台配置）；E2E 注入 401 / 5xx / 排队超时验证 §9.10 风险路径；
 - 真实 Genet 的接入只改 runner 的 env（地址 + Key），平台与契约零变化——这是"平台不直连 Genet"带来的解耦收益。
 
@@ -517,7 +525,7 @@ func (s *Store) ArchiveDeployState(ctx, taskID string, attemptNo int, b []byte) 
 | # | 风险 | 影响 | 应对 |
 |---|---|---|---|
 | R1 | **`ready` 不等于可服务**（endpoint.status 只看地址解析，`helm.go:855-928`） | 不探活会把 404/5xx 派给测试 runner | pre_check runner 是必需管道节点（C-5.3.3）；Runner 侧 warmup 预算（§5.11） |
-| R2 | **无排队位次**（只有水位计数） | UI 承诺"第 N 位"做不出来 | deploy-state 不存位次；展示"已等待时长 + 水位"（D-46） |
+| R2 | 旧 Genet **无排队位次**（只有水位计数）；新 Genet `GET /api/open/queue/services` 提供任务级队列状态，`queuePosition` 可选（缺失/0 = 无位次） | 不能假定总有位次；旧后端下 UI 只能展示"已等待时长 + 水位" | deploy-state.queue 原样透传任务级字段；缺失/旧接口/失败时 `position: null`、不消费不存在的字段，UI 不编造（D-46 旧裁决保留，新接口为增强来源） |
 | R3 | **`queued/accepted/deploying` 靠推断**（Genet 无受理事件） | 状态可能"卡在 accepted"或"跳过 deploying" | deploy-state `state_detail` 写明判据；UI/排障手册标注启发式 |
 | R4 | **每日 23:00 Genet GC 可能挂起长驻服务**（`cleanup/lifecycle.go`，未见 Helm release 豁免） | 长测跨夜服务消失 | 必须实测 release 跨 23:00；必要时 Genet 侧加 protected-until |
 | R5 | **取消只在 DELETE 一条路上**（release 未出现 404、install 在飞 409/500） | 残留长驻 release | clean 幂等重试 + 平台对账扫描重放（§9.6） |

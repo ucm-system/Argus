@@ -275,7 +275,7 @@ export function DeployYamlLibraryPage() {
           entries.error && !entries.data ? null : (
             <EmptyState
               title={query ? `没有匹配「${query}」的条目` : '库里还没有条目'}
-              description="新建一条条目，把一份可跑的部署描述（values）收进来；之后每次调整都追加新版本。"
+              description="新增一份已跑通的部署 YAML；之后每次修改都会追加新版本。"
             />
           )
         ) : (
@@ -392,7 +392,7 @@ export function DeployYamlLibraryPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="新建部署 YAML 条目"
-        description="元数据用于检索；yaml 是首版（v1），之后只能追加新版本。"
+        description="元数据用于检索；YAML 保存后只能追加新版本。"
         size="xl"
         initialFocus="field"
         footer={
@@ -445,7 +445,7 @@ export function DeployYamlLibraryPage() {
         open={editing !== null}
         onClose={() => setEditing(null)}
         title={editing ? `编辑元数据：#${editing.seq}` : '编辑元数据'}
-        description="只改元数据；yaml 版本不可改（要换 yaml 请新增版本）。"
+        description="只改元数据；要换 YAML 请新增版本。"
         initialFocus="field"
         footer={
           <>
@@ -475,7 +475,7 @@ export function DeployYamlLibraryPage() {
         open={versionTarget !== null}
         onClose={() => setVersionTarget(null)}
         title={versionTarget ? `新增版本：#${versionTarget.seq} ${versionTarget.model}` : '新增版本'}
-        description="版本追加式不可变：保存后历史版本原样保留，不能改写或删除。"
+        description="版本不可修改；历史版本会一直保留。"
         size="xl"
         initialFocus="field"
         footer={
@@ -515,7 +515,7 @@ export function DeployYamlLibraryPage() {
         open={archiveTarget !== null}
         onClose={() => setArchiveTarget(null)}
         title="归档这个条目？"
-        description="归档后列表不再显示它；行与全部版本仍保留在库里（不可恢复）。"
+        description="归档后列表不再显示它；记录仍保留（不可恢复）。"
         footer={
           <>
             <Button onClick={() => setArchiveTarget(null)}>取消</Button>
