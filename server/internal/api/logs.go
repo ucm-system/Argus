@@ -74,13 +74,23 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 	dir := filepath.Join(s.runnerDirForRun(rr), "logs")
 	files := pickLogFiles(dir, stream)
 	if len(files) == 0 {
-		fail(w, r, http.StatusNotFound, domain.CodeNotFound, "日志尚未产出", map[string]any{
-			"reason":     "log_not_ready",
+		detail := map[string]any{
 			"task_id":    rr.TaskID,
 			"attempt_no": rr.AttemptNo,
 			"runner_seq": rr.Seq,
 			"stream":     stream,
-		}, true)
+		}
+		// #370：终态 runner（或终态 Task 下不会再写的 runner）缺失/为空/只有错误文本的
+		// stream 不可能再产出日志——404 但不可重试，避免误导 Agent 反复轮询。
+		// 运行中的 runner 仍可能只是日志尚未 flush，保持可重试的 log_not_ready。
+		if s.runnerLogsFinalForRequest(r, rr) {
+			detail["reason"] = "stream_absent"
+			fail(w, r, http.StatusNotFound, domain.CodeNotFound,
+				"该流未产生日志，无需重试", detail, false)
+			return
+		}
+		detail["reason"] = "log_not_ready"
+		fail(w, r, http.StatusNotFound, domain.CodeNotFound, "日志尚未产出", detail, true)
 		return
 	}
 
@@ -99,6 +109,33 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+// runnerLogsFinal 报告该 runner 的日志是否已确定不会再写：
+// runner 自身已终态，或所属 Task 已终态（Task 结束后该 runner 不会再产出日志）。
+// 运行中/排队中的 runner 且 Task 未终态时，日志可能只是还没 flush，必须保持可重试。
+func runnerLogsFinal(rr *store.RunnerRun, taskStatus string) bool {
+	if rr != nil && domain.TerminalRunnerStatus(domain.RunnerStatus(rr.Status)) {
+		return true
+	}
+	return domain.TerminalTaskStatus(domain.TaskStatus(taskStatus))
+}
+
+// runnerLogsFinalForRequest 只在日志缺失且 runner 自身未终态时按需查一次所属 Task
+// （正常日志读取路径没有额外查询）。查不到（单测无 store / 读取失败）时按未终态
+// 处理，退回可重试的 log_not_ready——附加判据不应让日志端点变成 500。
+func (s *Server) runnerLogsFinalForRequest(r *http.Request, rr *store.RunnerRun) bool {
+	if runnerLogsFinal(rr, "") {
+		return true
+	}
+	if s.st == nil || s.st.Tasks == nil {
+		return false
+	}
+	task, err := s.st.Tasks.Get(r.Context(), nil, rr.TaskID)
+	if err != nil {
+		return false
+	}
+	return runnerLogsFinal(rr, task.Status)
 }
 
 // pickLogFiles 按优先级选日志文件：
