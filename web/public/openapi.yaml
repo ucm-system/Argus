@@ -1085,8 +1085,9 @@ paths:
         `pods[].containers[]` 列出每个 Pod 已有日志的容器。`log_dir` 是日志目录相对 Task 目录的
         引用，下载落盘日志用它拼路径（不要自己猜目录布局）。
 
-        `gaps[]` 是**事实缺口**，不是错误：Pod 重启过（`restart_count > 0`）或 Pod 晚于 deploy 受理才启动，
-        都会产出一条，解释"这里为什么断"。平台**不假装日志连续**。
+        `gaps[]` 是**事实缺口**，不是错误：覆盖容器重启、日志流异常断开/重连、采集中断后恢复、
+        Pod 终止后恢复等真实事实，解释"这里为什么断"。正常结束不会产生缺口，0 Pod / 外接模式为空数组；
+        平台**不假装日志连续**。详见 `DeployLogGap`。
       tags: [tasks]
       parameters:
         - $ref: '#/components/parameters/TaskId'
@@ -1319,6 +1320,14 @@ paths:
         翻页用 `offset` + `limit`，同一坐标系由响应头 `X-Log-Offset`（本次结束处的字节偏移，下次从这里继续）
         与 `X-Log-Coverage`（本次覆盖的时间段 `<start>/<end>`）交代。**日志不走 SSE**——那会把它变成
         大流量通道；超过 10k 行由前端虚拟滚动。
+        Runner 日志只包含该 runner 自身的输出：`stdout.log` 可用时优先返回它；deploy runner 在 `stdout.log`
+        尚未产生时只回退自身的 `deploy.log`，**绝不拼接同目录的服务 Pod 日志**（这类日志只通过
+        `GET /tasks/{task_id}/deploy/logs` 读取，保证字节偏移稳定）。test / pre_check / clean runner
+        仍只回退自身可读的其它日志，`stderr` 缺失不会回退到 `stdout` 或 `deploy.log`。
+        日志缺失时返回 404 `NOT_FOUND`，`detail` 含 `task_id` / `attempt_no` / `runner_seq` / `stream` / `reason`：
+        runner 或所属 Task 尚未终态、日志可能还没写出时 `detail.reason=log_not_ready`、`retryable=true`，可稍后重试；
+        runner 已终态（或 Task 已终态、该 runner 不会再写）而请求的流不存在、为空或仅含 K8s/containerd
+        错误文本时 `detail.reason=stream_absent`、`retryable=false`，message 为「该流未产生日志，无需重试」。
       tags: [tasks]
       parameters:
         - $ref: '#/components/parameters/TaskId'
@@ -1327,7 +1336,7 @@ paths:
         - name: stream
           in: query
           required: false
-          description: 选择 stdout 或 stderr；缺省返回合并流
+          description: 选择 stdout 或 stderr；缺省为 stdout。stderr 只读 stderr.log，不存在时不回退到 stdout 或 deploy.log
           schema:
             type: string
             enum: [stdout, stderr]
@@ -1578,6 +1587,8 @@ paths:
       summary: 指定 attempt 的 runner 日志（text/plain）
       description: |
         与 Task 级日志端点同构；参数与响应头一致（`X-Log-Offset` / `X-Log-Coverage`）。
+        日志只含该 runner 自身输出，deploy runner 的 fallback 不含服务 Pod 日志；终态语义与 Task 级一致：
+        未终态且尚未写出为可重试 `log_not_ready`，已终态无该流为不可重试 `stream_absent`。
       tags: [attempts]
       parameters:
         - $ref: '#/components/parameters/TaskId'
@@ -1586,7 +1597,7 @@ paths:
         - name: stream
           in: query
           required: false
-          description: 选择 stdout 或 stderr；缺省返回合并流
+          description: 选择 stdout 或 stderr；缺省为 stdout。stderr 只读 stderr.log，不存在时不回退到 stdout 或 deploy.log
           schema:
             type: string
             enum: [stdout, stderr]
@@ -4679,7 +4690,9 @@ components:
         entries:
           type: array
           description: |
-            本次返回的日志段（所选 Pod / 容器的一段连续行；`window: "full"` 时恰一条）
+            本次返回的日志段。有可读行时 `window: "full"` 恰返回一条连续段（`window: "tail"` 也是
+            该窗口的一条）；`offset` 已到 EOF、`tail_lines` 没有可读行等无新行场景返回空数组 `[]`，
+            不再返回 `line_count:0,text:""` 的占位条目（避免前端把空块当已消费而丢后续真实日志）。
           items:
             $ref: '#/components/schemas/DeployLogEntry'
         gaps:

@@ -80,6 +80,8 @@ export interface ValidationIssue {
   code: string
   message: string
   line?: number
+  /** jsonl 输入校验失败时对应的字段名 */
+  field?: string
 }
 
 /** 统一分页信封（`TaskList` / `AttemptList` / `RunnerExecutionList` / `RunnerList` / `EventList`）。 */
