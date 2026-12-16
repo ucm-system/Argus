@@ -3,8 +3,9 @@ import { Download, ExternalLink } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
-import type { ApiErrorBody, Artifact, RunnerExecution } from '@/api/types'
+import type { ApiErrorBody, Artifact, RunnerExecution, TaskDetail } from '@/api/types'
 import { parseCsv } from '@/components/app/ArtifactViewer'
+import { DeploySummary } from '@/components/app/DeploySummary'
 import { MetricsTable } from '@/components/app/MetricsTable'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -162,14 +163,21 @@ function TextResult({ taskId, artifact, format }: { taskId: string; artifact: Ar
 }
 
 export function RunnerResultPanel({
-  taskId,
+  task,
   runner,
   artifacts,
+  version = 0,
+  onViewLogs,
 }: {
-  taskId: string
+  task: TaskDetail
   runner: RunnerExecution
   artifacts: Artifact[]
+  /** 事件版本：部署摘要据此重拉 /tasks/{id}/deploy 快照 */
+  version?: number
+  /** 切到当前步骤的「日志」页签；部署/清理摘要的下一步动作 */
+  onViewLogs?: () => void
 }) {
+  const taskId = task.id
   const found = useMemo(() => resultArtifactsOf(artifacts), [artifacts])
   const available = (['html', 'csv', 'json'] as const).filter((format) => found[format])
   const [format, setFormat] = useState<ResultFormat>('html')
@@ -179,16 +187,21 @@ export function RunnerResultPanel({
     setFormat(found.html ? 'html' : found.csv ? 'csv' : 'json')
   }, [runner.seq, found.html?.path, found.csv?.path, found.json?.path])
 
+  // #362：deploy / clean 角色按契约不产出 result.*；用部署快照渲染人读摘要，替换死胡同空态。
+  // 不只看「没有结果文件」分支：跳过 / 取消 / 失败等系统步骤同样要有清晰结论与下一步。
+  if (runner.role === 'deploy' || runner.role === 'clean') {
+    return <DeploySummary task={task} runner={runner} version={version} onViewLogs={onViewLogs} />
+  }
+
   if (runner.status === 'skipped') {
     return <EmptyState title="该执行项未运行" description="前序失败、取消或手动跳过时，没有结果是正常状态。" />
   }
   if (runner.status === 'canceled') return <EmptyState title="执行被终止" description="已生成的文件仍可在「文件」中查看。" />
   if (available.length === 0) {
-    const system = runner.role === 'deploy' || runner.role === 'clean'
     return (
       <EmptyState
-        title={system ? '系统步骤没有测试结果' : runner.status === 'running' ? '结果尚未生成' : '没有结果文件'}
-        description={system ? '部署与清理信息见「日志」和「执行信息」。' : '已产出的其它文件仍可在「文件」中查看。'}
+        title={runner.status === 'running' ? '结果尚未生成' : '没有结果文件'}
+        description="已产出的其它文件仍可在「文件」中查看。"
       />
     )
   }

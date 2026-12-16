@@ -38,6 +38,7 @@ import type {
   DeployLogs,
   DeployPod,
   DeploySnapshot,
+  DeployUninstall,
   DeployYamlCreateRequest,
   DeployYamlDetail,
   DeployYamlEntry,
@@ -304,13 +305,13 @@ function endpointKeyOf(url: string): string {
   }
 }
 
-function endpointOf(url: string, modelName: string, source: Endpoint['source'], deployRef?: string): Endpoint {
+function endpointOf(url: string, modelName: string, source: Endpoint['source'], deployRef?: string, modelPath = ''): Endpoint {
   return {
     url,
     key: endpointKeyOf(url),
     source,
     model_name: modelName,
-    model_path: '',
+    model_path: modelPath,
     protocol: 'http',
     deploy_ref: deployRef ?? null,
   }
@@ -670,9 +671,22 @@ interface TaskSeed {
   durationSec?: number
   /** deploy 模式（含 Genet 部署描述原文）；不填则看 service */
   deploySpec?: string
+  /** 部署方 runner（默认 genet-deploy；mock-deploy 用于验证 ready 但 pod_count=0） */
+  deployRunner?: string
+  /** mock 部署成功后回填的模型名 / 模型路径（endpoint 的可见事实） */
+  modelName?: string
+  modelPath?: string
   deployState?: 'queued' | 'accepted' | 'deploying' | 'ready' | 'blocked'
   waitedSeconds?: number
   pods?: DeployPod[]
+  /** #362 / #360 fixture：部署失败归类与可选的人读字段（旧后端没有 message/next_action 时也要可读） */
+  deployReason?: string | null
+  deployReasonCode?: string | null
+  deployMessage?: string | null
+  deployNextAction?: string | null
+  deployFailure?: Failure | null
+  /** 拆除收口覆盖（clean 失败 fixture）；undefined = 按原种子规则（genet 终态即 verified） */
+  uninstall?: DeployUninstall | null
   /** 外接模式（service）：直接给已有服务 */
   service?: { url: string; model_name?: string; model_path?: string }
   error?: Failure
@@ -804,7 +818,9 @@ function isTerminalTask(status: TaskStatus): boolean {
 function seedTask(seed: TaskSeed): TaskDetail {
   const taskId = seed.id
   const endpoint: Endpoint | null = seed.deploySpec
-    ? endpointOf('http://10.0.1.20:8000/v1', 'Qwen3-32B', 'genet', 'arg-mock0001')
+    ? (seed.deployState ?? 'ready') === 'ready'
+      ? endpointOf('http://10.0.1.20:8000/v1', seed.modelName ?? 'Qwen3-32B', 'genet', 'arg-mock0001', seed.modelPath ?? '/models/Qwen3-32B')
+      : null
     : seed.service
       ? endpointOf(seed.service.url, seed.service.model_name ?? 'Qwen3-32B', 'service')
       : null
@@ -853,8 +869,8 @@ function seedTask(seed: TaskSeed): TaskDetail {
     task_id: taskId,
     deploy: seed.deploySpec
       ? {
-          runner: 'genet-deploy',
-          version: '1.0.0',
+          runner: seed.deployRunner ?? 'genet-deploy',
+          version: seed.deployRunner === 'mock-deploy' ? '1.2.0' : '1.0.0',
           input: seed.deploySpec,
           spec_digest: 'sha256:9f2a',
           namespace: 'argus',
@@ -862,7 +878,10 @@ function seedTask(seed: TaskSeed): TaskDetail {
           deploy_state_ref: `attempts/${attemptNo}/deploy-state.json`,
           phase: seed.deployState ?? 'ready',
           genet_status: (seed.deployState ?? 'ready') === 'ready' ? 'deployed' : 'pending-install',
-          reason: seed.deployState === 'blocked' ? 'timeout' : null,
+          reason: seed.deployReason !== undefined ? seed.deployReason : seed.deployState === 'blocked' ? 'timeout' : null,
+          reason_code: seed.deployReasonCode ?? null,
+          message: seed.deployMessage ?? null,
+          next_action: seed.deployNextAction ?? null,
           waited_seconds: seed.waitedSeconds ?? null,
           pod_count: seed.pods?.length ?? null,
           label_selector: 'app=genet-qwen3-32b',
@@ -874,11 +893,13 @@ function seedTask(seed: TaskSeed): TaskDetail {
           queued_at: iso(seed.submittedMinAgo),
           ready_at: seed.deployState === 'ready' ? iso(Math.max(0, seed.submittedMinAgo - 4)) : null,
           cancel_requested_at: null,
-          failure: null,
+          failure: seed.deployFailure ?? null,
           uninstall:
-            isTerminalTask(seed.status) && seed.deploySpec
-              ? { state: seed.status === 'canceled' ? 'verified' : 'verified', verified_at: iso(1), cleanup_errors: [] }
-              : null,
+            seed.uninstall !== undefined
+              ? seed.uninstall
+              : isTerminalTask(seed.status) && seed.deploySpec && seed.deployRunner !== 'mock-deploy'
+                ? { state: 'verified', verified_at: iso(1), cleanup_errors: [] }
+                : null,
         }
       : null,
     pods: clone(seed.pods ?? []),
@@ -914,7 +935,7 @@ function seedTask(seed: TaskSeed): TaskDetail {
   state.manifests[taskId] = {
     task: {
       name: seed.name,
-      ...(seed.deploySpec ? { deploy: { runner: 'genet-deploy', version: '1.0.0', input: seed.deploySpec } } : {}),
+      ...(seed.deploySpec ? { deploy: { runner: seed.deployRunner ?? 'genet-deploy', version: seed.deployRunner === 'mock-deploy' ? '1.2.0' : '1.0.0', input: seed.deploySpec } } : {}),
       ...(seed.service ? { service: seed.service } : {}),
       precheck: 'auto',
       env: seed.env ?? {},
@@ -1254,6 +1275,159 @@ function seedAll(): void {
       },
     ],
   })
+
+  // #362：deploy 失败（被阻塞 / 超时）。#360 计划新增的 message / next_action / reason_code 在这里是 fixture：
+  // 摘要应优先展示可读 message / next_action；失败码与原始英文只进折叠诊断。
+  seedTask({
+    id: 't-20261105-0010',
+    name: 'qwen3-32b-deploy-timeout',
+    status: 'service_unavailable',
+    submittedBy: '陈一鸣',
+    submittedMinAgo: 48,
+    durationSec: 1814,
+    deploySpec: spec,
+    deployState: 'blocked',
+    waitedSeconds: 1800,
+    pods: [],
+    deployReason: 'timeout',
+    deployReasonCode: 'timeout',
+    deployMessage: '部署在时限内仍未就绪：集群没有足够的 NPU 资源创建服务 Pod。',
+    deployNextAction: '确认 NPU 资源释放后重新提交，或调低服务 Pod 的资源规格。',
+    deployFailure: {
+      code: 'DEPLOY_BLOCKED',
+      message: '部署超过部署窗口仍未就绪（deploy-state 最近快照 phase=deploying）',
+      detail: { reason: 'timeout', deploy_phase: 'deploying' },
+      retryable: true,
+    },
+    error: {
+      code: 'DEPLOY_BLOCKED',
+      message: '部署超过部署窗口仍未就绪（deploy-state 最近快照 phase=deploying）',
+      detail: { reason: 'timeout', deploy_phase: 'deploying' },
+      retryable: true,
+    },
+    runners: [
+      {
+        name: 'service-deploy', runner: 'genet-internal', role: 'deploy', status: 'failed',
+        startedMinAgo: 47, durationSec: 1800,
+        error: {
+          code: 'DEPLOY_BLOCKED',
+          message: '部署超过部署窗口仍未就绪（deploy-state 最近快照 phase=deploying）',
+          detail: { reason: 'timeout', deploy_phase: 'deploying' },
+          retryable: true,
+        },
+      },
+      { name: 'precheck', runner: 'endpoint-probe', role: 'pre_check', status: 'skipped', statusReason: 'upstream_abort' },
+      { name: 'accuracy-dataset-a', runner: 'aisbench-acc', status: 'skipped', statusReason: 'upstream_abort' },
+      { name: 'service-clean', runner: 'genet-internal', role: 'clean', status: 'succeeded', startedMinAgo: 16, durationSec: 14 },
+    ],
+    uninstall: { state: 'verified', verified_at: iso(16), cleanup_errors: [] },
+  })
+
+  // #362：deploy 失败，只有内部英文 reason（旧后端没有 message / next_action）——主文案按归类给中文，英文进诊断。
+  seedTask({
+    id: 't-20261105-0011',
+    name: 'qwen3-32b-deploy-failed',
+    status: 'failed',
+    submittedBy: '林知微',
+    submittedMinAgo: 72,
+    durationSec: 145,
+    deploySpec: spec,
+    deployState: 'blocked',
+    waitedSeconds: 125,
+    pods: [],
+    deployReason: 'genet call failed: release arg-bad-0001 is not visible (HTTP 500)',
+    deployFailure: {
+      code: 'DEPLOY_FAILED',
+      message: 'genet call failed: /api/open/helm/releases returned 500',
+      detail: { reason: 'genet_call_failed', deploy_phase: 'accepted' },
+      retryable: false,
+    },
+    error: {
+      code: 'DEPLOY_FAILED',
+      message: 'genet call failed: release arg-bad-0001 is not visible (HTTP 500)',
+      detail: { reason: 'genet_call_failed', deploy_phase: 'accepted' },
+      retryable: false,
+    },
+    runners: [
+      {
+        name: 'service-deploy', runner: 'genet-internal', role: 'deploy', status: 'failed',
+        startedMinAgo: 71, durationSec: 125,
+        error: {
+          code: 'DEPLOY_FAILED',
+          message: 'genet call failed: release arg-bad-0001 is not visible (HTTP 500)',
+          detail: { reason: 'genet_call_failed', deploy_phase: 'accepted' },
+          retryable: false,
+        },
+      },
+      { name: 'precheck', runner: 'endpoint-probe', role: 'pre_check', status: 'skipped', statusReason: 'upstream_abort' },
+      { name: 'accuracy-dataset-a', runner: 'aisbench-acc', status: 'skipped', statusReason: 'upstream_abort' },
+      { name: 'service-clean', runner: 'genet-internal', role: 'clean', status: 'succeeded', startedMinAgo: 57, durationSec: 13 },
+    ],
+    uninstall: { state: 'verified', verified_at: iso(57), cleanup_errors: [] },
+  })
+
+  // #362：测试通过但 clean 失败——清理失败不回溯 Task 终态，但结果页与结论都要说清“资源可能仍有残留”。
+  seedTask({
+    id: 't-20261105-0012',
+    name: 'qwen3-32b-clean-failed',
+    status: 'succeeded',
+    submittedBy: '林知微',
+    submittedMinAgo: 52,
+    durationSec: 200,
+    deploySpec: spec,
+    deployState: 'ready',
+    waitedSeconds: 36,
+    pods: PODS_SINGLE,
+    runners: [
+      { name: 'service-deploy', runner: 'genet-internal', role: 'deploy', status: 'succeeded', startedMinAgo: 51, durationSec: 30 },
+      { name: 'precheck', runner: 'endpoint-probe', role: 'pre_check', status: 'succeeded', startedMinAgo: 51, durationSec: 5 },
+      {
+        name: 'accuracy-dataset-a', runner: 'aisbench-acc', status: 'succeeded',
+        input: '{"dataset":"/data/gsm8k.jsonl","limit":200}', startedMinAgo: 50, durationSec: 120,
+      },
+      {
+        name: 'service-clean', runner: 'genet-internal', role: 'clean', status: 'failed', startedMinAgo: 47, durationSec: 16,
+        error: {
+          code: 'CLEANUP_FAILED',
+          message: '清理未通过校验：部署资源仍未完全释放',
+          detail: { reason: 'cleanup_verify_failed' },
+          retryable: true,
+        },
+      },
+    ],
+    uninstall: {
+      state: 'failed',
+      verified_at: null,
+      cleanup_errors: [
+        'release arg-mock0001 is still visible: GET /releases/arg-mock0001 -> 200',
+        'pod genet-qwen3-32b-0 is still running',
+      ],
+    },
+  })
+
+  // #362：mock-deploy 就绪但不创建集群 Pod（pod_count=0）——空 Pod 表要说“无需查看”，不是“还在排队”。
+  seedTask({
+    id: 't-20261105-0013',
+    name: 'mock-llm-smoke',
+    status: 'succeeded',
+    submittedBy: 'dev',
+    submittedMinAgo: 36,
+    durationSec: 48,
+    deploySpec: '{}',
+    deployRunner: 'mock-deploy',
+    deployState: 'ready',
+    waitedSeconds: 6,
+    modelName: 'mock-llm',
+    modelPath: '',
+    pods: [],
+    uninstall: null,
+    runners: [
+      { name: 'mock-deploy', runner: 'mock-deploy', role: 'deploy', status: 'succeeded', startedMinAgo: 35, durationSec: 6 },
+      { name: 'precheck', runner: 'endpoint-probe', role: 'pre_check', status: 'succeeded', startedMinAgo: 35, durationSec: 3 },
+      { name: 'smoke-acc', runner: 'aisbench-perf', status: 'succeeded', input: '{"concurrency":8}', startedMinAgo: 35, durationSec: 32 },
+    ],
+  })
+
   // 5) 服务不可用（pre_check 失败）
   seedTask({
     id: 't-20261105-0002',

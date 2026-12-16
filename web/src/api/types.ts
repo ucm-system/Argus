@@ -68,6 +68,10 @@ export interface Failure {
   message: string
   detail?: Record<string, unknown>
   retryable: boolean
+  /** 可选：面向用户的下一步建议（#360 新增字段；旧后端缺省时由前端按错误码给出建议） */
+  next_action?: string | null
+  /** 可选：机器可读的失败归类（#360 新增字段；旧后端缺省） */
+  reason_code?: string | null
 }
 
 /** `ValidationIssue` schema：`detail.issues[]` 的一项（jsonl 带 `line`）。 */
@@ -215,6 +219,17 @@ export interface Deploy {
   /** 部署失败详情：code ∈ {DEPLOY_FAILED, DEPLOY_BLOCKED}（D-47） */
   failure?: Failure | null
   uninstall?: DeployUninstall | null
+  /**
+   * 以下为 #360 计划新增的可选可读字段（旧后端缺省；`additionalProperties: true`，前端按缺省处理）：
+   * `message` / `next_action` 面向用户，`reason_code` 给机器；读不到时回退到既有 reason / failure 归类。
+   */
+  message?: string | null
+  next_action?: string | null
+  reason_code?: string | null
+  /** 部署方解析到的模型信息（可选；有 endpoint 时以 endpoint 为准） */
+  served_model_name?: string | null
+  model_path?: string | null
+  endpoint_status?: string | null
 }
 
 /** `DeployUninstall`：拆除收口（service-clean finally 语义）。 */
@@ -277,6 +292,12 @@ export interface DeploySnapshot {
   pods_generated_at?: Timestamp | null
   /** 部署总窗口（默认 72h；超窗判 DEPLOY_BLOCKED(reason=timeout)） */
   deploy_timeout_seconds?: number
+  /** 以下为 #360 计划新增的可选字段的同位兜底（旧后端缺省） */
+  message?: string | null
+  next_action?: string | null
+  reason_code?: string | null
+  served_model_name?: string | null
+  model_path?: string | null
 }
 
 /* ================================================================ Deploy 日志（契约内） */
