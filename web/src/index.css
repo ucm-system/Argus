@@ -467,3 +467,172 @@ details[open]::details-content {
 details:not([open])::details-content {
   overflow: hidden;
 }
+
+/* ---------------------------------------------------------------------------
+   日志阅读工作台（Kite 风格）：日志主题只作用于 `.log-terminal` 内部。
+   覆写 Tailwind 的日志令牌（--color-terminal / --color-log-*）并定义
+   --ansi-fg-0…15 / --ansi-bg-0…15：终端里的 `bg-terminal`、`text-log-*` 自动跟随主题，
+   工具条等终端外区域仍用站点语义色，所以亮 / 暗站点都能用。
+
+   对比度（WCAG AA）：
+   · argus-dark   正文 15.9、muted 7.8；ANSI 前景最小 6.4；ANSI 背景上的正文最小 5.3
+   · github-light 正文 15.8、muted 6.4；ANSI 16 色对白底最小 4.55；色块上的正文最小 10.9
+   · solarized-dark 正文 8.2、muted 5.9；ANSI 前景最小 5.9；ANSI 背景上的正文最小 4.5
+   --------------------------------------------------------------------------- */
+.log-terminal {
+  color-scheme: dark;
+  --log-bg: #0b1220;
+  --log-fg: #e6edf7;
+  --log-muted: #9aa8bd;
+  --log-time: #d0d9e6;
+  --log-line-number: #7f8da3;
+  --log-error: #ff7b72;
+  --log-warn: #e3b341;
+  --log-ok: #7ee787;
+
+  --ansi-fg-0: #8b98b0;
+  --ansi-fg-1: #ff7b72;
+  --ansi-fg-2: #7ee787;
+  --ansi-fg-3: #e3b341;
+  --ansi-fg-4: #79c0ff;
+  --ansi-fg-5: #d2a8ff;
+  --ansi-fg-6: #56d4dd;
+  --ansi-fg-7: #d0d7de;
+  --ansi-fg-8: #a5b1c6;
+  --ansi-fg-9: #ffa198;
+  --ansi-fg-10: #9be9a8;
+  --ansi-fg-11: #f2cc60;
+  --ansi-fg-12: #a5d6ff;
+  --ansi-fg-13: #e2c5ff;
+  --ansi-fg-14: #7ee3ea;
+  --ansi-fg-15: #f0f6fc;
+
+  --ansi-bg-0: #161b22;
+  --ansi-bg-1: #5c1f26;
+  --ansi-bg-2: #1c4a25;
+  --ansi-bg-3: #5a4712;
+  --ansi-bg-4: #1d3a63;
+  --ansi-bg-5: #48255c;
+  --ansi-bg-6: #124852;
+  --ansi-bg-7: #3b4656;
+  --ansi-bg-8: #2b3442;
+  --ansi-bg-9: #7a2a33;
+  --ansi-bg-10: #2b6435;
+  --ansi-bg-11: #775d18;
+  --ansi-bg-12: #2b5186;
+  --ansi-bg-13: #5b3373;
+  --ansi-bg-14: #206370;
+  --ansi-bg-15: #566273;
+
+  /* 原有工具类在终端内自动换肤 */
+  --color-terminal: var(--log-bg);
+  --color-terminal-fg: var(--log-fg);
+  --color-log-error: var(--log-error);
+  --color-log-warn: var(--log-warn);
+  --color-log-ok: var(--log-ok);
+  --color-log-time: var(--log-time);
+  --color-log-muted: var(--log-muted);
+
+  background-color: var(--log-bg);
+  color: var(--log-fg);
+}
+
+.log-terminal[data-log-theme='github-light'] {
+  color-scheme: light;
+  --log-bg: #ffffff;
+  --log-fg: #1f2328;
+  --log-muted: #57606a;
+  --log-time: #3d444d;
+  --log-line-number: #6e7781;
+  --log-error: #b42318;
+  --log-warn: #9a6700;
+  --log-ok: #1a7f37;
+
+  --ansi-fg-0: #24292f;
+  --ansi-fg-1: #cf222e;
+  --ansi-fg-2: #116329;
+  --ansi-fg-3: #9a6700;
+  --ansi-fg-4: #0969da;
+  --ansi-fg-5: #a40e75;
+  --ansi-fg-6: #1b7c83;
+  --ansi-fg-7: #57606a;
+  --ansi-fg-8: #6e7781;
+  --ansi-fg-9: #a40e26;
+  --ansi-fg-10: #1a7f37;
+  --ansi-fg-11: #7d4e00;
+  --ansi-fg-12: #0550ae;
+  --ansi-fg-13: #8250df;
+  --ansi-fg-14: #155e75;
+  --ansi-fg-15: #24292f;
+
+  --ansi-bg-0: #eaeef2;
+  --ansi-bg-1: #ffebe9;
+  --ansi-bg-2: #dafbe1;
+  --ansi-bg-3: #fff8c5;
+  --ansi-bg-4: #ddf4ff;
+  --ansi-bg-5: #ffeff7;
+  --ansi-bg-6: #d1f4f8;
+  --ansi-bg-7: #eaeef2;
+  --ansi-bg-8: #d8dee4;
+  --ansi-bg-9: #ffd7d5;
+  --ansi-bg-10: #aceebb;
+  --ansi-bg-11: #fae17d;
+  --ansi-bg-12: #b6e3ff;
+  --ansi-bg-13: #f6d5f7;
+  --ansi-bg-14: #a6e9f0;
+  --ansi-bg-15: #d0d7de;
+}
+
+.log-terminal[data-log-theme='solarized-dark'] {
+  color-scheme: dark;
+  --log-bg: #002b36;
+  --log-fg: #b3c2c2;
+  --log-muted: #93a6a8;
+  --log-time: #c3d0d0;
+  --log-line-number: #8ea4a7;
+  --log-error: #ff8b85;
+  --log-warn: #e3b341;
+  --log-ok: #8ddb9c;
+
+  --ansi-fg-0: #8fa6aa;
+  --ansi-fg-1: #ff7b72;
+  --ansi-fg-2: #a6c96a;
+  --ansi-fg-3: #e0b341;
+  --ansi-fg-4: #5fb3e6;
+  --ansi-fg-5: #e690c5;
+  --ansi-fg-6: #4fc1c9;
+  --ansi-fg-7: #c8d3d3;
+  --ansi-fg-8: #a6b8ba;
+  --ansi-fg-9: #ff9c94;
+  --ansi-fg-10: #b8d985;
+  --ansi-fg-11: #f2cc60;
+  --ansi-fg-12: #7cc4f0;
+  --ansi-fg-13: #ef9cc8;
+  --ansi-fg-14: #79d6dc;
+  --ansi-fg-15: #f2f7f7;
+
+  --ansi-bg-0: #073642;
+  --ansi-bg-1: #5c1f24;
+  --ansi-bg-2: #24431f;
+  --ansi-bg-3: #4a3d12;
+  --ansi-bg-4: #123c58;
+  --ansi-bg-5: #4b2340;
+  --ansi-bg-6: #0d4a50;
+  --ansi-bg-7: #3a4a4f;
+  --ansi-bg-8: #2a474f;
+  --ansi-bg-9: #7a2c32;
+  --ansi-bg-10: #2f4f25;
+  --ansi-bg-11: #554514;
+  --ansi-bg-12: #1a4865;
+  --ansi-bg-13: #663153;
+  --ansi-bg-14: #16545c;
+  --ansi-bg-15: #3f5156;
+}
+
+.log-terminal ::selection {
+  background: color-mix(in oklab, var(--log-fg) 28%, transparent);
+}
+
+.log-terminal .log-line-no {
+  color: var(--log-line-number);
+}

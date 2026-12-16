@@ -36,6 +36,19 @@ func atoiDefault(s string, def int) int {
 	return n
 }
 
+// normalizeSubmitterFilter 把 submitter 过滤值归一成 tasks.submitted_by 的存储形态
+// `user:<subject>`：调用方传裸 subject（文档示例 dev,qa）或带 `user:` 前缀都接受（#356）。
+func normalizeSubmitterFilter(s string) string {
+	s = strings.TrimSpace(s)
+	for strings.HasPrefix(s, "user:") {
+		s = strings.TrimPrefix(s, "user:")
+	}
+	if s == "" {
+		return ""
+	}
+	return "user:" + s
+}
+
 // itoa 整数转字符串（路径拼接用）。
 func itoa(v int) string { return strconv.Itoa(v) }
 

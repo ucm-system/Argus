@@ -27,7 +27,10 @@
 #   4. 轮询（单飞）：前 AG_DEPLOY_POLL_FAST_WINDOW 秒每 AG_DEPLOY_POLL_FAST_INTERVAL 秒，
 #      之后指数退避至上限 AG_DEPLOY_POLL_SLOW_INTERVAL 秒；单请求 connect 5s / 总 10s；
 #      每轮把状态**原子写** $AG_OUTPUT_DIR/deploy-state.json（mktemp + mv，temp+rename）；
-#      队列水位低频查询（每 5 轮一次，best-effort，无位次——D-46：queue.position 恒 null）；
+#      队列观测低频查询（每 5 轮一次，best-effort）：全局水位 GET /api/open/queue +
+#      任务级队列项 GET /api/open/queue/services（按 releaseName + namespace 匹配）。
+#      新接口的 queuePosition/queueStatus/blockReason 等写进 deploy-state.queue；
+#      旧 Genet 无该接口或调用失败时降级为只有全局水位（position 仍为 null，不判失败）；
 #      GET 404 在宽限窗（AG_DEPLOY_POLL_NOTFOUND_GRACE，缺省 180s）内 → phase=accepted；
 #      5xx / 连接失败 / 超时 → 瞬态，**不得断定失败**，窗口内继续轮询。
 #   5. 就绪（两根轴，D-45）：genet_status=deployed 且 callInfo.endpoint.status=ready
@@ -44,7 +47,8 @@
 # deploy-state.json 字段（与 deploystate.Parse 对齐）：release_name / namespace /
 # genet_status / endpoint_status / phase(五值) / reason / waited_seconds /
 # label_selector / values_digest(前向兼容扩展，Parse 放行未知字段) / pods[] /
-# queue{phase,pending,inqueue,running,position:null} / exports / identity(审计，
+# queue{phase,pending,inqueue,running,position,status,name,pool_type,waiting_seconds,
+# total_queued,block_reason,pod_group_name,conditions[],observed_at,source} / exports / identity(审计，
 # issue #310：task/attempt/runner/submitted_by/user_label) / model_path + model_path_source
 # + served_model_name(只读展示字段，issue #315B：任何 phase 都写) / failure。
 #
@@ -53,12 +57,30 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.17"
+VERSION="1.0.21"
+RUNNER_NAME="genet-deploy"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
 LOG="${OUT}/logs/deploy.log"
+DIAG_LOG="${OUT}/raw/diagnostics.log"
+START="$(date +%s)"
 log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "${LOG}"; }
+# diag —— 诊断日志：接口路径、字段名、原始响应、设计/issue 编号、releaseName 等内部细节。
+# 默认只落 raw/diagnostics.log（不混入用户日志）；AG_DEPLOY_DEBUG=1 时同步到 stderr。
+diag() {
+  local line; line="$(printf '[%s] %s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*")"
+  printf '%s\n' "$line" >> "${DIAG_LOG}" 2>/dev/null || true
+  case "${AG_DEPLOY_DEBUG:-}" in 1|true|TRUE|yes|on) printf '[诊断] %s\n' "${line}" >&2 ;; esac
+}
+elapsed() { local d=$(( $(date +%s) - START )); [ "${d}" -lt 0 ] && d=0; printf '%s' "${d}"; }
+fmt_duration() {
+  local s="${1:-0}"
+  if [ "${s}" -lt 60 ]; then printf '%s 秒' "${s}"
+  elif [ "${s}" -lt 3600 ]; then printf '%s 分 %s 秒' "$(( s / 60 ))" "$(( s % 60 ))"
+  else printf '%s 小时 %s 分' "$(( s / 3600 ))" "$(( (s % 3600) / 60 ))"
+  fi
+}
 
 # values 预检（issue #244/#303/#306）：恒为 warn-only。预检是启发式，误杀比漏报贵，更
 # 不允许无输出的静默退出（#306A：1.0.11 的启发式回退路径曾被函数尾部 && 链 + set -e 打成
@@ -66,15 +88,14 @@ log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "${LOG
 # 超窗收尾）。兼容：旧版本 AG_DEPLOY_PRECHECK 的设置从 1.0.12 起忽略并告警一次。
 case "${AG_DEPLOY_PRECHECK:-}" in
   '') : ;;
-  *) log "WARN: AG_DEPLOY_PRECHECK=${AG_DEPLOY_PRECHECK} 已废弃（1.0.12 起预检恒为 warn-only），设置被忽略（issue #306）" ;;
+  *) log "提示：AG_DEPLOY_PRECHECK 已废弃，当前版本的配置预检只提示、不拦截，该设置会被忽略。"
+     diag "AG_DEPLOY_PRECHECK=${AG_DEPLOY_PRECHECK} ignored since 1.0.12 (warn-only precheck, issue #306)" ;;
 esac
 
 # 凭据不出现在任何日志/exports（§12.4）：API_KEY 只进 Authorization 头。
-command -v curl >/dev/null 2>&1 || { log "缺少 curl"; exit 2; }
-command -v jq >/dev/null 2>&1   || { log "缺少 jq"; exit 2; }
-command -v sha256sum >/dev/null 2>&1 || { log "缺少 sha256sum"; exit 2; }
-
-START="$(date +%s)"
+command -v curl >/dev/null 2>&1 || { log "运行环境缺少必要的下载工具 curl，无法执行部署。"; exit 2; }
+command -v jq >/dev/null 2>&1   || { log "运行环境缺少必要的配置处理工具 jq，无法执行部署。"; exit 2; }
+command -v sha256sum >/dev/null 2>&1 || { log "运行环境缺少必要的校验工具 sha256sum，无法执行部署。"; exit 2; }
 
 # --- 退出与状态写入（先定义：参数预检阶段就会用到）------------------------------
 STATE_FILE="${OUT}/deploy-state.json"
@@ -84,17 +105,21 @@ NAMESPACE=""        # 来自 Genet 返回（API Key 绑定的 ns），不自行�
 GENET_STATUS=""     # helm release.status 原值
 ENDPOINT_STATUS=""  # callInfo.endpoint.status 原值
 PODS_JSON="[]"      # PodRef[]
+PODS_HINT=""        # 用户可读的未就绪原因摘要（只用于日志，不写 deploy-state schema）
 QUEUE_JSON="null"   # QueueWatermark | null
 EXPORTS_JSON="null" # ready 时的四件套副本 | null
 VALUES_DIGEST=""
 
 num() { case "${1:-}" in ''|*[!0-9]*) printf '0' ;; *) printf '%s' "$(( 10#$1 ))" ;; esac; }
 
-# write_state PHASE REASON FCODE FREASON FMSG —— 原子写 deploy-state.json（temp+rename）。
-# FCODE 为空字符串表示无 failure（exports/queue 等 See 全局变量）。
+FAIL_REASON_CODE=""  # 机器可读的细分原因（新增，前向兼容；旧 reason 保留）
+FAIL_NEXT_ACTION=""  # 给提交者的下一步建议（中文可读）
+
+# write_state PHASE REASON FCODE FREASON FMSG [REASON_CODE] [NEXT_ACTION]
+# 原子写 deploy-state.json（temp+rename）。FCODE 空 = 无 failure（exports/queue 等 See 全局变量）。
 # 写失败不中断主流程：坏文件平台按"下轮重读"处理（execution §9.5）。
 write_state() {
-  local phase="$1" reason="$2" fcode="${3:-}" freason="${4:-}" fmsg="${5:-}"
+  local phase="$1" reason="$2" fcode="${3:-}" freason="${4:-}" fmsg="${5:-}" rcode="${6:-}" nextact="${7:-}"
   local waited; waited="$(num "$(( $(date +%s) - START ))")"
   local tmp; tmp="$(mktemp "${STATE_FILE}.XXXXXX" 2>/dev/null)" || return 0
   # MSYS2_ARG_CONV_EXCL='*'：model_path 是路径形态的值（/models/...），Git Bash 会把
@@ -112,25 +137,39 @@ write_state() {
       --arg mps "${MODEL_PATH_SOURCE:-}" \
       --arg smn "$(printf '%s' "${SERVED_NAME:-}" | tr -d '\r\n')" \
       --arg fc "$fcode" --arg fr "$freason" --arg fm "$fmsg" \
+      --arg rc "$rcode" --arg na "$nextact" \
       '{release_name:$rn, namespace:$ns, genet_status:$gs, endpoint_status:$es,
         phase:$ph, reason:$reason, waited_seconds:$waited, label_selector:$ls,
         values_digest:$vd, pods:$pods, queue:$queue, exports:$exports,
         identity:$identity,
         model_path:$mp, model_path_source:$mps, served_model_name:$smn,
-        failure:(if $fc == "" then null else {code:$fc, reason:$fr, message:$fm} end)}' \
+        failure:(if $fc == "" then null else
+          ({code:$fc, reason:$fr, message:$fm}
+           + (if $rc != "" then {reason_code:$rc} else {} end)
+           + (if $na != "" then {next_action:$na} else {} end)) end)}' \
       > "$tmp" 2>>"${LOG}" && mv -f "$tmp" "$STATE_FILE"; then
     return 0
   fi
   rm -f "$tmp" 2>/dev/null || true
-  log "WARN: deploy-state.json 写入失败（下轮重写）"
+  log "提示：部署进度暂存失败，平台可能暂时看不到最新状态；流程会继续并在下一轮自动重试。"
+  diag "WARN deploy-state.json write failed: ${STATE_FILE}"
   return 0
 }
 
-# finish EXIT PHASE REASON FCODE FREASON FMSG —— 统一出口：写终态 + 退出码表达结果（§5.8）。
+# finish EXIT PHASE REASON FCODE FREASON FMSG [REASON_CODE] [NEXT_ACTION]
+# 统一出口：写终态 + 退出码表达结果（§5.8）。用户日志只给可读结论与下一步。
 finish() {
-  local rc="$1" phase="$2" reason="$3"
-  log "结论：exit=${rc} phase=${phase} ${reason}${4:+ [failure.code=$4]}"
-  write_state "$phase" "$reason" "${4:-}" "${5:-}" "${6:-}"
+  local rc="$1" phase="$2" reason="$3" fcode="${4:-}" freason="${5:-}" fmsg="${6:-}" rcode="${7:-}" nextact="${8:-}"
+  local waited; waited="$(fmt_duration "$(elapsed)")"
+  if [ "${rc}" = "0" ]; then
+    log "部署流程结束：成功（已等待 ${waited}）。"
+  elif [ -n "${fmsg}" ]; then
+    log "部署失败：${fmsg}（已等待 ${waited}）。${nextact:+建议：${nextact}}"
+  else
+    log "部署失败：${reason}（已等待 ${waited}）。"
+  fi
+  diag "finish exit=${rc} phase=${phase} state_reason=${reason} failure.code=${fcode} failure.reason=${freason} reason_code=${rcode} waited_seconds=$(elapsed)"
+  write_state "$phase" "$reason" "${fcode}" "${freason}" "${fmsg}" "${rcode}" "${nextact}"
   exit "$rc"
 }
 
@@ -139,23 +178,27 @@ env_int() { # $1=变量名 $2=缺省值：可选调优项，非法值告警后�
   local name="$1" def="$2" v="${!1:-}"
   case "$v" in
     '') printf '%s' "$def" ;;
-    *[!0-9]*) log "WARN: 环境变量 ${name}=${v} 非法（须非负整数），使用缺省 ${def}"; printf '%s' "$def" ;;
+    *[!0-9]*) log "提示：环境变量 ${name}=${v} 不是非负整数，已改用默认值 ${def}。"; printf '%s' "$def" ;;
     *) printf '%s' "$v" ;;
   esac
 }
 
 GENET_BASE="${AG_GENET_BASE_URL:-}"
 API_KEY="${GENET_API_KEY:-}"
-[ -n "${GENET_BASE}" ] || finish 2 blocked "缺少 AG_GENET_BASE_URL（Genet OpenAPI 基地址）" \
-  DEPLOY_FAILED invalid_input "env AG_GENET_BASE_URL is required"
-[ -n "${API_KEY}" ]    || finish 2 blocked "缺少 GENET_API_KEY（Genet Open API Key，凭据走 Task 级 secrets，§12.4）" \
-  DEPLOY_FAILED invalid_input "env GENET_API_KEY is required"
+[ -n "${GENET_BASE}" ] || finish 2 blocked "缺少 Genet 服务地址配置，无法发起部署。" \
+  DEPLOY_FAILED invalid_input "未配置 Genet 服务地址，无法发起部署。" "missing_genet_base_url" \
+  "请联系平台管理员检查 Genet 接入配置（AG_GENET_BASE_URL）后重试。"
+[ -n "${API_KEY}" ]    || finish 2 blocked "缺少 Genet 访问凭据，无法发起部署。" \
+  DEPLOY_FAILED invalid_input "未配置 Genet 访问凭据，无法发起部署。" "missing_genet_api_key" \
+  "请联系平台管理员检查任务密钥配置（GENET_API_KEY）后重试。"
 
 WINDOW="$(env_int AG_DEPLOY_TIMEOUT 259200)"
 FAST_INTERVAL="$(env_int AG_DEPLOY_POLL_FAST_INTERVAL 2)"
 FAST_WINDOW="$(env_int AG_DEPLOY_POLL_FAST_WINDOW 30)"
 SLOW_INTERVAL="$(env_int AG_DEPLOY_POLL_SLOW_INTERVAL 15)"
 GRACE="$(env_int AG_DEPLOY_POLL_NOTFOUND_GRACE 180)"
+PROGRESS_INTERVAL="$(env_int AG_DEPLOY_PROGRESS_INTERVAL 30)"
+[ "${PROGRESS_INTERVAL}" -ge 1 ] || PROGRESS_INTERVAL=1
 [ "${FAST_INTERVAL}" -ge 1 ] || FAST_INTERVAL=1
 [ "${SLOW_INTERVAL}" -ge "${FAST_INTERVAL}" ] || SLOW_INTERVAL="${FAST_INTERVAL}"
 
@@ -208,15 +251,18 @@ while [ $# -gt 0 ]; do
 done
 [ -n "${PARAMS_FILE}" ] || PARAMS_FILE="${AG_PARAMS_FILE:-}"
 [ -n "${PARAMS_FILE}" ] || { [ -f /workspace/input/params.yaml ] && PARAMS_FILE=/workspace/input/params.yaml; }
-[ -n "${PARAMS_FILE}" ] || finish 2 blocked "缺少部署描述（--params-file / AG_PARAMS_FILE / /workspace/input/params.yaml 三通道皆无，§5.3）" \
-  DEPLOY_FAILED invalid_input "deploy spec (params.yaml) is missing"
-[ -r "${PARAMS_FILE}" ] || finish 2 blocked "部署描述不可读：${PARAMS_FILE}" \
-  DEPLOY_FAILED invalid_input "deploy spec not readable: ${PARAMS_FILE}"
+[ -n "${PARAMS_FILE}" ] || finish 2 blocked "未找到部署配置（params.yaml），无法开始部署。" \
+  DEPLOY_FAILED invalid_input "未找到部署配置（params.yaml），无法开始部署。" "missing_deploy_spec" \
+  "请为部署步骤提供部署配置后重新提交任务。"
+[ -r "${PARAMS_FILE}" ] || finish 2 blocked "部署配置不可读：${PARAMS_FILE}" \
+  DEPLOY_FAILED invalid_input "部署配置不可读：${PARAMS_FILE}" "unreadable_deploy_spec" \
+  "请检查部署配置是否存在且可读后重新提交任务。"
 
 # values 体量约束（R11）：≤100KB，超限在参数预检期拒绝（不动 Genet）。
 BYTES="$(wc -c < "${PARAMS_FILE}" | tr -d '[:space:]')"
-[ "$(num "${BYTES}")" -le 102400 ] || finish 2 blocked "部署描述超过 100KB（${BYTES}B，R11：values ≤100KB）" \
-  DEPLOY_FAILED invalid_input "deploy spec exceeds 100KiB"
+[ "$(num "${BYTES}")" -le 102400 ] || finish 2 blocked "部署配置超过 100KB 限制（当前 ${BYTES} 字节）。" \
+  DEPLOY_FAILED invalid_input "部署配置超过 100KB 限制（当前 ${BYTES} 字节）。" "deploy_spec_too_large" \
+  "请精简部署配置后重新提交任务。"
 
 # 空描述拦截（Genet 实测：values/templatePath/templateId 全空 → 400，§9.2）：
 # 参数预检期发现全空 → 退出码 2，不发请求（execution §9.2）。
@@ -228,8 +274,9 @@ fi
 # 让"文件以注释开头"被误判为空）。
 NONWS="$(grep -cvE '^[[:space:]]*(#|$)' "${PARAMS_FILE}" || true)"
 if [ "$(num "${NONWS}")" -eq 0 ] && [ -z "${TEMPLATE_PATH}" ]; then
-  finish 2 blocked "部署描述为空（values / templatePath 不能全空，Genet 会 400；§9.2）" \
-    DEPLOY_FAILED invalid_input "deploy spec is empty (values/templatePath/templateId must not all be empty)"
+  finish 2 blocked "部署配置为空：values 与 templatePath 不能同时为空。" \
+    DEPLOY_FAILED invalid_input "部署配置为空：values 与 templatePath 不能同时为空。" "empty_deploy_spec" \
+    "请填写部署配置后重新提交任务。"
 fi
 
 # 展示/路由字段（只读，不透传语义改动；解析失败不致命）：
@@ -237,8 +284,9 @@ PACKAGE_TYPE="$(sed -n -E 's/^package_type[[:space:]]*:[[:space:]]*([^#]*)[[:spa
 case "${PACKAGE_TYPE}" in
   '') PACKAGE_TYPE="stack" ;;   # D-53：本地/CI 一律 stack
   stack|pd) : ;;
-  *) finish 2 blocked "package_type 仅支持 stack|pd（D-53），得到：${PACKAGE_TYPE}" \
-       DEPLOY_FAILED invalid_input "package_type must be stack|pd, got: ${PACKAGE_TYPE}" ;;
+  *) finish 2 blocked "部署配置中的 package_type 只能是 stack 或 pd，当前为 ${PACKAGE_TYPE}。" \
+       DEPLOY_FAILED invalid_input "部署配置中的 package_type 只能是 stack 或 pd，当前为 ${PACKAGE_TYPE}。" "invalid_package_type" \
+       "请修改部署配置后重新提交任务。" ;;
 esac
 
 # --- values 预检（issue #244 / #303 / #306：POST 之前提示「endpoint 永远不会 ready」的配置）----
@@ -254,8 +302,10 @@ esac
 # precheck_warn MSG —— 恒为告警继续（#306B：预检没有拦截权）。values 问题由 Genet 侧
 # 暴露：endpoint pending 节流告警（classify_release）与超窗收尾兜底。顶层定义，
 # values_precheck 与 values_resource_precheck 共用。
+# precheck_warn USER_MSG [DIAG_MSG] —— 用户日志只给可读配置建议；内部判据/编号进诊断日志。
 precheck_warn() {
-  log "WARN: $1"
+  log "配置提示：$1"
+  diag "precheck WARN: ${2:-$1}"
 }
 
 values_precheck() {
@@ -273,26 +323,30 @@ values_precheck() {
       # 自相矛盾：正常 stack values 至少能解析出 service 或 roles 之一；两者都缺说明
       # 解析器在某个不支持的结构处提前收工了（1.0.10 的静默截断）。按解析失败回退启发式。
       if [ "${ptype}" = "stack" ] && [ "${svc_present}" != "true" ] && [ "${roles_present}" != "true" ]; then
-        log "WARN: values-check 结果自相矛盾（service/roles 都未命中）→ 回退行级启发式（issue #303）"
+        diag "WARN values-check inconsistent (neither service nor roles found); falling back to line heuristic (issue #303)"
       else
         if [ "${ptype}" = "stack" ]; then
           if [ "${svc_present}" != "true" ] || [ -z "$(jq -r '.service_role' <<<"${vc}")" ]; then
-            precheck_warn "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"
+            precheck_warn "values 未声明 service.role，Genet 可能不会生成服务端点，部署会一直等待直到超时。请在 values 中补充 service: {role: <角色名>, type: ClusterIP, port: <端口>}。" \
+              "values missing service.role: Genet will not create <release>-api Service; callInfo.endpoint never ready (D-45, issue #244/#303)"
           fi
         fi
         if [ "${roles_present}" = "true" ] && [ "$(jq -r '.any_role_ports' <<<"${vc}")" != "true" ]; then
-          precheck_warn "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"
+          precheck_warn "values 的角色未声明任何 HTTP 端口（http.ports），Genet 无法生成可访问的服务端点，部署会一直等待直到超时。请给角色补充 http.ports，并确认 service.role 指向该角色。" \
+            "roles declare no ports/http.ports: no HTTP Service, endpoint never ready (issue #244)"
         fi
         if [ "$(jq -r '.max_pods_per_instance' <<<"${vc}")" -gt 1 ]; then
-          log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
+          precheck_warn "podsPerInstance > 1 时多个实例共用同一 HTTP 端口，可能因端口冲突调度失败；建议降低实例数或为每实例使用独立端口。" \
+            "podsPerInstance > 1 shares http.ports; Genet webhook forces hostNetwork=true -> port conflict (issue #244)"
         fi
         if [ "$(jq -r '.has_engine_like_role' <<<"${vc}")" = "true" ] && [ "$(jq -r '.pod_defaults_accelerator_declared' <<<"${vc}")" != "true" ]; then
-          log "WARN: values 未声明 huawei.com/Ascend910：engine/prefill/decode 角色默认按 8 卡继承（podDefaults.resources），确认这是想要的口径（issue #244）"
+          precheck_warn "values 未声明加速卡资源 huawei.com/Ascend910，engine/prefill/decode 角色默认按 8 卡申请；请确认符合预期。" \
+            "values behind huawei.com/Ascend910: engine/prefill/decode inherit 8 cards via podDefaults.resources (issue #244)"
         fi
         return 0
       fi
     else
-      log "WARN: values-check 未能解析该 values（$(jq -r '.reason // "unknown"' <<<"${vc}" 2>/dev/null)）→ 回退行级启发式（issue #244）"
+      diag "WARN values-check parse failed ($(jq -r '.reason // "unknown"' <<<"${vc}" 2>/dev/null)); falling back to line heuristic (issue #244)"
     fi
   fi
 
@@ -307,22 +361,26 @@ values_precheck() {
       inblk == 1 && /^[[:space:]]+role[[:space:]]*[:=]/ { print "yes"; exit }
     ' "${f}" 2>/dev/null | head -n 1)"
     if [ "${declared}" != "yes" ]; then
-      precheck_warn "values 未声明 service.role：Genet 不会生成 <release>-api Service，callInfo.endpoint 永远不会 ready（D-45），部署只会空转到超窗。请补 service: {role: <角色名>, type: ClusterIP, port: <端口>}（现场：官方 uc-stack a2-1e2.yaml 缺这 3 行，补后 20 分钟部署成功）"
+      precheck_warn "values 未声明 service.role，Genet 可能不会生成服务端点，部署会一直等待直到超时。请在 values 中补充 service: {role: <角色名>, type: ClusterIP, port: <端口>}。" \
+        "values missing service.role (line heuristic): endpoint never ready (D-45, issue #244/#303)"
     fi
   fi
 
   if grep -qE '^roles[[:space:]]*:' "${f}"; then
     if ! grep -qE 'ports[[:space:]]*:' "${f}"; then
-      precheck_warn "values 的 roles 未声明任何 ports/http.ports：Genet 没有可暴露的 HTTP Service，endpoint 永远不会 ready（issue #244）。请给角色补 http.ports，并确认 service.role 指向暴露该端口的角色"
+      precheck_warn "values 的角色未声明任何 HTTP 端口（http.ports），Genet 无法生成可访问的服务端点，部署会一直等待直到超时。请给角色补充 http.ports，并确认 service.role 指向该角色。" \
+        "roles declare no ports/http.ports (line heuristic): endpoint never ready (issue #244)"
     fi
     # #306A：告警条件全部走 if 条件上下文（&& 链的返回值曾把函数尾部打成非零，
     # 被 set -e 放大成整个脚本静默 exit 1）。
     if grep -qE 'podsPerInstance[[:space:]]*:[[:space:]]*([2-9]|[1-9][0-9])' "${f}"; then
-      log "WARN: podsPerInstance > 1 时多个实例共用同一 http.ports；Genet mutating webhook 会强制 hostNetwork=true，同节点同端口会调度失败（issue #244）"
+      precheck_warn "podsPerInstance > 1 时多个实例共用同一 HTTP 端口，可能因端口冲突调度失败；建议降低实例数或为每实例使用独立端口。" \
+        "podsPerInstance > 1 shares http.ports (line heuristic, issue #244)"
     fi
     if grep -qE '^[[:space:]]*(name|role)[[:space:]]*:[[:space:]]*(engine|prefill|decode)([[:space:]]|$)' "${f}" \
        && ! grep -q 'huawei.com/Ascend910' "${f}"; then
-      log "WARN: values 未声明 huawei.com/Ascend910：engine/prefill/decode 角色默认按 8 卡继承（podDefaults.resources），确认这是想要的口径（issue #244）"
+      precheck_warn "values 未声明加速卡资源 huawei.com/Ascend910，engine/prefill/decode 角色默认按 8 卡申请；请确认符合预期。" \
+        "values behind huawei.com/Ascend910 (line heuristic, issue #244)"
     fi
   fi
   return 0   # #306A：函数显式收尾——返回值绝不表达 values 评价，只表达「预检跑完了」
@@ -367,7 +425,8 @@ values_resource_precheck() {
   local thresh_bytes
   thresh_bytes="$(bytes_of "${thresh}")"
   if [ -z "${thresh_bytes}" ]; then
-    log "WARN: AG_DEPLOY_WARN_MEMORY_LIMIT=${thresh} 解析失败（形如 200Gi / 200），跳过资源上限体检（issue #310）"
+    log "提示：AG_DEPLOY_WARN_MEMORY_LIMIT=${thresh} 格式无法识别（示例：200Gi），已跳过内存配置检查。"
+    diag "AG_DEPLOY_WARN_MEMORY_LIMIT parse failed (issue #310)"
     return 0
   fi
 
@@ -450,10 +509,12 @@ values_resource_precheck() {
   done
 
   if [ -n "${mem_max}" ] && [ "${mem_max}" -gt "${thresh_bytes}" ]; then
-    precheck_warn "values 的 limits.memory=${mem_raw} 超过告警阈值 ${thresh}：Guaranteed Pod 会被 kubelet 保护（oom_score_adj≈-997），上限远超单 NUMA 容量时节点 global OOM 只能杀系统守护进程（现场 tuned/rsyslogd/runc 累计被杀 700 次，issue #310）。建议 ≤ 单 NUMA 容量（现场 ~252Gi），阈值可用 AG_DEPLOY_WARN_MEMORY_LIMIT 调整"
+    precheck_warn "values 的 limits.memory=${mem_raw} 超过建议上限 ${thresh}，可能引发节点内存紧张；建议按节点可用内存下调（阈值可用 AG_DEPLOY_WARN_MEMORY_LIMIT 调整）。" \
+      "limits.memory=${mem_raw} exceeds ${thresh}; guaranteed Pod oom_score_adj≈-997, node global OOM risk (issue #310)"
   fi
   if [ -n "${shm_max}" ] && [ -n "${mem_max}" ] && [ $(( shm_max * 2 )) -gt "${mem_max}" ]; then
-    precheck_warn "values 的 /dev/shm sizeLimit=${shm_raw} 超过 limits.memory 的一半：emptyDir 的 shm 吃同一份 cgroup 内存，叠加放大节点 OOM 风险（issue #310）。建议 sizeLimit ≤ limits.memory/2"
+    precheck_warn "values 的共享内存 /dev/shm sizeLimit=${shm_raw} 超过 limits.memory 的一半，会放大节点内存和 OOM 风险；建议设为不超过 limits.memory 的一半。" \
+      "/dev/shm sizeLimit=${shm_raw} exceeds half of limits.memory (emptyDir shares cgroup memory, issue #310)"
   fi
   return 0
 }
@@ -549,21 +610,25 @@ if [ -z "${MODEL_PATH}" ] && [ -d /mnt/model ]; then
   if [ "$(printf '%s\n' "${SUBS}" | grep -c . || true)" = "1" ]; then
     MODEL_PATH="${SUBS}"
     MODEL_PATH_SOURCE="mount_infer"
-    log "WARN: model_path 未解析 → /mnt/model 下恰好一个子目录，采用（issue #315B；推荐在 values 顶层显式写 model_path）"
+    log "提示：部署配置未写模型路径，已采用挂载目录 /mnt/model 下唯一的模型目录 ${MODEL_PATH}；推荐在部署配置顶层显式填写 model_path。"
+    diag "model_path inferred from /mnt/model (issue #315B)"
   fi
 fi
 
 # model_path 回显（issue #315B1）：日志带值——旧版只打来源不打值，现场体感是「没解析出来」。
 if [ -n "${MODEL_PATH}" ]; then
-  log "model_path=${MODEL_PATH}（来源=${MODEL_PATH_SOURCE}）"
+  log "模型路径：${MODEL_PATH}"
+  diag "model_path=${MODEL_PATH} source=${MODEL_PATH_SOURCE}"
 else
-  log "WARN: model_path 未解析到（顶层 model_path 键与 roles 脚本体启发式皆未命中，来源=空）；下游需要时请显式传 AG_MODEL_PATH"
+  log "提示：未能从部署配置中解析出模型路径；如果后续测试需要模型路径，请在部署配置顶层显式填写 model_path。"
+  diag "model_path unresolved (spec_top_key/script_parse/script_body/serve_first/mount_infer all missed)"
 fi
 
 VALUES_DIGEST="$(sha256sum "${PARAMS_FILE}" | cut -c1-16)"
 
-log "service-deploy v${VERSION} 启动：task=${TASK_ID} attempt=${ATTEMPT} releaseName=${RELEASE_NAME}"
-log "Genet=${GENET_BASE} package_type=${PACKAGE_TYPE} spec=${PARAMS_FILE}（${BYTES}B, digest=${VALUES_DIGEST}）"
+log "${RUNNER_NAME} v${VERSION} 开始部署：任务 ${TASK_ID}（第 ${ATTEMPT} 次尝试，已等待 0 秒）"
+diag "start runner=genet-deploy version=${VERSION} task=${TASK_ID} attempt=${ATTEMPT} releaseName=${RELEASE_NAME}"
+diag "genet=${GENET_BASE} package_type=${PACKAGE_TYPE} spec=${PARAMS_FILE} bytes=${BYTES} values_digest=${VALUES_DIGEST}"
 
 # --- Genet OpenAPI 客户端（单飞；connect 5s / 总 10s，§9.2）----------------------
 RAW="${OUT}/raw"
@@ -631,12 +696,14 @@ post_release() {
           attempt=$(( attempt + 1 ))
           if [ "${attempt}" -ge 5 ]; then
             printf '%s' "HTTP ${code}（栅栏重试 ${attempt} 次仍拒绝）: ${msg}" > "${RAW}/post-err.txt"
-            log2 "POST ${code}（Genet namespace 栅栏）重试 ${attempt} 次仍拒绝 → 不断定未创建，进入轮询（issue #315A）"
+            diag "POST ${code} namespace identity fence still rejecting after ${attempt} retries; polling anyway (issue #315A): ${msg}"
+            log2 "部署申请提交繁忙，已自动重试 ${attempt} 次；将继续确认部署是否已创建。"
             printf '%s' "${code}"
             return 0
           fi
           w=$(( attempt * attempt * 2 ))   # 2s/8s/18s/32s —— 指数退避，总预算内
-          log2 "POST ${code}（Genet namespace 栅栏拒绝：${msg}）→ ${w}s 后重试（${attempt}/5，issue #315A）"
+          diag "POST ${code} namespace identity fence rejected; retry ${attempt}/5 after ${w}s (issue #315A): ${msg}"
+          log2 "部署申请提交繁忙，${w} 秒后自动重试（第 ${attempt}/5 次）。"
           sleep "${w}" &
           wait $! || true
           continue
@@ -656,17 +723,107 @@ post_release() {
 window_left() { local l=$(( WINDOW - $(date +%s) + START )); [ "${l}" -lt 0 ] && l=0; printf '%s' "${l}"; }
 window_expired() { [ "$(window_left)" -le 0 ]; }
 
-# --- 队列水位（D-46：只有水位、没有位次；低频 best-effort，失败不改旧值）---------
+# --- 队列观测（低频 best-effort；失败保留旧值，绝不判部署失败）--------------------
+# 全局水位 GET /api/open/queue 是基础；任务级队列项 GET /api/open/queue/services 是增强：
+# 仅接受 releaseName == RELEASE_NAME 且（NAMESPACE 非空时）namespace == NAMESPACE 的项，
+# 不跨 release / 跨租户。旧 Genet 没有 /services（404）或 5xx/超时/不可解析时，只写全局
+# 水位（position: null，不写任务级字段），与旧行为兼容。
 fetch_queue() {
-  local code
+  local code observed base merged
   code="$(genet_request GET /api/open/queue)"
-  [ "${code}" = "200" ] || return 0
-  QUEUE_JSON="$(jq -c 'def nn: if type == "number" and . >= 0 then . else 0 end;
-    {phase: ((.queue.state // .queue.phase // "") | tostring),
-     pending: ((.queue.pending // 0) | nn),
-     inqueue: ((.queue.inqueue // 0) | nn),
-     running: ((.queue.running // 0) | nn),
-     position: null}' "${RAW}/body.json" 2>/dev/null || printf 'null')" || QUEUE_JSON="null"
+  if [ "${code}" != "200" ]; then
+    diag "queue: GET /api/open/queue -> ${code} (keep previous watermark)"
+    return 0
+  fi
+  if ! jq -e 'type == "object"' "${RAW}/body.json" >/dev/null 2>&1; then
+    diag "queue: /api/open/queue response is not a JSON object (keep previous watermark)"
+    return 0
+  fi
+  cp -f "${RAW}/body.json" "${RAW}/queue.json" 2>/dev/null || true
+  observed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  base="$(jq -c --arg observed "${observed}" '
+    def nn: if type == "number" and . >= 0 then (floor | tonumber) else 0 end;
+    def oneline: tostring | gsub("[\r\n\t]+"; " ") | gsub(" +"; " ") | sub("^ +"; "") | sub(" +$"; "");
+    def optstr: if . == null then "" else (tostring | oneline) end;
+    def cap($n): .[0:$n];
+    ((.queue // {}) | if type == "object" then . else {} end) as $q |
+    {
+      phase: ((($q.state // $q.phase // "") | optstr) | cap(256)),
+      pending: (($q.pending // 0) | nn),
+      inqueue: (($q.inqueue // 0) | nn),
+      running: (($q.running // 0) | nn),
+      position: null
+    }
+    + ((((.queueName // $q.name // "") | optstr) | cap(256)) as $n | if $n != "" then {name: $n} else {} end)
+    + ((((.poolType // $q.poolType // "") | optstr) | cap(64)) as $p | if $p != "" then {pool_type: $p} else {} end)
+    + {observed_at: $observed, source: "genet:/api/open/queue"}
+  ' "${RAW}/body.json" 2>/dev/null || true)"
+  if [ -z "${base}" ] || ! printf '%s' "${base}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    diag "queue: failed to build watermark from /api/open/queue (keep previous watermark)"
+    return 0
+  fi
+  QUEUE_JSON="${base}"
+
+  code="$(genet_request GET /api/open/queue/services)"
+  if [ "${code}" != "200" ]; then
+    diag "queue: GET /api/open/queue/services -> ${code} (task-level queue unavailable; keep global watermark)"
+    return 0
+  fi
+  if ! jq -e '(.items | type) == "array"' "${RAW}/body.json" >/dev/null 2>&1; then
+    diag "queue: /api/open/queue/services response has no items array (keep global watermark)"
+    return 0
+  fi
+  cp -f "${RAW}/body.json" "${RAW}/queue-services.json" 2>/dev/null || true
+  merged="$(jq -c --argjson base "${base}" --arg rn "${RELEASE_NAME}" --arg ns "${NAMESPACE}" --arg observed "${observed}" '
+    def nn: if type == "number" and . >= 0 then (floor | tonumber) else 0 end;
+    def oneline: tostring | gsub("[\r\n\t]+"; " ") | gsub(" +"; " ") | sub("^ +"; "") | sub(" +$"; "");
+    def optstr: if . == null then "" else (tostring | oneline) end;
+    def cap($n): .[0:$n];
+    def taskmatch: ((.releaseName // "") == $rn) and (($ns == "") or ((.namespace // "") == $ns));
+    def prio:
+      ((.queueStatus // "") | tostring | ascii_downcase) as $s |
+      if $s == "queued" or $s == "blocked" then 0
+      elif $s == "running" then 1
+      elif $s == "completed" then 3
+      else 2 end;
+    def pick:
+      ([.items[]? | select(type == "object") | select(taskmatch)]
+       | sort_by(prio, ((.queuePosition // 0) | nn))) | .[0];
+    if ((.items | type) != "array") then $base
+    else (pick) as $it |
+      if $it == null then $base
+      else
+        $base as $b |
+        ((($it.podGroupConditions // []) | if type == "array" then . else [] end
+          | [ .[]? | select(type == "object") | {
+                type: (((.type // "") | optstr) | cap(64)),
+                status: (((.status // "") | optstr) | cap(64)),
+                reason: (((.reason // "") | optstr) | cap(128)),
+                message: (((.message // "") | optstr) | cap(512))
+              } | select((.type + .status + .reason + .message) != "") ] | .[0:8])) as $cs |
+        {
+          phase: ((($it.phase // "") | optstr) as $p | if $p != "" then $p else ($b.phase // "") end | cap(256)),
+          pending: $b.pending, inqueue: $b.inqueue, running: $b.running,
+          position: (if (($it.queuePosition | type) == "number") and ($it.queuePosition > 0) then ($it.queuePosition | floor) else null end),
+          name: ((($it.queueName // "") | optstr) as $n | if $n != "" then $n else ($b.name // "") end | cap(256)),
+          pool_type: ((($it.poolType // "") | optstr) as $p | if $p != "" then $p else ($b.pool_type // "") end | cap(64))
+        }
+        + (((($it.queueStatus // "") | tostring | ascii_downcase | oneline) | cap(64)) as $st | if $st != "" then {status: $st} else {} end)
+        + (if (($it.waitingSeconds | type) == "number") and ($it.waitingSeconds >= 0) then {waiting_seconds: ($it.waitingSeconds | floor)} else {} end)
+        + (if (($it.totalQueued | type) == "number") and ($it.totalQueued >= 0) then {total_queued: ($it.totalQueued | floor)} else {} end)
+        + (((($it.blockReason // "") | optstr) | cap(1024)) as $br | if $br != "" then {block_reason: $br} else {} end)
+        + (((($it.podGroupName // "") | optstr) | cap(256)) as $pg | if $pg != "" then {pod_group_name: $pg} else {} end)
+        + (if ($cs | length) > 0 then {conditions: $cs} else {} end)
+        + {observed_at: $observed, source: "genet:/api/open/queue+services"}
+      end
+    end
+  ' "${RAW}/body.json" 2>/dev/null || true)"
+  if [ -z "${merged}" ] || ! printf '%s' "${merged}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    diag "queue: failed to merge task-level queue item (keep global watermark)"
+    return 0
+  fi
+  QUEUE_JSON="${merged}"
+  diag "queue: $(printf '%s' "${QUEUE_JSON}" | jq -c 'del(.observed_at)' 2>/dev/null || printf '%s' "${QUEUE_JSON}")"
 }
 
 # --- release 响应解析（只取 Genet 返回值，禁止自行推导，R8）----------------------
@@ -690,6 +847,12 @@ parse_release() {
       restarts: (if ((.restarts // .restartCount // 0) | type == "number" and . >= 0)
                  then (.restarts // .restartCount // 0) else 0 end),
       ready: (.ready // false)}]' "${RAW}/body.json" 2>/dev/null || printf '[]')" || PODS_JSON="[]"
+  # 未就绪原因（用户日志）：只取 phase/status/reason/message 做摘要，原始响应仍留在 raw/。
+  PODS_HINT="$(jq -r '[ (.pods // [])[] | select((.ready // false) != true)
+      | (((.phase // .status // "状态未知") | tostring)
+         + (if (((.reason // .message // "") | tostring) | length) > 0
+            then "：" + ((.reason // .message // "") | tostring) else "" end)) ]
+      | unique | join("；") | .[0:160]' "${RAW}/body.json" 2>/dev/null || printf '')" || PODS_HINT=""
 }
 
 # 是否"未调度"（启发式，R3）：没有任何 Pod 带 nodeName。
@@ -705,7 +868,7 @@ write_exports() { # $1=url $2=model $3=model_path
   mpath="$(printf '%s' "$3" | tr -d '\r\n')"
   ref="$(printf '%s' "${NAMESPACE:+${NAMESPACE}/}${RELEASE_NAME}" | tr -d '\r\n')"
   {
-    printf '# service-deploy exports（§5.12）—— ready 时写入，平台按管道序收割注入下游 runner\n'
+    printf '# genet-deploy exports（§5.12）—— ready 时写入，平台按管道序收割注入下游 runner\n'
     printf 'AG_SERVED_URL=%s\n' "${url}"
     printf 'AG_SERVED_MODEL_NAME=%s\n' "${model}"
     # #306C：解析不到模型路径时不导出空 AG_MODEL_PATH——空值也是「后到的值」，会把
@@ -713,17 +876,22 @@ write_exports() { # $1=url $2=model $3=model_path
     # = 下游用自己的缺省/显式 env，真的缺路径时由下游给出明确的 VALIDATION_ERROR。
     if [ -n "${mpath}" ]; then
       printf 'AG_MODEL_PATH=%s\n' "${mpath}"
-    else
-      log "WARN: 未能解析出模型路径（顶层 model_path 与 roles 脚本体启发式皆未命中），exports 不含 AG_MODEL_PATH；下游需要时请显式传 AG_MODEL_PATH（issue #306C）"
     fi
     printf 'AG_DEPLOY_REF=%s\n' "${ref}"
   } > "${OUT}/exports.env"
+  # 提示只能写用户日志/诊断日志，不能写进 exports.env。write_exports 的 stdout 正被
+  # 重定向到 exports.env，调用 log（stdout|tee）会把日志行混入 KV 文件，平台收割时会以
+  # EXPORT_INVALID 拒绝整个 exports。模型路径缺失时导出省略 AG_MODEL_PATH 是预期行为。
+  if [ -z "${mpath}" ]; then
+    log "提示：未能解析出模型路径，导出结果不含模型路径；下游测试如需该路径，请在部署配置顶层显式填写 model_path。"
+    diag "exports omits AG_MODEL_PATH (model path unresolved, issue #306C)"
+  fi
   # MSYS2_ARG_CONV_EXCL：mpath（AG_MODEL_PATH）是路径形态值，Git Bash 会转换 jq.exe 的
   # argv（同 write_state 的注释）；Linux 下该变量无意义。
   EXPORTS_JSON="$(MSYS2_ARG_CONV_EXCL='*' jq -n --arg u "${url}" --arg m "${model}" --arg p "${mpath}" --arg r "${ref}" \
     '{AG_SERVED_URL:$u, AG_SERVED_MODEL_NAME:$m, AG_DEPLOY_REF:$r}
      + (if $p == "" then {} else {AG_MODEL_PATH:$p} end)')" || EXPORTS_JSON="null"
-  log "exports：AG_SERVED_URL=${url} AG_SERVED_MODEL_NAME=${model} AG_MODEL_PATH=${mpath:-<未解析>} AG_DEPLOY_REF=${ref}"
+  diag "exports AG_SERVED_URL=${url} AG_SERVED_MODEL_NAME=${model} AG_MODEL_PATH=${mpath:-<unresolved>} AG_DEPLOY_REF=${ref}"
 }
 
 # --- 状态合成（研究基线映射表：research/genet-lifecycle.md「状态映射表」#1-#8）----
@@ -731,50 +899,167 @@ ACCEPTED_AT=""   # 受理锚点（POST 202 / 400-protected / 恢复 GET 200 的�
 LAST_PHASE="queued"
 LAST_REASON=""
 EP_WARN_AT=0     # issue #244：endpoint pending 早期告警的上次报告时刻（秒）
+LAST_PROGRESS_KEY=""
+LAST_PROGRESS_AT=0
+LAST_QUEUE_LOG_KEY=""
 
 set_phase() { LAST_PHASE="$1"; LAST_REASON="$2"; write_state "${LAST_PHASE}" "${LAST_REASON}" "" "" ""; }
+
+status_cn() {
+  case "$1" in
+    pending) printf '等待中' ;;
+    ready) printf '就绪' ;;
+    blocked) printf '不可用' ;;
+    deployed) printf '已发布' ;;
+    failed) printf '失败' ;;
+    pending-install) printf '安装中' ;;
+    pending-upgrade) printf '升级中' ;;
+    uninstalling) printf '卸载中' ;;
+    uninstalled) printf '已卸载' ;;
+    superseded) printf '已被替代' ;;
+    '') printf '未知' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# pod_progress —— 用户可读的 Pod 进度：就绪 x/y + 未就绪原因（有则带）。
+pod_progress() {
+  local total ready
+  total="$(printf '%s' "${PODS_JSON}" | jq 'length' 2>/dev/null || printf 0)"
+  ready="$(printf '%s' "${PODS_JSON}" | jq '[.[]? | select(.ready == true)] | length' 2>/dev/null || printf 0)"
+  if [ "${total}" -eq 0 ]; then
+    printf 'Pod 信息尚未上报'
+  else
+    printf 'Pod 已就绪 %s/%s' "${ready}" "${total}"
+    [ -n "${PODS_HINT:-}" ] && printf '（未就绪原因：%s）' "${PODS_HINT}"
+  fi
+}
+
+queue_hint() {
+  [ -n "${QUEUE_JSON:-}" ] && [ "${QUEUE_JSON}" != "null" ] || return 0
+  printf '%s' "${QUEUE_JSON}" | jq -r '
+    def st_cn:
+      if . == "queued" then "排队中"
+      elif . == "blocked" then "已阻塞"
+      elif . == "running" then "运行中"
+      elif . == "completed" then "已完成"
+      else . end;
+    (.status // "") as $st |
+    (.position // 0) as $pos |
+    (.waiting_seconds // null) as $wait |
+    (if $st != "" then
+       "；队列 " + ((.name // "") | if . == "" then "未知" else . end) + "：" + ($st | st_cn)
+       + (if ($pos > 0) or ($wait != null) then
+            "（"
+            + (if $pos > 0 then "第 " + ($pos | tostring) + " 位" else "" end)
+            + (if ($pos > 0) and ($wait != null) then "，" else "" end)
+            + (if $wait != null then "已等 " + (($wait | floor) | tostring) + " 秒" else "" end)
+            + "）"
+          else "" end)
+       + "；队列水位：待入队 " + ((.pending // 0) | tostring) + " / 排队中 " + ((.inqueue // 0) | tostring) + " / 运行中 " + ((.running // 0) | tostring)
+     else
+       "；队列水位：等待 " + ((.pending // 0) | tostring) + " / 排队 " + ((.inqueue // 0) | tostring) + " / 运行 " + ((.running // 0) | tostring)
+     end)
+    + (if ((.block_reason // "") | length) > 0 then "；阻塞原因：" + .block_reason else "" end)
+  ' 2>/dev/null || true
+}
+
+# queue_signature —— 稳定队列指纹（去掉 observed_at，避免只因抓取时间变化而重复打日志）。
+queue_signature() {
+  [ -n "${QUEUE_JSON:-}" ] && [ "${QUEUE_JSON}" != "null" ] || return 0
+  printf '%s' "${QUEUE_JSON}" | jq -c 'del(.observed_at)' 2>/dev/null || printf '%s' "${QUEUE_JSON}"
+}
+
+# log_queue_update —— 队列信息发生变化时只打一条用户可读摘要（不刷屏、不含原始 JSON）；
+# 无任务级队列信息时保持原有水位文案。原始字段/来源只进 raw/diagnostics.log。
+log_queue_update() {
+  local sig hint
+  sig="$(queue_signature)"
+  [ -n "${sig}" ] || return 0
+  [ "${sig}" = "${LAST_QUEUE_LOG_KEY}" ] && return 0
+  LAST_QUEUE_LOG_KEY="${sig}"
+  hint="$(queue_hint)"
+  hint="${hint#；}"
+  [ -n "${hint}" ] && log "${hint}"
+  diag "queue update: ${sig}"
+}
+
+# progress KEY MESSAGE —— 状态变化立即输出；同一状态按 PROGRESS_INTERVAL 输出心跳。
+# 用户日志只给阶段、Pod/端点状态与已等待时长（不同步内部原始响应）。
+progress() {
+  local key="$1" msg="$2" now
+  now="$(date +%s)"
+  if [ "${key}" != "${LAST_PROGRESS_KEY}" ]; then
+    LAST_PROGRESS_KEY="${key}"
+    LAST_PROGRESS_AT="${now}"
+    log "进度：${msg}（已等待 $(fmt_duration "$(elapsed)")）"
+    diag "progress key=${key} msg=${msg} waited=$(elapsed)"
+  elif [ $(( now - ${LAST_PROGRESS_AT:-0} )) -ge "${PROGRESS_INTERVAL}" ]; then
+    LAST_PROGRESS_AT="${now}"
+    log "仍在等待：${msg}（已等待 $(fmt_duration "$(elapsed)")）"
+    diag "heartbeat key=${key} msg=${msg} waited=$(elapsed)"
+  fi
+}
 
 classify_release() {  # 前提：parse_release 已执行
   case "${GENET_STATUS}" in
     failed|superseded|uninstalling|uninstalled)
       # D-47：Genet 终态失败折叠为 blocked（平台五值没有 deploy failed 子态）。
-      finish 1 blocked "release ${GENET_STATUS}（D-47 折叠）：${REL_DESC:-${EP_MSG}}" \
-        DEPLOY_BLOCKED blocked "helm release status=${GENET_STATUS}: ${REL_DESC:-${EP_MSG}} (releaseName=${RELEASE_NAME})"
+      diag "release terminal failure status=${GENET_STATUS} description=${REL_DESC:-${EP_MSG}} releaseName=${RELEASE_NAME} endpoint=${ENDPOINT_STATUS} (D-47)"
+      finish 1 blocked "部署未完成：Genet 报告部署状态为 $(status_cn "${GENET_STATUS}")" \
+        DEPLOY_BLOCKED blocked "部署未完成：Genet 报告部署状态为 ${GENET_STATUS}${REL_DESC:+（${REL_DESC}）}。" \
+        "release_${GENET_STATUS}" "请检查部署配置（values）和集群资源；修正后重试任务，或联系平台管理员查看 Genet 部署详情。"
       ;;
   esac
   case "${ENDPOINT_STATUS}" in
     blocked)
-      finish 1 blocked "endpoint blocked：${EP_MSG}" \
-        DEPLOY_BLOCKED blocked "callInfo.endpoint.status=blocked: ${EP_MSG} (releaseName=${RELEASE_NAME})"
+      diag "endpoint blocked message=${EP_MSG} releaseName=${RELEASE_NAME}"
+      finish 1 blocked "部署未完成：Genet 将服务端点标记为不可用" \
+        DEPLOY_BLOCKED blocked "部署未完成：服务端点被 Genet 标记为不可用${EP_MSG:+：${EP_MSG}}。" \
+        "endpoint_blocked" "请检查服务端口配置与资源配额；修正后重试任务。"
       ;;
     ready)
       if [ "${GENET_STATUS}" = "deployed" ] && [ -n "${EP_URL}" ]; then
         # 就绪两根轴（D-45）。AG_SERVED_MODEL_NAME 优先级：
         #   callInfo.model（非 release 兜底时）→ roles 脚本体 --served-model-name（启发式）→ 描述 model → releaseName。
+        # 队列状态在就绪瞬间会从 queued/blocked 变成 running；最后一次定期抓取可能还是
+        # 就绪前的旧值。收尾前补一次 best-effort 刷新，避免成功快照仍显示“排队中”。
+        fetch_queue
+        log_queue_update
         local model_src="genet"
         if [ "${EP_MODEL}" = "${RELEASE_NAME}" ] && [ -n "${SERVED_NAME}" ]; then
           EP_MODEL="${SERVED_NAME}"; model_src="spec(script served-model-name)"
         fi
         [ -n "${EP_MODEL}" ] || { EP_MODEL="${SPEC_MODEL}"; model_src="spec"; }
         [ -n "${EP_MODEL}" ] || { EP_MODEL="${RELEASE_NAME}"; model_src="release_name"; }
-        log "服务就绪：status=deployed 且 endpoint.status=ready（D-45：仅地址可解析，可用性由 pre_check 判定；model 来源=${model_src}）"
         write_exports "${EP_URL}" "${EP_MODEL}" "${MODEL_PATH}"
-        finish 0 ready "endpoint ready (address resolved; availability needs pre_check, D-45)"
+        log "部署成功：服务地址 ${EP_URL}；模型 ${EP_MODEL}；模型路径 ${MODEL_PATH:-未解析到}。"
+        log "说明：地址已可解析，服务是否真正可用由后续预检步骤判断。"
+        diag "ready status=deployed endpoint.status=ready model_source=${model_src} releaseName=${RELEASE_NAME} D-45"
+        finish 0 ready "服务已就绪，地址已解析；可用性由后续预检判断。" "" "" "" "" ""
       fi
-      set_phase deploying "endpoint.status=ready but release status=${GENET_STATUS:-unknown}/url empty（不满足两根轴，继续轮询）"
+      set_phase deploying "服务端点已就绪，等待发布完成（当前发布状态：$(status_cn "${GENET_STATUS}")）"
+      progress "endpoint_ready_wait_release:${GENET_STATUS}" "服务端点已就绪，等待发布完成（当前发布状态：$(status_cn "${GENET_STATUS}")）"
       return 0
       ;;
   esac
   case "${GENET_STATUS}" in
     pending-*)
       if pods_unscheduled; then
-        set_phase queued "release ${GENET_STATUS} 且无已调度 Pod（启发式判据，R3；queue.phase=$(printf '%s' "${QUEUE_JSON}" | jq -r '(.phase // "")' 2>/dev/null || true)）"
+        set_phase queued "等待调度：尚未分配节点，Pod 还未开始运行"
+        # 队列摘要由 log_queue_update 在队列信息变化时单独输出一条；进度心跳不再重复携带，
+        # 避免同一队列水位每个心跳刷屏（queue_signature 不含 observed_at）。
+        progress "queued:${GENET_STATUS}:${PODS_JSON}:${PODS_HINT}" \
+          "等待集群调度资源，尚未分配节点（$(pod_progress)）"
       else
-        set_phase deploying "release ${GENET_STATUS} 且 Pod 已调度（启发式判据，R3）"
+        set_phase deploying "正在创建和启动 Pod：$(pod_progress)"
+        progress "pods:${GENET_STATUS}:${PODS_JSON}:${PODS_HINT}" "服务正在启动，$(pod_progress)"
       fi ;;
     deployed)
       # deployed + endpoint pending **不可**当 ready（D-45 / 映射表 #8）。
-      set_phase deploying "release deployed but callInfo.endpoint.status=${ENDPOINT_STATUS:-pending}（不可当 ready，D-45）"
+      set_phase deploying "服务已部署，等待服务端点就绪：$(pod_progress)"
+      progress "endpoint_wait:${ENDPOINT_STATUS:-pending}:${PODS_JSON}:${PODS_HINT}" \
+        "服务已部署，正在等待服务端点就绪：$(pod_progress)${EP_MSG:+；Genet 提示：$(printf '%s' "${EP_MSG}" | cut -c1-160)}"
       # issue #244：deployed 但 endpoint 长时间 pending ≈ values 缺 service.role/HTTP
       # 端口（Genet 没有可暴露的 Service 就永远不会 ready）。轮询原本全程静默，
       # 只能靠翻日志判断卡住——这里做节流告警（首报 10 分钟、之后每 5 分钟一条）。
@@ -782,23 +1067,62 @@ classify_release() {  # 前提：parse_release 已执行
         w=$(( $(date +%s) - START ))
         if [ "${w}" -ge 600 ] && [ "$(( w - ${EP_WARN_AT:-0} ))" -ge 300 ]; then
           EP_WARN_AT="${w}"
-          log "WARN: release deployed 已 ${w}s 但 endpoint 仍 ${ENDPOINT_STATUS:-pending}——若 values 未声明 service.role / 无 HTTP 端口，Genet 不会生成 <release>-api，endpoint 永远不会 ready（issue #244）"
+          log "提示：服务已部署 $(fmt_duration "${w}")，但服务端点仍未就绪；请确认部署配置已声明 service.role 和 HTTP 端口，并检查资源配额是否充足。"
+          diag "endpoint still ${ENDPOINT_STATUS:-pending} after ${w}s; release deployed; check service.role/http ports (issue #244)"
         fi
       fi ;;
     *)
-      set_phase deploying "release status=${GENET_STATUS:-unknown}（未识别，继续轮询）" ;;
+      set_phase deploying "正在等待部署完成（当前发布状态：$(status_cn "${GENET_STATUS}")）"
+      progress "wait:${GENET_STATUS}" "正在等待部署完成（当前发布状态：$(status_cn "${GENET_STATUS}")）" ;;
   esac
 }
 
-# --- 取消即退（C-6.1 的 runner 侧）----------------------------------------------
-# 平台取消 = 删 Job：kubelet 对容器 PID1 发 SIGTERM，宽限期后 SIGKILL。PID1 不装 trap 时
-# 内核对它的默认处置是忽略——Pod 会挂满 gracePeriod，白占资源还拖慢取消收口。
-# nap 用 `sleep & wait` 让 TERM 打断睡眠：收到信号立刻退出（收尾标注由平台 canceled 落库）。
+# --- 终止信号（C-6.1 的 runner 侧，#361）---------------------------------------
+# 平台取消/超时/跳过 = 删 Job；kubelet 对容器 PID1 发 SIGTERM，宽限期后 SIGKILL。PID1 必须
+# 装 trap：先**原子写终态**（phase=blocked，保留最后阶段/已等待时长/终止原因/下一步），
+# 再退出 143。OOMKilled 等 SIGKILL 不可捕获——由平台按 K8s 事实收口并覆盖归档快照。
+# 信号本身不携带取消/超时原因：可观测事实只有耗时是否已到部署窗口；更细的归因（用户取消/
+# 平台超时/Job 被删除/外部终止）由平台在终态收口时按已知事实覆盖归档快照。
+TERM_HANDLED=0
 on_term() {
-  log "收到 SIGTERM（Job 被删除 / Task 取消）→ 立即退出，不再轮询"
-  exit 143
+  local sig="${1:-TERM}"
+  if [ "${TERM_HANDLED}" = "1" ]; then
+    exit 143
+  fi
+  TERM_HANDLED=1
+  local waited phase_cn msg rcode legacy rc nextact
+  waited="$(elapsed)"
+  phase_cn="$(case "${LAST_PHASE}" in
+    queued) printf '排队等待调度' ;;
+    accepted) printf '等待 Genet 创建部署资源' ;;
+    deploying) printf '启动和等待服务就绪' ;;
+    blocked) printf '准备收尾' ;;
+    ready) printf '已就绪' ;;
+    *) printf '%s' "${LAST_PHASE}" ;;
+  esac)"
+  if [ "${waited}" -ge "${WINDOW}" ]; then
+    rcode="platform_timeout"; legacy="timeout"
+    msg="部署等待已超过部署窗口，被平台终止；服务未就绪。"
+    nextact="请检查部署配置和集群资源后重试任务。"
+  elif [ "${sig}" = "INT" ]; then
+    rcode="interrupted"; legacy="blocked"
+    msg="部署被中断信号终止（通常是用户取消）；服务未完成部署。"
+    nextact="如仍需部署，请重新提交任务。"
+  else
+    rcode="terminated"; legacy="blocked"
+    msg="部署收到终止信号（常见于任务取消、平台超时或 Job 被删除/外部终止）；服务未完成部署。"
+    nextact="请在任务事件中确认终止原因；如仍需部署，请重新提交任务。"
+  fi
+  diag "signal=SIG${sig} last_phase=${LAST_PHASE} waited_seconds=${waited} window=${WINDOW} releaseName=${RELEASE_NAME} reason_code=${rcode}"
+  log "部署已终止：${msg}最后阶段：${phase_cn}；已等待 $(fmt_duration "${waited}")。建议：${nextact}"
+  write_state blocked "部署已终止（最后阶段：${phase_cn}；等待 $(fmt_duration "${waited}")）：${msg}" \
+    DEPLOY_BLOCKED "${legacy}" "${msg}" "${rcode}" "${nextact}"
+  rc=143
+  [ "${sig}" = "INT" ] && rc=130
+  exit "${rc}"
 }
-trap on_term TERM INT
+trap 'on_term TERM' TERM
+trap 'on_term INT' INT
 
 # --- 幂等拉起（§9.3 第 2 步）----------------------------------------------------
 POLL_INTERVAL="${FAST_INTERVAL}"
@@ -820,7 +1144,7 @@ nap() { # 睡眠不超过窗口剩余；`sleep & wait` 让 TERM 信号立刻打�
 }
 
 # 先落状态再发起任何 Genet 调用（POST 超时不代表没创建；execution §9.2）。
-write_state queued "preparing：spec 已受理（digest=${VALUES_DIGEST}），尚未与 Genet 确认 release" "" "" ""
+write_state queued "已读取部署配置，正在准备提交部署申请" "" "" ""
 
 ACCEPTED_AT=""          # 非空 = 已进入轮询资格（受理或恢复）
 POLL_N=0
@@ -830,8 +1154,10 @@ while :; do
     # 超窗（AG_DEPLOY_TIMEOUT 缺省 259200s，K-6）：排队计入窗口。
     # 超窗归类（文档三方口径，D-47/§7.5）：DEPLOY_BLOCKED(reason=timeout) → 平台映射
     # service_unavailable（可重试）；DEPLOY_FAILED 仅保留给 Genet 调用本身失败。
-    finish 1 blocked "超窗：${WINDOW}s 内未就绪（AG_DEPLOY_TIMEOUT；releaseName=${RELEASE_NAME}，最后 phase=${LAST_PHASE}）" \
-      DEPLOY_BLOCKED timeout "deploy did not become ready within AG_DEPLOY_TIMEOUT=${WINDOW}s (releaseName=${RELEASE_NAME})"
+    diag "timeout window=${WINDOW}s waited=$(elapsed)s last_phase=${LAST_PHASE} releaseName=${RELEASE_NAME}"
+    finish 1 blocked "部署超时：服务在部署窗口内仍未就绪。" \
+      DEPLOY_BLOCKED timeout "部署超时：已等待 $(fmt_duration "$(elapsed)")，服务仍未就绪。" \
+      "deploy_timeout" "请检查部署配置（values）、资源配额和集群状态后重试任务。"
   fi
 
   if [ -z "${ACCEPTED_AT}" ]; then
@@ -841,32 +1167,40 @@ while :; do
       200)
         parse_release
         ACCEPTED_AT="$(date +%s)"
-        log "恢复场景：release 已存在（GET 200，status=${GENET_STATUS}，ns=${NAMESPACE}），直接进入轮询"
+        diag "recovered existing release status=${GENET_STATUS} namespace=${NAMESPACE} releaseName=${RELEASE_NAME}"
+        log "检测到已有部署记录，继续跟踪部署进度。"
         classify_release
         ;;
       404)
         # 未存在 → POST（noWait=true 恒真：timeoutSec 是 helm --wait deadline，排队会误判 failed，§9.2）。
-        log "GET 404（release 不存在）→ POST /api/open/helm/uc-packages/${PACKAGE_TYPE}/releases（noWait=true）"
+        diag "GET 404 (release missing) -> POST /api/open/helm/uc-packages/${PACKAGE_TYPE}/releases noWait=true releaseName=${RELEASE_NAME}"
+        log "正在提交部署申请…"
         jq -n --arg rn "${RELEASE_NAME}" --rawfile values "${PARAMS_FILE}" --arg tp "${TEMPLATE_PATH}" \
           '{releaseName:$rn, noWait:true, values:$values}
            + (if $tp != "" then {templatePath:$tp} else {} end)' \
-          > "${RAW}/post-body.json" 2>/dev/null || { log "POST body 构造失败"; exit 2; }
+          > "${RAW}/post-body.json" 2>/dev/null || \
+          finish 2 blocked "无法构造部署申请，部署未开始。" DEPLOY_FAILED invalid_input \
+            "无法构造部署申请，部署未开始。" "request_build_failed" "请检查部署配置后重新提交任务。"
         CODE="$(post_release)"
         case "${CODE}" in
           202)
             NAMESPACE="$(jq -r '(.namespace // "") | tostring' "${RAW}/body.json" 2>/dev/null || printf '')"
             ACCEPTED_AT="$(date +%s)"
-            log "POST 202 受理（ns=${NAMESPACE}）；落 accept 锚点，进入轮询"
-            set_phase accepted "POST /api/open/helm/uc-packages/${PACKAGE_TYPE}/releases accepted (202)"
+            diag "POST 202 accepted namespace=${NAMESPACE} releaseName=${RELEASE_NAME} package_type=${PACKAGE_TYPE}"
+            log "部署申请已提交，等待 Genet 创建部署资源。"
+            set_phase accepted "部署申请已提交，等待 Genet 创建部署资源"
+            progress "accepted" "部署申请已提交，等待 Genet 创建部署资源"
             ;;
           400|409)
             MSG="$(genet_err_msg)"
             case "${MSG}" in
               *"already has protected metadata"*)
                 # 同名已存在（Genet 同名再 POST → 400，不是幂等成功；§9.2）→ 视为已存在，进轮询。
-                log "POST ${CODE}：同名 release 已存在（protected metadata）→ 幂等成功，进入轮询"
+                diag "POST ${CODE} release already has protected metadata -> treat as recovered releaseName=${RELEASE_NAME}"
+                log "检测到已有部署记录，继续跟踪部署进度。"
                 ACCEPTED_AT="$(date +%s)"
-                set_phase accepted "POST ${CODE} but release already exists (protected metadata); treating as recovered"
+                set_phase accepted "检测到已有部署记录，继续跟踪部署进度"
+                progress "accepted" "检测到已有部署记录，继续跟踪部署进度"
                 ;;
               *)
                 # 其他 400：GET 复核当幂等成功；复核仍 404 = 请求被真拒。
@@ -874,47 +1208,62 @@ while :; do
                 case "${local_code}" in
                   200)
                     parse_release
-                    log "POST ${CODE}（${MSG}）但 GET 复核 200 → 幂等成功，进入轮询"
+                    diag "POST ${CODE} rejected (${MSG}) but recheck GET 200 -> treat as recovered releaseName=${RELEASE_NAME}"
+                    log "检测到已有部署记录，继续跟踪部署进度。"
                     ACCEPTED_AT="$(date +%s)"
                     classify_release
                     ;;
                   404)
-                    finish 1 blocked "POST 被 Genet 拒绝（HTTP ${CODE}：${MSG}）且复核 GET 404（release 未创建）" \
-                      DEPLOY_FAILED genet_rejected "POST /api/open/helm/uc-packages/${PACKAGE_TYPE}/releases ${CODE}: ${MSG}; recheck GET 404 (releaseName=${RELEASE_NAME})"
+                    diag "POST ${CODE} rejected: ${MSG}; recheck GET 404; releaseName=${RELEASE_NAME} package_type=${PACKAGE_TYPE}"
+                    finish 1 blocked "部署申请被 Genet 拒绝。" \
+                      DEPLOY_FAILED genet_rejected "部署申请被 Genet 拒绝（HTTP ${CODE}）${MSG:+：${MSG}}。" \
+                      "genet_rejected" "请检查部署配置（values）和 package_type 是否符合 Genet 要求，修正后重新提交任务。"
                     ;;
                   *)
-                    log "POST ${CODE}（${MSG}）且复核 GET ${local_code} → 状态未知，按受理处理进入轮询（404 宽限窗兜底）"
+                    diag "POST ${CODE} (${MSG}); recheck GET ${local_code}; state unknown -> poll with 404 grace releaseName=${RELEASE_NAME}"
+                    log "部署申请状态暂未确认，正在继续确认部署进度。"
                     ACCEPTED_AT="$(date +%s)"
-                    set_phase accepted "POST ${CODE} (${MSG}); recheck GET ${local_code}; polling with 404 grace"
+                    set_phase accepted "部署申请状态暂未确认，正在继续确认部署进度"
+                    progress "accepted" "部署申请状态暂未确认，正在继续确认部署进度"
                     ;;
                 esac
                 ;;
             esac
             ;;
           401|403)
-            finish 2 blocked "Genet 认证失败（HTTP ${CODE}：$(genet_err_msg)；检查 GENET_API_KEY，凭据不会自愈）" \
-              DEPLOY_FAILED genet_auth_failed "POST releases ${CODE}: $(genet_err_msg)"
+            diag "POST ${CODE} auth failed: $(genet_err_msg)"
+            finish 2 blocked "Genet 认证失败，无法部署。" \
+              DEPLOY_FAILED genet_auth_failed "Genet 认证失败：平台配置的访问凭据无效或已过期。" \
+              "genet_auth_failed" "请联系平台管理员检查 Genet API Key 配置后重试。"
             ;;
           000|5*)
             # 超时 / 5xx：**不得断定未创建**（202 后台异步，R-G:320）→ 按受理处理进轮询。
-            log "POST ${CODE}（curl rc=$(curl_rc): $(curl_err_msg) $(genet_err_msg)）→ 不断定未创建，进入轮询"
+            diag "POST ${CODE} curl_rc=$(curl_rc) curl_err=$(curl_err_msg) genet_err=$(genet_err_msg) -> outcome unknown, poll with 404 grace"
+            log "提交部署申请时 Genet 暂时不可用或响应超时；将继续确认部署是否已创建，不会直接判定失败。"
             ACCEPTED_AT="$(date +%s)"
-            set_phase accepted "POST outcome unknown (${CODE}, curl rc=$(curl_rc)); polling with 404 grace"
+            set_phase accepted "部署申请状态暂未确认，正在继续确认部署是否已创建"
+            progress "accepted" "部署申请状态暂未确认，正在继续确认部署是否已创建"
             ;;
           *)
-            finish 1 blocked "POST 意外响应 HTTP ${CODE}（$(genet_err_msg)）" \
-              DEPLOY_FAILED genet_call_failed "POST releases unexpected HTTP ${CODE}: $(genet_err_msg)"
+            GENET_MSG="$(genet_err_msg)"
+            diag "POST unexpected HTTP ${CODE}: ${GENET_MSG}"
+            finish 1 blocked "部署申请未成功：Genet 返回未预期的响应（HTTP ${CODE}）。" \
+              DEPLOY_FAILED genet_call_failed "部署申请未成功：Genet 返回未预期的响应（HTTP ${CODE}）${GENET_MSG:+：${GENET_MSG}}。" \
+              "genet_call_failed" "请稍后重试任务；若持续出现，请联系平台管理员检查 Genet 服务。"
             ;;
         esac
         ;;
       401|403)
-        finish 2 blocked "Genet 认证失败（GET HTTP ${CODE}：$(genet_err_msg)；检查 GENET_API_KEY）" \
-          DEPLOY_FAILED genet_auth_failed "GET releases ${CODE}: $(genet_err_msg)"
+        diag "GET ${CODE} auth failed: $(genet_err_msg)"
+        finish 2 blocked "Genet 认证失败，无法部署。" \
+          DEPLOY_FAILED genet_auth_failed "Genet 认证失败：平台配置的访问凭据无效或已过期。" \
+          "genet_auth_failed" "请联系平台管理员检查 Genet API Key 配置后重试。"
         ;;
       *)
         # 5xx / 连接失败 / 其他：瞬态，重试 GET（不盲 POST——release 可能已存在）。
-        log "GET ${CODE}（curl rc=$(curl_rc): $(curl_err_msg) $(genet_err_msg)）→ 瞬态，重试"
-        set_phase queued "genet unreachable before POST (GET ${CODE}, curl rc=$(curl_rc)); retrying"
+        diag "GET ${CODE} before POST curl_rc=$(curl_rc) curl_err=$(curl_err_msg) genet_err=$(genet_err_msg) -> transient, retry"
+        set_phase queued "暂时无法连接 Genet，正在自动重试"
+        progress "connecting:${CODE}" "正在连接 Genet 并确认部署申请状态（暂时失败，将自动重试）"
         backoff; nap
         continue
         ;;
@@ -922,7 +1271,7 @@ while :; do
   else
     # ---- 轮询（单飞）----
     POLL_N=$(( POLL_N + 1 ))
-    if [ $(( POLL_N % 5 )) -eq 1 ]; then fetch_queue; fi   # 低频水位（每 5 轮，best-effort）
+    if [ $(( POLL_N % 5 )) -eq 1 ]; then fetch_queue; log_queue_update; fi   # 低频队列观测（每 5 轮，best-effort）
     CODE="$(genet_request GET "/api/open/helm/releases/${RELEASE_NAME}")"
     case "${CODE}" in
       200)
@@ -931,23 +1280,29 @@ while :; do
         ;;
       404)
         if [ -n "${ACCEPTED_AT}" ] && [ "$(( $(date +%s) - ACCEPTED_AT ))" -le "${GRACE}" ]; then
-          set_phase accepted "release not yet visible (GET 404 within ${GRACE}s grace, §9.3)"
+          set_phase accepted "部署申请已提交，等待 Genet 创建部署资源"
+          progress "not_visible" "部署申请已提交，等待 Genet 创建部署资源"
         else
           # issue #315A：真实原因必须进 failure.message——POST 被栅栏/5xx 拒过时，
           # 「404 beyond grace」只是表象，不带 POST 上下文极易误判成「Genet 没收到请求」。
           POST_ERR_CONTEXT="$(post_err_context)"
-          finish 1 blocked "release 不可见：GET 404 超出宽限窗 ${GRACE}s（受理于 ${ACCEPTED_AT}；releaseName=${RELEASE_NAME}）${POST_ERR_CONTEXT:+；POST 曾失败：${POST_ERR_CONTEXT}}" \
-            DEPLOY_FAILED release_not_visible "GET /api/open/helm/releases/${RELEASE_NAME} 404 beyond ${GRACE}s grace after acceptance${POST_ERR_CONTEXT:+; post failed: ${POST_ERR_CONTEXT}}"
+          diag "GET 404 beyond ${GRACE}s grace; releaseName=${RELEASE_NAME} accepted_at=${ACCEPTED_AT} post_err=${POST_ERR_CONTEXT}"
+          finish 1 blocked "部署失败：Genet 未能找到已提交的部署申请。" \
+            DEPLOY_FAILED release_not_visible "提交部署申请后，Genet 未能在等待时间内查到该部署（可能未被受理或 Genet 内部异常）。${POST_ERR_CONTEXT:+ 提交时的错误：${POST_ERR_CONTEXT}}" \
+            "release_not_visible" "请稍后重试任务；若持续出现，请联系平台管理员检查 Genet 服务状态。"
         fi
         ;;
       401|403)
-        finish 2 blocked "Genet 认证失败（GET HTTP ${CODE}：$(genet_err_msg)）" \
-          DEPLOY_FAILED genet_auth_failed "GET releases ${CODE}: $(genet_err_msg)"
+        diag "GET ${CODE} auth failed: $(genet_err_msg)"
+        finish 2 blocked "Genet 认证失败，无法继续部署。" \
+          DEPLOY_FAILED genet_auth_failed "Genet 认证失败：平台配置的访问凭据无效或已过期。" \
+          "genet_auth_failed" "请联系平台管理员检查 Genet API Key 配置后重试。"
         ;;
       *)
         # 5xx / 000 / 其他 4xx：瞬态，不得断定失败，继续轮询到窗口用尽。
-        log "GET ${CODE}（curl rc=$(curl_rc): $(curl_err_msg) $(genet_err_msg)）→ 瞬态，继续轮询"
-        set_phase "${LAST_PHASE}" "genet transient failure (GET ${CODE}, curl rc=$(curl_rc)); polling continues"
+        diag "GET ${CODE} curl_rc=$(curl_rc) curl_err=$(curl_err_msg) genet_err=$(genet_err_msg) -> transient, keep polling"
+        set_phase "${LAST_PHASE}" "与 Genet 通信暂时失败，正在自动重试（部署未被判定失败）"
+        progress "transient:${LAST_PHASE}" "与 Genet 通信暂时失败，正在自动重试（部署未被判定失败）"
         ;;
     esac
   fi

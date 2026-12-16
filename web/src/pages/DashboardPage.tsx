@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, RefreshCw } from 'lucide-react'
 import { api } from '@/api'
 import type { QueueStatus } from '@/api/types'
-import { PoolPanel } from '@/components/app/PoolPanel'
 import { TasksTable } from '@/components/app/TasksTable'
 import { Button } from '@/components/ui/button'
 import { KpiSkeleton } from '@/components/ui/skeleton'
@@ -14,7 +13,7 @@ import { formatClock, formatNumber } from '@/lib/utils'
 import { cn } from '@/lib/utils'
 
 /**
- * 概览（D-62：与 Task 列表合并）。
+ * Task 列表：只负责 KPI 与全量 Task 表；集群概览（资源池/队列/服务/阻塞）在 /clusters。
  *
  * 刷新口径（web-and-delivery §2 + §2.4「列表不会自动刷新」）：
  *  - 排队摘要 = 一次 `queue-status`，便宜，每 30 秒自动重拉；
@@ -24,7 +23,7 @@ import { cn } from '@/lib/utils'
  *
  * 自明性（2026-12-01 识图审计）：
  *  - KPI 四卡是**真入口**：点进行中 → 列表筛执行中，点排队 → 集群页（卡内就有 runner 名与「看队列」），
- *    点成功率 → 列表筛失败，点 Runner 数 → Runner 目录；hover 有底色，不再"长得像入口却不可点"；
+ *    点成功率 → 列表筛全部终态（含已取消），点 Runner 数 → Runner 目录；hover 有底色，不再"长得像入口却不可点"；
  *  - 排队信息只出现一次（在 KPI 卡里），不再有全宽横幅；
  *  - 没有教用户看界面的话——刷新机制一句话都不解释，更新时间缩进角落。
  */
@@ -110,8 +109,8 @@ export function DashboardPage() {
             <KpiLink
               label="终态成功率"
               value={stats?.success_rate == null ? '—' : `${Math.round(stats.success_rate * 100)}%`}
-              to="/?status=failed,service_unavailable"
-              hint="成功 / 已结束 Task"
+              to="/?status=succeeded,failed,service_unavailable,canceled"
+              hint="成功 / 已结束 Task（含取消）"
             />
             <KpiLink label="已注册 Runner" value={stats ? formatNumber(stats.runner_count) : '—'} to="/runners" dataTestId="go-runners" />
           </>
@@ -123,10 +122,6 @@ export function DashboardPage() {
           更新于 {formatClock(updatedAt.toISOString())}
         </p>
       ) : null}
-
-      {/* 资源池（观测层）：卡数三口径 / 队列双口径 / 服务 / 阻塞，四路数据 30s 自轮询；
-          概览页页头「刷新」也会带它重拉（refreshKey）。 */}
-      <PoolPanel refreshKey={tableRefreshKey} />
 
       {/* 全量 Task 表（真分页 + 列筛选，条件都在 URL 上） */}
       <TasksTable refreshKey={tableRefreshKey} />

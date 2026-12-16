@@ -124,7 +124,9 @@ export function subscribeTaskEvents(taskId: string, options: TaskEventsOptions):
     const headers = new Headers(authHeaders())
     headers.set('Accept', 'text/event-stream')
     headers.set('Cache-Control', 'no-store')
-    if (lastId > 0) headers.set('Last-Event-ID', String(lastId))
+    // 显式带 cursor（包括 0 = 从头回放）：服务端契约规定缺省 Last-Event-ID 不回放、只推实时。
+    // 首屏历史失败时前端仍依赖这里从 0 重放；已拉到历史的重复 seq 由 useTaskEvents 去重。
+    headers.set('Last-Event-ID', String(lastId))
 
     try {
       const res = await fetch(resolveUrl(`/tasks/${encodeURIComponent(taskId)}/events`), {

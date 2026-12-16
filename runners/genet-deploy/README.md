@@ -110,8 +110,37 @@ hash 前缀不变）。
 
 **轮询与状态写出**：前 30s 每 2s、之后指数退避至上限 15s；单请求 connect 5s / 总 10s；
 每轮把状态**原子写** `$AG_OUTPUT_DIR/deploy-state.json`（mktemp + mv，temp+rename）。
-5xx / 连接失败 / 超时一律视为瞬态，**不得断定失败**，窗口内继续轮询。队列水位低频查询
-（每 5 轮，best-effort，失败不改旧值）；水位只有计数、没有位次（D-46：`queue.position` 恒 null）。
+5xx / 连接失败 / 超时一律视为瞬态，**不得断定失败**，窗口内继续轮询。队列观测低频查询
+（每 5 轮，best-effort，失败保留旧值）：`GET /api/open/queue` 取全局水位，
+`GET /api/open/queue/services` 取任务级队列项（按 `releaseName == RELEASE_NAME`，且
+`NAMESPACE` 非空时同时要求 `namespace == NAMESPACE`，不跨 release/租户）。
+新接口提供 `queuePosition`（>0）时写入真实位次；旧 Genet 没有该接口（404）或 5xx/超时/
+不可解析/响应里没有本任务 item 时，只保留全局水位与全局 `queueName`/`poolType`，
+`position: null`、不写任务级 `status` 等字段，**绝不判部署失败**。
+D-46 的"只承诺水位"仍是旧 Genet 的兼容基线；新接口是增强来源。
+
+**日志（面向提交者，#360）**：
+
+- 用户日志（stdout + `logs/deploy.log`）只写简洁中文：`genet-deploy v<version> 开始部署`、
+  当前阶段（提交申请/等待调度/启动 Pod/等待服务端点）、`已等待 N 分 M 秒`、`Pod 已就绪 x/y`
+  与未就绪原因、端点状态，以及失败结论 + **下一步建议**；成功日志给服务地址、模型名、模型路径。
+- 状态变化立即输出 `进度：…（已等待 …）`；同一状态每 `AG_DEPLOY_PROGRESS_INTERVAL` 秒
+  （缺省 30）输出一条 `仍在等待：…` 心跳。轮询/提交重试期间都不会长时间静默。
+- 队列摘要只在队列信息变化时输出一条（`observed_at` 刷新不触发重复），例如
+  `队列 genet-exclusive：排队中（第 3 位，已等 42 秒）；队列水位：待入队 3 / 排队中 1 / 运行中 2；阻塞原因：…`；
+  无任务项/旧 Genet 时保持原有 `队列水位：等待 X / 排队 Y / 运行 Z` 文案。任务级原始响应
+  与字段只写 `raw/`，不进用户日志。
+- 诊断日志写 `raw/diagnostics.log`：接口路径、字段名、原始响应摘要、设计/issue 编号、
+  `releaseName`、`values_digest` 等内部细节只进这里；`AG_DEPLOY_DEBUG=1` 时同步到 stderr。
+  凭据仍绝不打印。
+- runner 名统一为 `genet-deploy`（不再写历史名 `service-deploy`）。
+
+**终止信号（#361）**：`trap` 捕获 SIGTERM/SIGINT 后先**原子写终态** `phase=blocked` +
+`failure`（`reason_code` 为 `terminated` / `interrupted`；若已等待超过部署窗口则
+`reason_code=platform_timeout`、`reason=timeout`）、保留最后阶段文案与 `waited_seconds`，
+再退出 143（INT 为 130）。平台在取消/跳过/超时/OOM/SIGKILL 等收口路径会用已知终态事实
+覆盖归档快照（同样保证 phase=blocked），因此任务终态后部署快照不会再停在 deploying。
+SIGKILL（OOMKilled）不可捕获，由平台按 `k8s_reason` 区分归因。
 
 **就绪判定（两根轴，D-45）**：`genet_status=deployed` **且** `callInfo.endpoint.status=ready`
 **且** `endpoint.url` 非空 → 写 `exports.env`（三/四件套：模型路径解析不到时不导出空的
@@ -122,9 +151,10 @@ hash 前缀不变）。
 
 | 观测 | failure | exit |
 |---|---|---|
-| release status ∈ {failed, superseded, uninstalling, uninstalled} 或 endpoint.status=blocked | `{code: DEPLOY_BLOCKED, reason: blocked, message: Genet 原文}` | 1 |
-| Genet 调不通 / 5xx 轮询耗尽 / 超窗（`AG_DEPLOY_TIMEOUT`，缺省 259200s） | `{code: DEPLOY_BLOCKED, reason: timeout}`（超窗）；`{code: DEPLOY_FAILED, reason: genet_call_failed}`（创建被拒/认证除外） | 1 |
-| 参数/输入错误、凭据缺失或认证失败（401/403） | `{code: DEPLOY_FAILED, reason: invalid_input / genet_auth_failed}` | 2 |
+| release status ∈ {failed, superseded, uninstalling, uninstalled} 或 endpoint.status=blocked | `{code: DEPLOY_BLOCKED, reason: blocked, reason_code: release_failed/endpoint_blocked, message: 中文结论, next_action: 建议}` | 1 |
+| Genet 调不通 / 5xx 轮询耗尽 / 超窗（`AG_DEPLOY_TIMEOUT`，缺省 259200s） | `{code: DEPLOY_BLOCKED, reason: timeout, reason_code: deploy_timeout, message, next_action}`（超窗）；`{code: DEPLOY_FAILED, reason: genet_call_failed, reason_code, message, next_action}`（创建被拒/认证除外） | 1 |
+| 参数/输入错误、凭据缺失或认证失败（401/403） | `{code: DEPLOY_FAILED, reason: invalid_input / genet_auth_failed, reason_code: missing_* / invalid_* / genet_auth_failed, message, next_action}` | 2 |
+| SIGTERM（取消/超时/Job 删除/外部终止） | 先原子写 `phase: blocked` + `failure{code: DEPLOY_BLOCKED, reason: timeout|blocked, reason_code: platform_timeout|terminated, message, next_action}`，保留最后阶段/waited_seconds，再 exit 143 | 143 |
 
 > 注：超窗归类按文档三方口径（execution §9.3 / ARCHITECTURE §7.5 / deploystate fixtures）为
 > `DEPLOY_BLOCKED(reason=timeout)` → Task 终态 service_unavailable；DEPLOY_FAILED 仅限 Genet 调用本身失败。
@@ -143,13 +173,13 @@ hash 前缀不变）。
 | `genet_status` / `endpoint_status` | 原值保留（排障要能区分"Genet 说 deployed、平台说 deploying"，§9.5） | 直接取 `status` / `callInfo.endpoint.status`，不归一化 |
 | `waited_seconds` | ≥ 0 | `now - start`，非负 |
 | `pods[]` | `name` 非空；`restarts` ≥ 0 | 取 Genet `pods[]`（name/nodeName/ready/restarts），restarts 负值钳 0；`role` 是按名字约定的展示性提示 |
-| `queue` | 计数 ≥ 0；`position` 恒 null（D-46） | `/api/open/queue` 的 `queue.pending/inqueue/running`，负值钳 0，`position: null` |
+| `queue` | 计数 ≥ 0；`waiting_seconds` / `total_queued` 非负；`position` 为 `null` 或正整数；字符串单行且不超长；`conditions` 最多 16 条；`observed_at` 为 RFC3339（UTC） | 全局水位取 `/api/open/queue` 的 `queue.pending/inqueue/running`（负值钳 0）；任务级项取 `/api/open/queue/services`（`releaseName == RELEASE_NAME`，namespace 已知时匹配 `namespace`）：`position` 仅 `queuePosition>0` 时写入，`status`、`name`、`pool_type`、`waiting_seconds`、`total_queued`、`block_reason`、`pod_group_name`、`conditions`、`observed_at`、`source`（`genet:/api/open/queue+services`；仅全局水位时为 `genet:/api/open/queue`）。接口缺失/异常/无 item 时只写全局水位，`position: null`，省略任务级字段 |
 | `exports` | 键 `^[A-Za-z_][A-Za-z0-9_]*$`，值不含换行 | ready 时的导出副本（`AG_MODEL_PATH` 仅在解析到模型路径时出现），写前 `tr -d '\r\n'` |
 | `identity` | 可选块（issue #310）；写了则 `task_id` 非空、`user_label` 是脱敏 K8s label value | 平台注入的身份 env 原样抄录：`AG_TASK_ID` / `AG_ATTEMPT` / `genet-deploy` / `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（独立运行缺省 unknown） |
 | `model_path` / `model_path_source` / `served_model_name` | 可选展示字段（issue #315B）；值不含换行 | 任何 phase 都写（失败终态也可见）；source ∈ {spec_top_key, script_body, serve_first, mount_infer, 空} |
-| `failure` | code ∈ {DEPLOY_FAILED, DEPLOY_BLOCKED} | 见上表 |
+| `failure` | code ∈ {DEPLOY_FAILED, DEPLOY_BLOCKED}；`reason` 为旧机器 token（`timeout` 仍用于超窗归类）；新增可选 `reason_code`（细分机器原码）/`next_action`（下一步建议）；`message` 为中文可读结论 | 见上表；旧字段 `code`/`reason`/`message` 保留，新字段前向兼容（旧平台忽略未知字段） |
 | `values_digest` / 未知字段 | Parse 放行未知字段（前向兼容，§9.5） | 记 spec sha256 前 16 位（R11） |
-| `namespace` / `label_selector` / `reason` | 无词法约束 | namespace 取 Genet 返回（API Key 绑定值，不自行推导，R7）；label_selector=`helm-release-name=<release>`（Pod 日志发现依据，E-7.2）；reason 带启发式判据说明（R3） |
+| `namespace` / `label_selector` / `reason` | 无词法约束 | namespace 取 Genet 返回（API Key 绑定值，不自行推导，R7）；label_selector=`helm-release-name=<release>`（Pod 日志发现依据，E-7.2）；`reason` 为**中文可读**的阶段/终止说明（内部判据进诊断日志） |
 
 ## exports（§5.12）
 

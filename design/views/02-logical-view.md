@@ -133,7 +133,7 @@ stateDiagram-v2
 | T5 | `preparing` | `running` | `Start` | informer 观察到容器已启动 | 写 `started_at` |
 | T6 | `preparing` | `failed` | `Fail` | Job 创建失败 / 镜像拉取失败 / 挂载缺失 | 释放租约（外接模式） |
 | T7 | `preparing` | `canceled` | `Cancel` | 无 CAS 冲突 | 删 Job、释放租约 |
-| T8 | `running` | `succeeded` | `Succeed` | exit=0 且契约满足（test / pre_check 三选一产物至少其一：`result.json` / `result.html` / `result.csv`，由 Runner 决定，不强求 `result.json`，D-74；`exports.env` 可解析） | 收割 exports 落档；写报告意图；放行 `seq+1` |
+| T8 | `running` | `succeeded` | `Succeed` | exit=0 且契约满足（test / pre_check 三选一产物至少其一：`result.json` / `result.html` / `result.csv`，由 Runner 决定，不强求 `result.json`，D-74；`exports.env` 可解析） | 收割 exports 落档；放行 `seq+1` |
 | T9 | `running` | `failed` | `Fail` | 非零退出 / 超时（`RUNNER_TIMEOUT`）/ 三选一产物全缺失（`RESULT_MISSING`）或 `result.json` 产出但不合法（`RESULT_INVALID`）/ 导出解析失败（`EXPORT_INVALID`） | 不收割 exports；释放租约 |
 | T10 | `running` | `canceled` | `Cancel` | — | 释放租约 |
 | T11 | `queued` | `skipped` | `Skip` | **手动跳过**（D-84）：operator 显式操作；`role ≠ clean`；Task 非终态 | 记 `reason=manual_skip`；无需释放租约；放行 `seq+1` |
@@ -142,7 +142,7 @@ stateDiagram-v2
 
 > **没有重试回路**：`FAILED` 是终态（v2 取消 v1 的 `failed → queued` 自动重试，§7.8、D-69）。抖动自愈（连接重试、等待就绪）在 entry 内部完成（§5.3、§5.11）。
 >
-> **手动跳过（T11–T13，D-84）**：`skipped` 是终态，三个来源共用（`upstream_abort` / `canceled` / `manual_skip`，`status_reason` 区分）。它**不触发 abort_task 传播**——即使跳过的是 `pre_check`，管道照常推进（用户显式决定继续，高于 `on_failure` 策略）；Task 结局判定里 `skipped` 不计入 `executed`，被跳过的 runner 不影响成败。`role: clean` 不可跳（收口动作）。要重跑被跳过的 runner 走整 Task retry（与 `failed` 同口径）。
+> **手动跳过（T11–T13，D-84）**：`skipped` 是终态，三个来源共用（`upstream_abort` / `canceled` / `manual_skip`，`status_reason` 区分）。它**不触发 abort_task 传播**——即使跳过的是 `pre_check`，管道照常推进（用户显式决定继续，高于 `on_failure` 策略）；Task 结局判定里 `skipped` 不计入 `executed`，被跳过的 runner 不影响成败：全部非 clean runner 均被手动跳过（`executed=0`）时按“所有实际执行的 runner 都成功”判 `succeeded`，不落无原因的 `failed`。`role: clean` 不可跳（收口动作）；已 `skipped` 的 runner 重复 skip 返回 200 幂等（即使 Task 已因此收口），其他终态 → 409 `CONFLICT`。要重跑被跳过的 runner 走整 Task retry（与 `failed` 同口径）。
 >
 > **pre_check / deploy / clean 不是独立概念**：它们就是对应 role 的 runner，遵守同一张表；`role: pre_check` 与内置 `deploy` / `clean` 的 `on_failure` 在 `runner.yaml` 里强制为 `abort_task`（§7.3）。service-deploy 与 service-clean 由平台按提交配置**自动配对注入**，用户不手动添加（§3、§10.1、D-70）。
 
@@ -201,7 +201,7 @@ stateDiagram-v2
 
 | deploy-state `phase` | Task 状态 | 平台动作 |
 |---|---|---|
-| `queued` | `running` | 展示水位 + 原因 + 已等待时长（**没有位次**，D-46）；不按分钟级超时判失败；平台归档副本 |
+| `queued` | `running` | 展示全局水位 + 任务级队列状态（队列名/状态/阻塞原因/条件；Genet 提供真实 `queuePosition` 时展示位次，缺失为 null 不编造（D-46 旧裁决：旧后端无位次））+ 原因 + 已等待时长；不按分钟级超时判失败；平台归档副本 |
 | `accepted` / `deploying` | `running` | 同上；`pod_count` / `label_selector` 出现后 collector 开始按 Pod 采日志（§9.2） |
 | `ready` | `running` | service-deploy 退出 0，收割 exports 四件套；**`endpoint.status=ready` 只代表地址可解析**，可用性仍由 pre_check 判定（D-45） |
 | `blocked` | `running`（即将终态） | service-deploy 以 `DEPLOY_BLOCKED` 退出；Genet 的 `failed/superseded/uninstalling/uninstalled` 都折叠到这里（D-47） |
@@ -389,7 +389,7 @@ type RunnerCatalog interface {
 |---|---|---|---|
 | 提交 Task | API | 插 Task + runner 列表 + `submitted` 事件 | NOTIFY |
 | runner 成功（串行推进） | runner 门面 | runner→succeeded；收割 exports 落档；放行 `seq+1`；事件 | NOTIFY |
-| runner 失败 + continue | runner 门面 | runner→failed；放行 `seq+1`；不碰其他 runner | 写报告意图 |
+| runner 失败 + continue | runner 门面 | runner→failed；放行 `seq+1`；不碰其他 runner | —（Task 终态后异步生成报告，成功后发一次 `report.written`） |
 | runner 失败 + abort_task | runner 门面 | 其余 runner→skipped（传播到 clean 为止）；置 `cancel_requested`；事件 | 删 Job |
 | 测试类 runner 全部终态 | Orchestrator | service-clean 入队（finally） | — |
 | service-clean 结束 | Orchestrator | Task→终态（§2.1 优先级判定） | 停日志采集 |

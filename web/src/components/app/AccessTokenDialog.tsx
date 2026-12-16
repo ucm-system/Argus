@@ -112,13 +112,13 @@ export function AccessTokenDialog({ open, onClose }: AccessTokenDialogProps) {
       open={open}
       onClose={onClose}
       title="访问令牌（PAT）"
-      description="Agent / argus CLI / MCP 用 Authorization: Bearer ag_pat_… 调 API（$AG_TOKEN 或 --token 注入）。明文只在生成时显示一次，请立即复制保存；令牌可随时吊销。"
+      description="给 Agent / argus CLI / MCP 调用 API 用。明文只显示一次，请立即保存；令牌可随时吊销。"
       footer={<Button onClick={onClose}>关闭</Button>}
     >
       <div className="flex flex-col gap-5">
         {/* 生成区 */}
         <div className="rounded-md border border-line-soft p-3">
-          <Field label="生成新令牌" hint="备注名用于辨认（如 laptop-agent）；有效期默认 90 天（服务端上限）。">
+          <Field label="生成新令牌" hint="用于辨认令牌，例如 laptop-agent；有效期默认 90 天。">
             <div className="flex items-start gap-2">
               <Input
                 value={name}
@@ -180,7 +180,7 @@ export function AccessTokenDialog({ open, onClose }: AccessTokenDialogProps) {
 
           {tokens && (tokens ?? []).length === 0 ? (
             <p className="rounded-md border border-dashed border-line px-3 py-4 text-xs text-fg-3">
-              还没有令牌。上面的备注名生成一把，给 Agent / CLI 用。
+              还没有令牌；填写备注名后点「生成」。
             </p>
           ) : null}
 

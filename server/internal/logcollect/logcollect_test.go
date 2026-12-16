@@ -375,8 +375,10 @@ func concatSegments(logsDir, pod string) string {
 func TestAdoptExistingRestarts(t *testing.T) {
 	src := newFakeSource()
 	src.setLines("arg-p-pod", "", []string{"fresh-instance-line"})
+	podCreatedAt := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	src.setPods([]ports.PodInfo{{
 		Name: "arg-p-pod", Namespace: "argus-svc",
+		CreatedAt:  podCreatedAt,
 		Labels:     map[string]string{"helm-release-name": "arg-p"},
 		Containers: []ports.ContainerInfo{{Name: "c", Restarts: 2}},
 	}})
@@ -396,6 +398,13 @@ func TestAdoptExistingRestarts(t *testing.T) {
 	if strings.Contains(content, "--- [container restarted #") {
 		t.Fatalf("adopted restarts must not produce a witnessed restart marker: %s", content)
 	}
+	// pods.json 记下 Pod 创建时间与最后一次观测时间（读取端推导 gaps 的区间事实）。
+	podsJSON := filepath.Join(logsDirOf(root, "t-4b", 1, 1), PodsJSONName)
+	waitFor(t, 3*time.Second, "pods.json started_at/last_seen_at", func() bool {
+		raw, err := os.ReadFile(podsJSON)
+		return err == nil && strings.Contains(string(raw), `"started_at": "`+podCreatedAt.Format(time.RFC3339Nano)+`"`) &&
+			strings.Contains(string(raw), `"last_seen_at": "`)
+	})
 }
 
 // TestTerminatedMarker：Pod 消失 → terminated 标记（§7.2）。

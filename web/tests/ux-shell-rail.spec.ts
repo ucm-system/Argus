@@ -145,7 +145,7 @@ test('E 侧栏：SidebarMenuButton 的 active 语义 + Ctrl+B 折叠 + cookie �
   // 导航项是 SidebarMenuButton 语义：当前页 = data-active=true（且只有一条）
   const active = page.locator('nav[aria-label="主导航"] [data-slot="sidebar-menu-button"][data-active="true"]')
   await expect(active).toHaveCount(1)
-  await expect(active).toHaveText('概览')
+  await expect(active).toHaveText('Task 列表')
   await expect(active).toHaveAttribute('aria-current', 'page')
 
   // 折叠按钮有可读名字（读屏可达）
@@ -195,7 +195,7 @@ test('F 移动端：汉堡打开 288px 抽屉，点导航后自动关闭', async
   const box = await drawer.boundingBox()
   expect(Math.round(box?.width ?? 0)).toBe(288)
 
-  await drawer.getByRole('link', { name: '集群与队列' }).click()
+  await drawer.getByRole('link', { name: '集群概览' }).click()
   await expect(page).toHaveURL(/\/clusters$/)
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })

@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { PAGE_SIZES, Pagination } from '@/components/ui/pagination'
 import { TableSkeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
+import { describeDeployWait } from '@/lib/deploy-wait'
 import { taskStatusMeta } from '@/lib/status'
 import { cn, formatDateTime, formatDuration, formatRelative, runDuration } from '@/lib/utils'
 
@@ -79,13 +80,22 @@ function ProgressCell({ task }: { task: Task }) {
 
   if (deployQueued) {
     const waited = task.deploy?.waited_seconds != null ? formatDuration(task.deploy.waited_seconds) : '—'
+    const deployWait = describeDeployWait(task.deploy ?? null, [], task.deploy?.waited_seconds ?? null)
+    // 列表只有摘要，Pod 事实在任务详情里；tooltip 给出当前等待阶段、队列水位与原因，详情页能看到完整卡片。
+    const hint = deployWait ? `${deployWait.title}。${deployWait.description}` : '部署排队中：Runner 尚未开始调度'
+    const label = deployWait?.statusLabel ?? '排队'
+    const toneClass = deployWait?.status === 'blocked'
+      ? 'text-danger-text'
+      : deployWait && (deployWait.status === 'running' || deployWait.status === 'ready')
+        ? 'text-success-text'
+        : 'text-warn-text'
     return (
       <span
-        className="whitespace-nowrap text-xs text-warn-text"
+        className={cn('whitespace-nowrap text-xs', toneClass)}
         data-testid={`task-progress-${task.id}`}
-        title="部署排队中：Runner 尚未开始调度"
+        title={hint}
       >
-        排队 · {waited}
+        {label} · {waited}
       </span>
     )
   }
@@ -486,9 +496,8 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                         当前页没有匹配「{search}」的 Task
                       </span>
                       <span className="max-w-md text-2xs leading-[18px] text-fg-3" data-testid="empty-search-scope">
-                        查找只在当前页 {items.length} 条内进行，不跨页。要找的 Task 可能不在这一页：
-                        翻页查找，或清除页内查找。
-                        {activeChips.length > 0 ? '也可以放宽列筛选后再试。' : ''}
+                        查找只在当前页 {items.length} 条内进行，不跨页；找不到可翻页或清除查找。
+                        {activeChips.length > 0 ? '也可放宽列筛选。' : ''}
                       </span>
                     </>
                   ) : (

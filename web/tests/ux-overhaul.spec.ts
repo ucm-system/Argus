@@ -23,7 +23,8 @@ const EXPECTED_PROGRESS: Record<string, { headline: string | RegExp }> = {
   't-20261105-0003': { headline: '6/6' },
   't-20261105-0001': { headline: '3/3' },
   't-20261105-0004': { headline: '1/3' },
-  't-20261105-0005': { headline: /排队 · \d+m/ },
+  // 旧后端队列阶段 Pending = 待入队（不是"排队中"）：列表进度格与等待卡同一套阶段文字。
+  't-20261105-0005': { headline: /待入队 · \d+m/ },
   't-20261105-0002': { headline: '5/5' },
 }
 
@@ -150,7 +151,7 @@ test('⑤ 成功 Task：结论给出「查看报告」主动作，一步进报�
 
   const verdict = page.getByTestId('task-result-verdict')
   await expect(verdict).toBeVisible({ timeout: 20_000 })
-  await expect(verdict).toContainText('6 项执行完成')
+  await expect(verdict).toContainText('6 个步骤已完成')
   await expect(page.getByTestId('result-html-frame')).toBeVisible()
   await expect(page.getByTestId('download-bundle')).toBeVisible()
 })
@@ -166,11 +167,11 @@ test('⑥ 失败 Task：阶段 / 影响 / 下一步 +「查看失败日志」主
   await expect(verdict).toBeVisible({ timeout: 20_000 })
 
   await expect(verdict).toContainText('accuracy-dataset-a')
-  await expect(verdict).toContainText('后续 1 个执行项未运行')
-  await expect(verdict).toContainText('修正输入或环境后重试')
+  await expect(verdict).toContainText('后续 1 个步骤未运行')
+  await expect(verdict).toContainText('修正输入或运行环境')
   await expect(page.getByTestId('runner-nav-3')).toHaveAttribute('aria-current', 'true')
   await expect(page.getByTestId('runner-log-scroller')).toBeVisible()
-  await verdict.locator('summary', { hasText: '原始诊断信息' }).click()
+  await verdict.locator('summary', { hasText: '查看诊断信息' }).click()
   await expect(verdict).toContainText('RUNNER_NONZERO_EXIT')
 })
 
@@ -183,10 +184,11 @@ test('⑦ 服务不可用：precheck 阶段的文案准确，日志直达 preche
 
   const verdict = page.getByTestId('task-result-verdict')
   await expect(verdict).toBeVisible({ timeout: 20_000 })
-  await expect(verdict).toContainText('就绪探测 precheck')
-  await expect(verdict).toContainText('后续 2 个执行项未运行')
-  await expect(verdict).toContainText('503 / 超时')
-  await expect(verdict).toContainText('401 / 403')
+  await expect(verdict).toContainText('服务就绪检查失败')
+  await expect(verdict).toContainText('后续 2 个步骤未运行')
+  await expect(verdict).toContainText('查看诊断里的 HTTP 状态')
+  await expect(verdict).toContainText('503 等待就绪')
+  await expect(verdict).toContainText('401/403 检查凭据')
 
   await expect(page.getByTestId('runner-nav-2')).toHaveAttribute('aria-current', 'true')
   await expect(page.getByTestId('runner-log-scroller')).toBeVisible()

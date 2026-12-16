@@ -169,7 +169,7 @@ export function ApiPage() {
           title="API 参考"
           sub={
             specSource == null && !specError
-              ? '正在加载契约…'
+              ? '正在加载接口定义…'
               : `${info.title ?? 'openapi.yaml'}${info.version ? ` · v${info.version}` : ''}`
           }
           actions={
@@ -211,7 +211,7 @@ export function ApiPage() {
             {keyword ? ` · 当前匹配 ${shown} 个` : ''}
           </span>
           <span aria-hidden>·</span>
-          <span>带 attempts 的端点仅用于历史记录兼容；新集成使用 Task 级 Runner 路径。</span>
+          <span>路径含 attempts 的接口只用于查看旧记录；新集成请使用 Task 下的 Runner 接口。</span>
         </CardBody>
       </Card>
 
@@ -222,7 +222,7 @@ export function ApiPage() {
             {specError ? (
               <div className="flex flex-col items-center gap-3 py-8">
                 <p className="text-center text-sm text-danger-text" data-testid="api-spec-error">
-                  契约加载失败：{specError}
+                  接口定义加载失败：{specError}
                 </p>
                 <Button size="sm" variant="secondary" onClick={() => setReloadToken((token) => token + 1)}>
                   重试
@@ -242,7 +242,7 @@ export function ApiPage() {
       ) : (
         groups.map(([tag, items]) => (
           <Card key={tag} data-testid={`api-group-${tag}`}>
-            <CardHeader tone="muted" title={tag === 'attempts' ? '历史兼容（attempts）' : tag} sub={`${items.length} 个端点`} />
+            <CardHeader tone="muted" title={tag === 'attempts' ? '历史记录接口（attempts）' : tag} sub={`${items.length} 个端点`} />
             <ul className="divide-y divide-line-soft">
               {items.map((operation) => {
                 const key = `${operation.method} ${operation.path}`

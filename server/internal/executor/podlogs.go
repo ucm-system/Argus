@@ -57,7 +57,9 @@ func (e *Executor) StreamLogs(ctx context.Context, namespace, pod, container str
 	if err != nil {
 		return nil, fmt.Errorf("executor: stream logs %s/%s[%s]: %w", namespace, pod, opts.Container, err)
 	}
-	return rc, nil
+	// #363：只嗅探首行/EOF，不改变 follow 流的实时性；整段/首行是 K8s/containerd 错误
+	// 响应时返回 *K8sLogError，采集器记 log_error 而不是把错误文本写进 <pod>.log。
+	return guardLogStream(rc, false), nil
 }
 
 // 编译期断言：Executor 实现了可选的 PodLogSource（D-59 / execution §7.2）。

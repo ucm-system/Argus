@@ -317,14 +317,16 @@ func safeJoin(storageRoot, taskID, rel string) (string, bool) {
 	if strings.Contains(norm, "//") { // 双斜杠 = 空段，直接拒绝
 		return "", false
 	}
-	clean := path.Clean(norm)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", false
-	}
-	for _, seg := range strings.Split(clean, "/") {
+	// 契约（openapi getTaskFile）：任何 `..` / `.` / 空段一律 400，不依赖 Clean 后是否
+	// 仍落在 Task 目录内。#350：`runners/../report.json` 以前被 path.Clean 折叠成合法路径。
+	for _, seg := range strings.Split(norm, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return "", false
 		}
+	}
+	clean := path.Clean(norm)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", false
 	}
 	base := filepath.Join(storageRoot, taskID)
 	full := filepath.Join(base, filepath.FromSlash(clean))

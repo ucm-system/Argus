@@ -196,3 +196,46 @@ func TestValidateJSONLInputTypeMismatchHint(t *testing.T) {
 		t.Fatalf("合法字符串不应报：%v", issues)
 	}
 }
+
+// issue #371：jsonl 输入 issue code 是稳定的 API 契约，文档示例必须与这里返回的字面量一致。
+func TestValidateJSONLInputIssueCodesAreStable(t *testing.T) {
+	stableConstants := map[string]string{
+		"REQUIRED":        IssueCodeRequired,
+		"TYPE_MISMATCH":   IssueCodeTypeMismatch,
+		"INPUT_SYNTAX":    IssueCodeInputSyntax,
+		"INPUT_TOO_LARGE": IssueCodeInputTooLarge,
+		"EXPORT_KEY_DUP":  IssueCodeExportDupKey,
+	}
+	for want, got := range stableConstants {
+		if got != want {
+			t.Errorf("issue code 常量值变化：got %q, want %q", got, want)
+		}
+	}
+
+	params := []Param{
+		{Name: "dataset", Type: "string", Required: true},
+		{Name: "limit", Type: "integer", Required: true},
+	}
+	cases := []struct {
+		name string
+		raw  string
+		code string
+		line int
+	}{
+		{"类型不符", `{"dataset":"/a","limit":"ten"}`, "TYPE_MISMATCH", 1},
+		{"缺 required", `{"dataset":"/a"}`, "REQUIRED", 1},
+		{"逐行解析失败", "{not json", "INPUT_SYNTAX", 1},
+		{"行不是对象", `[1,2]`, "INPUT_SYNTAX", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issues := ValidateJSONLInput(tc.raw, params)
+			if len(issues) == 0 {
+				t.Fatalf("没有返回 issue")
+			}
+			if issues[0].Code != tc.code || issues[0].Line != tc.line {
+				t.Fatalf("first issue = %+v, want code=%s line=%d", issues[0], tc.code, tc.line)
+			}
+		})
+	}
+}

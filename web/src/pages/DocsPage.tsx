@@ -8,8 +8,8 @@ import { SPEC_META } from '@/generated/spec-meta'
 /**
  * 文档页（`/docs`）。
  *
- * 定位：**给要用平台的工程师**的一份手册，不是设计文档的副本 —— 每节末尾都指回
- * `design/` 里的权威文件，正文只保留"今天就要用到的那些约定"。
+ * 定位：**给要用平台的工程师**的一份手册，不是设计文档的副本 —— 用户主流程写在前面，
+ * 设计取舍和实现细节收进每节末尾的「开发与设计说明」，需要时再展开或去仓库查看。
  *
  * 结构：左侧页内目录（锚点）+ 右侧正文卡。正文用 `MarkdownView`（react-markdown + remark-gfm）
  * 渲染成组件，所以代码块/表格/列表都是真排版，不是 `<pre>` 里的一坨文本。
@@ -20,59 +20,59 @@ const REPO = 'https://github.com/ucm-system/argus/blob/main'
 interface DocSection {
   id: string
   title: string
-  /** 正文（Markdown 字符串常量） */
+  /** 正文（Markdown 字符串常量）——面向使用者，只用操作语言 */
   body: string
-  /** 指向设计文档的权威出处 */
+  /** 设计与实现说明（开发者参考，默认折叠） */
   design: { label: string; href: string }
 }
 
 const SECTIONS: DocSection[] = [
   {
     id: 'agent',
-    title: 'Agent 亲和（MCP / llms.txt）',
+    title: 'AI Agent 与 MCP',
     design: { label: 'design/impl/agent-integration.md', href: `${REPO}/design/impl/agent-integration.md` },
-    body: `Argus 是"Agent 亲和"的：REST / CLI / MCP 三条入口共用同一套契约（spec 先行，openapi 是唯一真源）。机器入口从这里开始：
+    body: `Argus 为自动化程序与 AI Agent 提供 REST、CLI、MCP 三种入口，能力一致。机器入口如下：
 
 ### 机器可读入口
 
-- **[llms.txt](/llms.txt)** — AI Agent 标准入口：一句话简介 + 集成方式 + 最小闭环 + 文档索引（本站静态提供）；
-- **[openapi.yaml](/openapi.yaml)** — 完整机器契约（${SPEC_META.operations} operations，schema 2.0）；
+- **[llms.txt](/llms.txt)** — 给 AI Agent 的使用说明：接入方式、操作流程与文档索引（本站静态提供）；
+- **[openapi.yaml](/openapi.yaml)** — 完整接口定义（${SPEC_META.operations} 个操作，schema 2.0）；
 - **[GLOSSARY](https://github.com/ucm-system/argus/blob/main/GLOSSARY.md)** — 术语表（Task / Runner / Endpoint）。
 
-### MCP 工具清单（13 个 argus_*，stdio 传输）
+### MCP 工具一览（13 个 argus_* 工具，通过 stdio 连接）
 
-| 工具 | 对应 REST | 备注 |
+| 工具 | 对应 REST | 说明 |
 |---|---|---|
-| \`argus_submit_task\` | \`POST /tasks\`（\`?dry_run=true\`） | manifest 是 YAML/JSON 原文（顶层 \`task:\`）；不做幂等 |
-| \`argus_get_task\` | \`GET /tasks/{task_id}\` | 不等待，原样返回 |
-| \`argus_wait_task\` | 轮询或 SSE（\`follow\`） | 返回 \`outcome\` / \`wait_mode\` / \`fallback_reason\`；timeout 不是错误 |
-| \`argus_cancel_task\` | \`POST /tasks/{task_id}/cancel\` | 202/200 后回读确认；取消先 service-clean 再落 canceled |
-| \`argus_retry_task\` | \`POST /tasks/{task_id}/retry\` | 旧 API / 自动化兼容入口；日常工作流建议修改 Manifest 后提交新 Task |
-| \`argus_clean_task\` | \`POST /tasks/{task_id}/clean\`（\`?attempt=\`） | 泄漏重放（§9.3）；幂等 |
-| \`argus_list_runners\` | \`GET /runners\` | \`role\` / \`orphaned\` 过滤 |
-| \`argus_get_report\` | \`GET /tasks/{task_id}/report[.md]\` | \`format=json|markdown\` |
-| \`argus_get_logs\` | \`GET /tasks/{id}/attempts/{n}/runners/{seq}/logs\` | 当前 MCP 内部走历史兼容端点；返回 \`text\` + \`next_offset\`，新集成使用 Task 级 Runner 路径 |
-| \`argus_list_artifacts\` | \`GET /tasks/{id}/artifacts\` 或 runner 级 | Task 级 / runner 级二选一 |
-| \`argus_get_file\` | \`GET /tasks/{id}/files?path=\` | 返回摘要（path/size/sha256/前 2KB），不塞二进制 |
-| \`argus_queue_status\` | \`GET /queue-status\` | 三视图不可相加 |
-| \`argus_list_profiles\` | \`GET /profiles\` | 返回 Profile + mounts |
+| \`argus_submit_task\` | \`POST /tasks\`（\`?dry_run=true\`） | 提交 Task Manifest（YAML 或 JSON，顶层 \`task:\`）；每次提交都会新建 Task |
+| \`argus_get_task\` | \`GET /tasks/{task_id}\` | 返回当前状态，不等待 |
+| \`argus_wait_task\` | 轮询或订阅事件（\`follow\`） | 等待 Task 结束；超时不是错误 |
+| \`argus_cancel_task\` | \`POST /tasks/{task_id}/cancel\` | 取消 Task：先清理服务资源，再标记为已取消 |
+| \`argus_retry_task\` | \`POST /tasks/{task_id}/retry\` | 旧版兼容入口；需要再跑一次时，建议修改配置后提交新 Task |
+| \`argus_clean_task\` | \`POST /tasks/{task_id}/clean\`（\`?attempt=\`） | 清理一次执行遗留的服务资源；可以重复调用 |
+| \`argus_list_runners\` | \`GET /runners\` | 列出 Runner，可按角色或是否已退役筛选 |
+| \`argus_get_report\` | \`GET /tasks/{task_id}/report[.md]\` | 获取 JSON 或 Markdown 报告 |
+| \`argus_get_logs\` | \`GET /tasks/{id}/attempts/{n}/runners/{seq}/logs\` | 读取 Runner 日志；返回文本和下一页偏移量。新集成请使用任务中的 Runner 日志接口 |
+| \`argus_list_artifacts\` | \`GET /tasks/{id}/artifacts\` 或 Runner 级 | 获取 Task 或单个 Runner 的产物列表 |
+| \`argus_get_file\` | \`GET /tasks/{id}/files?path=\` | 返回文件摘要（路径、大小、SHA-256、前 2 KB），不传输二进制内容 |
+| \`argus_queue_status\` | \`GET /queue-status\` | 查看平台并发名额、排队与队列状态 |
+| \`argus_list_profiles\` | \`GET /profiles\` | 列出执行环境（Profile）与挂载 |
 
-### 用 Agent 跑一次评测（最小闭环）
+### 用 Agent 跑一次评测
 
 \`\`\`text
-1. 发现   argus_list_runners
-          → 读 input_format / parameters / placeholder / consumes，自查能不能组成一条管道
-2. 组合   按 附录 C 拼 Manifest（顶层 task:；deploy XOR service；runners[] 1..200）
-3. 提交   argus_submit_task { manifest, dry_run: true }   ← 只校验不落库
-          → issues[].path/line 修复后重试同一请求体（不做幂等，勿盲目重提）
-          argus_submit_task { manifest }                  ← 正式提交，拿 task_id
-4. 等待   argus_wait_task { task_id, follow: true }       ← SSE 优先，不可用自动降级轮询
-          → 终态 succeeded / failed / service_unavailable / canceled
-5. 取报告 argus_get_report { task_id, format: "markdown" }
-          argus_list_artifacts { task_id } → argus_get_file { task_id, path }
+1. 选 Runner    argus_list_runners
+               → 查看输入格式、参数、示例与可产出的数据，确认能连成一条完整流程
+2. 写 Manifest 顶层 task:；deploy 与 service 二选一；runners[] 可填写 1–200 个测试步骤
+3. 提交         先用 argus_submit_task { manifest, dry_run: true } 校验（不会创建 Task）
+               → 按 issues[].path / line 修正后重试同一请求体
+               → 再用 argus_submit_task { manifest } 正式提交，获得 task_id
+4. 等待         argus_wait_task { task_id, follow: true }（优先订阅事件，不可用时自动轮询）
+               → 终态：succeeded / failed / service_unavailable / canceled
+5. 看结果       argus_get_report { task_id, format: "markdown" }
+               argus_list_artifacts { task_id } → argus_get_file { task_id, path }
 \`\`\`
 
-提交不幂等；runner 没有自己的重试（FAILED 是终态）。需要再跑一次时，修改配置并提交**新 Task**，原 Task 与结果保留。带 \`attempts\` 的 API 仅用于历史记录兼容。`,
+提交不会去重：同一个 Manifest 提交两次会创建两个 Task。Runner 执行失败后不会自动重试；需要再跑一次时，修改配置并提交**新 Task**，原 Task 与结果会保留。旧记录仍可通过带 \`attempts\` 的接口或目录查看，新流程不需要使用它们。`,
   },
   {
     id: 'quickstart',
@@ -82,42 +82,42 @@ const SECTIONS: DocSection[] = [
 
 ### 1. 写一份 \`runner.yaml\`
 
-Runner 是平台唯一的"测试知识"载体，随平台发版走目录扫描注册（附录 C **v2**）。最少需要 \`name\`、\`role\`、\`entry\`、\`input_format\`、\`image\`：
+Runner 是平台执行测试的方式：平台启动时扫描 Runner 目录并注册。最少需要 \`name\`、\`role\`、\`entry\`、\`input_format\`、\`image\`：
 
 \`\`\`yaml
 name: my-accuracy
 version: 1.0.0
 display_name: 我的精度评测
-role: test              # test | pre_check（deploy / clean 仅内置，D-70）
-on_failure: continue    # continue | abort_task（D-69）
-entry: ["/runner/run.sh"]   # exec form 数组；平台 exec 它、argv 恒空（D-66）
-input_format: jsonl     # jsonl | yaml | text（D-67）
+role: test              # test（测试）| pre_check（就绪检查）；deploy / clean 由平台内置
+on_failure: continue    # continue（继续后续）| abort_task（终止后续）
+entry: ["/runner/run.sh"]   # 启动命令，按数组形式填写
+input_format: jsonl     # jsonl | yaml | text
 image: registry.example.com/argus/my-accuracy:1.0.0
-parameters:             # jsonl 输入的结构校验 schema（平台校验类型 + required）
+parameters:             # jsonl 输入需要检查的字段
   - name: dataset
     type: string
     required: true
 \`\`\`
 
-### 2. 先 dry-run，不落库
+### 2. 先校验，不创建 Task
 
 \`\`\`bash
 curl -sS -X POST "$ARGUS/api/v1/tasks?dry_run=true"   -H "Authorization: Bearer $TOKEN"   -H "Content-Type: application/json"   -d @manifest.json
 \`\`\`
 
-返回 \`200\` + \`{valid: true}\`，或者 \`200\` + \`issues[]\`（每条带 \`path\` / \`code\` / \`message\`，jsonl 另带 \`line\`）。
-**校验不通过时不会创建任何 Task**，控制台的"校验"按钮走的就是这条。
+返回 \`200\` + \`{valid: true}\`，或者 \`200\` + \`issues[]\`（每条带 \`path\` / \`code\` / \`message\`，jsonl 输入另带 \`line\`）。
+**校验不通过时不会创建任何 Task**，控制台的「校验全部配置」按钮走的就是这条请求。
 
 ### 3. 正式提交
 
-把 \`?dry_run=true\` 去掉即可，返回 \`202\` + \`{task, runners[]}\`（含注入的 service-deploy / precheck / service-clean 的最终执行序）。
-平台不做幂等：同一个 Manifest 提交两次就是两个 Task（要避免重复先查 \`GET /api/v1/tasks?submitter=…\`）。`,
+把 \`?dry_run=true\` 去掉即可，返回 \`202\` + \`{task, runners[]}\`（其中包含平台自动加入的部署、就绪检查和清理步骤的执行顺序）。
+平台不会去重：同一个 Manifest 提交两次会创建两个 Task。如需避免重复，可先用 \`GET /api/v1/tasks?submitter=…\` 查询。`,
   },
   {
     id: 'results',
     title: '查看结果与日志',
-    design: { label: 'design/impl/web-and-delivery.md §2.1', href: `${REPO}/design/impl/web-and-delivery.md` },
-    body: `Task 详情按 **Runner** 组织，不再要求先判断信息属于“结果”还是“执行细节”。
+    design: { label: 'design/impl/web-and-delivery.md', href: `${REPO}/design/impl/web-and-delivery.md` },
+    body: `Task 详情按 **Runner** 组织：左侧选择 Runner，右侧在「结果 / 日志 / 文件 / 执行信息」之间切换。
 
 ### 怎么找信息
 
@@ -128,7 +128,7 @@ curl -sS -X POST "$ARGUS/api/v1/tasks?dry_run=true"   -H "Authorization: Bearer 
 
 ### 下载包怎么找结果
 
-新 Task 不再生成 \`attempts/1/runners/2\` 这样的用户目录。zip 顶层直接提供：
+下载包顶层直接提供：
 
 \`\`\`text
 result/<Runner 名-短哈希>/result.*
@@ -137,95 +137,92 @@ logs/runners/<Runner 名-短哈希>.log
 exports/<Runner 名-短哈希>.exports.env
 \`\`\`
 
-旧 Task 的 \`attempts/...\` 目录与 attempt 级 API 仅用于历史兼容。需要再跑一次时，用“修改并重新提交”生成**新 Task**，不会覆盖原结果。`,
+旧版 Task 可能仍包含 \`attempts/...\` 目录，那是历史记录格式，新 Task 不再使用。需要再跑一次时，用“修改并重新提交”生成**新 Task**，不会覆盖原结果。`,
   },
   {
     id: 'runner-contract',
     title: 'Runner 契约',
-    design: { label: 'design/ARCHITECTURE.md 附录 C', href: `${REPO}/design/ARCHITECTURE.md` },
-    body: `一个 Runner 就是一个目录，平台只认这几个约定（附录 C v2）：
+    design: { label: 'design/ARCHITECTURE.md', href: `${REPO}/design/ARCHITECTURE.md` },
+    body: `一个 Runner 就是一个目录，平台按以下约定加载：
 
 \`\`\`
 runners/<name>/
-├── runner.yaml          # 声明（input_format、参数 schema、env、角色、失败策略）
+├── runner.yaml          # 声明：输入格式、参数、环境变量、角色、失败后的处理方式
 ├── run.sh               # entry[0] 指向的入口，必须可执行
 └── build/Dockerfile     # 镜像构建
 \`\`\`
 
-### 输入怎么进来（v2：没有 argv）
+### 输入怎么传进来
 
-Manifest 里 \`runners[].input\` 是**输入原文**：平台按 Runner 的 \`input_format\` 做
-词法/结构校验（jsonl 校验字段类型 + required，报错带行号），原样落盘为
-\`input/<runner>/params.jsonl|yaml\`，并经 **\`AG_PARAMS_FILE\`** 注入路径 ——
-**argv 恒空**，入口脚本自己读文件。
+Manifest 里 \`runners[].input\` 是**输入原文**：平台按 Runner 的 \`input_format\` 做语法和结构校验（jsonl 会检查字段类型和必填项，报错带行号），保存为
+\`input/<runner>/params.jsonl|yaml\`，再通过 **\`AG_PARAMS_FILE\`** 把文件路径传给 Runner。
+启动命令不会自动附加参数，入口脚本需要自己读取这个文件。
 
-\`yaml\` / \`text\` 格式只做语法校验，语义完全归 Runner（此时 \`parameters\` 必须为 \`[]\`）。
+\`yaml\` / \`text\` 格式只检查语法，内容由 Runner 自己解释（此时 \`parameters\` 必须为 \`[]\`）。
 
 ### 平台注入的环境变量（\`AG_*\`）
 
 | 变量 | 含义 |
 |---|---|
 | \`AG_TASK_ID\` | 本次 Task 的 ID（\`t-YYYYMMDD-XXXX\`） |
-| \`AG_ATTEMPT\` | 历史兼容的执行次数：新 Task 为 1，旧 retry API 创建的记录可能递增；不参与新 Task 的用户目录层级 |
-| \`AG_RUNNER_SEQ\` | 当前 runner 执行序 |
+| \`AG_ATTEMPT\` | 执行次数：新 Task 为 1；仅旧版重试接口创建的记录会递增，不影响新 Task 的文件目录 |
+| \`AG_RUNNER_SEQ\` | 当前 Runner 的执行顺序号 |
 | \`AG_PARAMS_FILE\` | 输入文件在容器内的路径 |
 | \`AG_OUTPUT_DIR\` | 产物输出目录（默认 \`/workspace/output\`） |
-| \`AG_SERVED_URL\` / \`AG_SERVED_MODEL_NAME\` / \`AG_MODEL_PATH\` | 公共参数（deploy exports 收割或外接模式直填） |
-| \`AG_DEPLOY_REF\` | 来源部署的 release 名（部署模式） |
+| \`AG_SERVED_URL\` / \`AG_SERVED_MODEL_NAME\` / \`AG_MODEL_PATH\` | 被测服务地址、模型名与模型路径（由部署步骤生成，接入已有服务时直接填写） |
+| \`AG_DEPLOY_REF\` | 部署产生的服务实例名（仅平台部署模式） |
 
 ### 产物写在哪
 
-产物写到 **\`/workspace/output\`**，三选一：\`result.json\` / \`result.html\` / \`result.csv\` 至少其一，
-**不强求 result.json**。result.json 是附录 A **schema 2.0**（必填 \`schema_version\`/\`task_id\`/\`attempt_no\`/\`runner_seq\`/\`runner\`/\`status\`/\`metrics\`），
-指标必须带 \`unit\` 与 \`statistic\`，多组参数靠 \`labels\` 区分。
+产物写到 **\`/workspace/output\`**，在 \`result.json\` / \`result.html\` / \`result.csv\` 中至少提供一个即可，**不强制要求 result.json**。result.json 使用 schema 2.0（必填 \`schema_version\`/\`task_id\`/\`attempt_no\`/\`runner_seq\`/\`runner\`/\`status\`/\`metrics\`），
+指标必须带 \`unit\` 与 \`statistic\`，多组参数用 \`labels\` 区分。
 
-### 改了行为就要 bump 版本
+### 改了行为就要升版本
 
-Runner 的 \`version\` 是 Task 引用的一部分（\`name@version\`）。改了参数或行为**必须**升版本，
-同 name+version 不同内容会被拒（\`RUNNER_VERSION_PINNED\`）——否则历史 Task 的复现信息就是错的。`,
+Runner 的 \`version\` 是 Task 引用的一部分（\`name@version\`）。修改参数或行为后**必须**升级版本，
+同一个 \`name@version\` 对应不同内容会被拒绝（\`RUNNER_VERSION_PINNED\`）——否则历史 Task 的复现信息就会失真。`,
   },
   {
     id: 'shared-mounts',
     title: '统一共享挂载',
-    design: { label: 'design/ARCHITECTURE.md §10.4', href: `${REPO}/design/ARCHITECTURE.md` },
-    body: `模型、数据集这类大文件不进镜像，走**只读**共享挂载。
+    design: { label: 'design/ARCHITECTURE.md', href: `${REPO}/design/ARCHITECTURE.md` },
+    body: `模型、数据集这类大文件不要放进镜像，改用**只读**共享挂载。
 
-- 部署侧：chart 的共享挂载声明（admin 维护，\`/admin/shared-mounts\`）要挂哪些 PVC；
-- 运行侧：Runner 在 \`runner.yaml.mounts\` 声明额外挂载（§10.4）；
-- 平台保留路径 \`/workspace/output\`、\`/workspace/input\`、\`/tmp\`、\`/runner\` 冲突 → 提交期 400。
+- 部署侧：管理员在 chart 的共享挂载声明里配置要挂载哪些 PVC（维护入口 \`/admin/shared-mounts\`）；
+- 运行侧：Runner 在 \`runner.yaml.mounts\` 中声明额外挂载；
+- 平台保留路径 \`/workspace/output\`、\`/workspace/input\`、\`/tmp\`、\`/runner\` 不能占用，冲突会在提交时返回 400。
 
-### 导出侧的权限
+### 导出目录的权限
 
-平台会在挂载前把导出目录的权限收敛成 **目录 0755 / 文件 0644**，否则容器里以非 root 跑读不到。
+挂载前平台会把导出目录的权限设为 **目录 0755 / 文件 0644**，否则容器里以非 root 用户运行时会读不到。
 
-### \`fsGroup\` 的坑
+### \`fsGroup\` 的注意事项
 
-\`fsGroup\` 对**普通 NFS** 无效（NFS 不做 UID 映射）：给 Pod 设了 \`fsGroup\` 也改不了远端文件的属主。
-所以不要指望"设了 fsGroup 就能写"——共享挂载一律按只读打算。`,
+\`fsGroup\` 对**普通 NFS** 无效（NFS 不做 UID 映射）：给 Pod 设置 \`fsGroup\` 也改不了远端文件的属主。
+因此共享挂载请一律按只读使用。`,
   },
   {
     id: 'status-semantics',
     title: '状态语义',
-    design: { label: 'design/ARCHITECTURE.md §7', href: `${REPO}/design/ARCHITECTURE.md` },
-    body: `界面上最重要的区分：**跳过 ≠ 失败**。
+    design: { label: 'design/ARCHITECTURE.md', href: `${REPO}/design/ARCHITECTURE.md` },
+    body: `界面里最重要的区分是：**跳过不等于失败**。
 
-| runner 状态 | 含义 | 影响成功率 |
+| Runner 状态 | 含义 | 是否计入失败 |
 |---|---|---|
-| \`succeeded\` | 跑完且通过 | ✓ 计入成功 |
-| \`failed\` | 跑完但没通过（终态，没有重试回路） | ✗ 计入失败 |
-| \`skipped\` | **没跑**（前序失败 \`on_failure: abort_task\` 或取消；必带 reason） | 不计入 |
-| \`canceled\` | 人主动取消 | 不计入 |
+| \`succeeded\` | 运行完成并通过 | 否，计入成功 |
+| \`failed\` | 运行完成但没有通过（终态，不会自动重试） | 是，计入失败 |
+| \`skipped\` | **没有运行**（前序失败且策略为 \`abort_task\`，或被取消；一定带原因） | 否 |
+| \`canceled\` | 被主动取消 | 否 |
 
-- Task 终态集合：\`succeeded\` / \`failed\` / \`service_unavailable\` / \`canceled\`；
-  **没有** \`completed_with_errors\`（v1 语义并入 \`failed\`），也**没有** deploying / testing / cleanup 平台阶段（部署就是管道第一个 runner，拆除就是最后一个）；
-- \`canceled\` 与其他终态一样是**终态**，不会自己再动；取消后 service-clean 仍会执行（finally 语义）；
-- 页面上所有状态都由服务端推送（SSE \`/tasks/{id}/events\`），UI 只读，不做乐观更新。`,
+- Task 的终态有 \`succeeded\` / \`failed\` / \`service_unavailable\` / \`canceled\` 四种。
+- \`canceled\` 与其他终态一样不会再自行变化；取消后平台仍会执行清理步骤，释放已部署的服务资源。
+- 页面上的状态由服务端推送（通过事件流 \`/tasks/{id}/events\`），界面只展示收到的状态，不会提前修改。`,
   },
   {
     id: 'cli-ci',
     title: 'CLI 与 CI',
-    design: { label: 'design/impl/control-plane.md §8', href: `${REPO}/design/impl/control-plane.md` },
-    body: `仓库提供 \`argus\` CLI（\`cmd/argus\`）与 REST / Web 控制台。CI 可以直接用 curl + token；下面示例不依赖额外安装。
+    design: { label: 'design/impl/control-plane.md', href: `${REPO}/design/impl/control-plane.md` },
+    body: `仓库提供 \`argus\` 命令行工具（\`cmd/argus\`）以及 REST / Web 控制台。CI 里可以直接用 curl 和 token；下面示例不依赖额外安装。
 
 ### 在 CI 里跑一次
 
@@ -234,21 +231,21 @@ set -euo pipefail
 ARGUS="$ARGUS_URL"           # 形如 https://argus.example.com
 TOKEN="$ARGUS_TOKEN"          # 身份源签发的 token
 
-# 1) 先校验，避免创建垃圾 Task
+# 1) 先校验，避免创建无效 Task
 curl -sSf -X POST "$ARGUS/api/v1/tasks?dry_run=true"   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json"   -d @manifest.json > dry.json
 jq -e '.valid == true' dry.json > /dev/null || { jq '.issues' dry.json; exit 1; }
 
 # 2) 提交，拿 Task ID
 TASK_ID=$(curl -sSf -X POST "$ARGUS/api/v1/tasks"   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json"   -d @manifest.json | jq -r '.task.id')
 
-# 3) 轮询到终态（也可以订阅 SSE: /api/v1/tasks/$TASK_ID/events）
+# 3) 轮询到终态（也可以订阅事件: /api/v1/tasks/$TASK_ID/events）
 until jq -e '.status | test("succeeded|failed|service_unavailable|canceled")'   <(curl -sSf "$ARGUS/api/v1/tasks/$TASK_ID" -H "Authorization: Bearer $TOKEN"); do
   sleep 5
 done
 \`\`\`
 
 退出码由 Task 终态决定：\`failed\` / \`service_unavailable\` 应当让流水线失败。
-需要再跑一次时，修改 Manifest 后调用 \`POST /tasks\` 创建**新 Task**；不要依赖旧 retry / attempt 路径。`,
+需要再跑一次时，修改 Manifest 后调用 \`POST /tasks\` 创建**新 Task**；不要依赖旧版 retry / attempt 接口。`,
   },
 ]
 
@@ -315,17 +312,6 @@ export function DocsPage() {
                   {section.title}
                 </span>
               }
-              actions={
-                <a
-                  href={section.design.href}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-2xs text-primary-text hover:underline"
-                >
-                  在仓库里看完整设计：{section.design.label}
-                  <ExternalLink className="size-3" aria-hidden />
-                </a>
-              }
             />
             <CardBody>
               {/* MarkdownView 自带 max-h + 内滚，这里要整段铺开，所以覆盖掉 */}
@@ -334,6 +320,20 @@ export function DocsPage() {
                 data-testid={`doc-section-${section.id}`}
                 className="max-h-none overflow-visible"
               />
+              {/* 实现细节与设计取舍不占用户主流程，默认折叠 */}
+              <details className="mt-4 border-t border-line-soft pt-2" data-testid={`doc-design-${section.id}`}>
+                <summary className="w-fit cursor-pointer text-2xs text-fg-3 hover:text-fg-2">开发与设计说明</summary>
+                <p className="mt-2 text-2xs text-fg-3">实现细节与设计取舍见仓库文档（供开发与排查参考）：</p>
+                <a
+                  href={section.design.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1 inline-flex items-center gap-1 break-all text-2xs text-primary-text hover:underline"
+                >
+                  在仓库里看完整设计：{section.design.label}
+                  <ExternalLink className="size-3 shrink-0" aria-hidden />
+                </a>
+              </details>
             </CardBody>
           </Card>
         ))}

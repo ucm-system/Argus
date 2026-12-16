@@ -296,7 +296,7 @@ func (r *TaskRepo) ClearDeployFailure(ctx context.Context, tx pgx.Tx, id string)
 
 // RunnerCounts 是 Task 的 runner 状态聚合（前端列表与看板用）。
 //
-// 口径：pending 含 queued；running 含 preparing；failed 含 canceled；skipped 单独一档。
+// 口径：pending 含 queued；running 含 preparing；failed / canceled 分开计数；skipped 单独一档。
 type RunnerCounts struct {
 	Total     int `json:"total"`
 	Pending   int `json:"pending"`
@@ -304,6 +304,7 @@ type RunnerCounts struct {
 	Succeeded int `json:"succeeded"`
 	Failed    int `json:"failed"`
 	Skipped   int `json:"skipped"`
+	Canceled  int `json:"canceled"`
 }
 
 // RunnerCountsByTask 批量取多个 Task（按其 current_attempt）的 runner 计数
@@ -319,8 +320,9 @@ func (r *TaskRepo) RunnerCountsByTask(ctx context.Context, tx pgx.Tx, taskIDs []
 		       count(*) FILTER (WHERE rr.status IN ('pending','queued')),
 		       count(*) FILTER (WHERE rr.status IN ('preparing','running')),
 		       count(*) FILTER (WHERE rr.status = 'succeeded'),
-		       count(*) FILTER (WHERE rr.status IN ('failed','canceled')),
-		       count(*) FILTER (WHERE rr.status = 'skipped')
+		       count(*) FILTER (WHERE rr.status = 'failed'),
+		       count(*) FILTER (WHERE rr.status = 'skipped'),
+		       count(*) FILTER (WHERE rr.status = 'canceled')
 		  FROM task_runners rr
 		 WHERE rr.task_id = ANY($1)
 		   AND rr.attempt_no = (SELECT t.current_attempt FROM tasks t WHERE t.id = rr.task_id)
@@ -333,7 +335,7 @@ func (r *TaskRepo) RunnerCountsByTask(ctx context.Context, tx pgx.Tx, taskIDs []
 		var taskID string
 		var c RunnerCounts
 		if err := rows.Scan(&taskID, &c.Total, &c.Pending, &c.Running,
-			&c.Succeeded, &c.Failed, &c.Skipped); err != nil {
+			&c.Succeeded, &c.Failed, &c.Skipped, &c.Canceled); err != nil {
 			return nil, fmt.Errorf("store: scan task runner counts: %w", err)
 		}
 		out[taskID] = c

@@ -8,6 +8,9 @@ Parse/validate（不依赖 Go 工具链，供冒烟测试在 bash 里调用）�
   - phase 必填且 ∈ {queued, accepted, deploying, ready, blocked}；
   - release_name 非空时必须匹配 ^[a-z][a-z0-9-]{0,52}$；
   - waited_seconds / pods[].restarts / queue.pending|inqueue|running 非负；
+  - queue 任务级字段（与 deploystate.go 对齐）：position 为 null 或正整数；waiting_seconds /
+    total_queued 非负；phase/status/name/pool_type/block_reason/pod_group_name/observed_at/
+    source 单行且不超长；observed_at 为 RFC3339；conditions 最多 16 条、字段单行且不超长；
   - exports 键匹配 ^[A-Za-z_][A-Za-z0-9_]*$ 且值不含换行（§5.12）；
   - 未知字段放行（前向兼容，execution §9.5）——本工具同样不拒绝未知字段。
 
@@ -75,6 +78,46 @@ def main():
         for k in ("pending", "inqueue", "running"):
             if q.get(k, 0) < 0:
                 fail(f"queue.{k} is negative")
+        pos = q.get("position")
+        if pos is not None:
+            if isinstance(pos, bool) or not isinstance(pos, int) or pos <= 0:
+                fail(f"queue.position {pos!r} must be null or a positive integer")
+        for k in ("waiting_seconds", "total_queued"):
+            v = q.get(k)
+            if v is not None:
+                if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                    fail(f"queue.{k} {v!r} must be a non-negative integer")
+        for k, maxlen in (("phase", 256), ("status", 64), ("name", 256), ("pool_type", 64),
+                          ("block_reason", 1024), ("pod_group_name", 256),
+                          ("observed_at", 256), ("source", 256)):
+            v = q.get(k)
+            if v is not None:
+                if not isinstance(v, str):
+                    fail(f"queue.{k} is not a string")
+                if "\n" in v or "\r" in v:
+                    fail(f"queue.{k} contains a newline")
+                if len(v) > maxlen:
+                    fail(f"queue.{k} exceeds {maxlen} characters")
+        obs = q.get("observed_at") or ""
+        if obs and not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", obs):
+            fail(f"queue.observed_at {obs!r} is not RFC3339")
+        conds = q.get("conditions")
+        if conds is not None:
+            if not isinstance(conds, list):
+                fail("queue.conditions is not a list")
+            if len(conds) > 16:
+                fail(f"queue.conditions has {len(conds)} entries (>16)")
+            for i, c in enumerate(conds):
+                if not isinstance(c, dict):
+                    fail(f"queue.conditions[{i}] is not an object")
+                for k, maxlen in (("type", 64), ("status", 64), ("reason", 128), ("message", 512)):
+                    v = c.get(k, "")
+                    if not isinstance(v, str):
+                        fail(f"queue.conditions[{i}].{k} is not a string")
+                    if "\n" in v or "\r" in v:
+                        fail(f"queue.conditions[{i}].{k} contains a newline")
+                    if len(v) > maxlen:
+                        fail(f"queue.conditions[{i}].{k} exceeds {maxlen} characters")
 
     exports = doc.get("exports") or {}
     if not isinstance(exports, dict):

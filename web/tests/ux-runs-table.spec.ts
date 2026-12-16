@@ -222,7 +222,7 @@ test('⑤b 搜其它页才存在的完整 Task ID：空态说明范围，不谎�
   // 空态只说"当前页没有匹配"，绝不把范围外的 ID 说成"没有 Task / 放宽列筛选"
   await expect(empty).toContainText('当前页没有匹配「t-20261104-0011」的 Task')
   await expect(empty).toContainText('查找只在当前页 10 条内进行，不跨页')
-  await expect(empty).toContainText('要找的 Task 可能不在这一页')
+  await expect(empty).toContainText('找不到可翻页或清除查找')
   await expect(empty).not.toContainText('放宽列筛选')
   await expect(empty).not.toContainText('当前筛选条件下没有 Task')
 
@@ -307,7 +307,7 @@ test('⑦ D-62：导航里没有「运行列表」，概览页同时有 KPI 与�
   await expect(page.getByText('进行中 Task')).toBeVisible({ timeout: 15_000 })
 
   const labels = (await page.locator('nav[aria-label="主导航"] a').allInnerTexts()).map((text) => text.trim())
-  expect(labels).toContain('概览')
+  expect(labels).toContain('Task 列表')
   expect(labels).not.toContain('运行列表')
 
   // 同屏：KPI 四卡 + 队列摘要 + 全量表 + 分页栏

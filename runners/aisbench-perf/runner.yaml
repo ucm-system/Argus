@@ -1,48 +1,12 @@
 name: aisbench-perf
-version: 3.0.0
+version: 3.0.1
 display_name: AISBench 性能与 UCM 前缀命中率
 description: |
-  用 AISBench 量一个已在线的 OpenAI 兼容推理服务的**性能**，并在 **UCM 前缀缓存**
-  场景下给出前缀缓存命中率。一个 Runner 覆盖旧平台两条流水线：
+  用 AISBench 量已在线的 OpenAI 兼容推理服务的性能，并支持 UCM 前缀缓存命中率场景。`mode: perf`（默认）对输入中的每个数据集运行 `ais_bench --mode perf --summarizer default_perf`，输出 TTFT/TPOT/E2E 与吞吐；`mode: prefix` 生成纯随机 token 前缀数据集，经 warmup → full 两阶段压测，并按目标 `/metrics` 计数器差分给出命中率。一次 Task 只能选一种模式。
 
-  | mode | 旧平台来源 | 干什么 |
-  |---|---|---|
-  | `perf`（默认） | `K8s-AISBench-Test` 的 `TEST_TYPE=perf` | 对输入给的每个数据集跑 `ais_bench --mode perf --summarizer default_perf`，产出 TTFT/TPOT/E2E 与各类吞吐 |
-  | `prefix` | `K8s-Prefix-AISBench-Test` | 调 `prefix_bench.py`（vendored 在 tool/），纯随机 token 前缀数据集 + 两阶段（warmup → full）+ `/metrics` 差分，产出命中率 |
+  输入为 JSONL。`mode=perf` 时 `datasets` 必填（ais_bench 数据集配置名，对应 `<datasets_dir>/**/<名字>.py`，如 `gsm8k_gen_0_shot_cot_str`）；`mode=prefix` 时 `rounds` 必填（数组，每项可覆盖 `input_len`/`output_len`/`data_num`/`concurrency`/`request_rate`/`prefix_num`/`repeat_rate`/`dp`/`seed`/`test_name`，缺省继承默认值）。`datasets_dir` 默认 `/data/aisbench_configs/datasets`，需由共享存储挂载。性能测试通常设 `ignore_eos: true`、`summarizer: default_perf`，并按需设置 `max_out_len`、`batch_size`、`num_prompts`、`request_rate`、`run_timeout`。示例：`{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str"],"ignore_eos":true}`。
 
-  两条路径的公共口径：
-    - 被测地址 / 模型名 / 权重路径是**公共参数**（§5.4.1），由平台以
-      AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH 注入，**不进输入文件**；
-    - **AG_MODEL_PATH 是硬要求**：两条路径都要 load_tokenizer（生成前缀数据集 / 算 token 数），
-      缺了或路径不存在会在跑完压测后才报错，白烧几分钟——所以本 Runner 提前拦下并给
-      VALIDATION_ERROR；
-    - 数据集配置目录由 **Execution Profile 挂载**提供（默认 `/data/aisbench_configs/datasets`：
-      chart 把 dataset 卷挂在 `/data`，对应旧平台 `aisbench_configs/datasets/**/*.py` 那一份内容；
-      `/benchmark/ais_bench/datasets` 仅作旧平台兼容路径）；
-    - 数据集名必须是**配置名**（`<datasets_dir>` 下 `**/<名字>.py`），不是数据集目录名：
-      `gsm8k` 会报 `UTILS-MATCH-001 match config file failed`，正确写法是
-      `gsm8k_gen_0_shot_cot_str`（`<数据集>_<变体>_<shot>_<cot>`）；
-    - **不改镜像里的文件**：旧实现用 `sed -i` 就地改 `vllm_api_stream_chat.py`，平台
-      只读根文件系统下不可行；这里每次运行在产物目录下生成临时模型配置，用
-      `--config-dir` 交给 ais_bench，跑完作为产物留档可审计。
-
-  本 Runner 只回答「这套服务在这个负载下的性能与命中率是多少」，**不判定达标与否**——
-  阈值由下游消费 `metrics` 自行比较。
-
-  相对旧实现的四处修正：
-    1. **工具失败不再被吞**：旧流水线 `ais_bench ... | tee` 取的是 tee 的退出码，
-       ais_bench 崩了也返回 0；`prefix_bench.py` 更是失败只 warn 然后 exit 0。现在
-       `bash -o pipefail` + 逐轮比对退出码，失败必然反映到 Runner 退出码（§5.8）。
-    2. **单数据集/单轮失败不吞整轮**：旧流水线任一数据集失败即整轮红、前面已出的数作废；
-       现在按 `on_failure: continue` 逐个跑，失败的记进 `notes`，其余照常产出。
-    3. **缺数不编数**：`prefix_bench.py` 上游在「`/metrics` 抓不到」与「queries=0」两种
-       「不知道」的情况下都返回 `0.0`，会让「命中率 0%」这种结论凭空出现；性能指标缺省
-       值也写成 `-1` 这种合法数值。现在缺值一律不出指标，原因进 `notes`（§5.9 / D-74）。
-    4. **多轮指标不串台**：上游 `tee aisbench.log` 追加而解析读整个文件，第 2 轮的 warmup
-       会读到第 1 轮 full 的数字。现在每次执行前截断日志。
-
-  不做 Merge / Mongo 推送：旧平台的 `--merge-ds` 与 Mongo 写入是平台侧职责；Argus 的产物
-  契约是 `AG_OUTPUT_DIR` 三选一（D-74），Runner 不向任何外部系统写数据。
+  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`；`AG_MODEL_PATH` 必须是可用的 tokenizer 路径，否则开跑前报 `VALIDATION_ERROR`。鉴权用 `ENDPOINT_API_KEY`。产物写入 `AG_OUTPUT_DIR`：`result.json`、各模式结果明细（perf 为 `aisbench_result.csv`，prefix 为 `prefix_bench_result.csv`/`.jsonl`）、`perf_out/` 或 `prefix_out/`、`logs/`。只报告指标，不判定达标；单个数据集或单轮失败会记入 `notes`，不影响其余结果。PD 分离可设 `pods` 指定采集 `/metrics` 的地址。
 
 role: test
 
@@ -57,7 +21,7 @@ input_format: jsonl
 # 按 ais_bench 官方 ubuntu Dockerfile 的思路自打：python:3.10-slim（多架构）+ CPU torch
 # + pip `ais-bench-benchmark==3.1.20260630`。官方 ghcr 镜像是单架构 tag，过不了发版的
 # 双架构清单校验；而本 Runner 只走 API 路径（HTTP 打被测服务），不需要 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-perf:3.0.0
+image: ghcr.io/ucm-system/argus-runner-aisbench-perf:3.0.1
 
 resources:
   cpu: "4"
@@ -92,9 +56,7 @@ parameters:
     required: false
     default: perf
     description: |
-      测试模式。`perf`（默认）= 通用 AISBench 性能（对齐旧平台 `TEST_TYPE=perf`）；
-      `prefix` = UCM 前缀缓存命中率（对齐旧平台 `K8s-Prefix-AISBench-Test`）。
-      两种模式**互斥**：一次 Task 只跑一种，避免压测互相干扰命中率。
+      测试模式：perf（默认）测常规 AISBench 性能；prefix 测 UCM 前缀缓存命中率。两种模式互斥，一次 Task 只运行一种。
     example: perf
 
   # ---------------- perf 模式参数 ----------------
@@ -103,18 +65,7 @@ parameters:
     type: array
     required: false
     description: |
-      **perf 模式必填**，prefix 模式忽略。ais_bench 数据集**配置名**数组（元素为 string），
-      如 `["gsm8k_gen_0_shot_cot_str"]`。名字对应数据集配置目录下 `**/<名字>.py`（ais_bench
-      自己的查找规则），**不是数据集目录名**：`gsm8k` 这种裸名会报
-      `UTILS-MATCH-001 match config file failed`，必须写 `<数据集>_<变体>_<shot>_<cot>`
-      形式的完整配置名。本 Runner 逐个串行压测，结果用 `labels.dataset` 区分。
-      **只接受非空字符串**，重复项会去重并记日志。配置缺失会在开跑前 VALIDATION_ERROR，
-      不会白烧一次权重加载。
-
-      > 平台只按本文件声明的 `required` 做提交期校验，而 `datasets` 只在 `mode=perf` 时必填、
-      > `rounds` 只在 `mode=prefix` 时必填——这种**跨字段条件必填平台表达不了**（§5.4：
-      > 跨字段约束归 Runner）。所以两项都声明为 `required: false`，由 Runner 在 mode
-      > 分支里校验并以退出码 2 + `VALIDATION_ERROR` 报出。
+      perf 模式必填，prefix 模式忽略。ais_bench 数据集配置名数组（元素为非空字符串），如 ["gsm8k_gen_0_shot_cot_str"]；名字须对应数据集配置目录下 **/<名字>.py，不是数据集目录名（如 gsm8k 会报 UTILS-MATCH-001）。重复项会去重；配置缺失会在开跑前报 VALIDATION_ERROR。
     example: ["gsm8k_gen_0_shot_cot_str"]
 
   - name: datasets_dir
@@ -122,11 +73,7 @@ parameters:
     required: false
     default: /data/aisbench_configs/datasets
     description: |
-      ais_bench 数据集配置目录（容器内绝对路径）。默认值跟随 chart 的统一共享挂载：
-      dataset 卷挂在 `/data`，配置放在 `aisbench_configs/datasets/**/*.py`。
-      `/benchmark/ais_bench/datasets` 是旧平台兼容路径（镜像内默认空目录），
-      只有集群确实把配置挂到那里时才用。Runner 会预检该目录存在且含 `*.py`，
-      且 `datasets` 里每个名字都能找到对应 `<名字>.py`。
+      ais_bench 数据集配置目录（容器内绝对路径）。默认 /data/aisbench_configs/datasets，需要由共享存储挂载并提供含 *.py 的配置文件；/benchmark/ais_bench/datasets 仅在集群按兼容布局挂载时使用。Runner 会预检目录存在且含 *.py，且 datasets 中每个名字都能找到对应 <名字>.py。
     example: /data/aisbench_configs/datasets
 
   - name: max_out_len
@@ -154,7 +101,8 @@ parameters:
     type: integer
     required: false
     default: 0
-    description: "透传 ais_bench `--num-warmups`：正式发请求前先发多少条预热请求。默认 0（与旧平台一致）；设为负数 -1 则完全不传该开关（旧版 ais_bench 不认它，见上游 FAQ #3）。"
+    description: |
+      透传 ais_bench --num-warmups：正式请求前先发多少条预热请求。默认 0；设为负数（如 -1）可完全不传该参数（旧版 ais_bench 可能不识别它）。
     example: 0
 
   - name: request_rate
@@ -168,21 +116,24 @@ parameters:
     type: number
     required: false
     default: 0.01
-    description: "采样温度，写入 generation_kwargs.temperature。性能测试取接近 0 的小值即可（旧平台默认 0.01）。"
+    description: |
+      采样温度，写入 generation_kwargs.temperature。性能测试取接近 0 的小值即可，默认 0.01。
     example: 0.01
 
   - name: ignore_eos
     type: boolean
     required: false
     default: false
-    description: "是否忽略 EOS 强制生成到 max_out_len（写入 generation_kwargs.ignore_eos）。**性能测试建议 true**：否则模型可能早早出 EOS，实际输出长度远小于 max_out_len，吞吐口径不可比。"
+    description: |
+      是否忽略 EOS 强制生成到 max_out_len（写入 generation_kwargs.ignore_eos）。性能测试建议 true，否则模型可能提前结束，实际输出长度远小于 max_out_len，吞吐结果不可比。
     example: true
 
   - name: summarizer
     type: string
     required: false
     default: default_perf
-    description: "ais_bench 汇总器（`--summarizer`）。性能用 `default_perf`（旧平台 perf 即此值），或 `stable_stage`。"
+    description: |
+      ais_bench 汇总器（--summarizer）。性能测试用 default_perf，或 stable_stage 取稳态结果。
     example: default_perf
 
   # ---------------- prefix 模式参数 ----------------
@@ -191,16 +142,7 @@ parameters:
     type: array
     required: false
     description: |
-      **prefix 模式必填**，perf 模式忽略。多轮测试配置：数组，每个元素是一个对象，覆盖
-      该轮的可调字段。可覆盖：`input_len` / `output_len` / `data_num` / `concurrency` /
-      `request_rate` / `prefix_num` / `repeat_rate` / `dp` / `seed` / `test_name`；
-      缺省字段继承本 Runner 的参数默认值。每轮跑两阶段（warmup 只发前缀预热 → full 发
-      完整数据集），命中率按两阶段各自的 `/metrics` 计数器差分算出。
-      `seed=0` 表示纯随机（不可复现）；`repeat_rate` 可写 `0.5` 或 `"50%"`。
-      默认值对齐旧平台 `K8s-Prefix-AISBench-Test` 的两组用例。
-
-      > 与 `datasets` 同理：只在 `mode=prefix` 时必填，所以声明为 `required: false`，
-      > 由 Runner 按 mode 分支校验（跨字段条件必填平台表达不了，§5.4）。
+      prefix 模式必填，perf 模式忽略。数组，每个元素是一轮测试的覆盖配置；可覆盖 input_len、output_len、data_num、concurrency、request_rate、prefix_num、repeat_rate、dp、seed、test_name，未写的字段继承默认值。每轮包含 warmup（仅前缀预热）与 full（完整数据集）两阶段，命中率按两阶段 /metrics 计数器差分计算。seed=0 表示纯随机（不可复现）；repeat_rate 可写 0.5 或 "50%"。
     example: [{"input_len": 8192, "output_len": 512, "data_num": 12, "concurrency": 200, "repeat_rate": 0.9, "prefix_num": 1, "seed": 67000}]
 
   - name: npu_num
@@ -256,7 +198,8 @@ parameters:
     type: boolean
     required: false
     default: false
-    description: "true 时不把 ais_bench 输出实时打到 stdout（仍完整落盘 logs/*.log）。默认 false；长跑日志量大时建议 true——平台日志框只装 stdout（§5.2）。"
+    description: |
+      true 时不把 ais_bench 输出实时打到 stdout（仍完整落盘到 logs/*.log）。默认 false；长跑日志量大时可设 true 以减少实时输出。
     example: false
 
 # 运行期读取的环境变量（§12.4）：只声明，不绑定。凭据只走环境变量，不进参数文件、不进 argv。

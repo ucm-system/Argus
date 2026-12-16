@@ -68,6 +68,10 @@ export interface Failure {
   message: string
   detail?: Record<string, unknown>
   retryable: boolean
+  /** 可选：面向用户的下一步建议（#360 新增字段；旧后端缺省时由前端按错误码给出建议） */
+  next_action?: string | null
+  /** 可选：机器可读的失败归类（#360 新增字段；旧后端缺省） */
+  reason_code?: string | null
 }
 
 /** `ValidationIssue` schema：`detail.issues[]` 的一项（jsonl 带 `line`）。 */
@@ -76,6 +80,8 @@ export interface ValidationIssue {
   code: string
   message: string
   line?: number
+  /** jsonl 输入校验失败时对应的字段名 */
+  field?: string
 }
 
 /** 统一分页信封（`TaskList` / `AttemptList` / `RunnerExecutionList` / `RunnerList` / `EventList`）。 */
@@ -119,8 +125,13 @@ export type AttemptStatus = 'running' | 'succeeded' | 'failed' | 'canceled'
 /** `AttemptTrigger`：`initial` 首次执行；`retry` 由 POST /tasks/{id}/retry 产生（fresh deploy）。 */
 export type AttemptTrigger = 'initial' | 'retry'
 
-/** `WaitingReason`（v2 4 值，D-32/D-69：precheck_gate / global_limit 已随门控取消）。 */
-export type WaitingReason = 'slot_waiting' | 'queue_full' | 'insufficient_resources' | 'gang_pending'
+/** `WaitingReason`（v2 5 值，D-32/D-69：precheck_gate 已随门控取消；global_limit 是平台全局并发等待）。 */
+export type WaitingReason =
+  | 'slot_waiting'
+  | 'global_limit'
+  | 'queue_full'
+  | 'insufficient_resources'
+  | 'gang_pending'
 
 /** `SkippedReason`：SKIPPED 表示"没跑"，必须带 reason（D-06）；`manual_skip` 是 operator 显式跳过（D-84）。 */
 export type SkippedReason = 'upstream_abort' | 'canceled' | 'manual_skip'
@@ -168,14 +179,44 @@ export interface Endpoint {
   deploy_ref?: string | null
 }
 
-/** `DeployQueue`：队列水位 `{phase, pending, inqueue, running, position}`（D-46：**只有计数，没有位次**）。 */
+/**
+ * `DeployQueue`：任务专属调度队列状态（新 Genet 可选字段）+ 旧版队列水位
+ * `{phase, pending, inqueue, running}`（D-46：旧版只有计数、没有位次）。
+ *
+ * 新字段全部可选：`status` 是本任务的队列状态（queued/blocked/running/completed 等），
+ * 与 `Deploy.phase`（部署阶段）不是一回事；`position` 仅在拿到真实值（>0）时展示，
+ * 缺失 / null 时前端不得展示「第 N 位」。
+ */
 export interface DeployQueue {
+  /** 旧版队列阶段（PodGroup phase，如 `Pending` / `Inqueue` / `Running`） */
   phase?: string | null
   pending?: number | null
   inqueue?: number | null
   running?: number | null
-  /** **恒为 null（D-46）**：排队发生在 Volcano 层，Genet 只给计数。前端不得展示「第 N 位」。 */
+  /** 本任务在队列中的真实位次（可选；缺失 / null 时不展示） */
   position?: number | null
+  /** 真实队列名（可选） */
+  name?: string | null
+  /** 池类型原值：`exclusive`（独占池）/ `shared` / `baremetal` 等 */
+  pool_type?: string | null
+  /** 本任务队列状态：`queued` / `blocked` / `running` / `completed` 等（兼容旧 phase 值） */
+  status?: string | null
+  /** 本任务在队列里已等待的秒数（可选） */
+  waiting_seconds?: number | null
+  /** 当前总排队数（可选） */
+  total_queued?: number | null
+  /** 队列阻塞原因原文（可选；不翻译、不猜测） */
+  block_reason?: string | null
+  pod_group_name?: string | null
+  /** 调度器条件（type/status/reason/message 原文；诊断区展开） */
+  conditions?: Array<{
+    type: string
+    status?: string | null
+    reason?: string | null
+    message?: string | null
+  }> | null
+  observed_at?: string | null
+  source?: string | null
 }
 
 /** `Deploy` schema：`tasks.deploy` —— 提交冻结的 runner 引用 + deploy-state.json 副本摘要的合成（deploy/clean 解耦）。 */
@@ -210,6 +251,17 @@ export interface Deploy {
   /** 部署失败详情：code ∈ {DEPLOY_FAILED, DEPLOY_BLOCKED}（D-47） */
   failure?: Failure | null
   uninstall?: DeployUninstall | null
+  /**
+   * 以下为 #360 计划新增的可选可读字段（旧后端缺省；`additionalProperties: true`，前端按缺省处理）：
+   * `message` / `next_action` 面向用户，`reason_code` 给机器；读不到时回退到既有 reason / failure 归类。
+   */
+  message?: string | null
+  next_action?: string | null
+  reason_code?: string | null
+  /** 部署方解析到的模型信息（可选；有 endpoint 时以 endpoint 为准） */
+  served_model_name?: string | null
+  model_path?: string | null
+  endpoint_status?: string | null
 }
 
 /** `DeployUninstall`：拆除收口（service-clean finally 语义）。 */
@@ -229,6 +281,10 @@ export interface DeployPod {
   ready?: boolean
   started_at?: Timestamp | null
   last_seen_at?: Timestamp | null
+  /** 采集器最新事实（与 `/deploy/logs` 的 `pods[].containers` 同形；旧快照可能缺省） */
+  containers?: DeployLogContainer[]
+  /** 该 Pod 全部日志流的落盘字节数（来自采集器快照） */
+  size_bytes?: number
 }
 
 /** `LogSegment` schema：一份部署 Pod 日志文件的覆盖区间（滚档后为 `<pod>.N.log`）。 */
@@ -268,6 +324,12 @@ export interface DeploySnapshot {
   pods_generated_at?: Timestamp | null
   /** 部署总窗口（默认 72h；超窗判 DEPLOY_BLOCKED(reason=timeout)） */
   deploy_timeout_seconds?: number
+  /** 以下为 #360 计划新增的可选字段的同位兜底（旧后端缺省） */
+  message?: string | null
+  next_action?: string | null
+  reason_code?: string | null
+  served_model_name?: string | null
+  model_path?: string | null
 }
 
 /* ================================================================ Deploy 日志（契约内） */
@@ -315,9 +377,15 @@ export interface DeployLogEntry {
 /** `DeployLogGap` schema：事实缺口（Pod 重启 / 晚于 deploy 受理才启动），平台不假装连续。 */
 export interface DeployLogGap {
   pod: string
+  /** 日志流容器名（可选；空/缺省 = 默认容器 `<pod>.log`） */
+  container?: string
   from: string
   to: string
-  /** `pod restarted` | `pod started after deploy accepted` */
+  /**
+   * `pod restarted`（容器重启）| `pod started after deploy accepted` |
+   * `log gap` 标记的原因原文（`stream error: …` / `previous container log unavailable: …`）|
+   * `collection stopped: <原因>`（采集中断后日志又继续出现）| `pod terminated`
+   */
   reason: string
 }
 
@@ -740,7 +808,7 @@ export interface ImageTreeNode {
 /** `ImageTree` schema：`GET /images` 的应答。`available:false` 不是错误（降级即数据）。 */
 export interface ImageTree {
   available: boolean
-  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error'
+  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error' | 'not_found'
   message?: string
   /** 配置里的 Harbor baseURL（`scheme://host`，不含凭据） */
   registry?: string
@@ -757,7 +825,7 @@ export interface ImageTree {
 /** `ImageTags` schema：`GET /images/tags` 的应答。`next_page` 缺省 = 没有下一页。 */
 export interface ImageTags {
   available: boolean
-  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error'
+  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error' | 'not_found'
   message?: string
   registry?: string
   image?: string
@@ -798,9 +866,10 @@ export interface PlatformSlots {
   endpoints?: EndpointSlot[]
 }
 
-/** `WaitingReasonCounts` schema：四个取值都必填，没有排队记 0（不省略键）。 */
+/** `WaitingReasonCounts` schema：五个取值都必填，没有排队记 0（不省略键）。 */
 export interface WaitingReasonCounts {
   slot_waiting: number
+  global_limit: number
   queue_full: number
   insufficient_resources: number
   gang_pending: number
@@ -1353,6 +1422,24 @@ export interface PoolNodes {
   selector_warning?: string
   /** 最多 10 个，自证 selector 是否圈对了节点 */
   names?: string[]
+  /** 每个池节点的分资源水位（CPU/内存/加速卡），按节点单独计算，不是集群总量摊分 */
+  items?: NodeResourceView[]
+}
+
+export interface NodeResourceValue {
+  type: string
+  group?: 'cpu' | 'memory' | 'accelerator' | 'share' | 'other'
+  unit?: 'millicores' | 'bytes' | 'count'
+  total: number
+  used: number
+  available: number
+}
+
+export interface NodeResourceView {
+  name: string
+  ready: boolean
+  taints?: string[]
+  resources: NodeResourceValue[]
 }
 
 /** `DeviceSources` schema：各口径的取值来源（genet_queue | k8s_node_allocatable | … | unknown）。 */
@@ -1367,6 +1454,10 @@ export interface DeviceSources {
 export interface DeviceView {
   type: string
   short: string
+  /** 资源分组：CPU / 内存 / 加速卡 / 份额 */
+  group?: 'cpu' | 'memory' | 'accelerator' | 'share' | 'other'
+  /** 数值单位：CPU=millicores、内存=bytes、加速卡/份额=count */
+  unit?: 'millicores' | 'bytes' | 'count'
   /** genet.io/share-* 份额键：单独展示，绝不并入卡数（1 卡 = 4 份额） */
   is_share: boolean
   quota: number

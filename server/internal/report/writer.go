@@ -31,7 +31,7 @@ import (
 type Writer struct {
 	// Store 是唯一数据来源（库优先，不依赖"文件先于状态存在"）。
 	Store *store.Store
-	// Root 是 <storage-root>（产物按 <task_id>/attempts/<n>/... 组织，§6.8）。
+	// Root 是 <storage-root>（产物按 <task_id>/runners/<runner>/... 组织，§6.8）。
 	Root string
 	// MaxReportBytes 是单 Task 报告上限（默认 20 MiB，超限写摘要 + report.full.json，§12.7）。
 	MaxReportBytes int64
@@ -270,7 +270,8 @@ func buildReportMarkdown(b *store.TaskReportBundle, now time.Time) string {
 	}
 	sb.WriteString("\n## 产物与报告\n\n")
 	sb.WriteString("- `report.json` / `metadata.json` / `events.jsonl`\n")
-	sb.WriteString("- 产物目录：`attempts/<n>/runners/<seq>/`（result.json / result.html / result.csv 三选一之一 + raw/ + logs/，D-74）\n")
+	sb.WriteString("- 产物索引：`GET /api/v1/tasks/{task_id}/artifacts`；响应里每条产物的相对 `path` 可直接用于 `GET /api/v1/tasks/{task_id}/files?path=<path>`\n")
+	sb.WriteString("- 产物布局：`runners/<runner>/`（result.json / result.html / result.csv 三选一之一 + raw/ + logs/，D-74）\n")
 	return sb.String()
 }
 

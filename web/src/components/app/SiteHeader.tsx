@@ -9,16 +9,16 @@ import { cn } from '@/lib/utils'
 
 /** 路由 → 页头标题（页面级信息在页头，操作也在页头）。 */
 const TITLES: Array<{ test: (path: string) => boolean; title: string; sub: string }> = [
-  // D-62：概览与运行列表合并 —— 覆盖集群、排队与全部 Task
-  { test: (p) => p === '/', title: '概览', sub: '集群忙不忙、谁在排队、以及所有 Task（可筛可翻页）' },
-  // /tasks 与 /runs 只做兼容重定向（D-62/D-73），落地页是概览
-  { test: (p) => p === '/tasks' || p === '/runs', title: '概览', sub: '正在打开全部 Task…' },
+  // Task 列表与集群概览分开：/ = 全部 Task；/clusters = 资源池、队列与集群。
+  { test: (p) => p === '/', title: 'Task 列表', sub: '查看全部 Task（可筛可翻页）' },
+  // /tasks 与 /runs 只做兼容重定向（D-62/D-73），落地页是 Task 列表
+  { test: (p) => p === '/tasks' || p === '/runs', title: 'Task 列表', sub: '正在打开全部 Task…' },
   // 报告页必须排在 `/tasks/` 之前：否则 `/tasks/:id/report` 会被「Task 详情」先命中（B1）
   { test: (p) => /^\/tasks\/[^/]+\/report$/.test(p), title: '报告', sub: 'report.json 与产物' },
-  { test: (p) => p.startsWith('/tasks/'), title: 'Task 详情', sub: '状态由服务端推，UI 只读' },
+  { test: (p) => p.startsWith('/tasks/'), title: 'Task 详情', sub: '查看执行进度、结果与诊断' },
   { test: (p) => p === '/submit', title: '提交 Task', sub: '部署（Genet YAML）与外接（url / model_name / model_path）二选一' },
-  { test: (p) => p === '/runners' || p === '/testers', title: 'Runner 目录', sub: '随镜像内置，平台启动时扫描目录自动发现' },
-  { test: (p) => p === '/clusters', title: '集群与队列', sub: '只回答「卡在队列还是卡在平台槽位」' },
+  { test: (p) => p === '/runners' || p === '/testers', title: 'Runner 目录', sub: '平台启动时自动发现可用的 Runner' },
+  { test: (p) => p === '/clusters', title: '集群概览', sub: '资源池、队列与集群状态' },
   { test: (p) => p === '/deploy-yamls', title: '部署 YAML 库', sub: '序号 / 模型 / 框架 / UCM / 机型 + 多版本部署 yaml（只增不改）' },
   { test: (p) => p === '/admin', title: '管理台', sub: 'Profile / 集群 / Secret 引用 / 审计（仅 admin）' },
   { test: (p) => p === '/404', title: '页面不存在', sub: '这个地址没有对应的页面' },

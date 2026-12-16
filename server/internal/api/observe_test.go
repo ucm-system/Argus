@@ -115,7 +115,7 @@ func TestObserve_WiredPassthrough(t *testing.T) {
 	p.pool = observe.PoolResponse{
 		Pool: observe.Pool{
 			Devices: []observe.DeviceView{{
-				Type: "huawei.com/Ascend910", Short: "Ascend910",
+				Type: "huawei.com/Ascend910", Short: "Ascend910", Group: "accelerator", Unit: "count",
 				Quota: -1, Physical: 64, Allocated: -1, Schedulable: 56,
 				Sources: observe.DeviceSources{
 					Physical: observe.SourceK8sAlloc, Quota: observe.SourceUnknown,

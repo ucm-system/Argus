@@ -94,5 +94,5 @@ curl -sS -X POST "$API/api/v1/tasks" -H "Authorization: Bearer $TOKEN" \
 |---|---|
 | `VALIDATION_ERROR` issues[].line 指着 input | jsonl 语法/类型错，按行号修 |
 | `RUNNER_NOT_FOUND` | 精确的 name/version 未登记，或把 deploy/clean 手填进了 `runners[]`；先查默认目录，需要旧版本再查 `include_retired=true`，不要盲目换 latest |
-| `EXPORT_KEY_CONFLICT` | 两个 runner 导出同名 key，改名或砍一个 |
+| `EXPORT_KEY_DUP` | 两个 runner 导出同名 key，改名或砍一个 |
 | `TASK_TOO_LARGE` | runners > 200，拆 Task |

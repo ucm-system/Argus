@@ -67,3 +67,102 @@ test('③ retry=<不存在的 Task>：回填失败给错误横幅，不阻塞表
   // 表单仍然可用（默认空表单状态）
   await expect(page.getByTestId('submit-task')).toBeVisible()
 })
+
+/** 在详情页先把 manifest 换成带 service 三元组（含 model_path）的历史原文，再点「修改并重新提交」。 */
+async function openServiceRetry(page: Page, options: { withoutExistDeploy?: boolean } = {}): Promise<void> {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.goto('/tasks/t-20261105-0009')
+  await expect(page.getByTestId('retry-task')).toBeVisible({ timeout: 20_000 })
+  await page.evaluate(async (withoutExistDeploy) => {
+    type Snapshot = {
+      task_id: string
+      manifest: {
+        task: Record<string, unknown> & {
+          service?: { url: string; model_name?: string; model_path?: string }
+        }
+      }
+    }
+    const mod = (await import('/src/api/mock.ts')) as unknown as {
+      mockApi: {
+        listRunners: () => Promise<Array<{ name: string }>>
+        getTaskManifest: (id: string) => Promise<Snapshot>
+      }
+    }
+    if (withoutExistDeploy) {
+      const listRunners = mod.mockApi.listRunners.bind(mod.mockApi)
+      mod.mockApi.listRunners = async () => (await listRunners()).filter((runner) => runner.name !== 'exist-deploy')
+    }
+    const original = mod.mockApi.getTaskManifest.bind(mod.mockApi)
+    mod.mockApi.getTaskManifest = async (id) => {
+      const snap = await original(id)
+      if (id !== 't-20261105-0009') return snap
+      return {
+        ...snap,
+        manifest: {
+          task: {
+            ...snap.manifest.task,
+            service: {
+              url: 'http://10.0.0.20:8000/v1',
+              model_name: 'Qwen3-32B',
+              model_path: '/models/Qwen3-32B',
+            },
+          },
+        },
+      }
+    }
+  }, Boolean(options.withoutExistDeploy))
+  await page.getByTestId('retry-task').click()
+  await expect(page.getByTestId('retry-banner')).toBeVisible({ timeout: 15_000 })
+}
+
+test('④ service 模式：回填到 exist-deploy 的 JSONL 输入，表单真实显示三元组', async ({ page }) => {
+  await openServiceRetry(page)
+
+  await expect(page.getByTestId('source-mode').getByRole('button', { name: '已有服务' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(page.getByTestId('service-exist-runner')).toBeVisible()
+  await expect(page.getByTestId('deploy-input-url')).toHaveValue('http://10.0.0.20:8000/v1')
+  await expect(page.getByTestId('deploy-input-model_name')).toHaveValue('Qwen3-32B')
+  await expect(page.getByTestId('deploy-input-model_path')).toHaveValue('/models/Qwen3-32B')
+  // 顶部「参数已回填」必须与表单/检查清单的真实状态一致
+  await expect(page.getByTestId('retry-banner')).toContainText('参数已回填')
+  await expect(page.getByTestId('submit-check-service')).toContainText('已有服务 · 接入参数已填')
+
+  // 提交体是 exist-deploy 的 deploy 引用，输入里保留原值
+  await page.getByTestId('submit-task').click()
+  await expect(page).toHaveURL(/\/tasks\/t-\d{8}-[A-Z0-9]{4}$/, { timeout: 20_000 })
+  const newId = new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? ''
+  const deploy = await page.evaluate(async (id) => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as {
+      mockApi: {
+        getTaskManifest: (taskId: string) => Promise<{
+          manifest: { task: { deploy?: { runner: string; input?: string } } }
+        }>
+      }
+    }
+    const snap = await mod.mockApi.getTaskManifest(id)
+    return snap.manifest.task.deploy ?? null
+  }, newId)
+  expect(deploy?.runner).toBe('exist-deploy')
+  expect(JSON.parse(deploy?.input ?? '{}')).toEqual({
+    url: 'http://10.0.0.20:8000/v1',
+    model_name: 'Qwen3-32B',
+    model_path: '/models/Qwen3-32B',
+  })
+})
+
+test('⑤ 目录没有 exist-deploy：仍回填 service 三元组（url / model_name / model_path）', async ({ page }) => {
+  await openServiceRetry(page, { withoutExistDeploy: true })
+
+  await expect(page.getByTestId('source-mode').getByRole('button', { name: '已有服务' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(page.getByTestId('service-exist-runner')).toHaveCount(0)
+  await expect(page.getByLabel('服务 base URL')).toHaveValue('http://10.0.0.20:8000/v1')
+  await expect(page.getByLabel('模型名')).toHaveValue('Qwen3-32B')
+  await expect(page.getByTestId('model-path-input')).toHaveValue('/models/Qwen3-32B')
+})

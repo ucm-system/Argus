@@ -28,6 +28,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 // Phase 是 deploy-state.json 的五值枚举（D-46/D-47 沿用，载体变更为
@@ -76,23 +78,62 @@ type PodRef struct {
 	Ready    bool   `json:"ready,omitempty"`
 }
 
-// QueueWatermark 是队列水位（§9.1：**只有水位、没有位次**，D-46）。
-// Position 键保留仅为兼容前端与 openapi，值恒 null。
+// QueueWatermark 是队列观测快照：全局水位计数（§9.1）加上 Genet 任务级队列项
+// （GET /api/open/queue/services）。旧 Genet/旧 runner 只有水位、没有位次：
+// Position 缺失时为 null；新接口给出 queuePosition 时透传真实位次。
 type QueueWatermark struct {
-	Phase    string `json:"phase,omitempty"` // PodGroup phase：Pending | Inqueue | Running | …
-	Pending  int    `json:"pending"`
-	Inqueue  int    `json:"inqueue"`
-	Running  int    `json:"running"`
-	Position *int   `json:"position"` // 恒 null（D-46）
+	Phase          string           `json:"phase,omitempty"` // 任务项 phase（如 Inqueue/Running）；缺失回落全局 queue.state
+	Pending        int              `json:"pending"`         // 全局水位计数
+	Inqueue        int              `json:"inqueue"`
+	Running        int              `json:"running"`
+	Position       *int             `json:"position"`         // 本任务位次；旧平台无位次/未排队时为 null，不会伪造
+	Status         string           `json:"status,omitempty"` // 本任务 queueStatus，小写（queued|blocked|running|completed|…）
+	Name           string           `json:"name,omitempty"`   // 队列名：任务项 queueName 优先，其次全局 queueName/queue.name
+	PoolType       string           `json:"pool_type,omitempty"`
+	WaitingSeconds *int64           `json:"waiting_seconds,omitempty"` // 本任务已等待秒数（非负；缺失为 nil）
+	TotalQueued    *int             `json:"total_queued,omitempty"`    // 队列排队总数（非负；缺失为 nil）
+	BlockReason    string           `json:"block_reason,omitempty"`    // 调度器阻塞原因原文（单行化）
+	PodGroupName   string           `json:"pod_group_name,omitempty"`
+	Conditions     []QueueCondition `json:"conditions,omitempty"`  // PodGroup 条件（单行化，最多 16 条）
+	ObservedAt     string           `json:"observed_at,omitempty"` // RFC3339 UTC 抓取时间
+	Source         string           `json:"source,omitempty"`      // 来源标识：genet:/api/open/queue 或 genet:/api/open/queue+services
 }
+
+// QueueCondition 是任务级队列项 podGroupConditions 的一项（仅保留展示用字段）。
+type QueueCondition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// 队列文本字段的长度上限（runner 侧同口径截断；异常超长/多行内容拒绝整份快照）。
+const (
+	maxQueueConditions       = 16
+	maxQueuePhaseRunes       = 256
+	maxQueueStatusRunes      = 64
+	maxQueueNameRunes        = 256
+	maxQueuePoolTypeRunes    = 64
+	maxQueueBlockReasonRunes = 1024
+	maxQueuePodGroupRunes    = 256
+	maxQueueObservedRunes    = 256
+	maxQueueSourceRunes      = 256
+	maxQueueCondTypeRunes    = 64
+	maxQueueCondReasonRunes  = 128
+	maxQueueCondMsgRunes     = 512
+)
 
 // DeployFailure 是 service-deploy 失败时写进 deploy-state.json 的归类
 // （§9.3 第 6 步）。Code 只有两个值（附录 D / D-47）：
 // DEPLOY_FAILED（调 Genet 失败）与 DEPLOY_BLOCKED（blocked / 超窗）。
 type DeployFailure struct {
 	Code    string `json:"code"`              // DEPLOY_FAILED | DEPLOY_BLOCKED
-	Reason  string `json:"reason,omitempty"`  // genet_call_failed | blocked | timeout | superseded | uninstalling | uninstalled
-	Message string `json:"message,omitempty"` // Genet 原文（D-47：detail.reason 保留原文）
+	Reason  string `json:"reason,omitempty"`  // 兼容旧字段：genet_call_failed | blocked | timeout | superseded | uninstalling | uninstalled
+	Message string `json:"message,omitempty"` // 面向提交者的中文可读结论（#360）；原始 Genet 文本在诊断日志/raw
+	// ReasonCode 是细分机器原因（#360，前向兼容新增；旧 runner 不写）。
+	ReasonCode string `json:"reason_code,omitempty"`
+	// NextAction 是给提交者的下一步建议（中文可读，#360）。
+	NextAction string `json:"next_action,omitempty"`
 }
 
 // Identity 是任务身份块（issue #310 审计，可选）：genet-deploy 把平台注入的身份 env
@@ -123,13 +164,13 @@ type DeployState struct {
 	Phase string `json:"phase"`
 	// Reason 是给人看的原因（PodGroup condition 原文 / 启发式判据）。
 	Reason string `json:"reason,omitempty"`
-	// WaitedSeconds 是部署排队/执行已等待时长（UI 展示用，无位次，D-46）。
+	// WaitedSeconds 是部署排队/执行已等待时长（UI 展示用；位次见 Queue.Position）。
 	WaitedSeconds int64 `json:"waited_seconds,omitempty"`
 	// LabelSelector 是部署 Pod 的发现依据（部署 Pod 日志采集，E-7.2）。
 	LabelSelector string `json:"label_selector,omitempty"`
 	// Pods 是 Pod 拓扑快照（§9.2）。
 	Pods []PodRef `json:"pods,omitempty"`
-	// Queue 是队列水位（无位次）。
+	// Queue 是队列观测：全局水位 + 可选任务级队列状态（见 QueueWatermark）。
 	Queue *QueueWatermark `json:"queue,omitempty"`
 	// Exports 是 ready 时 service-deploy 导出的四件套副本
 	// （AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_DEPLOY_REF，§9.3 第 5 步）。
@@ -157,6 +198,8 @@ type DeployState struct {
 //   - phase 必填且 ∈ 五值枚举（deploy-state.json 是唯一状态出口，§9.3）；
 //   - release_name 非空时必须满足 Genet 形态（^[a-z][a-z0-9-]{0,52}$）；
 //   - waited_seconds / pods[].restarts / queue 计数非负；
+//   - queue 任务级字段：position 为 null 或正整数，waiting_seconds/total_queued 非负，
+//     展示字符串单行且有长度上限，observed_at 为 RFC3339，conditions 不超过 16 条；
 //   - exports 键必须是合法环境变量名且值不含换行（§5.12 词法约束）；
 //   - identity 块（可选，issue #310 审计）写了就必须形态合格：task_id 非空、
 //     user_label 是脱敏 K8s label value（小写、无 ':'、≤63）；
@@ -201,6 +244,59 @@ func (s *DeployState) validate() error {
 			return fmt.Errorf("deploystate: queue counts must be >= 0 (pending=%d inqueue=%d running=%d)",
 				q.Pending, q.Inqueue, q.Running)
 		}
+		if q.Position != nil && *q.Position <= 0 {
+			return fmt.Errorf("deploystate: queue.position must be > 0 when present (got %d; omitted/0 = no position)", *q.Position)
+		}
+		if q.WaitingSeconds != nil && *q.WaitingSeconds < 0 {
+			return fmt.Errorf("deploystate: queue.waiting_seconds must be >= 0 (got %d)", *q.WaitingSeconds)
+		}
+		if q.TotalQueued != nil && *q.TotalQueued < 0 {
+			return fmt.Errorf("deploystate: queue.total_queued must be >= 0 (got %d)", *q.TotalQueued)
+		}
+		queueStrings := []struct {
+			name string
+			val  string
+			max  int
+		}{
+			{"phase", q.Phase, maxQueuePhaseRunes},
+			{"status", q.Status, maxQueueStatusRunes},
+			{"name", q.Name, maxQueueNameRunes},
+			{"pool_type", q.PoolType, maxQueuePoolTypeRunes},
+			{"block_reason", q.BlockReason, maxQueueBlockReasonRunes},
+			{"pod_group_name", q.PodGroupName, maxQueuePodGroupRunes},
+			{"observed_at", q.ObservedAt, maxQueueObservedRunes},
+			{"source", q.Source, maxQueueSourceRunes},
+		}
+		for _, f := range queueStrings {
+			if err := validateQueueString("queue."+f.name, f.val, f.max); err != nil {
+				return err
+			}
+		}
+		if q.ObservedAt != "" {
+			if _, err := time.Parse(time.RFC3339, q.ObservedAt); err != nil {
+				return fmt.Errorf("deploystate: queue.observed_at %q is not RFC3339 (want UTC like 2026-12-16T12:00:00Z)", q.ObservedAt)
+			}
+		}
+		if len(q.Conditions) > maxQueueConditions {
+			return fmt.Errorf("deploystate: queue.conditions has %d entries, want <= %d", len(q.Conditions), maxQueueConditions)
+		}
+		for i, c := range q.Conditions {
+			fields := []struct {
+				name string
+				val  string
+				max  int
+			}{
+				{"type", c.Type, maxQueueCondTypeRunes},
+				{"status", c.Status, maxQueueCondTypeRunes},
+				{"reason", c.Reason, maxQueueCondReasonRunes},
+				{"message", c.Message, maxQueueCondMsgRunes},
+			}
+			for _, f := range fields {
+				if err := validateQueueString(fmt.Sprintf("queue.conditions[%d].%s", i, f.name), f.val, f.max); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	for k, v := range s.Exports {
 		if !envKeyPattern.MatchString(k) {
@@ -230,6 +326,26 @@ func (s *DeployState) validate() error {
 	}
 	if strings.ContainsAny(s.ServedModelName, "\n\r") {
 		return fmt.Errorf("deploystate: served_model_name contains a newline")
+	}
+	if f := s.Failure; f != nil {
+		if strings.ContainsAny(f.ReasonCode, "\n\r") {
+			return fmt.Errorf("deploystate: failure.reason_code contains a newline")
+		}
+		if strings.ContainsAny(f.NextAction, "\n\r") {
+			return fmt.Errorf("deploystate: failure.next_action contains a newline")
+		}
+	}
+	return nil
+}
+
+// validateQueueString 校验队列观测里的展示字符串：不得含换行（runner 负责单行化），
+// 且长度受限（防止异常 Genet 响应把整份 deploy-state 撑爆）。
+func validateQueueString(field, v string, maxRunes int) error {
+	if strings.ContainsAny(v, "\n\r") {
+		return fmt.Errorf("deploystate: %s contains a newline", field)
+	}
+	if utf8.RuneCountInString(v) > maxRunes {
+		return fmt.Errorf("deploystate: %s exceeds %d characters", field, maxRunes)
 	}
 	return nil
 }

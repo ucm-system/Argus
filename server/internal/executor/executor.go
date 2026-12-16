@@ -354,7 +354,9 @@ func (e *Executor) Logs(ctx context.Context, h ports.JobHandle) (io.ReadCloser, 
 	if err != nil {
 		return nil, fmt.Errorf("executor: stream logs %s/%s: %w", ns, pod, err)
 	}
-	return stream, nil
+	// #363：kubelet/containerd 可能把 "unable to retrieve container logs …" 当响应体
+	// 返回（HTTP 200）；嗅探后整段都是错误文本就返回 *K8sLogError，不交给落盘方。
+	return guardLogStream(stream, true), nil
 }
 
 // errNilObserver 由 Watch 在参数非法时返回。

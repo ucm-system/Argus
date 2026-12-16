@@ -1,51 +1,12 @@
 name: aisbench-sla
-version: 0.8.3
+version: 0.8.4
 display_name: AISBench 前缀缓存 SLA 搜索
 description: |
-  用前缀缓存 SLA 搜索找出「满足延迟约束的最大并发」与「最高输出吞吐」。
-  预检（并发=1）→ 指数阶梯（×2）→ 二分收敛，每条 SLA 约束是「指标.统计量:阈值」，多条 AND 生效；
-  逐点写 ais_bench 配置并调用 ais_bench 压测，命中率按目标服务 /metrics 快照差分给出（只作证据，不参与判定）。
-  只回答「这套服务在给定负载形态下能扛到几并发、吞吐多少」；是否达标由下游消费指标判断。
+  用 AISBench 做 SLA 搜索，找出「满足延迟约束的最大并发」与「最高输出吞吐」。流程为预检（并发 1）→ 指数阶梯（×2）→ 二分收敛；每条 SLA 约束写作 `<指标>.<统计量>:<阈值>`，多条按 AND 生效。逐点调用 ais_bench 压测，命中率按目标 `/metrics` 快照差分给出，仅作证据、不参与判定。
 
-  0.8.3 资源重估（真机 OOM 实证）：memory 2Gi→8Gi、shm 8Gi→2Gi。ais_bench 在**进程内**
-  tokenize 整个数据集（Python list[int] ≈36B/token、原文 ≈4B/token，多进程分发再放大），
-  镜像基线（torch+transformers+tokenizer）~1.5Gi——160×128k（约 2000 万 token）峰值 2~3Gi
-  直接撞 2Gi 硬顶：容器 OOMKilled 后主进程继续走完、汇总器报 SUMM-FILE-001，最终被误读成
-  「并发=1 不满足 SLA，请放宽约束」。shm 是 memory-backed 卷，tmpfs 用量**计入容器内存
-  limit**（不进 requests/limits），2Gi 硬顶下声明 8Gi 毫无意义。
+  输入为 JSONL。必填 `sla`（如 `["ttft.avg:1200","tpot.avg:30"]`；指标 `ttft`/`tpot`/`e2e`/`output_throughput`，统计量 `avg`/`min`/`max`/`median`/`p50`/`p75`/`p90`/`p99`，延迟单位 ms、吞吐单位 tok/s）与 `work_path`（可写目录，推荐 `/tmp/aisbench-ws`，不要写 `/benchmark`）。常用参数：`input_len`（2048）、`output_len`（32）、`data_num`（64）、`start`（1）、`max`（256）、`max_probes`（20）、`request_rate`（默认 3；要测最大并发请设 0）、`repeat_rate`（默认 `90%`）。推荐 `request_rate: 0` 且 `data_num >= 4 × max`，否则并发可能压不满。完整示例见输入占位。
 
-  0.8.2 修 `hard_fail()` 形参错位（issue #237，同 aisbench-prefix 0.2.8）：error.code
-  此前落成中文 note；顺带把 run.sh 里滞留的 VERSION 串（0.8.0）对齐到实际版本。
-
-  0.8.1 参数说明重写为白话（repeat_rate 三种写法列全、work_path/tolerance/max_bisect 去行话，
-  issue #233 跟进），行为与镜像内容不变。
-
-  0.8.0 新增 `metrics_info`（metrics 端点列表，完整 URL）：PD 分离时各 P 节点的 metrics
-  常在不同端口/路径，默认只抓被测服务 host:port 往往一个也拿不到。给了就按这些端点做
-  前后快照差分，并**逐端点 + 合计**都上报（result.json 的 hit_rate 带 labels.endpoint，
-  result.html 出「按 metrics 端点」表，sla_summary.json 的 points 带 hit_rate_by_endpoint）。
-  旧的 `pods`（host:port）仍兼容，同时给时以 `metrics_info` 为准。
-
-  0.7.0 重写人读结果（用户反馈「result.html 根本看不清结果」）：结论卡（实测/配置口径的
-  最大可行并发、SLA 内最高吞吐、峰值吞吐、探测点统计）→ 判定口径与负载形态同屏 →
-  探测阶梯（被 SLA 约束的列**表头直接印阈值**、越线单元格标红）→ 趋势图（x 改为**并发升序**，
-  旧版按探测顺序画，二分点会往回跳导致锯齿；阈值虚线、FAIL 红圈）。另新增 **result.csv**
-  （与阶梯表同列同序，平台 CSV 页直读；全列原始值仍在 sla_out/sla_points.csv）。
-
-  0.6.0 起镜像与 aisbench-prefix 统一为**自打多架构**（python:3.10-slim + CPU torch +
-  pip `ais-bench-benchmark==3.1.20260630`，~1.5GB）：官方镜像只有 x86_64 tag 且 6.4GB，
-  NPU/CANN 栈本 Runner 用不上。版本从钉死的 0330 漂移到 20260630——已在 kind 上用
-  20260630 真跑通整条链路（Task t-20261127-TMXF），parse.py 依赖的汇总表格式在该版本
-  解析正常；aisbench_cmd 仍可指向 stub 供离线回归。
-  0.4.0 起 `sla_max_concurrency` 只取**实测并发达到目标 80%** 的 PASS 点：压不满的点标
-  degraded、不参与取值；`ENDPOINT_API_KEY` 只走环境变量（不进 argv、不落日志、不留临时配置）。
-
-  输入要点：url / model_name / model_path 不在输入文件里——由平台以 AG_SERVED_URL /
-  AG_SERVED_MODEL_NAME / AG_MODEL_PATH 注入，服务根地址由本 Runner 自行处理（去掉末尾
-  /v1 再交给工具）。work_path **不要**写 /benchmark：平台 Job 的根文件系统只读，
-  /benchmark 属 root 不可写；run.sh 会用 AIS_BENCH_DATASETS_CACHE + --config-dir 把
-  /tmp 下的影子源码根接给 ais_bench。
-  0.5.1 起 placeholder 收敛为单行合法 JSONL（跨行美化 JSON 复制/填示例即报行号错误，D-67）。
+  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`，其中 `AG_MODEL_PATH` 用于加载 tokenizer；鉴权用 `ENDPOINT_API_KEY`。数据集配置需由共享存储挂载提供。产物包含 `result.json`、`result.html`、`result.csv`、`logs/` 与 `sla_out/`（`sla_summary.json`、`sla_points.csv`、各探测点日志）。只报告指标、不判定达标；实测并发低于目标 80% 的点会标记为 `degraded` 且不参与 `sla_max_concurrency`。
 
 role: test
 
@@ -60,7 +21,7 @@ input_format: jsonl
 # 只有一种发布镜像：build/Dockerfile（FROM 官方 ais_bench 基础镜像，自带 ais_bench 3.1.20260330）。
 # stub 只用于离线冒烟（tests/Dockerfile.stub，不进发布矩阵），构建上下文都是 **Runner 目录**。
 # 0.4.0：密钥只走 env、sla_max_concurrency 需实测并发达标、指标名不再编码统计量/单位。
-image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.3
+image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.4
 
 resources:
   # 内存按数据集规模给：ais_bench 进程内 tokenize（list[int] ≈36B/token + 原文 ≈4B/token，
@@ -120,16 +81,7 @@ parameters:
     type: string
     required: true
     description: |
-      给 ais_bench 写配置和数据集的**可写目录**（必填，平台没有默认值——容器根文件系统只读，
-      只有 /workspace/output 与 /tmp 可写，所以别指望省略它）。推荐 `/tmp/aisbench-ws`
-      （目录不存在时 run.sh 会 mkdir -p）。
-      目录不可创建/不可写时本 Runner 直接 `failed` + `error.code=RUNNER_NONZERO_EXIT`，
-      message 里写明「容器内请用 /tmp 下的路径」——不会再打一行 log 硬着头皮跑。
-      **不要写 /benchmark**：官方镜像里它是 ais_bench 源码根、属 root 0755，平台 Job 又是
-      ReadOnlyRootFilesystem，写不进去。
-      run.sh 会自动做两处接线，让 /tmp 下的影子源码根被 ais_bench 认到：
-      `AIS_BENCH_DATASETS_CACHE=<work_path>`（数据集相对路径锚点）与
-      `--config-dir <work_path>/ais_bench/benchmark/configs`（模型配置搜索路径）。
+      给 ais_bench 写配置和数据集的可写目录（必填）。推荐 /tmp/aisbench-ws（目录不存在时会自动创建）；不要指向 /benchmark，因为平台容器根文件系统只读。目录不可创建或不可写时 Runner 会失败并给出错误信息。run.sh 会通过 AIS_BENCH_DATASETS_CACHE 与 --config-dir 把该目录接给 ais_bench。
     example: "/tmp/aisbench-ws"
 
   - name: input_len
@@ -255,7 +207,8 @@ parameters:
     type: string
     required: false
     default: ais_bench
-    description: "替换 ais_bench 命令（可带参数，按 shell 解析）。默认 ais_bench（0.2.0 起是真命令）；离线回归填 /runner/tool/tests/stub_aisbench.py 或 'python3 /runner/tool/tests/stub_aisbench.py'（前者要求可执行位，镜像已给）。"
+    description: |
+      替换 ais_bench 命令（可带参数，按 shell 解析）。默认 ais_bench；离线回归可指向 /runner/tool/tests/stub_aisbench.py（需可执行位）或 'python3 /runner/tool/tests/stub_aisbench.py'。
     example: "/runner/tool/tests/stub_aisbench.py"
 
   - name: aisbench_extra_args

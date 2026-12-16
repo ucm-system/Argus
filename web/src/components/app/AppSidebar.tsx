@@ -32,7 +32,9 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
   {
     title: 'Task',
     items: [
-      { to: '/', label: '概览', icon: Layers, end: true },
+      { to: '/', label: 'Task 列表', icon: Layers, end: true },
+      // 集群概览紧跟 Task 列表：它回答资源与队列状况，不属于能力目录。
+      { to: '/clusters', label: '集群概览', icon: Server },
       { to: '/submit', label: '提交 Task', icon: PlusCircle },
     ],
   },
@@ -40,8 +42,6 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     title: '能力',
     items: [
       { to: '/runners', label: 'Runner 目录', icon: Boxes },
-      // 集群与队列：**viewer 也可读**（design/views/07 §2.3：GET /clusters 与 /queue-status 是 viewer ✅）
-      { to: '/clusters', label: '集群与队列', icon: Server },
       // 部署 YAML 库（D-89）：viewer 也可读（只读查看 yaml 版本），写按钮对 viewer 置灰
       { to: '/deploy-yamls', label: '部署 YAML 库', icon: FileCode },
     ],

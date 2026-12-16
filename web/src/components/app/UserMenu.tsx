@@ -285,7 +285,7 @@ export function UserMenu() {
         open={switchOpen}
         onClose={() => setSwitchOpen(false)}
         title="切换 dev 身份"
-        description="dev 部署没有登录：请求头 Authorization: Bearer <subject>，不带时服务端按 dev 处理。"
+        description="dev 部署免登录；填写的 subject 会作为 Bearer 身份。"
         footer={
           <>
             <Button onClick={() => setSwitchOpen(false)}>取消</Button>

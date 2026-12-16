@@ -13,10 +13,12 @@ package api
 // 明文与哈希原像不落日志；审计只带 preview 与对象 ID。
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -133,7 +135,23 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		Name          string `json:"name"`
 		ExpiresInDays *int   `json:"expires_in_days"`
 	}
-	if !s.decodeAdminJSON(w, r, &body) {
+	raw, ok := s.decodeAdminJSONRaw(w, r, &body)
+	if !ok {
+		return
+	}
+	// TokenCreateRequest 声明 additionalProperties:false：未知字段/错类型必须 400，
+	// 不能静默忽略后创建令牌（#357）。其他 admin DTO 仍保持宽松兼容。
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		msg := "请求体字段类型不正确或包含未知字段"
+		detail := map[string]any{"allowed": []string{"name", "expires_in_days"}}
+		if field, ok := strings.CutPrefix(err.Error(), `json: unknown field "`); ok {
+			field = strings.TrimSuffix(field, `"`)
+			msg = "未知字段：" + field
+			detail["field"] = field
+		}
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, msg, detail, false)
 		return
 	}
 	name := trimSpaceLenient(body.Name)

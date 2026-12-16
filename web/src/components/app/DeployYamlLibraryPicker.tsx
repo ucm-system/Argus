@@ -209,7 +209,7 @@ export function DeployYamlLibraryPicker({
       onClose={onClose}
       size="xl"
       title="从部署 YAML 库选择"
-      description="按模型分组展示已跑通的部署描述；可按框架 / UCM 版本 / 机型（部署形态）筛选，选中后填入最新版本的 yaml（可继续修改）"
+      description="选一份已跑通的部署 YAML 填入服务来源，可继续修改。"
     >
       <div className="flex flex-col gap-3" data-testid="deploy-yaml-library-picker">
         {entries === null && !error ? <LoadingBlock label="正在读取部署 YAML 库…" /> : null}
@@ -221,7 +221,7 @@ export function DeployYamlLibraryPicker({
 
         {entries?.length === 0 ? (
           <p className="px-1 py-3 text-xs text-fg-3">
-            库里还没有条目。可以在「部署 YAML 库」页面把跑通的部署描述存进来，之后这里就能直接选。
+            库里还没有条目；可在「部署 YAML 库」页面添加。
           </p>
         ) : null}
 
