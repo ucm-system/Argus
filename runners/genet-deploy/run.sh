@@ -53,7 +53,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.18"
+VERSION="1.0.19"
 RUNNER_NAME="genet-deploy"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
@@ -782,12 +782,16 @@ write_exports() { # $1=url $2=model $3=model_path
     # = 下游用自己的缺省/显式 env，真的缺路径时由下游给出明确的 VALIDATION_ERROR。
     if [ -n "${mpath}" ]; then
       printf 'AG_MODEL_PATH=%s\n' "${mpath}"
-    else
-      log "提示：未能解析出模型路径，导出结果不含模型路径；下游测试如需该路径，请在部署配置顶层显式填写 model_path。"
-      diag "exports omits AG_MODEL_PATH (model path unresolved, issue #306C)"
     fi
     printf 'AG_DEPLOY_REF=%s\n' "${ref}"
   } > "${OUT}/exports.env"
+  # 提示只能写用户日志/诊断日志，不能写进 exports.env。write_exports 的 stdout 正被
+  # 重定向到 exports.env，调用 log（stdout|tee）会把日志行混入 KV 文件，平台收割时会以
+  # EXPORT_INVALID 拒绝整个 exports。模型路径缺失时导出省略 AG_MODEL_PATH 是预期行为。
+  if [ -z "${mpath}" ]; then
+    log "提示：未能解析出模型路径，导出结果不含模型路径；下游测试如需该路径，请在部署配置顶层显式填写 model_path。"
+    diag "exports omits AG_MODEL_PATH (model path unresolved, issue #306C)"
+  fi
   # MSYS2_ARG_CONV_EXCL：mpath（AG_MODEL_PATH）是路径形态值，Git Bash 会转换 jq.exe 的
   # argv（同 write_state 的注释）；Linux 下该变量无意义。
   EXPORTS_JSON="$(MSYS2_ARG_CONV_EXCL='*' jq -n --arg u "${url}" --arg m "${model}" --arg p "${mpath}" --arg r "${ref}" \

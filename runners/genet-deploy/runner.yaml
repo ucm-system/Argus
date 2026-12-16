@@ -48,7 +48,7 @@
 #   项目 genet-values/examples/（4 种带卡形态，全部实测跑通）。
 # =============================================================================
 name: genet-deploy
-version: 1.0.18
+version: 1.0.19
 display_name: Genet 服务部署（内置）
 
 # description：注册表/提交页展示给人或 Agent 的用途、输入、产物与限制说明。
@@ -84,7 +84,7 @@ input_view: uc-stack-v3
 # image: runner 容器镜像 —— **CI / release 发布的默认引用**（tag = 本文件 version）。
 # 集群拉不到 ghcr 时**不要改这里**：用 Helm values 换仓库（runners.imagePrefixMap /
 # runners.imageOverrides / AG_RUNNER_IMAGE_*）——那条路径不参与内容哈希，也不会撞版本钉。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.18
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.19
 
 # resources: 只发 HTTP 轮询，不碰加速卡。
 resources:

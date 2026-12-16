@@ -31,7 +31,9 @@ func deployTimeoutSource(rr *store.RunnerRun, o ports.JobOutcome) string {
 // 终态事实**把非终态快照覆盖为 blocked（或 succeeded 时的 ready），保留其余字段不变。
 //
 //   - 只处理 role=deploy、终态执行记录、可解析且 phase 非终态的快照；
-//   - 已有 blocked/ready 的快照一律原样保留（runner 自报的失败更准确）；
+//   - ready 一律原样保留；blocked 只有 runner 自己失败时保留（自报的失败更准确）。
+//     平台已明确落成 canceled/skipped 时，runner 的 blocked 往往只是收到 SIGTERM 后写的
+//     通用终止快照，不能盖住“用户取消/手动跳过”这个更具体的真实原因（#361）。
 //   - 坏快照不覆盖（§9.5 坏文件不判失败，归档测试要求原样保留）。
 func terminalDeployStateOverlay(raw []byte, rr *store.RunnerRun, now time.Time) []byte {
 	if rr == nil || rr.Role != domain.RoleDeploy || !domain.RunnerStatus(rr.Status).IsTerminal() {
@@ -41,7 +43,11 @@ func terminalDeployStateOverlay(raw []byte, rr *store.RunnerRun, now time.Time) 
 	if err != nil {
 		return raw
 	}
-	if ds.Phase == deploystate.PhaseReady || ds.Phase == deploystate.PhaseBlocked {
+	if ds.Phase == deploystate.PhaseReady {
+		return raw
+	}
+	if ds.Phase == deploystate.PhaseBlocked &&
+		rr.Status != string(domain.RunnerCanceled) && rr.Status != string(domain.RunnerSkipped) {
 		return raw
 	}
 	var fields map[string]json.RawMessage

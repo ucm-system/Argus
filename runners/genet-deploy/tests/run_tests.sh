@@ -826,5 +826,44 @@ else
   echo "    (docker 模式跳过：需向容器内 runner PID 发 SIGTERM)"
 fi
 
+# ============== S34 未解析 model_path：导出文件只能是 KV/注释（#360/#361 回归）==============
+echo "-- S34 未解析出模型路径：exports.env 仍是纯 KV 文件，提示只进用户日志"
+NO_MODEL_PARAMS="${WORK}/params-no-model-path.yaml"
+cat > "${NO_MODEL_PARAMS}" <<'EOF'
+package_type: stack
+model: mock-llm
+service:
+  role: engine
+  type: ClusterIP
+  port: 80
+roles:
+  - name: engine
+    image: example/vllm-ascend:dev
+    http:
+      ports:
+        - port: 80
+EOF
+CASE="s34"; start_stub "${CASE}" --ready-after 0
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${NO_MODEL_PARAMS}" "t-s34" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S34: exit=0（部署成功不因缺少 model_path 失败）" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+E="${RUN_OUT_DIR}/exports.env"
+if "${PY}" -c '
+import re, sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+bad = [line for line in lines if line and not line.startswith("#") and not re.fullmatch(r"[A-Z_][A-Z0-9_]*=.*", line)]
+sys.exit(1 if bad else 0)
+' "${E}" 2>/dev/null; then
+  ok "S34: exports.env 每行都是合法 KEY=VALUE 或注释（没有提示混入）"
+else
+  bad "S34: exports.env 混入非 KV 行"
+fi
+if grep -q '^AG_MODEL_PATH=' "${E}" 2>/dev/null; then bad "S34: 未解析路径时不应导出 AG_MODEL_PATH"; else ok "S34: 未解析路径时不导出空 AG_MODEL_PATH"; fi
+check_contains "S34: exports 仍含服务地址与模型名" "AG_SERVED_URL=http://" "$(cat "${E}" 2>/dev/null)"
+check_contains "S34: exports 仍含模型名导出" "AG_SERVED_MODEL_NAME=" "$(cat "${E}" 2>/dev/null)"
+check_contains "S34: 用户日志保留缺少 model_path 的提示" "未能解析出模型路径" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+stop_stub
+
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="
 [ "${FAIL}" -eq 0 ]

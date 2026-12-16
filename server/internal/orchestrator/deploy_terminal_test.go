@@ -121,7 +121,7 @@ func TestTerminalDeployStateOverlay(t *testing.T) {
 
 	t.Run("terminal snapshot is preserved", func(t *testing.T) {
 		blocked := []byte(`{"phase":"blocked","reason":"runner reported","failure":{"code":"DEPLOY_BLOCKED","reason":"blocked","message":"keep"}}`)
-		out := terminalDeployStateOverlay(blocked, overlayTestRun(string(domain.RunnerCanceled), nil), overlayNow())
+		out := terminalDeployStateOverlay(blocked, overlayTestRun(string(domain.RunnerFailed), nil), overlayNow())
 		if string(out) != string(blocked) {
 			t.Fatalf("已有终态快照不应被覆盖: %s", out)
 		}
@@ -132,6 +132,32 @@ func TestTerminalDeployStateOverlay(t *testing.T) {
 		bad := []byte(`{"phase":"running"}`)
 		if got := terminalDeployStateOverlay(bad, overlayTestRun(string(domain.RunnerFailed), nil), overlayNow()); string(got) != string(bad) {
 			t.Fatalf("坏快照应原样保留: %s", got)
+		}
+	})
+
+	t.Run("explicit cancel overrides generic blocked snapshot", func(t *testing.T) {
+		blocked := []byte(`{"phase":"blocked","reason":"部署已终止（收到终止信号）","genet_status":"pending-install","waited_seconds":1,` +
+			`"failure":{"code":"DEPLOY_BLOCKED","reason":"blocked","message":"收到终止信号","reason_code":"terminated"}}`)
+		out := terminalDeployStateOverlay(blocked, overlayTestRun(string(domain.RunnerCanceled), nil), overlayNow())
+		ds, err := deploystate.Parse(out)
+		if err != nil || ds == nil || ds.Failure == nil {
+			t.Fatalf("cancel overlay must stay parseable: %v (%s)", err, out)
+		}
+		if ds.Phase != deploystate.PhaseBlocked || ds.Failure.ReasonCode != "canceled" || ds.Failure.Reason != "canceled" ||
+			!strings.Contains(ds.Reason, "取消") || !strings.Contains(ds.Failure.Message, "取消") {
+			t.Fatalf("用户取消应覆盖 runner 的通用 SIGTERM 快照: %+v (%s)", ds, out)
+		}
+		if ds.GenetStatus != "pending-install" || ds.WaitedSeconds < 240 {
+			t.Fatalf("覆盖归因时应保留/补足其余事实: %+v", ds)
+		}
+		// 显式 skip 同理。ready 快照仍不得被 canceled 盖住。
+		dsSkip, _ := deploystate.Parse(terminalDeployStateOverlay(blocked, overlayTestRun(string(domain.RunnerSkipped), nil), overlayNow()))
+		if dsSkip == nil || dsSkip.Failure == nil || dsSkip.Failure.ReasonCode != "manual_skip" {
+			t.Fatalf("手动跳过应覆盖 runner 的通用 SIGTERM 快照: %+v", dsSkip)
+		}
+		ready := []byte(`{"phase":"ready","genet_status":"deployed"}`)
+		if got := terminalDeployStateOverlay(ready, overlayTestRun(string(domain.RunnerCanceled), nil), overlayNow()); string(got) != string(ready) {
+			t.Fatalf("ready 快照不应被取消覆盖: %s", got)
 		}
 	})
 }
