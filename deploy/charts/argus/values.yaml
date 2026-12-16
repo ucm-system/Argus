@@ -259,7 +259,10 @@ service:
 ingress:
   enabled: false
   className: ""
-  annotations: {}
+  annotations:
+    # 应用入口统一限制 1 MiB 并返回 JSON 413；nginx 默认 1m 会在应用之前用 HTML 413 拦截。
+    # 关闭 Ingress 侧请求体限制，让超限请求进入 argusd 后得到统一 JSON 错误体（#346）。
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
   hosts:
     - host: argus.example.internal
       paths:

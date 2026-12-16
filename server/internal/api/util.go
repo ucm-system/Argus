@@ -2,9 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/ucm-system/testplane/server/internal/domain"
 )
 
 // 请求解析与投影的通用小工具（07 §1 的约定集中在这里）。
@@ -22,6 +27,47 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+// parseQueryStrict 解析原始查询串并校验解码后的键/值（#380）。
+//
+// r.URL.Query() 会静默丢掉非法百分号编码的键值对；这里改用 url.ParseQuery 把
+// 解码错误显式变成 400，并拒绝非法 UTF-8、NUL 与其他控制字符——这些值传入
+// PostgreSQL 会触发编码/协议错误，最终被错误地映射成 500 INTERNAL_ERROR。
+// 合法 Unicode（如 submitter=张三）不受影响。
+func parseQueryStrict(rawQuery string) (url.Values, error) {
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, domain.NewFailureError(domain.CodeValidationError,
+			"查询参数不是合法的 URL 编码", map[string]any{"param": "query", "reason": "invalid_encoding"})
+	}
+	for key, values := range q {
+		if err := validateQueryText(key, "query"); err != nil {
+			return nil, err
+		}
+		for _, v := range values {
+			if err := validateQueryText(v, key); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return q, nil
+}
+
+// validateQueryText 校验一个已解码的查询键或值：必须是合法 UTF-8，且不含
+// NUL 或其他控制字符（C0/DEL/C1，含换行、制表符）。
+func validateQueryText(v, param string) error {
+	if !utf8.ValidString(v) {
+		return domain.NewFailureError(domain.CodeValidationError,
+			"查询参数 "+param+" 不是合法的 UTF-8",
+			map[string]any{"param": param, "reason": "invalid_utf8"})
+	}
+	if strings.IndexFunc(v, unicode.IsControl) >= 0 {
+		return domain.NewFailureError(domain.CodeValidationError,
+			"查询参数 "+param+" 不能包含 NUL 或控制字符",
+			map[string]any{"param": param, "reason": "control_character"})
+	}
+	return nil
 }
 
 // atoiDefault 解析整数查询参数；空/非法返回默认值。

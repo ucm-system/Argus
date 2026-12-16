@@ -48,7 +48,7 @@ flowchart LR
 | Namespace + PSA | `argus` | `pod-security.kubernetes.io/enforce: restricted`（另加 `audit`/`warn` 同档） | 控制面、Runner Job、PVC、Lease 同处一室；`Role` 的作用域就是它 |
 | Deployment | `argusd` | `replicas: 1`、`args: ["--role=all"]`、`RollingUpdate{maxUnavailable:0,maxSurge:1}`、`requests 500m/512Mi`、`limits 2/2Gi` | 升级先起新 Pod 再停旧；P1 拆三份只改 `--role` 与副本数 |
 | Service | `argus` | `ClusterIP`、`8080 → http` | 三个角色共用一个端口 |
-| Ingress | `argus` | `proxy-buffering: "off"`、`proxy-read-timeout: "3600"`、`proxy-send-timeout: "3600"`、`proxy-body-size: 8m`、`proxy-http-version: 1.1` | **SSE 必须关缓冲**，否则事件被攒住；72h 部署窗口与超时无关（见 §1 末行） |
+| Ingress | `argus` | `proxy-buffering: "off"`、`proxy-read-timeout: "3600"`、`proxy-send-timeout: "3600"`、`proxy-body-size: "0"`、`proxy-http-version: 1.1` | **SSE 必须关缓冲**，否则事件被攒住；72h 部署窗口与超时无关（见 §1 末行）。`proxy-body-size: "0"` 关闭 nginx 的 HTML 413，让 1 MiB 限制由 argusd 返回统一 JSON 413（#346） |
 | ConfigMap | `argus-config` | 非敏感 env（并发、超时、保留期、SSE、日志分段）、`checksum/config` 注解 | 变更触发滚动；敏感项一律不进 ConfigMap |
 | Secret | `argus-db` / `-oidc` / `-genet` / `-clusters` / `-session` | `existingSecret` 引用 | chart **不生成明文**；kubeconfig 以文件挂到 `/etc/argus/clusters`（K-4）；Genet Open API Key 以 Task 级 secret 注入 deploy / clean runner（§12.4） |
 | ServiceAccount | `argus` | `automountServiceAccountToken: true` | 只有控制面需要；Runner Pod 一律 `false`——runner 不绑 ServiceAccount（§12.2、D-72） |

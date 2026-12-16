@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ucm-system/testplane/server/internal/domain"
@@ -108,9 +110,48 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.currentIdentity(r))
 }
 
+// parseClusterListQuery 严格解析 GET /clusters 的 cursor/limit（#378，openapi listClusters）。
+// 只接受 cursor/limit；limit 是 1..200 的整数（缺省 50），未知参数 400。
+func parseClusterListQuery(q url.Values) (limit int, cursor string, err error) {
+	for key := range q {
+		if key != "limit" && key != "cursor" {
+			return 0, "", domain.NewFailureError(domain.CodeValidationError,
+				"未知的查询参数："+key, map[string]any{"param": key})
+		}
+	}
+	limit = 50
+	if q.Has("limit") {
+		raw := strings.TrimSpace(q.Get("limit"))
+		n, aerr := strconv.Atoi(raw)
+		if aerr != nil || n < 1 || n > 200 {
+			return 0, "", domain.NewFailureError(domain.CodeValidationError,
+				"limit 必须是 1 到 200 的整数",
+				map[string]any{"param": "limit", "value": raw, "min": 1, "max": 200})
+		}
+		limit = n
+	}
+	return limit, q.Get("cursor"), nil
+}
+
 // handleListClusters 是 GET /api/v1/clusters：概要，不返回凭据内容。
+// 按 name 升序做游标分页（openapi listClusters 声明的 cursor/limit；#378）。
 func (s *Server) handleListClusters(w http.ResponseWriter, r *http.Request) {
-	items, err := s.st.Clusters.List(r.Context(), nil)
+	q, err := parseQueryStrict(r.URL.RawQuery)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	limit, cursor, err := parseClusterListQuery(q)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	after, err := store.DecodeClusterCursor(cursor)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	items, hasMore, err := s.st.Clusters.ListPage(r.Context(), nil, after, limit)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -119,7 +160,12 @@ func (s *Server) handleListClusters(w http.ResponseWriter, r *http.Request) {
 	for _, c := range items {
 		out = append(out, toClusterDTO(c))
 	}
-	writeJSON(w, http.StatusOK, paged[clusterDTO]{Items: out, HasMore: false})
+	var next *string
+	if hasMore && len(items) > 0 {
+		v := store.EncodeClusterCursor(items[len(items)-1].Name)
+		next = &v
+	}
+	writeJSON(w, http.StatusOK, paged[clusterDTO]{Items: out, NextCursor: next, HasMore: hasMore})
 }
 
 // clusterDTO 是 openapi Cluster 的投影（不暴露 kubeconfig_key）。
@@ -174,6 +220,7 @@ func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
 	if waitingTruncated {
 		waitingRows = waitingRows[:waitingRunnersLimit]
 	}
+	waitingRows = nonNilWaitingRunners(waitingRows)
 
 	maxSlots := s.cfg.MaxGlobalConcurrency
 	available := maxSlots - active
@@ -253,6 +300,15 @@ func (s *Server) handleQueueStatus(w http.ResponseWriter, r *http.Request) {
 
 // waitingRunnersLimit 是 /queue-status 的 waiting.runners 明细返回上限。
 const waitingRunnersLimit = 50
+
+// nonNilWaitingRunners 保证 waiting.runners 永远序列化为 JSON 数组：空队列时是 []，
+// 不是 null（openapi WaitingSummary.runners 是 array；#378）。
+func nonNilWaitingRunners(rows []store.WaitingRunner) []store.WaitingRunner {
+	if rows == nil {
+		return []store.WaitingRunner{}
+	}
+	return rows
+}
 
 func itoa64(v int64) string {
 	return strconv.FormatInt(v, 10)

@@ -270,6 +270,15 @@ type ContainerInfo struct {
 	LastExit     string // K8s reason：OOMKilled | Error | Completed | …
 	StartedAt    time.Time
 	FinishedAt   time.Time
+	// Ready 是容器当前是否 Ready（K8s containerStatuses[].ready）。
+	Ready bool
+	// State 是容器当前状态原文：waiting | running | terminated（未知为空）。
+	State string
+	// WaitingReason / WaitingMessage 仅在 State=waiting 时有值（K8s 原文）。
+	// #373：等待卡据此区分拉镜像 / 创建容器 / 容器启动失败，不再把等待原因
+	// 混进 LastExit（LastExit 的既有语义保留，供 previous 日志段判定使用）。
+	WaitingReason  string
+	WaitingMessage string
 }
 
 // LogStreamOptions 对应 K8s PodLogOptions 的子集（只读）。

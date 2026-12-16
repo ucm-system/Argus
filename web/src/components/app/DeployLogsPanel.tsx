@@ -13,7 +13,7 @@ import { Banner, EmptyState, ErrorState } from '@/components/ui/states'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
 import { LOG_POLL_INTERVAL_MS } from '@/hooks/useLogTail'
 import { formatBytes, saveBlob } from '@/lib/download'
-import { describeDeployWait } from '@/lib/deploy-wait'
+import { deployPodEmptyNotice, describeDeployWait } from '@/lib/deploy-wait'
 import { stripErrorCodePrefix } from '@/lib/error-format'
 import { emptyAnsiStyle, parseAnsiLines, type AnsiLine } from '@/lib/ansi-log'
 import { logMarkerTone } from '@/lib/log-markers'
@@ -736,20 +736,10 @@ export function DeployLogsPanel({
    * 已结束任务的 data.message（采集已停止、无权限等）仍是权威说明。
    */
   const waitPod = live ? (wait?.pods.find((pod) => pod.name === selectedPod) ?? null) : null
-  const podUnscheduled = waitPod?.stateLabel === '尚未调度'
-  const podScheduledNotReady = waitPod?.stateLabel === '已调度，尚未就绪'
   const pendingPodNotice =
-    data.entries.length === 0 && !data.collectorError && podUnscheduled
-      ? {
-          title: 'Pod 尚未被调度，暂无容器日志',
-          description: '等待调度，Pod 启动后会自动显示日志。',
-        }
-      : data.entries.length === 0 && !data.collectorError && podScheduledNotReady
-        ? {
-            title: 'Pod 已调度，服务正在启动，暂无容器日志',
-            description: '服务启动后会自动显示日志。',
-          }
-        : null
+    data.entries.length === 0 && !data.collectorError && waitPod
+      ? deployPodEmptyNotice(waitPod)
+      : null
   // 采集器报出的错误（没有读取 Pod 日志的权限等）用横幅说明：日志根本没在采集，不是"容器还没输出"，
   // 不能只在终端里留一行灰字。Task 已结束却一行都没有，同样值得一条明确说明。
   const collectorNotice = pendingPodNotice

@@ -3,6 +3,7 @@ package imagereg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -242,14 +243,20 @@ func TestTagsPaginatesAndEscapes(t *testing.T) {
 	}
 }
 
-func TestTagsRejectsBareImageName(t *testing.T) {
+// #348：语法校验与 API 共用同一规则；非法镜像名在任何外呼之前就返回 ErrInvalidImage。
+func TestTagsRejectsInvalidImageNames(t *testing.T) {
 	c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("不该发请求: %s", r.URL.Path)
 	})
 	defer closeFn()
 
-	if _, _, err := c.Tags(context.Background(), "nginx", 1); err == nil {
-		t.Fatalf("裸镜像名应被拒绝")
+	for _, image := range []string{
+		"", "nginx", "BadName/repo", "p/r:latest", "p/r@sha256:deadbeef",
+		"p//r", "/p/r", "p/r/", "p/r.git/Tag",
+	} {
+		if _, _, err := c.Tags(context.Background(), image, 1); !errors.Is(err, ErrInvalidImage) {
+			t.Errorf("镜像名 %q 应被拒绝为 ErrInvalidImage，实际 %v", image, err)
+		}
 	}
 }
 
@@ -261,8 +268,212 @@ func TestTagsMapsStatusToSentinel(t *testing.T) {
 	defer closeFn()
 
 	_, _, err := c.Tags(context.Background(), "p/r", 1)
-	if err == nil || !strings.Contains(err.Error(), "unauthorized") {
+	if !errors.Is(err, ErrUnauthorized) || strings.Contains(err.Error(), "not found") {
 		t.Fatalf("401 应映射 ErrUnauthorized: %v", err)
+	}
+}
+
+// #348：Harbor 对“项目不存在 / 项目存在但无权限”的 401/403 是刻意不区分的。
+// 项目详情 404 才能确定项目不存在；项目详情 403 时用当前账号可见的项目列表确认，
+// 列表不可见时只能归为“项目不存在或不可访问”，不能归为凭据错误。
+func TestTagsClassifiesMissingProject(t *testing.T) {
+	t.Run("project detail 404", func(t *testing.T) {
+		c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2.0/projects/missing/repositories/repo/artifacts":
+				w.WriteHeader(http.StatusNotFound)
+			case "/api/v2.0/projects/missing":
+				w.WriteHeader(http.StatusNotFound)
+			default:
+				t.Errorf("意外路径 %s", r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		})
+		defer closeFn()
+
+		_, _, err := c.Tags(context.Background(), "missing/repo", 1)
+		if !errors.Is(err, ErrProjectNotFound) || !errors.Is(err, ErrNotFound) {
+			t.Fatalf("项目 404 应归为 ErrProjectNotFound（并兼容 ErrNotFound）: %v", err)
+		}
+		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
+			t.Fatalf("项目不存在不应归为认证/权限错误: %v", err)
+		}
+	})
+
+	t.Run("Harbor masks missing project as 403", func(t *testing.T) {
+		var listQuery string
+		c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2.0/projects/missing/repositories/repo/artifacts":
+				w.WriteHeader(http.StatusForbidden)
+			case "/api/v2.0/projects/missing":
+				w.WriteHeader(http.StatusForbidden)
+			case "/api/v2.0/projects":
+				listQuery = r.URL.RawQuery
+				// Harbor 的 name 查询是模糊匹配：近似项目名不能当成命中了 missing。
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "missing-archive"}})
+			default:
+				t.Errorf("意外路径 %s", r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		})
+		defer closeFn()
+
+		_, _, err := c.Tags(context.Background(), "missing/repo", 1)
+		if !errors.Is(err, ErrProjectNotAccessible) || !errors.Is(err, ErrNotFound) {
+			t.Fatalf("不可见项目应归为 ErrProjectNotAccessible（并兼容 ErrNotFound）: %v", err)
+		}
+		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
+			t.Fatalf("不可见项目不应归为认证/权限错误: %v", err)
+		}
+		if !strings.Contains(listQuery, "name=missing") {
+			t.Fatalf("应以 name=missing 查询可见项目，实际 query=%q", listQuery)
+		}
+	})
+}
+
+// #348：项目存在时，仓库详情 404 或 artifacts 200+[] 都必须报仓库不存在，
+// 不能把缺失仓库当成“可用且没有标签”。
+func TestTagsClassifiesMissingRepository(t *testing.T) {
+	t.Run("artifacts 404", func(t *testing.T) {
+		c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2.0/projects/existing/repositories/does-not-exist/artifacts":
+				w.WriteHeader(http.StatusNotFound)
+			case "/api/v2.0/projects/existing":
+				_ = json.NewEncoder(w).Encode(map[string]any{"name": "existing"})
+			default:
+				t.Errorf("意外路径 %s", r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		})
+		defer closeFn()
+
+		_, _, err := c.Tags(context.Background(), "existing/does-not-exist", 1)
+		if !errors.Is(err, ErrRepositoryNotFound) || !errors.Is(err, ErrNotFound) {
+			t.Fatalf("项目存在、仓库 404 应归为 ErrRepositoryNotFound: %v", err)
+		}
+		if errors.Is(err, ErrProjectNotFound) || errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
+			t.Fatalf("仓库不存在不应归为项目/认证错误: %v", err)
+		}
+	})
+
+	t.Run("artifacts 200 empty but repository detail 404", func(t *testing.T) {
+		c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2.0/projects/existing/repositories/does-not-exist/artifacts":
+				_ = json.NewEncoder(w).Encode([]map[string]any{})
+			case "/api/v2.0/projects/existing":
+				_ = json.NewEncoder(w).Encode(map[string]any{"name": "existing"})
+			case "/api/v2.0/projects/existing/repositories/does-not-exist":
+				w.WriteHeader(http.StatusNotFound)
+			default:
+				t.Errorf("意外路径 %s", r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		})
+		defer closeFn()
+
+		tags, next, err := c.Tags(context.Background(), "existing/does-not-exist", 1)
+		if !errors.Is(err, ErrRepositoryNotFound) || !errors.Is(err, ErrNotFound) {
+			t.Fatalf("空 artifacts 但仓库不存在应归为 ErrRepositoryNotFound: tags=%v next=%d err=%v", tags, next, err)
+		}
+		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
+			t.Fatalf("仓库不存在不应归为认证/权限错误: %v", err)
+		}
+	})
+}
+
+// #348：合法仓库没有标签时，必须由仓库元数据 200 确认存在后才返回 available=true 的空标签。
+func TestTagsConfirmsEmptyTagsForExistingRepository(t *testing.T) {
+	var detailPath string
+	c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/artifacts"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
+		case strings.Contains(r.URL.EscapedPath(), "/repositories/"):
+			detailPath = r.URL.EscapedPath()
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "existing/repo/cache"})
+		default:
+			t.Errorf("意外路径 %s", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	defer closeFn()
+
+	tags, next, err := c.Tags(context.Background(), "existing/repo/cache", 1)
+	if err != nil {
+		t.Fatalf("合法空仓库应成功: %v", err)
+	}
+	if len(tags) != 0 || next != 0 {
+		t.Fatalf("空标签页应为 tags=[] next=0，实际 tags=%v next=%d", tags, next)
+	}
+	if !strings.Contains(detailPath, "/projects/existing/repositories/repo%252Fcache") {
+		t.Fatalf("仓库详情路径应双重编码多级仓库名，实际 %s", detailPath)
+	}
+}
+
+// #348：项目存在但当前账号无权限读取 artifacts 时归为 forbidden（API 层 reason=auth_failed
+// 但文案指向账号授权，而不是凭据无效）。
+func TestTagsClassifiesPermissionDenied(t *testing.T) {
+	for _, listed := range []bool{true, false} {
+		name := "project readable"
+		if !listed {
+			name = "project detail 403 but listed"
+		}
+		t.Run(name, func(t *testing.T) {
+			c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2.0/projects/private/repositories/repo/artifacts":
+					w.WriteHeader(http.StatusForbidden)
+				case "/api/v2.0/projects/private":
+					if listed {
+						_ = json.NewEncoder(w).Encode(map[string]any{"name": "private"})
+					} else {
+						w.WriteHeader(http.StatusForbidden)
+					}
+				case "/api/v2.0/projects":
+					_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "private"}})
+				default:
+					t.Errorf("意外路径 %s", r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			})
+			defer closeFn()
+
+			_, _, err := c.Tags(context.Background(), "private/repo", 1)
+			if !errors.Is(err, ErrForbidden) {
+				t.Fatalf("权限不足应归为 ErrForbidden: %v", err)
+			}
+			if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrNotFound) {
+				t.Fatalf("权限不足不应归为认证失败或不存在: %v", err)
+			}
+		})
+	}
+}
+
+// 未配置凭据（匿名）时，Harbor 对缺失项目/私有项目都回 401；不能把它说成“配置的凭据无效”。
+func TestTagsAnonymousUnauthorizedIsNotAccessible(t *testing.T) {
+	c, closeFn := newTestClientWithOptions(t, Options{}, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2.0/projects/missing/repositories/repo/artifacts",
+			"/api/v2.0/projects/missing":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/api/v2.0/projects":
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
+		default:
+			t.Errorf("意外路径 %s", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	defer closeFn()
+
+	_, _, err := c.Tags(context.Background(), "missing/repo", 1)
+	if !errors.Is(err, ErrProjectNotAccessible) || !errors.Is(err, ErrNotFound) {
+		t.Fatalf("匿名 401 且项目不可见应归为 ErrProjectNotAccessible: %v", err)
+	}
+	if errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("未配置凭据时不应归为凭据无效: %v", err)
 	}
 }
 

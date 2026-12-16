@@ -109,6 +109,17 @@ export function DeployWaitCard({
   const queue = wait.queue
   const pods = wait.pods
   const visiblePods = expanded ? pods : pods.slice(0, podPreviewLimit)
+  const summary = wait.podSummary
+  const fineParts: string[] = []
+  if (summary.imagePull > 0) fineParts.push(`拉镜像/准备容器 ${summary.imagePull}`)
+  if (summary.containerStart > 0) fineParts.push(`容器启动 ${summary.containerStart}`)
+  if (summary.notReady > 0) fineParts.push(`等待就绪 ${summary.notReady}`)
+  if (summary.pending > 0) fineParts.push(`Pod Pending ${summary.pending}`)
+  const podSummaryText = summary.total === 0
+    ? '当前快照暂无 Pod'
+    : `共 ${summary.total} 个 · 已就绪 ${summary.ready} · 已调度未就绪 ${summary.scheduled}` +
+      (fineParts.length > 0 ? `（${fineParts.join(' · ')}）` : '') +
+      ` · 尚未调度 ${summary.unscheduled} · 节点未上报 ${summary.unknown}`
 
   return (
     <section
@@ -346,9 +357,7 @@ export function DeployWaitCard({
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <h4 className="text-xs font-medium text-fg">服务 Pod</h4>
             <span className="tabular-nums text-2xs text-fg-3" data-testid="deploy-wait-pod-summary">
-              {wait.podSummary.total === 0
-                ? '当前快照暂无 Pod'
-                : `共 ${wait.podSummary.total} 个 · 已就绪 ${wait.podSummary.ready} · 已调度未就绪 ${wait.podSummary.scheduled} · 尚未调度 ${wait.podSummary.unscheduled} · 节点未上报 ${wait.podSummary.unknown}`}
+              {podSummaryText}
             </span>
           </div>
           {showPodList && pods.length > 0 ? (
@@ -361,6 +370,7 @@ export function DeployWaitCard({
                   <li
                     key={pod.name}
                     data-testid="deploy-wait-pod-row"
+                    data-pod-state={pod.state}
                     className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-2.5 py-1.5"
                   >
                     <span className="break-all font-mono text-2xs text-fg">{pod.name}</span>

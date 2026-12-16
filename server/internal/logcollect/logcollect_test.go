@@ -246,6 +246,57 @@ func TestFollowDiscoveryAndPodsJSON(t *testing.T) {
 	}
 }
 
+// issue #373：pods.json 是 /deploy 与 /deploy/logs 的活集群叠加来源，必须带上
+// Pod phase 与 waiting 容器原因/详情，等待卡才能区分拉镜像、容器启动失败等阶段。
+func TestPodsJSONCarriesPodStageFacts(t *testing.T) {
+	src := newFakeSource()
+	src.setPods([]ports.PodInfo{{
+		Name: "arg-x-engine-0", Namespace: "argus-svc", Phase: "Pending", Node: "", Ready: false,
+		Labels: map[string]string{"helm-release-name": "arg-x"},
+		Containers: []ports.ContainerInfo{{
+			Name: "main", State: "waiting", Ready: false,
+			WaitingReason: "ImagePullBackOff", WaitingMessage: "Back-off pulling image \"registry/app:1\"",
+		}},
+	}})
+	m, root := newTestManager(t, src)
+	seedDeployState(t, root, "t-stage", 1, 1, deployStateDoc{
+		Namespace: "argus-svc", ReleaseName: "arg-x", LabelSelector: "helm-release-name=arg-x", Phase: "deploying",
+	})
+	m.Ensure("t-stage", 1, 1)
+	podsJSONPath := filepath.Join(logsDirOf(root, "t-stage", 1, 1), PodsJSONName)
+	waitFor(t, 3*time.Second, "pods.json stage facts", func() bool {
+		return fileContains(podsJSONPath, "ImagePullBackOff")
+	})
+	raw, err := os.ReadFile(podsJSONPath)
+	if err != nil {
+		t.Fatalf("read pods.json: %v", err)
+	}
+	var doc struct {
+		Pods []struct {
+			Phase          string `json:"phase"`
+			WaitingReason  string `json:"waiting_reason"`
+			WaitingMessage string `json:"waiting_message"`
+			Containers     []struct {
+				State          string `json:"state"`
+				WaitingReason  string `json:"waiting_reason"`
+				WaitingMessage string `json:"waiting_message"`
+			} `json:"containers"`
+		} `json:"pods"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("pods.json 应可解析：%v\n%s", err, raw)
+	}
+	if len(doc.Pods) != 1 || doc.Pods[0].Phase != "Pending" ||
+		doc.Pods[0].WaitingReason != "ImagePullBackOff" ||
+		doc.Pods[0].WaitingMessage != "Back-off pulling image \"registry/app:1\"" {
+		t.Fatalf("pods.json 缺少 Pod 阶段事实：%s", raw)
+	}
+	if len(doc.Pods[0].Containers) != 1 || doc.Pods[0].Containers[0].State != "waiting" ||
+		doc.Pods[0].Containers[0].WaitingReason != "ImagePullBackOff" {
+		t.Fatalf("pods.json 缺少容器阶段事实：%s", raw)
+	}
+}
+
 // TestSelectorFallback：chart 没打 helm-release-name 标签时退回 instance 标签（issue #190）。
 func TestSelectorFallback(t *testing.T) {
 	src := newFakeSource()

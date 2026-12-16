@@ -296,3 +296,23 @@ func TestProjectDoesNotTouchFrozenKeys(t *testing.T) {
 		t.Errorf("定位键必须随快照刷新：release_name=%q namespace=%q", doc.ReleaseName, doc.Namespace)
 	}
 }
+
+// issue #373：genet-deploy 1.0.22 起 pods[] 带 phase（旧 runner 没有也能解析）。
+func TestParsePodPhase(t *testing.T) {
+	base := `{"phase":"deploying","pods":[{"name":"engine-0","ready":false%s}]}`
+	s, err := Parse([]byte(strings.Replace(base, "%s", `,"phase":"Pending"`, 1)))
+	if err != nil {
+		t.Fatalf("带 pods[].phase 的快照应可解析：%v", err)
+	}
+	if len(s.Pods) != 1 || s.Pods[0].Phase != "Pending" {
+		t.Fatalf("pods[0].phase 应保留：%+v", s.Pods)
+	}
+	// 旧 runner：没有 phase 字段，照常解析。
+	if _, err := Parse([]byte(strings.Replace(base, "%s", "", 1))); err != nil {
+		t.Fatalf("旧 runner 的 pods[]（无 phase）应兼容：%v", err)
+	}
+	// 异常形态（多行/超长）拒绝整份快照，与其他展示字段的单行约束同口径。
+	if _, err := Parse([]byte(strings.Replace(base, "%s", `,"phase":"Pending\nRunning"`, 1))); err == nil {
+		t.Fatal("pods[].phase 含换行应被拒绝")
+	}
+}

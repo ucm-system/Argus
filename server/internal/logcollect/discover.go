@@ -161,11 +161,18 @@ type podsJSONDoc struct {
 }
 
 type podJSONEntry struct {
-	Name     string `json:"name"`
-	Role     string `json:"role,omitempty"`
-	Node     string `json:"node,omitempty"`
-	Ready    bool   `json:"ready"`
-	Restarts int32  `json:"restarts"`
+	Name string `json:"name"`
+	Role string `json:"role,omitempty"`
+	Node string `json:"node,omitempty"`
+	// Phase / WaitingReason / WaitingMessage 是 #373 的 Pod 阶段事实：来自 K8s
+	// Pod.Status.Phase 与当前处于 waiting 的容器（优先保留第一个非空等待原因），
+	// 供 /deploy 与 /deploy/logs 的等待卡细分「拉镜像 / 容器启动 / 等待就绪」。
+	// 旧快照没有这些字段时读取端按缺省处理，不判错。
+	Phase          string `json:"phase,omitempty"`
+	WaitingReason  string `json:"waiting_reason,omitempty"`
+	WaitingMessage string `json:"waiting_message,omitempty"`
+	Ready          bool   `json:"ready"`
+	Restarts       int32  `json:"restarts"`
 	// StartedAt 是 Pod 的创建时间（K8s metadata.creationTimestamp）；LastSeenAt 是这份
 	// 快照观测到该 Pod 的时间。二者是读取端推导"日志覆盖从何时开始"的事实依据。
 	StartedAt  string          `json:"started_at,omitempty"`
@@ -178,6 +185,13 @@ type containerJSON struct {
 	Name     string `json:"name"`
 	Restarts int32  `json:"restarts"`
 	LastExit string `json:"last_exit,omitempty"`
+	// Ready / State / WaitingReason / WaitingMessage 是容器级事实（K8s
+	// containerStatuses[] 原文）。state ∈ waiting|running|terminated；
+	// waiting_* 只在 state=waiting 时存在。
+	Ready          bool   `json:"ready,omitempty"`
+	State          string `json:"state,omitempty"`
+	WaitingReason  string `json:"waiting_reason,omitempty"`
+	WaitingMessage string `json:"waiting_message,omitempty"`
 	// LogError 是该容器日志流最近一次打开失败的错误原文（空 = 正常）；读取端据此解释
 	// "日志文件尚未落盘"的原因。LogErrorSince 是该错误首次出现的时间。
 	LogError      string `json:"log_error,omitempty"`
@@ -220,12 +234,22 @@ func (s *session) writePodsJSON(matched []ports.PodInfo) {
 			Name:       p.Name,
 			Role:       podRole(p.Name),
 			Node:       p.Node,
+			Phase:      p.Phase,
 			Ready:      p.Ready,
 			StartedAt:  startedAt,
 			LastSeenAt: now.Format(time.RFC3339Nano),
 		}
 		for _, c := range p.Containers {
-			cj := containerJSON{Name: c.Name, Restarts: c.Restarts, LastExit: c.LastExit}
+			cj := containerJSON{
+				Name: c.Name, Restarts: c.Restarts, LastExit: c.LastExit,
+				Ready: c.Ready, State: c.State,
+				WaitingReason: c.WaitingReason, WaitingMessage: c.WaitingMessage,
+			}
+			// Pod 级等待原因取第一个处于 waiting 且有原因的容器（不覆盖后面的容器）。
+			if e.WaitingReason == "" && c.WaitingReason != "" {
+				e.WaitingReason = c.WaitingReason
+				e.WaitingMessage = c.WaitingMessage
+			}
 			// 单容器 Pod 的日志流不区分容器名（follower key 的 container 为空）。
 			key := followerKey(p.Name, c.Name)
 			if len(p.Containers) <= 1 {

@@ -35,6 +35,41 @@ func (r *ClusterRepo) List(ctx context.Context, tx pgx.Tx) ([]Cluster, error) {
 	return out, rows.Err()
 }
 
+// ListPage 按 name 升序返回严格在 after 之后的最多 limit 个集群（#378，
+// GET /clusters 的 cursor/limit 分页）。也返回是否还有下一页（has_more）。
+func (r *ClusterRepo) ListPage(ctx context.Context, tx pgx.Tx, after string, limit int) ([]Cluster, bool, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := r.s.db(tx).Query(ctx, `
+		SELECT name, api_server, kubeconfig_key, description, last_check_at, last_check_result, created_at
+		  FROM clusters
+		 WHERE ($1 = '' OR name > $1)
+		 ORDER BY name
+		 LIMIT $2`, after, limit+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("store: list clusters: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Cluster, 0, limit)
+	for rows.Next() {
+		var c Cluster
+		if err := rows.Scan(&c.Name, &c.APIServer, &c.KubeconfigKey, &c.Description,
+			&c.LastCheckAt, &c.LastCheckResult, &c.CreatedAt); err != nil {
+			return nil, false, fmt.Errorf("store: scan cluster: %w", err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
+}
+
 // Get 按名字取集群。
 func (r *ClusterRepo) Get(ctx context.Context, tx pgx.Tx, name string) (*Cluster, error) {
 	var c Cluster

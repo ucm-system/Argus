@@ -463,3 +463,44 @@ func TestClassifyOutcomeUsesInjectedClock(t *testing.T) {
 		t.Fatalf("FinishedAt = %v, want CompletionTime %v", out2.FinishedAt, completed)
 	}
 }
+
+// issue #373：podInfoOf 必须保留 K8s 容器状态/等待原因/等待详情，供 logcollect 写入
+// pods.json 后叠加到 /deploy 的 Pod 细阶段展示（LastExit 的既有语义保持不变）。
+func TestPodInfoOfWaitingContainerStage(t *testing.T) {
+	p := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pod-stage", Namespace: "genet-infer"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "main", Ready: false, RestartCount: 1,
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+					Reason: "CreateContainerError", Message: "failed to create containerd task",
+				}},
+			}},
+		},
+	}
+	info := podInfoOf(p)
+	if info.Phase != "Pending" || len(info.Containers) != 1 {
+		t.Fatalf("podInfoOf = %+v", info)
+	}
+	c := info.Containers[0]
+	if c.State != "waiting" || c.WaitingReason != "CreateContainerError" ||
+		c.WaitingMessage != "failed to create containerd task" || c.Ready {
+		t.Fatalf("等待中的容器事实缺失：%+v", c)
+	}
+	if c.LastExit != "CreateContainerError" {
+		t.Fatalf("LastExit 的既有兼容语义应保留：%+v", c)
+	}
+
+	running := &corev1.Pod{Status: corev1.PodStatus{
+		Phase: corev1.PodRunning,
+		ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "main", Ready: true,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}},
+	}}
+	rc := podInfoOf(running).Containers[0]
+	if rc.State != "running" || !rc.Ready || rc.WaitingReason != "" {
+		t.Fatalf("运行中的容器事实缺失：%+v", rc)
+	}
+}

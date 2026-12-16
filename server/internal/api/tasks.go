@@ -25,7 +25,10 @@ import (
 // parseTaskFilter 解析并严格校验列表与 facets 共用的过滤/分页参数（同一语义，D-61）。
 // #357：未知参数、非法枚举、非法/越界 limit/page、混用两套分页参数一律 400，不静默回退。
 func parseTaskFilter(r *http.Request) (store.TaskFilter, int, int, error) {
-	q := r.URL.Query()
+	q, err := parseQueryStrict(r.URL.RawQuery)
+	if err != nil {
+		return store.TaskFilter{}, 0, 0, err
+	}
 	allowed := map[string]bool{
 		"status": true, "submitter": true, "runner": true,
 		"cursor": true, "limit": true, "page": true, "page_size": true,
@@ -102,6 +105,22 @@ func parseTaskFilter(r *http.Request) (store.TaskFilter, int, int, error) {
 	return f, page, pageSize, nil
 }
 
+// taskListResponse 组装 GET /tasks 的列表信封（#378）。
+//
+// offset 分页（page > 0）额外回 total/page/page_size，next_cursor 恒为 null——
+// 客户端只能按 page 翻页。游标分页（page == 0）不回 offset 字段，
+// next_cursor 取下一页游标、has_more 由游标是否为空派生。
+func taskListResponse(items []taskDTO, page, pageSize, total int, next string) taskListDTO {
+	resp := taskListDTO{Items: items, HasMore: next != ""}
+	if page > 0 {
+		p, ps, n := page, pageSize, total
+		resp.Total, resp.Page, resp.PageSize = &n, &p, &ps
+		return resp
+	}
+	resp.NextCursor = cursorPtr(next)
+	return resp
+}
+
 // fillTaskDTOs 把 store 行投影成 DTO 并补 runner_counts（一次批量查询，不 N+1）。
 func (s *Server) fillTaskDTOs(ctx context.Context, items []store.Task, out []taskDTO) []taskDTO {
 	if len(items) == 0 {
@@ -145,9 +164,8 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]taskDTO, 0, pageSize)
 	var (
-		total *int
-		next  = ""
-		more  bool
+		total int
+		next  string
 	)
 	if page > 0 {
 		items, n, nextCursor, err := s.listTasksPage(r.Context(), f, page, pageSize)
@@ -155,8 +173,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 			s.failErr(w, r, err)
 			return
 		}
-		total = &n
-		next, more = nextCursor, nextCursor != ""
+		total, next = n, nextCursor
 		out = s.fillTaskDTOs(r.Context(), items, out)
 	} else {
 		items, cursor, err := s.st.Tasks.List(r.Context(), nil, f)
@@ -164,19 +181,10 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 			s.failErr(w, r, err)
 			return
 		}
-		next, more = cursor, cursor != ""
+		next = cursor
 		out = s.fillTaskDTOs(r.Context(), items, out)
 	}
-
-	resp := taskListDTO{Items: out, HasMore: more}
-	if page > 0 {
-		p, ps := page, pageSize
-		resp.Total, resp.Page, resp.PageSize = total, &p, &ps
-	}
-	if next != "" {
-		resp.NextCursor = cursorPtr(next)
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, taskListResponse(out, page, pageSize, total, next))
 }
 
 // listTasksPage 用游标推进实现 offset 分页（page 从 1 起）。返回 next 游标
@@ -457,7 +465,12 @@ func (s *Server) handleTaskEventsHistory(w http.ResponseWriter, r *http.Request)
 		s.failErr(w, r, err)
 		return
 	}
-	since, limit, err := parseEventHistoryQuery(r.URL.Query())
+	q, err := parseQueryStrict(r.URL.RawQuery)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	since, limit, err := parseEventHistoryQuery(q)
 	if err != nil {
 		s.failErr(w, r, err)
 		return

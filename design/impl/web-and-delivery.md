@@ -427,7 +427,7 @@ networkPolicy: { enabled: true, egressAllow: ["10.0.0.0/8", "registry.internal/3
 | 对象 | 关键点 |
 |---|---|
 | Deployment | `strategy: RollingUpdate{maxUnavailable:0,maxSurge:1}`；`securityContext`: `runAsNonRoot`/`readOnlyRootFilesystem`/`allowPrivilegeEscalation:false`/`capabilities.drop:[ALL]`/`seccompProfile: RuntimeDefault`；`emptyDir` 只挂 `/tmp`；`startupProbe: /healthz`（30×2s，覆盖迁移等待）→ `readinessProbe: /readyz`（含 DB ping + 迁移版本匹配）→ `livenessProbe: /healthz`（**不含 DB**：DB 抖动不该重启进程） |
-| Service | ClusterIP 8080；Ingress 注解：`proxy-buffering: "off"`、`proxy-read-timeout: "3600"`（SSE）、`proxy-body-size: 8m` |
+| Service | ClusterIP 8080；Ingress 注解：`proxy-buffering: "off"`、`proxy-read-timeout: "3600"`（SSE）、`proxy-body-size: "0"`（应用入口统一 1 MiB，超限返回 JSON 413，避免 nginx HTML 413，#346） |
 | ConfigMap / Secret | ConfigMap 装非敏感配置（端口、并发上限、超时、保留期），`checksum/config` 注解触发滚动；Secret 用 `existingSecret` 引用（`argus-db` / `-oidc` / `-genet` / `-clusters`），chart **不生成任何明文** |
 | ServiceAccount + RBAC | 见下表；`automountServiceAccountToken: true` 仅控制面需要 |
 | PVC | `ReadWriteMany`（NFS CSI 或 `nfs:` volume），只挂控制面到 `/storage-root`；Runner Pod 由 Executor 以 **同 namespace 同 PVC 的 subPath** 挂 `/workspace/output` |

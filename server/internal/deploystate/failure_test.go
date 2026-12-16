@@ -129,6 +129,41 @@ func TestFailureFromStateReadableFieldsForwardCompatible(t *testing.T) {
 	}
 }
 
+// #377：Genet 对资源池策略/配额的非鉴权 403 由 runner 记为
+// DEPLOY_FAILED / reason=genet_rejected（不是 genet_auth_failed）。平台归类必须
+// 保留可读原文与 next_action（检查队列/节点/策略），不得把用户引去检查 API Key。
+func TestFailureFromStatePolicy403IsNotAuth(t *testing.T) {
+	raw := []byte(`{"phase":"blocked","failure":{"code":"DEPLOY_FAILED",` +
+		`"reason":"genet_rejected","reason_code":"genet_rejected",` +
+		`"message":"Genet 拒绝了部署申请（HTTP 403）：fullPool policy has no effective nodes in pool exclusive。",` +
+		`"next_action":"请检查 Genet 队列、节点资源与资源池策略（队列/节点是否可用、配额是否充足）后重试任务。"}}`)
+	f := FailureFromState(parseOrFail(t, raw))
+	if f == nil {
+		t.Fatal("应归类出 Failure")
+	}
+	if f.Code != domain.CodeDeployFailed || f.Retryable {
+		t.Fatalf("code=%s retryable=%v，期望 DEPLOY_FAILED/不可重试", f.Code, f.Retryable)
+	}
+	if f.Detail["reason"] != "genet_rejected" || f.Detail["reason_code"] != "genet_rejected" {
+		t.Fatalf("detail 应保留 genet_rejected（非鉴权），得到 %+v", f.Detail)
+	}
+	if f.Detail["reason"] == "genet_auth_failed" {
+		t.Fatal("策略/资源 403 不得归 genet_auth_failed")
+	}
+	if !strings.Contains(f.Message, "fullPool policy has no effective nodes in pool exclusive") {
+		t.Fatalf("message 应保留 Genet 可读原因，得到 %q", f.Message)
+	}
+	next, _ := f.Detail["next_action"].(string)
+	for _, want := range []string{"队列", "节点", "策略"} {
+		if !strings.Contains(next, want) {
+			t.Errorf("next_action 应提示检查%s，得到 %q", want, next)
+		}
+	}
+	if strings.Contains(f.Message, "API Key") || strings.Contains(next, "API Key") {
+		t.Fatalf("非鉴权 403 不得提示检查 API Key：message=%q next_action=%q", f.Message, next)
+	}
+}
+
 // TestTimeoutFailureFromState：部署超窗由平台收口（execution.md §9.3「超窗」/
 // ARCHITECTURE §7.4）——runner 自己不判超时，平台按最近快照归类 DEPLOY_BLOCKED(reason=timeout)。
 func TestTimeoutFailureFromState(t *testing.T) {
