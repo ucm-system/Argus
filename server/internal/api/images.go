@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -36,12 +35,11 @@ const (
 	imageTreeMaxLimit     = 1000
 )
 
-// imageNameRe 约束 /images/tags 的 image 参数为 Harbor 仓库名（project/repository，
+// validImageName 约束 /images/tags 的 image 参数为 Harbor 仓库名（project/repository，
 // 可含多级路径；不含 registry host、tag 或 digest）。非法语法在进入代理前直接 400（#348）。
-var imageNameRe = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+$`)
-
+// 规则与 imagereg.Tags 共用，避免 API 放行后客户端又拒绝的裂缝。
 func validImageName(image string) bool {
-	return len(image) <= 255 && imageNameRe.MatchString(image)
+	return imagereg.ValidImageName(image)
 }
 
 // handleListImages 是 GET /api/v1/images?keyword=&limit=（viewer+）。
@@ -161,17 +159,26 @@ func imagesUnavailable(reason, message string) map[string]any {
 }
 
 // classifyImageError 把 imagereg 的错误哨兵映射成 reason 枚举 + 面向用户的说明。
-// 凭据类错误只说"凭据"，不回显上游响应体里的任何片段。
+// 认证失败与权限不足分开措辞（不把 403 无权限说成凭据无效）；not_found 区分项目/
+// 仓库（Harbor 隐藏私有项目时说明两种可能）；不回显上游响应体里的任何片段。
 func classifyImageError(err error) (reason, message string) {
 	switch {
-	case errors.Is(err, imagereg.ErrUnauthorized), errors.Is(err, imagereg.ErrForbidden):
-		return "auth_failed", "镜像仓凭据无效或权限不足（检查 AG_HARBOR_USERNAME / AG_HARBOR_PASSWORD 与账号权限）"
+	case errors.Is(err, imagereg.ErrProjectNotFound):
+		return "not_found", "镜像项目不存在（请确认 image 的 project 名称）"
+	case errors.Is(err, imagereg.ErrProjectNotAccessible):
+		return "not_found", "镜像项目不存在或当前账号无权访问（请确认 project 名称与账号的项目授权）"
+	case errors.Is(err, imagereg.ErrRepositoryNotFound):
+		return "not_found", "镜像仓库不存在（请确认 image 的 project/repository 名称）"
+	case errors.Is(err, imagereg.ErrNotFound):
+		return "not_found", "镜像项目或仓库不存在（请确认 image 的 project/repository 名称）"
+	case errors.Is(err, imagereg.ErrForbidden):
+		return "auth_failed", "镜像仓账号无权访问该镜像项目或仓库（请管理员授予项目读取权限）"
+	case errors.Is(err, imagereg.ErrUnauthorized):
+		return "auth_failed", "镜像仓认证失败（请检查 AG_HARBOR_USERNAME / AG_HARBOR_PASSWORD 是否配置且有效）"
 	case errors.Is(err, imagereg.ErrTLS):
 		return "tls_error", "镜像仓 TLS 证书校验失败（自签证书请配 AG_HARBOR_CA_FILE）"
 	case errors.Is(err, imagereg.ErrTimeout), errors.Is(err, imagereg.ErrNetwork):
 		return "unreachable", "镜像仓不可达或超时（检查 AG_HARBOR_URL 与网络策略）"
-	case errors.Is(err, imagereg.ErrNotFound):
-		return "not_found", "镜像仓库不存在（请确认 project/repository 名称；无权限请检查账号授权）"
 	case errors.Is(err, imagereg.ErrUpstream), errors.Is(err, imagereg.ErrBadResponse):
 		return "upstream_error", "镜像仓返回异常响应（详情看控制面日志）"
 	default:

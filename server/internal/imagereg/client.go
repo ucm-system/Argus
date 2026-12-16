@@ -33,6 +33,7 @@ import (
 
 // 错误分类（必须可 errors.Is 断言；API 层据此映射 available:false 的 reason）。
 var (
+	ErrInvalidImage = errors.New("imagereg: 镜像名需要是合法的 project/repository")
 	ErrUnauthorized = errors.New("imagereg: unauthorized (401)")
 	ErrForbidden    = errors.New("imagereg: forbidden (403)")
 	ErrNotFound     = errors.New("imagereg: not found (404)")
@@ -42,6 +43,24 @@ var (
 	ErrUpstream     = errors.New("imagereg: 上游错误 (5xx)")
 	ErrBadResponse  = errors.New("imagereg: 响应异常")
 )
+
+// 更细的 not_found 分类：Harbor 对“项目不存在 / 项目无权限 / 仓库不存在”给的
+// 状态码会随凭据权限与 Harbor 版本变化，调用方用这些哨兵给用户更准确的说明。
+// 三者都包装 ErrNotFound，保持 errors.Is(err, ErrNotFound) 的兼容性。
+var (
+	ErrProjectNotFound      = fmt.Errorf("%w: project not found", ErrNotFound)
+	ErrProjectNotAccessible = fmt.Errorf("%w: project not found or not accessible", ErrNotFound)
+	ErrRepositoryNotFound   = fmt.Errorf("%w: repository not found", ErrNotFound)
+)
+
+// imageNameRe 约束 image 参数为 Harbor 仓库名（project/repository，可含多级路径；
+// 不含 registry host、tag 或 digest）。与 API 层共用同一校验，保证先于任何外呼返回 400。
+var imageNameRe = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+$`)
+
+// ValidImageName 报告 image 是否是合法的 project/repository 仓库名。
+func ValidImageName(image string) bool {
+	return len(image) <= 255 && imageNameRe.MatchString(image)
+}
 
 // StatusError 携带 HTTP 状态与响应片段；errors.Is 可以匹配上面的哨兵。
 // 原始响应体只截断保留一小段（排障够用，不放大日志；且**不含**凭据）。
@@ -421,13 +440,26 @@ type harborArtifact struct {
 	} `json:"tags"`
 }
 
+type harborProject struct {
+	Name        string `json:"name"`
+	ProjectName string `json:"project_name"`
+}
+
+func (h harborProject) fullName() string {
+	if n := strings.TrimSpace(h.Name); n != "" {
+		return n
+	}
+	return strings.TrimSpace(h.ProjectName)
+}
+
 // Tags 列某个镜像（`project/repository`）的标签名，按页返回。
 // 返回 (标签, 下一页页码或 0, error)；镜像名必须是 `project/repo` 形态。
 func (c *Client) Tags(ctx context.Context, image string, page int) ([]string, int, error) {
-	project, repo, ok := strings.Cut(strings.TrimSpace(image), "/")
-	if !ok || project == "" || repo == "" {
-		return nil, 0, fmt.Errorf("%w: 镜像名需要是 project/repository 形态，收到 %q", ErrBadResponse, image)
+	image = strings.TrimSpace(image)
+	if !ValidImageName(image) {
+		return nil, 0, fmt.Errorf("%w，收到 %q", ErrInvalidImage, image)
 	}
+	project, repo, _ := strings.Cut(image, "/")
 	if page <= 0 {
 		page = 1
 	}
@@ -436,24 +468,24 @@ func (c *Client) Tags(ctx context.Context, image string, page int) ([]string, in
 	//   /repositories/a%2Fb/artifacts  → 解码成 /repositories/a/b/artifacts → 404
 	//   /repositories/a%252Fb/artifacts → 解码一次仍是 a%2Fb，handler 再解码 → a/b
 	// 单级仓库名 double-escape 后不变。
-	repo = url.PathEscape(url.PathEscape(repo))
+	escapedRepo := url.PathEscape(url.PathEscape(repo))
 	path := fmt.Sprintf("/api/v2.0/projects/%s/repositories/%s/artifacts?page=%d&page_size=%d&with_tag=true&q=tags=*",
-		url.PathEscape(project), repo, page, pageSize)
+		url.PathEscape(project), escapedRepo, page, pageSize)
 	body, _, err := c.get(ctx, path)
 	if err != nil {
-		// Harbor 对不可见/不存在的仓库可能先回 401/403；再探一次项目元数据，项目不存在
-		// 则明确归为 ErrNotFound（API 层报 not_found），不要把“仓库不存在”误报成凭据问题。
-		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
-			projectPath := "/api/v2.0/projects/" + url.PathEscape(project)
-			if _, _, perr := c.get(ctx, projectPath); errors.Is(perr, ErrNotFound) {
-				return nil, 0, fmt.Errorf("%w: project %q not found", ErrNotFound, project)
-			}
-		}
-		return nil, 0, err
+		return nil, 0, c.classifyTagsError(ctx, project, repo, err)
 	}
 	var items []harborArtifact
 	if err := json.Unmarshal(body, &items); err != nil {
 		return nil, 0, fmt.Errorf("%w: 解码标签列表失败: %v", ErrBadResponse, err)
+	}
+	if len(items) == 0 {
+		// Harbor 2.x 正常会对不存在的仓库回 404；但部分版本/代理对不存在仓库回
+		// 200 + []（#348）。必须先确认仓库元数据存在，才能把空列表当成“可用且无标签”，
+		// 也才能把空标签的合法仓库与不存在的仓库区分开。
+		if err := c.requireRepository(ctx, project, repo); err != nil {
+			return nil, 0, err
+		}
 	}
 	tags := make([]string, 0, len(items))
 	seen := map[string]bool{}
@@ -472,4 +504,107 @@ func (c *Client) Tags(ctx context.Context, image string, page int) ([]string, in
 		next = page + 1 // 满页 = 可能还有下一页（前端按 next_page 继续要）
 	}
 	return tags, next, nil
+}
+
+// requireRepository 确认仓库存在；用于 artifacts 返回 200 + [] 时区分“合法仓库暂无
+// 标签”与“仓库不存在”。仓库元数据返回 401/403 时与列表失败走同一套归因。
+func (c *Client) requireRepository(ctx context.Context, project, repo string) error {
+	path := fmt.Sprintf("/api/v2.0/projects/%s/repositories/%s",
+		url.PathEscape(project), url.PathEscape(url.PathEscape(repo)))
+	_, _, err := c.get(ctx, path)
+	if err == nil {
+		return nil
+	}
+	return c.classifyTagsError(ctx, project, repo, err)
+}
+
+// classifyTagsError 把 artifacts / 仓库元数据探测的错误归到准确类别。
+//
+// Harbor API v2 的 RBAC 会先于资源查找执行：项目不存在时，已认证调用方拿到 403、
+// 匿名调用方拿到 401；项目存在但当前账号无权限时同样是 401/403。管理员或覆盖所有
+// 项目的凭证才可能拿到项目 404。因此：
+//   - 项目详情 200：项目存在且可读；原来的 404 归为仓库不存在，403 归为无权限；
+//   - 项目详情 404：项目不存在；
+//   - 项目详情 401/403：再查“当前账号可见的项目列表”。列表里精确命中项目说明项目
+//     存在（原错误是无权限）；列表里没有则可能是项目不存在，也可能是不可见的私有项目，
+//     Harbor 对非管理员账号有意不区分这两者。此时归为 ErrProjectNotAccessible
+//     （reason=not_found，文案说明两种可能），不要把不存在的事说成“凭据无效”。
+//
+// 探测本身失败时保留原始错误，不能凭失败的项目探测编造结论。
+func (c *Client) classifyTagsError(ctx context.Context, project, repo string, original error) error {
+	if original == nil {
+		return nil
+	}
+	if !errors.Is(original, ErrNotFound) && !errors.Is(original, ErrUnauthorized) && !errors.Is(original, ErrForbidden) {
+		return original
+	}
+	_, _, projectErr := c.get(ctx, "/api/v2.0/projects/"+url.PathEscape(project))
+	switch {
+	case projectErr == nil:
+		if errors.Is(original, ErrNotFound) {
+			return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
+		}
+		if errors.Is(original, ErrForbidden) {
+			return fmt.Errorf("%w: project %q exists but current account cannot read its artifacts", ErrForbidden, project)
+		}
+		return original
+	case errors.Is(projectErr, ErrNotFound):
+		return fmt.Errorf("%w: project %q not found", ErrProjectNotFound, project)
+	case errors.Is(projectErr, ErrUnauthorized), errors.Is(projectErr, ErrForbidden):
+		listed, listErr := c.projectListed(ctx, project)
+		if listErr != nil {
+			return original
+		}
+		if listed {
+			if errors.Is(original, ErrForbidden) {
+				return fmt.Errorf("%w: project %q exists but current account lacks permission", ErrForbidden, project)
+			}
+			if errors.Is(original, ErrNotFound) {
+				return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
+			}
+			// 项目在匿名可见列表里、但 artifacts 返回 401：有配置凭据时仍是认证失败，
+			// 未配置凭据时保留原错误，由 API 提示需要认证。
+			return original
+		}
+		// 配置了凭据且项目列表（匿名可见范围）里没有：有效凭据访问缺失项目会得到 403，
+		// 401 说明注册表没有接受这组凭据，仍归为认证失败。
+		if errors.Is(original, ErrUnauthorized) && c.hasCredentials() {
+			return original
+		}
+		return fmt.Errorf("%w: project %q not found or not accessible to current account", ErrProjectNotAccessible, project)
+	default:
+		return original
+	}
+}
+
+// hasCredentials 报告客户端是否会发送 HTTP Basic 凭据（与 do 的条件保持一致）。
+func (c *Client) hasCredentials() bool {
+	return c != nil && c.user != "" && c.pass != ""
+}
+
+// projectListed 在当前凭据可见的项目里按精确名称查找项目。Harbor 的 ListProjects
+// 对非管理员只返回公开项目与账号所属项目，因此“未命中”只能说明不可见，不能单独
+// 证明项目不存在。name 查询在 Harbor 里是模糊匹配，必须在结果里按完整名称过滤。
+func (c *Client) projectListed(ctx context.Context, project string) (bool, error) {
+	for page := 1; page <= maxScanPages; page++ {
+		path := fmt.Sprintf("/api/v2.0/projects?name=%s&page=%d&page_size=%d",
+			url.QueryEscape(project), page, pageSize)
+		body, total, err := c.get(ctx, path)
+		if err != nil {
+			return false, err
+		}
+		var items []harborProject
+		if err := json.Unmarshal(body, &items); err != nil {
+			return false, fmt.Errorf("%w: 解码项目列表失败: %v", ErrBadResponse, err)
+		}
+		for _, it := range items {
+			if it.fullName() == project {
+				return true, nil
+			}
+		}
+		if len(items) < pageSize || (total >= 0 && page*pageSize >= total) {
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("%w: 项目列表超过扫描上限", ErrBadResponse)
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -127,6 +128,212 @@ func TestReview348ImageValidationAndNotFound(t *testing.T) {
 		if !validImageName(valid) {
 			t.Errorf("合法镜像名 %q 被误拒", valid)
 		}
+	}
+}
+
+// #348（0.15.0 复测残留）：从假 Harbor 到 HTTP 应答的整条链路。
+// 覆盖 Harbor 把缺失项目回成 403、缺失仓库被回成 200+[]、权限不足、认证失败与合法空仓库。
+func TestReview348ImageTagsHarborClassification(t *testing.T) {
+	type testCase struct {
+		name            string
+		image           string
+		handler         http.HandlerFunc
+		wantAvailable   bool
+		wantReason      string
+		wantTags        []string
+		wantMsgContains []string
+		forbidMsg       []string
+	}
+	cases := []testCase{
+		{
+			name:  "missing project masked as 403",
+			image: "missing/repo",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2.0/projects/missing/repositories/repo/artifacts",
+					"/api/v2.0/projects/missing":
+					w.WriteHeader(http.StatusForbidden)
+				case "/api/v2.0/projects":
+					_, _ = w.Write([]byte(`[]`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			},
+			wantAvailable:   false,
+			wantReason:      "not_found",
+			wantMsgContains: []string{"不存在"},
+			forbidMsg:       []string{"凭据", "AG_HARBOR_USERNAME", "AG_HARBOR_PASSWORD"},
+		},
+		{
+			name:  "missing repository hidden behind empty artifacts",
+			image: "existing/does-not-exist",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2.0/projects/existing/repositories/does-not-exist/artifacts":
+					_, _ = w.Write([]byte(`[]`))
+				case "/api/v2.0/projects/existing":
+					_, _ = w.Write([]byte(`{"name":"existing"}`))
+				case "/api/v2.0/projects/existing/repositories/does-not-exist":
+					w.WriteHeader(http.StatusNotFound)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			},
+			wantAvailable:   false,
+			wantReason:      "not_found",
+			wantMsgContains: []string{"仓库不存在"},
+			forbidMsg:       []string{"凭据"},
+		},
+		{
+			name:  "permission denied",
+			image: "private/repo",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2.0/projects/private/repositories/repo/artifacts":
+					w.WriteHeader(http.StatusForbidden)
+				case "/api/v2.0/projects/private":
+					_, _ = w.Write([]byte(`{"name":"private"}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			},
+			wantAvailable:   false,
+			wantReason:      "auth_failed",
+			wantMsgContains: []string{"无权"},
+			forbidMsg:       []string{"凭据", "AG_HARBOR_PASSWORD"},
+		},
+		{
+			name:  "invalid credentials",
+			image: "existing/repo",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			},
+			wantAvailable:   false,
+			wantReason:      "auth_failed",
+			wantMsgContains: []string{"认证失败"},
+		},
+		{
+			name:  "valid repository with tags",
+			image: "existing/repo",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v2.0/projects/existing/repositories/repo/artifacts" {
+					t.Errorf("合法仓库有标签时不应额外探测: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				_, _ = w.Write([]byte(`[{"tags":[{"name":"v1"},{"name":"latest"}]}]`))
+			},
+			wantAvailable: true,
+			wantTags:      []string{"v1", "latest"},
+		},
+		{
+			name:  "valid repository with no tags",
+			image: "existing/empty",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2.0/projects/existing/repositories/empty/artifacts":
+					_, _ = w.Write([]byte(`[]`))
+				case "/api/v2.0/projects/existing/repositories/empty":
+					_, _ = w.Write([]byte(`{"name":"existing/empty"}`))
+				default:
+					t.Errorf("意外探测路径: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			},
+			wantAvailable: true,
+			wantTags:      []string{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			harbor := httptest.NewServer(tc.handler)
+			t.Cleanup(harbor.Close)
+			client, err := imagereg.NewClient(imagereg.Options{
+				BaseURL: harbor.URL, Username: "robot", Password: "secret",
+			})
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			srv := newBareServer(t, func(d *Deps) {
+				d.ImageCatalog = imagereg.NewCatalog(client, 0, nil)
+			})
+			rec := bareDo(t, srv, http.MethodGet, "/api/v1/images/tags?image="+tc.image, "", nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("标签端点应统一 200 降级，实际 %d: %s", rec.Code, rec.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode: %v; body=%s", err, rec.Body.String())
+			}
+			if body["available"] != tc.wantAvailable {
+				t.Fatalf("available = %v, want %v; body=%v", body["available"], tc.wantAvailable, body)
+			}
+			if tc.wantReason != "" && body["reason"] != tc.wantReason {
+				t.Fatalf("reason = %v, want %s; body=%v", body["reason"], tc.wantReason, body)
+			}
+			msg, _ := body["message"].(string)
+			for _, want := range tc.wantMsgContains {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("message %q 应包含 %q", msg, want)
+				}
+			}
+			for _, forbid := range tc.forbidMsg {
+				if strings.Contains(msg, forbid) {
+					t.Fatalf("message %q 不应包含 %q", msg, forbid)
+				}
+			}
+			if tc.wantAvailable {
+				if _, ok := body["reason"]; ok {
+					t.Fatalf("可用应答不应带 reason: %v", body)
+				}
+				gotTags, _ := body["tags"].([]any)
+				if len(gotTags) != len(tc.wantTags) {
+					t.Fatalf("tags = %v, want %v", body["tags"], tc.wantTags)
+				}
+				for i, want := range tc.wantTags {
+					if gotTags[i] != want {
+						t.Fatalf("tags = %v, want %v", body["tags"], tc.wantTags)
+					}
+				}
+			} else if _, ok := body["tags"]; ok {
+				t.Fatalf("不可用应答不应带 tags: %v", body)
+			}
+		})
+	}
+}
+
+// #348：reason 枚举保持不变；not_found 文案区分项目/仓库，权限不足不再说“凭据无效”。
+func TestReview348ClassifyImageErrorMessages(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		wantReason string
+		wantMsg    string
+	}{
+		{"project not found", imagereg.ErrProjectNotFound, "not_found", "镜像项目不存在"},
+		{"project missing or inaccessible", imagereg.ErrProjectNotAccessible, "not_found", "不存在或当前账号无权访问"},
+		{"repository not found", imagereg.ErrRepositoryNotFound, "not_found", "镜像仓库不存在"},
+		{"generic not found", imagereg.ErrNotFound, "not_found", "镜像项目或仓库不存在"},
+		{"forbidden", imagereg.ErrForbidden, "auth_failed", "无权访问"},
+		{"unauthorized", imagereg.ErrUnauthorized, "auth_failed", "认证失败"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reason, message := classifyImageError(tc.err)
+			if reason != tc.wantReason {
+				t.Fatalf("reason = %q, want %q", reason, tc.wantReason)
+			}
+			if !strings.Contains(message, tc.wantMsg) {
+				t.Fatalf("message = %q, want contains %q", message, tc.wantMsg)
+			}
+			if errors.Is(tc.err, imagereg.ErrNotFound) && strings.Contains(message, "凭据") {
+				t.Fatalf("not_found 文案不应指向凭据: %q", message)
+			}
+			if errors.Is(tc.err, imagereg.ErrForbidden) && strings.Contains(message, "凭据") {
+				t.Fatalf("无权限文案不应说凭据无效: %q", message)
+			}
+		})
 	}
 }
 
