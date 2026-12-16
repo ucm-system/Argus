@@ -72,7 +72,7 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 	}
 
 	dir := filepath.Join(s.runnerDirForRun(rr), "logs")
-	files := pickLogFiles(dir, stream)
+	files := pickLogFiles(dir, stream, rr)
 	if len(files) == 0 {
 		detail := map[string]any{
 			"task_id":    rr.TaskID,
@@ -139,11 +139,20 @@ func (s *Server) runnerLogsFinalForRequest(r *http.Request, rr *store.RunnerRun)
 }
 
 // pickLogFiles 按优先级选日志文件：
-//   - stdout 模式：stdout.log 存在、非空且不是 K8s/containerd 错误响应文本时只用它；
-//     缺失/为空/整段是已知错误文本时回退同目录其余可读 *.log（deploy.log 优先，
-//     其余按文件名排序），并跳过内容为已知错误文本的文件——不能把那句错误回给 UI。
 //   - stderr 模式：只认 stderr.log（内容为 K8s/containerd 错误文本时同样不可读）。
-func pickLogFiles(dir, stream string) []string {
+//   - stdout 模式：stdout.log 存在、非空且不是 K8s/containerd 错误响应文本时只用它；
+//     缺失/为空/整段是已知错误文本时进入回退，且跳过内容为已知错误文本的文件——
+//     不能把那句错误回给 UI。
+//   - deploy runner（#374）：回退只认 runner 自己的 deploy.log。部署期间 logcollect 会把
+//     服务 Pod 日志（<pod>.log / <pod>.<container>.log 及滚段）采集到 deploy 行的 logs/
+//     下；把同目录其它 *.log 拼进 Runner 日志既污染内容，又让字节 offset 随 Pod 日志
+//     增长而漂移（前端按 X-Log-Offset 续读会重复/截断）。没有可用 deploy.log 就返回空，
+//     不借用 Pod 日志。
+//   - 其它角色（test/pre_check/clean）：保持原有回退，读同目录其余可读 *.log（deploy.log
+//     优先，其余按文件名排序）。采集器只把服务 Pod 日志写进 deploy 行的 logs/（见
+//     orchestrator.ensureDeployCollector），这些目录里只有 runner 自身日志（如
+//     clean.log、agentx.log、acc.log、probe.log）。
+func pickLogFiles(dir, stream string, rr *store.RunnerRun) []string {
 	if stream == "stderr" {
 		p := filepath.Join(dir, "stderr.log")
 		if usableLogFile(p) {
@@ -154,6 +163,13 @@ func pickLogFiles(dir, stream string) []string {
 	preferred := filepath.Join(dir, "stdout.log")
 	if usableLogFile(preferred) {
 		return []string{preferred}
+	}
+	if runnerLogsDeployOnly(rr, dir) {
+		p := filepath.Join(dir, "deploy.log")
+		if usableLogFile(p) {
+			return []string{p}
+		}
+		return nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -173,7 +189,7 @@ func pickLogFiles(dir, stream string) []string {
 		}
 		names = append(names, e.Name())
 	}
-	// deploy runner 自己的 deploy.log（完整部署时间线）优先于其它 *.log。
+	// 非 deploy 角色的回退保持旧顺序：deploy.log（若存在）优先，其余按文件名排序。
 	sort.Slice(names, func(i, j int) bool {
 		if (names[i] == "deploy.log") != (names[j] == "deploy.log") {
 			return names[i] == "deploy.log"
@@ -185,6 +201,32 @@ func pickLogFiles(dir, stream string) []string {
 		out = append(out, filepath.Join(dir, n))
 	}
 	return out
+}
+
+// runnerLogsDeployOnly 报告该执行记录的 logs/ 是否属于 deploy runner——即目录里可能
+// 混有 logcollect 采集的服务 Pod 日志，stdout 回退时只能读 runner 自己的 deploy.log。
+//
+// 正式执行记录以 Role 为准（平台按角色决定采集：只有 deploy seq 的目录会落 Pod 日志）。
+// 兼容未填 Role 的旧记录/单测：按 runner 名（内置 deploy runner 均以 -deploy 命名）
+// 或目录里的 deploy 侧产物（deploy.log / 采集器快照 pods.json）识别，避免把
+// test/pre_check/clean 的 clean.log、acc.log 等误判。
+func runnerLogsDeployOnly(rr *store.RunnerRun, dir string) bool {
+	if rr != nil {
+		if rr.Role != "" {
+			return rr.Role == domain.RoleDeploy
+		}
+		for _, name := range []string{rr.Name, rr.RunnerName} {
+			if name == "deploy" || strings.HasSuffix(name, "-deploy") {
+				return true
+			}
+		}
+	}
+	for _, marker := range []string{"deploy.log", "pods.json"} {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // usableLogFile 报告日志文件存在、非空、可读且内容不是 K8s/containerd 错误响应文本。

@@ -111,6 +111,7 @@ func TestRunnerLogsTerminalStderrNeverFallsBackToOtherStreams(t *testing.T) {
 	srv := &Server{cfg: &config.Config{StorageRoot: root}}
 	rr := &store.RunnerRun{
 		TaskID: "t-20261216-STDE", AttemptNo: 2, Seq: 1,
+		Name: "genet-deploy", Role: domain.RoleDeploy,
 		Status: string(domain.RunnerSucceeded),
 	}
 	dir := runnerLogsDirForTest(t, root, rr)
@@ -162,6 +163,7 @@ func TestRunnerLogsTerminalStdoutFallbackStillWorks(t *testing.T) {
 	srv := &Server{cfg: &config.Config{StorageRoot: root}}
 	rr := &store.RunnerRun{
 		TaskID: "t-20261216-FLBC", AttemptNo: 2, Seq: 1,
+		Name: "genet-deploy", Role: domain.RoleDeploy,
 		Status: string(domain.RunnerFailed),
 	}
 	dir := runnerLogsDirForTest(t, root, rr)

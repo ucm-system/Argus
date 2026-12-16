@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ucm-system/testplane/server/internal/config"
+	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
 
@@ -48,7 +49,7 @@ func serveRunnerLogsForTest(t *testing.T, srv *Server, rr *store.RunnerRun, stre
 func TestRunnerLogsFallbackWhenStdoutIsContainerdError(t *testing.T) {
 	root := t.TempDir()
 	srv := &Server{cfg: &config.Config{StorageRoot: root}}
-	rr := &store.RunnerRun{TaskID: "t-20261216-AAAA", AttemptNo: 2, Seq: 1, Name: "genet-deploy"}
+	rr := &store.RunnerRun{TaskID: "t-20261216-AAAA", AttemptNo: 2, Seq: 1, Name: "genet-deploy", Role: domain.RoleDeploy}
 	dir := runnerLogsDirForTest(t, root, rr)
 
 	writeRunnerLogForTest(t, dir, "stdout.log", testContainerdLogError)
@@ -70,26 +71,29 @@ func TestRunnerLogsFallbackWhenStdoutIsContainerdError(t *testing.T) {
 	}
 }
 
-// stdout.log 缺失或为空时回退全部可读 *.log：deploy.log 优先，其余按文件名排序；
-// 内容为 K8s 错误文本的其它 *.log 也跳过。
+// 非 deploy runner（test/pre_check/clean）保持原有回退：stdout.log 缺失或为空时
+// 回退全部可读 runner 自身 *.log（按文件名排序）；内容为 K8s 错误文本的文件跳过。
 func TestRunnerLogsFallbackOrderAndFiltering(t *testing.T) {
 	root := t.TempDir()
 	srv := &Server{cfg: &config.Config{StorageRoot: root}}
-	rr := &store.RunnerRun{TaskID: "t-20261216-AAAB", AttemptNo: 2, Seq: 1, Name: "genet-deploy"}
+	rr := &store.RunnerRun{
+		TaskID: "t-20261216-AAAB", AttemptNo: 2, Seq: 1,
+		Name: "accuracy", RunnerName: "aisbench-acc", Role: domain.RoleTest,
+	}
 	dir := runnerLogsDirForTest(t, root, rr)
 
-	writeRunnerLogForTest(t, dir, "deploy.log", "deploy-line\n")
+	writeRunnerLogForTest(t, dir, "acc.log", "acc-line\n")
 	writeRunnerLogForTest(t, dir, "a-other.log", "a-line\n")
 	writeRunnerLogForTest(t, dir, "b-error.log", testContainerdLogError)
 	writeRunnerLogForTest(t, dir, "stderr.log", "stderr-line\n")
 
-	// stdout.log 为空：deploy.log 必须排第一，错误文本文件不参与拼接。
+	// stdout.log 为空：按文件名排序拼接可读的 runner 日志，错误文本不参与拼接。
 	writeRunnerLogForTest(t, dir, "stdout.log", "")
 	rec := serveRunnerLogsForTest(t, srv, rr, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	want := "deploy-line\na-line\n"
+	want := "a-line\nacc-line\n"
 	if got := rec.Body.String(); got != want {
 		t.Fatalf("回退内容/顺序 = %q, want %q", got, want)
 	}
@@ -111,7 +115,7 @@ func TestRunnerLogsFallbackOrderAndFiltering(t *testing.T) {
 func TestRunnerLogsValidStdoutStillPreferred(t *testing.T) {
 	root := t.TempDir()
 	srv := &Server{cfg: &config.Config{StorageRoot: root}}
-	rr := &store.RunnerRun{TaskID: "t-20261216-AAAC", AttemptNo: 2, Seq: 1, Name: "genet-deploy"}
+	rr := &store.RunnerRun{TaskID: "t-20261216-AAAC", AttemptNo: 2, Seq: 1, Name: "genet-deploy", Role: domain.RoleDeploy}
 	dir := runnerLogsDirForTest(t, root, rr)
 	writeRunnerLogForTest(t, dir, "stdout.log", "runner stdout line\n")
 	writeRunnerLogForTest(t, dir, "deploy.log", "deploy timeline\n")
@@ -126,12 +130,15 @@ func TestRunnerLogsValidStdoutStillPreferred(t *testing.T) {
 func TestRunnerLogsNeverReturnsContainerdErrorText(t *testing.T) {
 	root := t.TempDir()
 	srv := &Server{cfg: &config.Config{StorageRoot: root}}
-	rr := &store.RunnerRun{TaskID: "t-20261216-AAAD", AttemptNo: 2, Seq: 1, Name: "genet-deploy"}
+	rr := &store.RunnerRun{TaskID: "t-20261216-AAAD", AttemptNo: 2, Seq: 1, Name: "genet-deploy", Role: domain.RoleDeploy}
 	dir := runnerLogsDirForTest(t, root, rr)
 	for _, name := range []string{"stdout.log", "deploy.log", "stderr.log", "other.log"} {
 		writeRunnerLogForTest(t, dir, name, testContainerdLogError)
 	}
 	writeRunnerLogForTest(t, dir, "stdout2.log", `Error from server (NotFound): pods "argus-x" not found`)
+	// #374：同目录的服务 Pod 日志即使有真实内容，也不是 deploy runner 的 stdout。
+	writeRunnerLogForTest(t, dir, "-a-pod.log", "service pod line\n")
+	writeRunnerLogForTest(t, dir, "prod-0.log", "service pod line 2\n")
 
 	for _, stream := range []string{"", "stderr"} {
 		rec := serveRunnerLogsForTest(t, srv, rr, stream)
