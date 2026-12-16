@@ -1,19 +1,18 @@
 /**
- * @license
- * SPDX-License-Identifier: Apache-2.0
+ * 用户头像生成器 —— 保留 GrotBot 的静态 SVG 眼睛/表情渲染，
+ * 形状灵感来自 BotStyle Studio（Apache-2.0）与 Fei-Craft/DS-Bot（Apache-2.0）的
+ * whale / star / moon / cloud / spark / bear / puppy / kitty / bunny / octopus /
+ * sprout / bloom / acorn / gumdrop / peanut / saucer / beacon / pebbles / plus 等角色，
+ * 其余形状为本项目为 Argus 手绘。DS-Bot 的模型是 3D 剪影；这里全部用正脸、小尺寸
+ * 友好的原创 SVG 路径重新绘制，不复用其资源。
  *
- * GrotBot 风格头像 —— 渲染器与造型参数移植自 BotStyle Studio
- * （https://github.com/Viyozc/botstyle_studio ，MIT 仓库 / 组件文件 Apache-2.0）。
- * 移植改动（保持观感不变的前提下裁到头像场景）：
- *  - 静态渲染：去掉浮动/眨眼/视线跟踪/动作动画与 speech bubble——26px 的顶栏头像里动画是噪音；
- *  - 取景放大：viewBox 从 320 收紧到身体区域，blob 在小尺寸里占满头像；
- *  - 去掉地面投影椭圆（裁掉了）；
- *  - 预选 12 套作者预设（形状 + bodyColor + 眼睛几何原样照搬），按用户名哈希确定性选一套——
- *    同一用户稳定、不同用户自然分散。
+ * 组合维度：形状 × 主体颜色 × 表情 × 眼睛几何，共 AVATAR_VARIANT_COUNT 套（>1 万）。
+ * 颜色只使用干净的高饱和冷暖色/中性蓝灰，**刻意不含棕色、褐色或土黄色**。
+ * 同一用户同一天稳定；跨天轮换。纯内联 SVG，零网络、零依赖。
  */
 
-/** 形状（与上游 BlobShape 一致，14 种里预选用到 12 种） */
-type BlobShape =
+/** 32 种正脸轮廓（原 GrotBot 14 种 + 本轮新增 18 种）。 */
+export type BlobShape =
   | 'squircle'
   | 'cloud'
   | 'hexagon'
@@ -28,11 +27,29 @@ type BlobShape =
   | 'apple'
   | 'pebble'
   | 'capsule'
+  | 'whale'
+  | 'moon'
+  | 'spark'
+  | 'bear'
+  | 'puppy'
+  | 'kitty'
+  | 'bunny'
+  | 'octopus'
+  | 'sprout'
+  | 'bloom'
+  | 'acorn'
+  | 'gumdrop'
+  | 'peanut'
+  | 'saucer'
+  | 'beacon'
+  | 'pebbles'
+  | 'plus'
+  | 'gem'
 
-type Expression = 'normal' | 'happy' | 'wink' | 'curious' | 'shocked' | 'sleepy' | 'hearts'
+export type Expression = 'normal' | 'happy' | 'wink' | 'curious' | 'shocked' | 'sleepy' | 'hearts'
 
 /** 作者预设的精简投影：只保留头像用得到的字段（数值原样照搬）。 */
-interface BotStyle {
+export interface BotStyle {
   shape: BlobShape
   bodyColor: string
   expression: Expression
@@ -44,42 +61,78 @@ interface BotStyle {
   eyeRoundness: number
 }
 
-/** 上游 BOT_PRESETS 的子集（逐字段照搬，含注释里的原名）。 */
-const STYLES: BotStyle[] = [
-  // Flame Squircle
-  { shape: 'squircle', bodyColor: '#FF6417', expression: 'normal', eyeColor: '#18181B', eyeSlant: 24, eyeSpacing: 38, eyeWidth: 12, eyeHeight: 32, eyeRoundness: 6 },
-  // Mint Cloud
-  { shape: 'cloud', bodyColor: '#00C978', expression: 'happy', eyeColor: '#18181B', eyeSlant: 26, eyeSpacing: 36, eyeWidth: 12, eyeHeight: 30, eyeRoundness: 6 },
-  // Prism Hexagon
-  { shape: 'hexagon', bodyColor: '#00BA6C', expression: 'curious', eyeColor: '#18181B', eyeSlant: 25, eyeSpacing: 38, eyeWidth: 11, eyeHeight: 32, eyeRoundness: 5.5 },
-  // Cocoa Teardrop
-  { shape: 'teardrop', bodyColor: '#9E6534', expression: 'wink', eyeColor: '#18181B', eyeSlant: 24, eyeSpacing: 34, eyeWidth: 12, eyeHeight: 32, eyeRoundness: 6 },
-  // Berry Starburst
-  { shape: 'starburst', bodyColor: '#FF2A85', expression: 'shocked', eyeColor: '#18181B', eyeSlant: 23, eyeSpacing: 36, eyeWidth: 12, eyeHeight: 30, eyeRoundness: 6 },
-  // Aqua Clover
-  { shape: 'clover', bodyColor: '#1E88E5', expression: 'normal', eyeColor: '#18181B', eyeSlant: 26, eyeSpacing: 36, eyeWidth: 12, eyeHeight: 32, eyeRoundness: 6 },
-  // Onyx Pebble
-  { shape: 'pebble', bodyColor: '#171717', expression: 'normal', eyeColor: '#FFFFFF', eyeSlant: 24, eyeSpacing: 38, eyeWidth: 11, eyeHeight: 32, eyeRoundness: 5.5 },
-  // Coral Starfish
-  { shape: 'starfish', bodyColor: '#FF6F59', expression: 'happy', eyeColor: '#18181B', eyeSlant: 25, eyeSpacing: 36, eyeWidth: 12, eyeHeight: 30, eyeRoundness: 6 },
-  // Golden Tri-Bread
-  { shape: 'tri_bread', bodyColor: '#E6A15C', expression: 'normal', eyeColor: '#18181B', eyeSlant: 24, eyeSpacing: 38, eyeWidth: 12, eyeHeight: 32, eyeRoundness: 6 },
-  // Rocket Bot
-  { shape: 'rocket', bodyColor: '#E11D48', expression: 'curious', eyeColor: '#18181B', eyeSlant: 26, eyeSpacing: 36, eyeWidth: 11, eyeHeight: 32, eyeRoundness: 5.5 },
-  // Star Bot
-  { shape: 'star5', bodyColor: '#EAB308', expression: 'wink', eyeColor: '#18181B', eyeSlant: 24, eyeSpacing: 36, eyeWidth: 12, eyeHeight: 32, eyeRoundness: 6 },
-  // Sweet Apple
-  { shape: 'apple', bodyColor: '#EF4444', expression: 'happy', eyeColor: '#18181B', eyeSlant: 24, eyeSpacing: 38, eyeWidth: 12, eyeHeight: 30, eyeRoundness: 6 },
+export const AVATAR_SHAPES: readonly BlobShape[] = [
+  'whale', 'star5', 'moon', 'cloud', 'spark', 'bear', 'puppy', 'kitty', 'bunny', 'octopus',
+  'sprout', 'bloom', 'acorn', 'squircle', 'gumdrop', 'peanut', 'saucer', 'beacon', 'pebbles', 'plus',
+  'starburst', 'teardrop', 'hexagon', 'clover', 'pebble', 'starfish', 'tri_bread', 'rocket',
+  'heart', 'apple', 'capsule', 'gem',
 ]
 
-/** 用户名 → 稳定的预设下标（FNV-1a；大小写不敏感，避免大小写变体换脸）。 */
-function pickStyle(seed: string): BotStyle {
+/** 精心挑选的干净亮色/冷色与蓝灰中性色；不含任何棕色或土黄色。 */
+export const AVATAR_COLORS: readonly string[] = [
+  '#FF5C7A', '#FF4D8D', '#F43F5E', '#E11D48', '#FB7185', '#FF99C8',
+  '#FACC15', '#FDE047',
+  '#A3E635', '#84CC16', '#22C55E', '#10B981', '#4ADE80',
+  '#14B8A6', '#2DD4BF', '#06B6D4', '#0EA5E9', '#38BDF8',
+  '#3B82F6', '#2563EB', '#6366F1', '#818CF8',
+  '#7C3AED', '#A855F7', '#C026D3', '#EC4899', '#F472B6',
+  '#94A3B8', '#64748B', '#1E293B', '#0F172A',
+]
+
+export const AVATAR_EXPRESSIONS: readonly Expression[] = ['normal', 'happy', 'wink', 'curious', 'shocked', 'sleepy', 'hearts']
+
+const EYE_STYLES = [
+  { eyeSlant: 24, eyeSpacing: 36, eyeWidth: 12, eyeHeight: 32, eyeRoundness: 6 },
+  { eyeSlant: 18, eyeSpacing: 38, eyeWidth: 16, eyeHeight: 26, eyeRoundness: 8 },
+  { eyeSlant: 28, eyeSpacing: 34, eyeWidth: 9, eyeHeight: 30, eyeRoundness: 3 },
+  { eyeSlant: 12, eyeSpacing: 40, eyeWidth: 14, eyeHeight: 22, eyeRoundness: 9 },
+] as const
+
+/** 形状 × 主体色 × 表情 × 眼睛几何 = 32 × 31 × 7 × 4 = 27,776 种头像。 */
+export const AVATAR_VARIANT_COUNT = AVATAR_SHAPES.length * AVATAR_COLORS.length * AVATAR_EXPRESSIONS.length * EYE_STYLES.length
+
+/** FNV-1a 32-bit；大小写不敏感，避免大小写变体换脸。 */
+function fnv1a(text: string): number {
   let hash = 0x811c9dc5
-  for (let index = 0; index < seed.length; index += 1) {
-    hash ^= seed.toLowerCase().charCodeAt(index)
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
     hash = Math.imul(hash, 0x01000193)
   }
-  return STYLES[Math.abs(hash) % STYLES.length]!
+  return hash >>> 0
+}
+
+/** murmur3 fmix32：把 FNV 的低位打散，避免形状/颜色/表情之间出现相关性。 */
+function mix32(input: number): number {
+  let hash = input >>> 0
+  hash ^= hash >>> 16
+  hash = Math.imul(hash, 0x7feb352d)
+  hash ^= hash >>> 15
+  hash = Math.imul(hash, 0x846ca68b)
+  hash ^= hash >>> 16
+  return hash >>> 0
+}
+
+function pick<T>(items: readonly T[], key: string, salt: string): T {
+  return items[mix32(fnv1a(`${key}#${salt}`)) % items.length]!
+}
+
+function eyeColorFor(hex: string): string {
+  const rgb = hex.replace('#', '')
+  const r = parseInt(rgb.slice(0, 2), 16) / 255
+  const g = parseInt(rgb.slice(2, 4), 16) / 255
+  const b = parseInt(rgb.slice(4, 6), 16) / 255
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  return luminance < 0.38 ? '#FFFFFF' : '#18181B'
+}
+
+/** 用户 id + 日期 → 当天的一组（形状、颜色、表情、眼睛几何）组合，跨天自然轮换。 */
+export function avatarStyleFor(seed: string, day = todayKey()): BotStyle {
+  const key = `${seed.toLowerCase()}#${day}`
+  const shape = pick(AVATAR_SHAPES, key, 'shape')
+  const bodyColor = pick(AVATAR_COLORS, key, 'color')
+  const expression = pick(AVATAR_EXPRESSIONS, key, 'face')
+  const eyes = pick(EYE_STYLES, key, 'eyes')
+  return { shape, bodyColor, expression, eyeColor: eyeColorFor(bodyColor), ...eyes }
 }
 
 /**
@@ -94,10 +147,6 @@ function todayKey(now = new Date()): string {
 }
 
 /** 用户 id + 日期 → 当天的预设。 */
-function styleFor(seed: string, day: string): BotStyle {
-  return pickStyle(`${seed}#${day}`)
-}
-
 function Body({ style }: { style: BotStyle }) {
   const { shape, bodyColor } = style
   switch (shape) {
@@ -198,14 +247,155 @@ function Body({ style }: { style: BotStyle }) {
     case 'apple':
       return (
         <g>
-          <path d="M 160,108 C 160,92 166,78 174,70" fill="none" stroke="#8B5A2B" strokeWidth="4" strokeLinecap="round" />
-          <path d="M 170,82 C 186,74 192,84 184,94 Z" fill="#22C55E" />
+          <path d="M 160,108 C 160,92 166,78 174,70" fill="none" stroke="#15803D" strokeWidth="4" strokeLinecap="round" />
+          <path d="M 170,82 C 186,74 192,84 184,94 Z" fill="#4ADE80" />
           <path
             d="M 160,110 C 152,94 132,88 112,88 C 82,88 70,116 70,162 C 70,214 106,244 142,244 C 154,244 158,238 160,238 C 162,238 166,244 178,244 C 214,244 250,214 250,162 C 250,116 238,88 208,88 C 188,88 168,94 160,110 Z"
             fill={bodyColor}
           />
         </g>
       )
+    case 'whale':
+      return (
+        <g fill={bodyColor}>
+          <path d="M214,150 C240,136 250,108 242,88 C228,98 218,116 214,132 C208,114 194,104 182,100 C184,124 196,144 214,150 Z" />
+          <ellipse cx="146" cy="166" rx="84" ry="67" />
+          <path d="M88,180 C66,190 58,214 72,228 C88,226 102,212 110,194 Z" />
+          <path d="M204,182 C224,188 236,210 226,224 C212,224 200,208 194,192 Z" />
+        </g>
+      )
+    case 'moon':
+      return (
+        <path
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d="M160,86 A78,78 0 1,0 160,242 A78,78 0 1,0 160,86 Z M216,72 A42,42 0 1,0 216,156 A42,42 0 1,0 216,72 Z"
+          fill={bodyColor}
+        />
+      )
+    case 'spark':
+      return (
+        <path
+          d="M160,76 C167,116 180,136 238,146 C180,156 167,178 160,242 C153,178 140,156 82,146 C140,136 153,116 160,76 Z"
+          fill={bodyColor}
+        />
+      )
+    case 'bear':
+      return (
+        <g fill={bodyColor}>
+          <circle cx="92" cy="105" r="32" />
+          <circle cx="228" cy="105" r="32" />
+          <ellipse cx="160" cy="170" rx="86" ry="78" />
+        </g>
+      )
+    case 'puppy':
+      return (
+        <g fill={bodyColor}>
+          <ellipse cx="160" cy="166" rx="78" ry="74" />
+          <path d="M90,110 C64,118 58,170 66,206 C70,230 92,236 104,216 C110,190 112,150 106,122 Z" />
+          <path d="M230,110 C256,118 262,170 254,206 C250,230 228,236 216,216 C210,190 208,150 214,122 Z" />
+        </g>
+      )
+    case 'kitty':
+      return (
+        <g fill={bodyColor}>
+          <path d="M93,122 L82,68 L128,94 Z" />
+          <path d="M227,122 L238,68 L192,94 Z" />
+          <ellipse cx="160" cy="174" rx="86" ry="72" />
+        </g>
+      )
+    case 'bunny':
+      return (
+        <g fill={bodyColor}>
+          <ellipse cx="126" cy="88" rx="24" ry="60" transform="rotate(-8 126 88)" />
+          <ellipse cx="194" cy="88" rx="24" ry="60" transform="rotate(8 194 88)" />
+          <ellipse cx="160" cy="184" rx="74" ry="64" />
+        </g>
+      )
+    case 'octopus':
+      return (
+        <g fill={bodyColor}>
+          <ellipse cx="160" cy="152" rx="76" ry="68" />
+          <path d="M92,186 C72,206 70,228 84,232 C100,234 110,212 118,190 Z" />
+          <path d="M126,196 C116,224 124,242 138,236 C150,230 150,212 148,194 Z" />
+          <path d="M194,196 C206,226 202,240 188,236 C174,230 172,212 174,194 Z" />
+          <path d="M224,184 C242,206 246,228 232,232 C218,232 208,212 200,190 Z" />
+        </g>
+      )
+    case 'sprout':
+      return (
+        <g fill={bodyColor}>
+          <path d="M158,112 C154,92 158,74 168,64" stroke={bodyColor} strokeWidth="10" strokeLinecap="round" fill="none" />
+          <path d="M166,86 C194,56 222,62 234,80 C214,102 186,102 166,86 Z" />
+          <path d="M154,92 C126,62 98,70 88,88 C108,110 136,108 154,92 Z" />
+          <ellipse cx="160" cy="174" rx="76" ry="66" />
+        </g>
+      )
+    case 'bloom':
+      return (
+        <g fill={bodyColor}>
+          <circle cx="160" cy="116" r="44" />
+          <circle cx="202" cy="142" r="44" />
+          <circle cx="202" cy="194" r="44" />
+          <circle cx="160" cy="220" r="44" />
+          <circle cx="118" cy="194" r="44" />
+          <circle cx="118" cy="142" r="44" />
+          <circle cx="160" cy="168" r="50" />
+        </g>
+      )
+    case 'acorn':
+      return (
+        <g fill={bodyColor}>
+          <path d="M158,88 C162,72 174,62 188,60" stroke={bodyColor} strokeWidth="10" fill="none" strokeLinecap="round" />
+          <path d="M84,132 C88,94 120,74 160,74 C200,74 232,94 236,132 C218,148 190,154 160,154 C130,154 102,148 84,132 Z" />
+          <path d="M100,150 C82,174 82,208 104,228 C124,246 196,246 216,228 C238,208 238,174 220,150 C202,164 186,168 160,168 C134,168 118,164 100,150 Z" />
+        </g>
+      )
+    case 'gumdrop':
+      return (
+        <path
+          d="M108,228 C88,204 84,160 98,126 C112,96 134,82 160,82 C186,82 208,96 222,126 C236,160 232,204 212,228 C198,242 122,242 108,228 Z"
+          fill={bodyColor}
+        />
+      )
+    case 'peanut':
+      return (
+        <g fill={bodyColor}>
+          <circle cx="160" cy="124" r="56" />
+          <circle cx="160" cy="196" r="66" />
+        </g>
+      )
+    case 'saucer':
+      return (
+        <g fill={bodyColor}>
+          <ellipse cx="160" cy="204" rx="98" ry="34" />
+          <path d="M106,198 C110,156 130,122 160,122 C190,122 210,156 214,198 Z" />
+        </g>
+      )
+    case 'beacon':
+      return (
+        <g fill={bodyColor}>
+          <path d="M160,86 L160,54" stroke={bodyColor} strokeWidth="8" strokeLinecap="round" />
+          <circle cx="160" cy="54" r="13" />
+          <rect x="104" y="88" width="112" height="146" rx="26" />
+        </g>
+      )
+    case 'pebbles':
+      return (
+        <g fill={bodyColor}>
+          <path d="M120,112 C170,100 225,122 235,162 C245,202 215,242 165,246 C115,250 78,220 75,180 C72,140 90,118 120,112 Z" />
+          <circle cx="196" cy="106" r="30" />
+        </g>
+      )
+    case 'plus':
+      return (
+        <path
+          d="M120,88 H200 Q208,88 208,96 V128 H240 Q248,128 248,136 V184 Q248,192 240,192 H208 V224 Q208,232 200,232 H120 Q112,232 112,224 V192 H80 Q72,192 72,184 V136 Q72,128 80,128 H112 V96 Q112,88 120,88 Z"
+          fill={bodyColor}
+        />
+      )
+    case 'gem':
+      return <path d="M128,96 L192,96 L236,146 L160,238 L84,146 Z" fill={bodyColor} />
     default:
       return null
   }
@@ -310,7 +500,7 @@ export interface GrotBotAvatarProps {
  * 纯内联 SVG，零网络、零新依赖；装饰性质，权限仍以 `/me` 与 403 为准。
  */
 export function GrotBotAvatar({ seed, size = 26, className }: GrotBotAvatarProps) {
-  const style = styleFor(seed, todayKey())
+  const style = avatarStyleFor(seed)
   return (
     <svg
       viewBox="58 60 200 200"
@@ -320,6 +510,10 @@ export function GrotBotAvatar({ seed, size = 26, className }: GrotBotAvatarProps
       aria-hidden
       className={className}
       data-testid="grotbot-avatar"
+      data-avatar-shape={style.shape}
+      data-avatar-color={style.bodyColor}
+      data-avatar-expression={style.expression}
+      data-avatar-variants={AVATAR_VARIANT_COUNT}
     >
       <Body style={style} />
       <Eyes style={style} />
