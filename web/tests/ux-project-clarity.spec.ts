@@ -67,7 +67,11 @@ test('文档与 API：新结果路径可见，旧 Attempt 只作为历史兼容'
 test('概览：成功率有口径，资源池降级原因不重复', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByText('终态成功率')).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByText('成功 / 已结束 Task')).toBeVisible()
+  await expect(page.getByText('成功 / 已结束 Task（含取消）')).toBeVisible()
+  await expect(page.getByText('终态成功率').locator('xpath=ancestor::a')).toHaveAttribute(
+    'href',
+    '/?status=succeeded,failed,service_unavailable,canceled',
+  )
   await page.evaluate(async () => {
     const mod = await import('/src/api/mock.ts') as unknown as { mockApi: { getPool: () => Promise<Record<string, unknown>> } }
     const original = mod.mockApi.getPool.bind(mod.mockApi)

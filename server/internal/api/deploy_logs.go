@@ -64,8 +64,9 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	// 外接模式（无部署）：200 + 空列表 + message（不是 404，openapi 明确）。
-	if deployRow == nil {
+	// 外接模式（无部署）：task.Deploy 为空或该 attempt 没有 deploy runner，
+	// 200 + 空列表 + message（不是 404，openapi 明确）。与 /deploy 同口径。
+	if deployRow == nil || len(task.Deploy) == 0 {
 		writeJSON(w, http.StatusOK, deployLogsEmpty(taskID, attemptNo, "",
 			"该 Task 是外接模式（无部署），没有 Deploy Pod 日志"))
 		return
@@ -262,16 +263,8 @@ func (s *Server) deployLogsWithoutEntries(taskID string, attemptNo int, logDir, 
 // expectedDeployPods 是归档的 deploy-state.json 里记录的 Pod 名（runner 写的权威拓扑，
 // 与 /deploy 的 pods[] 同源）：采集器还没跟上时，用它判断一个 Pod 是否属于该部署。
 func (s *Server) expectedDeployPods(ctx context.Context, taskID string, attemptNo int) []string {
-	pods, _, _ := readDeployStatePods(s.cfg.StorageRoot, taskID, s.deployStateCandidates(ctx, taskID, attemptNo))
-	names := []string{}
-	for _, p := range pods {
-		if m, ok := p.(map[string]any); ok {
-			if n, _ := m["name"].(string); n != "" {
-				names = append(names, n)
-			}
-		}
-	}
-	return names
+	state, _ := readDeployStateSnapshot(s.cfg.StorageRoot, taskID, s.deployStateCandidates(ctx, taskID, attemptNo))
+	return deployStatePodNames(state)
 }
 
 // deployPodsReserved 是平台/runner 自身占用的日志文件名（不是 Pod 日志）：
@@ -747,6 +740,9 @@ func (s *Server) deployNotCollectedMessage(pod, lead string, snap *deployPodsSna
 }
 
 // deployLogsEmptyMessage 区分三种"没有 Pod 日志"，说明断在哪一环：
+//   - 归档 deploy-state 已就绪且不创建集群 Pod（phase=ready / pod_count=0，如 mock-deploy）：
+//     没有 Deploy Pod 日志（不是排队）；
+//   - 其他已归档状态（blocked / queued / deploying 等）：按实际 phase/reason 说明；
 //   - 采集器已解析部署（写出了 pods.json）但没匹配到 Pod：服务还没起来，或 label_selector 没命中；
 //   - runner 的 deploy-state.json 已记录 Pod，但日志目录里还没有任何 <pod>.log：采集器没跟上
 //     （未启用、刚启动、或还没解析到部署）；
@@ -754,6 +750,14 @@ func (s *Server) deployNotCollectedMessage(pod, lead string, snap *deployPodsSna
 func (s *Server) deployLogsEmptyMessage(ctx context.Context, taskID string, attemptNo int, logsDir string,
 	snap *deployPodsSnapshot) string {
 
+	root := ""
+	if s.cfg != nil {
+		root = s.cfg.StorageRoot
+	}
+	state, found := readDeployStateSnapshot(root, taskID, s.deployStateCandidates(ctx, taskID, attemptNo))
+	if msg := deployStateLogsEmptyMessage(state, found); msg != "" {
+		return msg
+	}
 	if s.collectorDisabled() {
 		return "部署 Pod 日志采集器未启用（argusd 没有配置存储根 storage_root），服务 Pod 日志不会被采集"
 	}
@@ -764,7 +768,7 @@ func (s *Server) deployLogsEmptyMessage(ctx context.Context, taskID string, atte
 		}
 		return msg
 	}
-	if names := s.expectedDeployPods(ctx, taskID, attemptNo); len(names) > 0 {
+	if names := deployStatePodNames(state); len(names) > 0 {
 		return fmt.Sprintf("部署已记录 %d 个 Pod（%s），但采集器还没有写出日志：logcollect 未运行、尚未解析到部署，或 Pod 日志尚未落盘",
 			len(names), strings.Join(names, ", "))
 	}

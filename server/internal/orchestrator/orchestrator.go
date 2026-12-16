@@ -1306,22 +1306,41 @@ func (s *Scheduler) settleCancelling(ctx context.Context) error {
 	return nil
 }
 
-// cancelJobAsync 异步删除 Job（Foreground 兜底；失败只记 CLEANUP_FAILED 语义的 WARN，
+// cancelJobAsync 异步删除 Job（Foreground 兜底；失败只记 CLEANUP_FAILED 语义的日志，
 // 不回滚状态，C-6.4）。
+//
+// 清理不能继承 HTTP 请求的取消信号：skip 等接口返回后请求 ctx 会立刻取消，若直接拿它
+// 做 WithTimeout，K8s 删除请求会被连带取消并留下继续运行的 Job/Pod（#338）。这里保留
+// ctx 值但剥离取消/截止时间，每次尝试使用独立超时；短暂失败后再做有限次重试。
 func (s *Scheduler) cancelJobAsync(parent context.Context, jobID string) {
 	if jobID == "" {
 		return
 	}
+	base := context.WithoutCancel(parent)
 	go func() {
-		ctx, cancel := context.WithTimeout(parent, jobCancelTimeout)
-		defer cancel()
 		h := ports.JobHandle{Namespace: s.cfg.Namespace, JobName: jobID}
-		if err := s.exec.Cancel(ctx, h); err != nil {
-			s.logf("orchestrator: WARN cleanup_failed: cancel job %s: %v", jobID, err)
-			if derr := s.exec.Delete(ctx, h, ports.DeleteForeground); derr != nil {
-				s.logf("orchestrator: WARN cleanup_failed: foreground delete job %s: %v", jobID, derr)
+		const maxAttempts = 3
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			ctx, cancel := context.WithTimeout(base, jobCancelTimeout)
+			err := s.exec.Cancel(ctx, h)
+			if err == nil {
+				cancel()
+				return
+			}
+			s.logf("orchestrator: WARN cleanup_failed: cancel job %s (attempt %d/%d): %v",
+				jobID, attempt, maxAttempts, err)
+			derr := s.exec.Delete(ctx, h, ports.DeleteForeground)
+			cancel()
+			if derr == nil {
+				return
+			}
+			s.logf("orchestrator: WARN cleanup_failed: foreground delete job %s (attempt %d/%d): %v",
+				jobID, attempt, maxAttempts, derr)
+			if attempt < maxAttempts {
+				time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
 			}
 		}
+		s.logf("orchestrator: ERROR cleanup_failed: job %s still not cleaned after %d attempts", jobID, maxAttempts)
 	}()
 }
 

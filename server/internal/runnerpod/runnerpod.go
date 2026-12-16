@@ -21,7 +21,8 @@ import (
 // Labels 是 Job / Pod 上定位执行记录的标签（与 executor 渲染的 LabelTask / LabelAttempt /
 // LabelRunnerSeq 同名；这里不 import executor，保持 api → runnerpod 的依赖方向干净）。
 const (
-	LabelTask      = "argus.io/task-id"
+	// 与 executor 渲染的 Job/Pod 标签逐字一致（argus.io/task，不是 task-id）。
+	LabelTask      = "argus.io/task"
 	LabelAttempt   = "argus.io/attempt"
 	LabelRunnerSeq = "argus.io/runner-seq"
 )

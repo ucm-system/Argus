@@ -326,14 +326,20 @@ func TestIT_DeploySnapshotExternalMode(t *testing.T) {
 	if m["deploy"] != nil {
 		t.Fatalf("外接模式 deploy 应为 null: %v", m["deploy"])
 	}
+	// issue #358：外接模式没有部署 Pod，文案不能提示"排队中/尚未创建"。
+	if msg, _ := m["pods_message"].(string); !strings.Contains(msg, "外接模式（无部署）") ||
+		strings.Contains(msg, "排队") || strings.Contains(msg, "尚未创建") {
+		t.Fatalf("外接模式 pods_message = %q", msg)
+	}
 
 	// 外接模式 deploy/logs：200 + message（不是 404）。
 	rec = srv.do(t, http.MethodGet, "/api/v1/tasks/"+taskID+"/deploy/logs", "")
 	if rec.Code != 200 {
 		t.Fatalf("外接模式 deploy/logs 应 200: %d %s", rec.Code, rec.Body.String())
 	}
-	if msg, _ := decodeBody(t, rec)["message"].(string); msg == "" {
-		t.Fatalf("应带 message 说明")
+	if msg, _ := decodeBody(t, rec)["message"].(string); !strings.Contains(msg, "外接模式（无部署）") ||
+		strings.Contains(msg, "排队") || strings.Contains(msg, "尚未创建") {
+		t.Fatalf("外接模式 deploy/logs message = %q", msg)
 	}
 }
 

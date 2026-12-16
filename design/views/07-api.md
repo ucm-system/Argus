@@ -334,7 +334,7 @@ task:
 | `GET` | `/tasks/facets` | Excel 式列筛选的候选值：`status` / `submitter` / `runner` 各值**及计数**（同一套过滤参数） | 200 |
 | `GET` | `/tasks/{id}` | 详情 + attempt 列表 + 最新 attempt 的 runner 摘要 | 200 |
 | `POST` | `/tasks/{id}/cancel` | 取消（终止当前 runner → 执行 service-clean → 落 `canceled`，§7.6） | 202 |
-| `POST` | `/tasks/{id}/runners/{seq}/skip` | **手动跳过单个 runner**（D-84）：`pending|queued|preparing|running → skipped`（`status_reason=manual_skip`），Task 继续推进 `seq+1`；`running`/`preparing` 的先 foreground 删 Job。`role: clean` 不可跳 → 409 `CONFLICT detail.reason=clean_not_skippable`；已终态 → 409 `CONFLICT` | 202 |
+| `POST` | `/tasks/{id}/runners/{seq}/skip` | **手动跳过单个 runner**（D-84）：`pending|queued|preparing|running → skipped`（`status_reason=manual_skip`），Task 继续推进 `seq+1`；`running`/`preparing` 的先 foreground 删 Job。`role: clean` 不可跳 → 409 `CONFLICT detail.reason=clean_not_skippable`；已 skipped → 200 幂等；其他终态 → 409 `CONFLICT` | 202 |
 | `POST` | `/tasks/{id}/retry` | **整 Task 新 attempt**（全量重跑含 fresh deploy，D-69）；attempt 达上限 → 409 `ATTEMPT_EXHAUSTED` | 202 |
 | `POST` | `/tasks/{id}/clean` | **重放 service-clean**（泄漏兜底的 REST 形态，`argus clean --task` 的底层；§9.3 / D-72）：用落档的 deploy 导出重新拉起一次内置 service-clean Job。请求体可选 `{attempt?, force?}`（`attempt` 缺省 = 最后一个 attempt）。无部署 / 已有成功 clean 且未 `force` / Task 非终态 / 重放已在进行 → 409 `CONFLICT`；重放失败**不改 Task 终态**（只发 `cleanup_failed` 事件，复用 `runner_started/runner_finished`，无新事件类型） | 202 |
 | `GET` | `/tasks/{id}/events` | SSE（`Last-Event-ID`） | 200 |
@@ -420,9 +420,10 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 
 **`queues[].reason` 是自由文本，不是枚举**：取该队列里等得最久那条 PodGroup 的 `status.conditions[-1].message`（没有则 `.reason`），**原文透传**——它常是 K8s 调度器话术，硬映射成枚举会丢信息也会误判。结构化分类只在 `waiting.by_reason` 的键上；UI 展示队列原因时原样显示（等宽、可换行）。另：`volcano.stale`（**快照层**，不是每个队列一份）表示"上一次刷新成功、本次刷新失败"，**无时间阈值**；置位时仍 `available=false` + `queues=[]`，**降级绝不回放历史队列数字**。
 
-> v2 的 `waiting_reason` 是 4 值枚举（`slot_waiting` / `queue_full` / `insufficient_resources` / `gang_pending`，§6.9）：
-> v1 的 `precheck_gate` / `global_limit` 随门控+并发模型取消（D-32/D-69）——串行管道里等待前序 runner 的 runner
-> 处于 `pending`（不属排队），平台并发上限并入 `slot_waiting`。部署排队可见性由 `/tasks/{id}/deploy` 的
+> `waiting_reason` 是 5 值枚举（`slot_waiting` / `global_limit` / `queue_full` / `insufficient_resources` / `gang_pending`，§6.9）：
+> `global_limit` 保留表示平台全局并发达到 `AG_CONCURRENCY_MAX` 的等待（C-4.4）；`precheck_gate` 随门控模型取消（D-32/D-69）。
+> 串行管道里等待前序 runner 的 runner 处于 `pending`（**不属排队**，`/queue-status` 的 waiting 只统计真正等待调度的 `queued`）。
+> `by_reason` 固定覆盖全部 5 个键（含 `global_limit`），没有排队的键记 0。部署排队可见性由 `/tasks/{id}/deploy` 的
 > deploy-state 副本承载（D-70），不再有平台 `DEPLOYING` 阶段。
 
 ### 5.4 Admin
@@ -535,14 +536,14 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 （`AG_HARBOR_USERNAME` / `AG_HARBOR_PASSWORD`，由 K8s Secret 注入），**不回浏览器、不进平台
 `secrets` 表**。平台不托管镜像、不写镜像仓、不校验镜像存在性（§10.4：引用是不透明字符串）。
 
-**降级即数据**：未配置（`registry_not_configured`）、凭据无效（`auth_failed`）、证书校验失败
-（`tls_error`）、不可达 / 超时（`unreachable`）、上游异常（`upstream_error`）一律 **200 +
+**降级即数据**：未配置（`registry_not_configured`）、凭据无效或无权限（`auth_failed`）、证书校验失败
+（`tls_error`）、不可达 / 超时（`unreachable`）、上游异常（`upstream_error`）、仓库不存在（`not_found`）一律 **200 +
 `available:false` + `reason`**——选择器是增强不是依赖，前端拿不到列表就退回手填，绝不挡提交。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/images?keyword=&limit=` | 仓库树（`namespace` 目录 + `image` 仓库；标签不在树里）。关键字是**客户端**子串过滤（大小写不敏感，匹配仓库名与描述），`limit` 缺省 200 / 上限 1000（超限或非正整数 → 400）。仓库名命中 `AG_HARBOR_EXCLUDE_REPOSITORIES`（逗号分隔 glob，默认 `*/cache`）时从树里隐藏、且不占 `limit` 名额，隐藏数量见 `excluded_count`（#299：构建缓存仓库的 tag 是 sha256，不是可拉取版本）。一个仓库名同时是其他仓库前缀时，节点保持 `type=image` 且带 `children`（`is_leaf=false`），仍可选择。`truncated:true` = 命中 limit 或扫描页数上限仍有更多结果，提示收窄关键字。按 `(keyword, limit)` 缓存 `AG_HARBOR_CACHE_TTL`（默认 5m）+ 单飞 |
-| `GET` | `/images/tags?image=&page=` | 某个镜像（`project/repository`）某一页的标签名（去重）。`image` 必填（缺 → 400 `VALIDATION_ERROR`，`detail.field=image`），`page` 从 1 开始（非法 → 400）。`next_page` 缺省 = 没有下一页。按 `(image, page)` 缓存同一 TTL + 单飞。多级仓库名的 `/` 在 Harbor 路径里编码两次（`%252F`），否则 Harbor 路由会 404 |
+| `GET` | `/images/tags?image=&page=` | 某个镜像（`project/repository`）某一页的标签名（去重）。`image` 必填且必须是合法的 `project/repository` 仓库名（缺或语法非法 → 400 `VALIDATION_ERROR`，`detail.field=image`；不含 registry host/tag/digest），`page` 从 1 开始（非法 → 400）。仓库不存在 → 200 + `available:false, reason:not_found`（不误报为凭据问题）。`next_page` 缺省 = 没有下一页。按 `(image, page)` 缓存同一 TTL + 单飞。多级仓库名的 `/` 在 Harbor 路径里编码两次（`%252F`），否则 Harbor 路由会 404 |
 
 失败**不缓存**（下次请求重打 Harbor）。上游路径：仓库列表 `GET {harbor}/api/v2.0/repositories`
 （分页），全局接口不可用且给了关键字时回退 `GET {harbor}/api/v2.0/search?q=`；标签走
@@ -562,8 +563,9 @@ GET /api/v1/tasks?status=running,queued&limit=50&cursor=eyJ0cyI6...
 ```
 
 - `cursor` 不透明，服务端编码 `(submitted_at, id)` 倒序；客户端只回传。
-- `limit` 默认 50、上限 200。
-- 多值过滤用逗号；未知过滤字段返回 400。
+- `limit` 默认 50、上限 200；`page`/`page_size`（默认 20、上限 100）与 `cursor`/`limit` 互斥。
+- 多值过滤用逗号；未知过滤字段、非法状态枚举、非整数/越界的 `limit`/`page`/`page_size` 一律返回 400（不静默回退默认值）。
+- `submitter` 接受裸 subject 与 `user:<subject>` 两种写法，均按 `tasks.submitted_by` 的 `user:<subject>` 口径匹配。
 - 排序固定为提交时间倒序；runner 列表按 `(task_id, attempt_no, seq)`。
 
 ---
@@ -586,7 +588,7 @@ data: {"seq":43,"type":"runner_finished","task_id":"t-20261110-0001","attempt_no
 
 | 项 | 规则 |
 |---|---|
-| 回放 | 从 `Last-Event-ID+1` 开始；窗口 24h、单次 ≤1000 条；越窗发 `event: resync_required`，客户端整页重建 |
+| 回放 | 请求带 `Last-Event-ID` 时从 `seq+1` 开始；缺省不回放（只推实时事件），显式 `0` 从头回放，非整数/负数返回 400 `VALIDATION_ERROR`；窗口 24h、单次 ≤1000 条；越窗发 `event: resync_required`，客户端整页重建 |
 | 心跳 | 15s 一行 `: ping` |
 | 断开 | 服务端 60s 无事件或客户端断开即释放；客户端指数退避重连（1/2/4/8/30s） |
 | 并发 | 同一用户同一 Task 的连接上限（P1 限流位），超限返回 429 |
@@ -607,7 +609,7 @@ data: {"seq":43,"type":"runner_finished","task_id":"t-20261110-0001","attempt_no
 |---|---|---|---|
 | `cancel task` | 非终态 | 202 + `{task_id,status:"cancelling"}` | 已是 `cancelling/canceled` 返回 200 同状态 |
 | `skip runner`（`POST /tasks/{id}/runners/{seq}/skip`，D-84） | Task 非终态；runner 非终态；`role ≠ clean` | 202 + `{task_id, attempt_no, seq, status:"skipped", reason:"manual_skip"}` | 已 `skipped` → 200 同状态；其他终态 → 409 `CONFLICT`；`clean` → 409 `CONFLICT detail.reason=clean_not_skippable` |
-| `retry task` | Task 终态且未达 attempt 上限 | 202 + `{task_id, attempt_no, status:"queued"}`（新 attempt 全量重跑含 fresh deploy） | attempt 达上限 → 409 `ATTEMPT_EXHAUSTED`；已在执行 → 409 `CONFLICT` |
+| `retry task` | Task 终态且未达 attempt 上限（`canceled` 不可重试） | 202 + `{task_id, attempt_no, status:"queued"}`（新 attempt 全量重跑含 fresh deploy） | attempt 达上限 → 409 `ATTEMPT_EXHAUSTED`；未结束或已取消 → 409 `CONFLICT` |
 | `replay clean`（`POST /tasks/{id}/clean`） | 目标 attempt 含部署、无成功 clean 记录（或显式 `force`）、Task 终态 | 202 + `{task_id, attempt_no, runner:{seq,name,status}}`（重放执行定位） | 无部署 `no_deploy` / `provider=existing`（无可拆除对象）`nothing_to_clean` / 已有成功记录 `clean_already_verified`（未 force）/ 非终态 `task_running` / 重放进行中 `clean_replay_in_progress` → 409 `CONFLICT`；重放失败不改终态，可再次重放 |
 
 取消与自然结束竞态：服务端以先落库状态为准，客户端以 SSE 推送为最终结果（不做乐观更新）。
@@ -627,7 +629,7 @@ data: {"seq":43,"type":"runner_finished","task_id":"t-20261110-0001","attempt_no
 | 单 Task runner 数 | 200（`TASK_TOO_LARGE`） |
 | 单 Task attempt 数 | 默认 3（`POST /tasks/{id}/retry` 超限 409 `ATTEMPT_EXHAUSTED`，§12.7） |
 | 全局并发 runner 数 | 20（排队不拒绝，返回 `waiting_reason`） |
-| 请求体 | 1 MiB（413 + `VALIDATION_ERROR`） |
+| 请求体 | 1 MiB（应用入口统一强制，413 + JSON `VALIDATION_ERROR`；生产 ingress 的 `proxy-body-size` 关闭转发超限，避免 nginx HTML 413，见 values-production.example.yaml） |
 
 ---
 

@@ -24,7 +24,7 @@ import { cn } from '@/lib/utils'
  *
  * 自明性（2026-12-01 识图审计）：
  *  - KPI 四卡是**真入口**：点进行中 → 列表筛执行中，点排队 → 集群页（卡内就有 runner 名与「看队列」），
- *    点成功率 → 列表筛失败，点 Runner 数 → Runner 目录；hover 有底色，不再"长得像入口却不可点"；
+ *    点成功率 → 列表筛全部终态（含已取消），点 Runner 数 → Runner 目录；hover 有底色，不再"长得像入口却不可点"；
  *  - 排队信息只出现一次（在 KPI 卡里），不再有全宽横幅；
  *  - 没有教用户看界面的话——刷新机制一句话都不解释，更新时间缩进角落。
  */
@@ -110,8 +110,8 @@ export function DashboardPage() {
             <KpiLink
               label="终态成功率"
               value={stats?.success_rate == null ? '—' : `${Math.round(stats.success_rate * 100)}%`}
-              to="/?status=failed,service_unavailable"
-              hint="成功 / 已结束 Task"
+              to="/?status=succeeded,failed,service_unavailable,canceled"
+              hint="成功 / 已结束 Task（含取消）"
             />
             <KpiLink label="已注册 Runner" value={stats ? formatNumber(stats.runner_count) : '—'} to="/runners" dataTestId="go-runners" />
           </>

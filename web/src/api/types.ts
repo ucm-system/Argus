@@ -119,8 +119,13 @@ export type AttemptStatus = 'running' | 'succeeded' | 'failed' | 'canceled'
 /** `AttemptTrigger`：`initial` 首次执行；`retry` 由 POST /tasks/{id}/retry 产生（fresh deploy）。 */
 export type AttemptTrigger = 'initial' | 'retry'
 
-/** `WaitingReason`（v2 4 值，D-32/D-69：precheck_gate / global_limit 已随门控取消）。 */
-export type WaitingReason = 'slot_waiting' | 'queue_full' | 'insufficient_resources' | 'gang_pending'
+/** `WaitingReason`（v2 5 值，D-32/D-69：precheck_gate 已随门控取消；global_limit 是平台全局并发等待）。 */
+export type WaitingReason =
+  | 'slot_waiting'
+  | 'global_limit'
+  | 'queue_full'
+  | 'insufficient_resources'
+  | 'gang_pending'
 
 /** `SkippedReason`：SKIPPED 表示"没跑"，必须带 reason（D-06）；`manual_skip` 是 operator 显式跳过（D-84）。 */
 export type SkippedReason = 'upstream_abort' | 'canceled' | 'manual_skip'
@@ -740,7 +745,7 @@ export interface ImageTreeNode {
 /** `ImageTree` schema：`GET /images` 的应答。`available:false` 不是错误（降级即数据）。 */
 export interface ImageTree {
   available: boolean
-  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error'
+  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error' | 'not_found'
   message?: string
   /** 配置里的 Harbor baseURL（`scheme://host`，不含凭据） */
   registry?: string
@@ -757,7 +762,7 @@ export interface ImageTree {
 /** `ImageTags` schema：`GET /images/tags` 的应答。`next_page` 缺省 = 没有下一页。 */
 export interface ImageTags {
   available: boolean
-  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error'
+  reason?: 'registry_not_configured' | 'auth_failed' | 'tls_error' | 'unreachable' | 'upstream_error' | 'not_found'
   message?: string
   registry?: string
   image?: string
@@ -798,9 +803,10 @@ export interface PlatformSlots {
   endpoints?: EndpointSlot[]
 }
 
-/** `WaitingReasonCounts` schema：四个取值都必填，没有排队记 0（不省略键）。 */
+/** `WaitingReasonCounts` schema：五个取值都必填，没有排队记 0（不省略键）。 */
 export interface WaitingReasonCounts {
   slot_waiting: number
+  global_limit: number
   queue_full: number
   insufficient_resources: number
   gang_pending: number

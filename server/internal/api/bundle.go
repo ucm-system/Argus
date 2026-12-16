@@ -2,7 +2,6 @@ package api
 
 import (
 	"archive/zip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -46,14 +44,27 @@ const (
 	bundleMaxDeployPods = 20
 )
 
-// bundleFile 是包内一个条目（source 三者其一：disk / bytes / temp）。
+// bundleFile 是包内一个条目（source 三者其一：disk / bytes / concatLogs）。
 type bundleFile struct {
 	name       string
 	disk       string   // 磁盘绝对路径
 	concatLogs []string // 非空时按序拼接这些日志文件
 	bytes      []byte   // 内存内容
 	truncated  bool
-	size       int64
+	size       int64 // disk 来源：实际写入字节数（截断后）；其它来源由 finalize 计算
+}
+
+// bundleInputs 是打包所需的、已从 store 预取的只读数据。
+// 与数据库解耦，测试可直接构造（issue #344）。
+type bundleInputs struct {
+	Task          *store.Task
+	Events        []store.Event
+	EventsErr     error
+	Artifacts     []store.Artifact
+	ArtifactsErr  error
+	Runs          []store.RunnerRun // 全 Task 的 runner 执行记录（runner 日志）
+	DeployRuns    []store.RunnerRun // 当前 attempt 的执行记录（部署 Pod 日志）
+	DeployRunsErr error
 }
 
 // bundleManifest 是 MANIFEST.json 的结构。
@@ -121,12 +132,31 @@ func (s *Server) handleTaskBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	inputs := bundleInputs{Task: task}
+	inputs.Events, inputs.EventsErr = s.st.Events.AllByTask(ctx, nil, task.ID)
+	inputs.Artifacts, inputs.ArtifactsErr = s.st.Artifacts.ListByTask(ctx, nil, task.ID)
+	inputs.Runs, _ = s.st.RunnerRuns.ListByTask(ctx, nil, task.ID)
+	attemptNo := task.CurrentAttempt
+	if attemptNo < 1 {
+		attemptNo = 1
+	}
+	inputs.DeployRuns, inputs.DeployRunsErr = s.st.RunnerRuns.ListByAttempt(ctx, nil, task.ID, attemptNo)
+
+	now := s.now().UTC()
+	files, man := s.assembleTaskBundle(inputs, now)
+	s.writeBundleArchive(w, files, man, now)
+}
+
+// assembleTaskBundle 收集实际要打进 zip 的条目并生成 MANIFEST（不写响应，便于无 DB 测试）。
+// MANIFEST.files / counts.files 统一由 finalizeBundleManifest 从最终条目生成。
+func (s *Server) assembleTaskBundle(in bundleInputs, now time.Time) ([]bundleFile, bundleManifest) {
+	task := in.Task
 	man := bundleManifest{
 		FormatVersion: bundleFormatVersion,
 		TaskID:        task.ID,
 		State:         task.Status,
 		Terminal:      domain.TerminalTaskStatus(domain.TaskStatus(task.Status)),
-		GeneratedAt:   s.now().UTC().Format(time.RFC3339),
+		GeneratedAt:   now.UTC().Format(time.RFC3339),
 		Counts:        map[string]int{},
 		Files:         []bundleEntry{},
 		Missing:       []bundleMiss{},
@@ -147,7 +177,6 @@ func (s *Server) handleTaskBundle(w http.ResponseWriter, r *http.Request) {
 			bf.truncated = true
 			bf.size = max
 		}
-		man.Counts["files"]++
 		files = append(files, bf)
 	}
 
@@ -157,36 +186,38 @@ func (s *Server) handleTaskBundle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// events.jsonl：库是权威，按 seq 升序；敏感键打码。
-	var events []store.Event
-	if evs, err := s.st.Events.AllByTask(ctx, nil, task.ID); err == nil {
-		events = evs
-	} else {
+	eventsCount := 0
+	if in.EventsErr != nil {
 		addMissing("events.jsonl", "events_query_failed")
-	}
-	var evBuf strings.Builder
-	for _, ev := range events {
-		var payload any
-		if len(ev.Payload) > 0 {
-			_ = json.Unmarshal(ev.Payload, &payload)
-			payload = redactSecrets(payload)
+	} else {
+		events := in.Events
+		eventsCount = len(events)
+		var evBuf strings.Builder
+		for _, ev := range events {
+			var payload any
+			if len(ev.Payload) > 0 {
+				_ = json.Unmarshal(ev.Payload, &payload)
+				payload = redactSecrets(payload)
+			}
+			line, _ := json.Marshal(map[string]any{
+				"seq": ev.Seq, "type": ev.Type, "task_id": ev.TaskID,
+				"attempt_no": ev.AttemptNo, "runner_seq": ev.RunnerSeq,
+				"from": ev.FromStatus, "to": ev.ToStatus, "reason": ev.Reason,
+				"actor": ev.Actor, "at": ev.CreatedAt.UTC(), "payload": payload,
+			})
+			evBuf.Write(line)
+			evBuf.WriteByte('\n')
 		}
-		line, _ := json.Marshal(map[string]any{
-			"seq": ev.Seq, "type": ev.Type, "task_id": ev.TaskID,
-			"attempt_no": ev.AttemptNo, "runner_seq": ev.RunnerSeq,
-			"from": ev.FromStatus, "to": ev.ToStatus, "reason": ev.Reason,
-			"actor": ev.Actor, "at": ev.CreatedAt.UTC(), "payload": payload,
-		})
-		evBuf.Write(line)
-		evBuf.WriteByte('\n')
+		raw := []byte(evBuf.String())
+		files = append(files, bundleFile{name: "events.jsonl", bytes: raw, size: int64(len(raw))})
 	}
-	man.Counts["events"] = len(events)
-	files = append(files, bundleFile{name: "events.jsonl", bytes: []byte(evBuf.String()), size: int64(evBuf.Len())})
+	man.Counts["events"] = eventsCount
 
 	// 产物索引与逐条产物。
-	rows, err := s.st.Artifacts.ListByTask(ctx, nil, task.ID)
-	if err != nil {
+	if in.ArtifactsErr != nil {
 		addMissing("artifacts/index.json", "artifacts_query_failed")
 	} else {
+		rows := in.Artifacts
 		idx, _ := json.Marshal(groupArtifacts(rows))
 		files = append(files, bundleFile{name: "artifacts/index.json", bytes: idx, size: int64(len(idx))})
 		for _, a := range rows {
@@ -205,8 +236,8 @@ func (s *Server) handleTaskBundle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 新布局 exports/<可读执行名>.exports.env。
-	if files, rerr := os.ReadDir(filepath.Join(s.cfg.StorageRoot, task.ID, "exports")); rerr == nil {
-		for _, f := range files {
+	if exportEntries, rerr := os.ReadDir(filepath.Join(s.cfg.StorageRoot, task.ID, "exports")); rerr == nil {
+		for _, f := range exportEntries {
 			if !f.IsDir() && strings.HasSuffix(f.Name(), ".exports.env") {
 				addDisk("exports/"+f.Name(), filepath.Join(s.cfg.StorageRoot, task.ID, "exports", f.Name()), 0)
 			}
@@ -237,44 +268,61 @@ func (s *Server) handleTaskBundle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// runner 日志（attempts/<n>/runners/<seq>/logs/stdout.log）。
-	runs, rerr := s.st.RunnerRuns.ListByTask(ctx, nil, task.ID)
-	if rerr == nil {
-		for _, rr := range runs {
-			logPath := filepath.Join(s.runnerDirForRun(&rr), "logs", orchestrator.AttemptLogFileName)
-			name := fmt.Sprintf("logs/attempts/%d/runners/%d.log", rr.AttemptNo, rr.Seq)
-			if artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name) != "" {
-				name = "logs/runners/" + artifactpath.RunnerSegment(rr.Name) + ".log"
-			}
-			if _, err := os.Stat(logPath); err != nil {
-				addMissing(name, "log_not_captured")
-				continue
-			}
-			man.Counts["runner_logs"]++
-			addDisk(name, logPath, 0)
+	for _, rr := range in.Runs {
+		logPath := filepath.Join(s.runnerDirForRun(&rr), "logs", orchestrator.AttemptLogFileName)
+		name := fmt.Sprintf("logs/attempts/%d/runners/%d.log", rr.AttemptNo, rr.Seq)
+		if artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name) != "" {
+			name = "logs/runners/" + artifactpath.RunnerSegment(rr.Name) + ".log"
 		}
+		if _, err := os.Stat(logPath); err != nil {
+			addMissing(name, "log_not_captured")
+			continue
+		}
+		man.Counts["runner_logs"]++
+		addDisk(name, logPath, 0)
 	}
 
 	// 部署 Pod 日志（attempts/<n>/runners/<deploy_seq>/logs/<pod>.log，只取可得部分）。
-	s.appendDeployLogs(ctx, task, &files, &man)
+	if in.DeployRunsErr == nil {
+		var deploy *store.RunnerRun
+		for i := range in.DeployRuns {
+			if in.DeployRuns[i].Role == domain.RoleDeploy {
+				deploy = &in.DeployRuns[i]
+				break
+			}
+		}
+		if deploy != nil {
+			s.appendDeployLogs(deploy, &files)
+		}
+	}
 
-	// MANIFEST.json 永远是第一个条目。
+	// 所有条目都已归集：从这里统一生成 MANIFEST.files 与 counts.files。
+	files = finalizeBundleManifest(&man, files)
+	return files, man
+}
+
+// writeBundleArchive 把 MANIFEST.json 作为第一个 zip 条目写出，随后写全部内容条目。
+func (s *Server) writeBundleArchive(w http.ResponseWriter, files []bundleFile, man bundleManifest, now time.Time) {
 	manBytes, _ := json.MarshalIndent(man, "", "  ")
-	files = append([]bundleFile{{name: "MANIFEST.json", bytes: manBytes, size: int64(len(manBytes))}}, files...)
+	entries := make([]bundleFile, 0, len(files)+1)
+	entries = append(entries, bundleFile{name: "MANIFEST.json", bytes: manBytes, size: int64(len(manBytes))})
+	entries = append(entries, files...)
 
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", task.ID+"-bundle.zip"))
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", man.TaskID+"-bundle.zip"))
 	w.WriteHeader(http.StatusOK)
 
 	zw := zip.NewWriter(w)
-	for _, bf := range files {
+	for _, bf := range entries {
 		hdr := &zip.FileHeader{Name: bf.name, Method: zip.Deflate}
-		hdr.Modified = s.now()
+		hdr.Modified = now
 		fw, err := zw.CreateHeader(hdr)
 		if err != nil {
+			_ = zw.Close()
 			return
 		}
-		if err := s.writeBundleEntry(fw, bf); err != nil {
-			s.logger.Warn("bundle 条目写入失败", "err", err, "entry", bf.name, "task_id", task.ID)
+		if err := s.writeBundleEntry(fw, bf); err != nil && s.logger != nil {
+			s.logger.Warn("bundle 条目写入失败", "err", err, "entry", bf.name, "task_id", man.TaskID)
 		}
 	}
 	_ = zw.Close()
@@ -305,7 +353,7 @@ func pathBase(rel string) string {
 
 // writeBundleEntry 把一个条目写进 zip（disk 截断 / concat / bytes 三种来源）。
 func (s *Server) writeBundleEntry(w io.Writer, bf bundleFile) error {
-	if len(bf.bytes) > 0 {
+	if bf.bytes != nil {
 		_, err := w.Write(bf.bytes)
 		return err
 	}
@@ -336,33 +384,95 @@ func (s *Server) writeBundleEntry(w io.Writer, bf bundleFile) error {
 	return err
 }
 
-// appendDeployLogs 把部署 Pod 日志的当前可得部分加进包（logs/deploy/<pod>.log）。
-func (s *Server) appendDeployLogs(ctx context.Context, task *store.Task, files *[]bundleFile, man *bundleManifest) {
-	if s.cfg.StorageRoot == "" {
-		return
-	}
-	attemptNo := task.CurrentAttempt
-	if attemptNo < 1 {
-		attemptNo = 1
-	}
-	runs, err := s.st.RunnerRuns.ListByAttempt(ctx, nil, task.ID, attemptNo)
-	if err != nil {
-		return
-	}
-	var deploy *store.RunnerRun
-	for i := range runs {
-		if runs[i].Role == domain.RoleDeploy {
-			deploy = &runs[i]
-			break
+// finalizeBundleManifest 根据最终要写入 zip 的条目重建 MANIFEST.files 与 counts.files。
+//
+// 约定（issue #344）：
+//   - MANIFEST.json 永远是 zip 的第一个条目，但不列入 files[]（否则它的摘要要包含自身）；
+//   - 其余每个实际写入 zip 的条目恰好出现一次（同名条目只保留第一个，避免重复条目）；
+//   - size_bytes/sha256 按实际写入内容计算：磁盘文件截断时只哈希前 size 字节；
+//   - 哈希失败的条目不写入 zip，转入 missing[]（reason=file_not_readable），保持两边一致。
+func finalizeBundleManifest(man *bundleManifest, files []bundleFile) []bundleFile {
+	kept := make([]bundleFile, 0, len(files))
+	entries := make([]bundleEntry, 0, len(files))
+	seen := make(map[string]bool, len(files))
+	for _, bf := range files {
+		if bf.name == "MANIFEST.json" || seen[bf.name] {
+			continue
 		}
+		sum, size, err := hashBundleFile(bf)
+		if err != nil {
+			man.Missing = append(man.Missing, bundleMiss{Path: bf.name, Reason: "file_not_readable"})
+			continue
+		}
+		seen[bf.name] = true
+		kept = append(kept, bf)
+		entries = append(entries, bundleEntry{
+			Path:      bf.name,
+			SizeBytes: size,
+			Truncated: bf.truncated,
+			SHA256:    strPtr(sum),
+		})
 	}
-	if deploy == nil {
+	man.Files = entries
+	man.Counts["files"] = len(entries)
+	return kept
+}
+
+// hashBundleFile 按 writeBundleEntry 的同一口径读取条目内容并计算 size/sha256。
+func hashBundleFile(bf bundleFile) (string, int64, error) {
+	h := sha256.New()
+	if bf.bytes != nil || (bf.disk == "" && len(bf.concatLogs) == 0) {
+		if _, err := h.Write(bf.bytes); err != nil {
+			return "", 0, err
+		}
+		return hex.EncodeToString(h.Sum(nil)), int64(len(bf.bytes)), nil
+	}
+	if len(bf.concatLogs) > 0 {
+		var total int64
+		for _, p := range bf.concatLogs {
+			f, err := os.Open(p)
+			if err != nil {
+				continue // 与 writeBundleEntry 一致：打不开的拼接源跳过
+			}
+			n, cerr := io.Copy(h, f)
+			_ = f.Close()
+			if cerr != nil {
+				return "", 0, cerr
+			}
+			total += n
+		}
+		return hex.EncodeToString(h.Sum(nil)), total, nil
+	}
+	f, err := os.Open(bf.disk)
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = f.Close() }()
+	var src io.Reader = f
+	if bf.truncated && bf.size > 0 {
+		src = io.LimitReader(f, bf.size)
+	}
+	n, err := io.Copy(h, src)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// appendDeployLogs 把部署 Pod 日志的当前可得部分加进包（logs/deploy/<pod>.log）。
+// 只把条目交给 files：MANIFEST.files/counts.files 由 finalizeBundleManifest 统一生成，
+// 这里不再直接 append man.Files（旧实现会造成重复/与实际条目不一致）。
+func (s *Server) appendDeployLogs(deploy *store.RunnerRun, files *[]bundleFile) {
+	if s.cfg == nil || s.cfg.StorageRoot == "" || deploy == nil {
 		return
 	}
 	logsDir := filepath.Join(s.runnerDirForRun(deploy), "logs")
 	pods := listDeployPods(logsDir)
 	count := 0
 	for _, pod := range pods {
+		if count >= bundleMaxDeployPods {
+			break
+		}
 		// 多容器 Pod 每个容器一条流，各打一个文件（<pod>.<container>.log）；只打默认容器会让它们整段缺席。
 		for _, stream := range deployPodStreams(logsDir, pod) {
 			if count >= bundleMaxDeployPods {
@@ -375,16 +485,9 @@ func (s *Server) appendDeployLogs(ctx context.Context, task *store.Task, files *
 			if stream.container != "" {
 				name = pod + "." + stream.container
 			}
-			sum := sha256.Sum256([]byte(text))
-			man.Files = append(man.Files, bundleEntry{
-				Path: "logs/deploy/" + name + ".log", SizeBytes: int64(len(text)),
-				SHA256: strPtr(hex.EncodeToString(sum[:])),
-			})
 			*files = append(*files, bundleFile{name: "logs/deploy/" + name + ".log", bytes: []byte(text), size: int64(len(text))})
 		}
 	}
 }
 
 func strPtr(s string) *string { return &s }
-
-var _ = strconv.Itoa

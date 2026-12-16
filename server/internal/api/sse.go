@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -42,14 +43,28 @@ func (s *Server) handleTaskEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	lastSeq, hasCursor, err := sseLastEventID(r)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	if !hasCursor {
+		// 契约（openapi Last-Event-ID）：缺省表示不回放、只推实时事件。起点取当前最大
+		// seq，后续轮询只拿 seq 更大的新事件；显式传 0 才表示从头回放（#351）。
+		latest, lerr := s.st.Events.LatestSeq(ctx, nil, taskID)
+		if lerr != nil {
+			s.failErr(w, r, lerr)
+			return
+		}
+		lastSeq = latest
+	}
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		fail(w, r, http.StatusInternalServerError, domain.CodeInternalError,
 			"响应不支持流式", nil, false)
 		return
 	}
-
-	lastSeq := sseLastEventID(r)
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -131,16 +146,27 @@ func (s *Server) handleTaskEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sseLastEventID 从 Last-Event-ID 头或 ?last_event_id= 取起点 seq。
-func sseLastEventID(r *http.Request) int64 {
-	raw := r.Header.Get("Last-Event-ID")
-	if raw == "" {
-		raw = r.URL.Query().Get("last_event_id")
+// sseLastEventID 从 Last-Event-ID 头（兼容 ?last_event_id=）取起点 seq。
+// 返回值 hasCursor=false 表示完全缺省（不回放）；显式 0 是合法 cursor（从头回放）。
+// 非整数 / 负数返回 400 VALIDATION_ERROR，不再静默当 0（#351）。
+func sseLastEventID(r *http.Request) (last int64, hasCursor bool, err error) {
+	raw := r.Header.Values("Last-Event-ID")
+	if len(raw) == 0 {
+		raw = r.URL.Query()["last_event_id"]
 	}
-	if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
-		return n
+	if len(raw) == 0 {
+		return 0, false, nil
 	}
-	return 0
+	value := strings.TrimSpace(raw[0])
+	if value == "" {
+		return 0, false, nil
+	}
+	n, perr := strconv.ParseInt(value, 10, 64)
+	if perr != nil || n < 0 {
+		return 0, false, domain.NewFailureError(domain.CodeValidationError,
+			"Last-Event-ID 必须是非负整数", map[string]any{"last_event_id": value})
+	}
+	return n, true, nil
 }
 
 // writeSSE 按 07 §7 的格式写一条事件：id / event / data 三行 + 空行。

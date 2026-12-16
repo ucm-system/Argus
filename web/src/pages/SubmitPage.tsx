@@ -247,12 +247,23 @@ export function SubmitPage() {
           // D-79：exist-deploy 属「已有服务」形态；其余 deploy runner 落「平台部署」
           setSourceMode(t.deploy!.runner === 'exist-deploy' ? 'service' : 'deploy')
         } else {
-          // 外接（或历史数据无 deploy）：回填 service 三元组；两者都没有时落外接模式
-          setDeployRunnerName('')
+          // 外接（或历史数据无 deploy）：回填 service 三元组；两者都没有时落外接模式。
           setSourceMode('service')
           setServiceUrl(t.service?.url ?? '')
           setModelName(t.service?.model_name ?? '')
           setModelPath(t.service?.model_path ?? '')
+          if (existDeployRunner && t.service) {
+            // D-79：目录里有内置 exist-deploy 时，「已有服务」表单读的是它的 deploy.input
+            // （JSONL），不是下面这组兼容三元组 state。只填三元组会被自动补选切到
+            // exist-deploy 的空表单；这里把原值映射成一条 JSONL 输入并直接选中它。
+            const input: Record<string, string> = { url: t.service.url }
+            if (t.service.model_name !== undefined) input.model_name = t.service.model_name
+            if (t.service.model_path !== undefined) input.model_path = t.service.model_path
+            setDeployInputs((prev) => ({ ...prev, [existDeployRunner.name]: JSON.stringify(input) }))
+            setDeployRunnerName(existDeployRunner.name)
+          } else {
+            setDeployRunnerName('')
+          }
         }
         setPrecheck(t.precheck === 'off' ? 'off' : 'auto')
         setEnvRows(Object.entries(t.env ?? {}).map(([key, value]) => ({ key, value: String(value ?? '') })))

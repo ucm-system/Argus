@@ -185,6 +185,9 @@ func (s *Server) Handler() http.Handler {
 	r.Post("/auth/logout", s.handleAuthLogout)
 
 	r.Route(s.cfg.APIPrefix, func(r chi.Router) {
+		r.NotFound(s.handleAPINotFound)
+		r.MethodNotAllowed(s.handleAPIMethodNotAllowed)
+		r.Use(s.middlewareAPIBodyLimit)
 		r.Use(s.middlewareAuth)
 
 		r.Get("/meta", s.handleMeta)
@@ -299,6 +302,10 @@ func (s *Server) Handler() http.Handler {
 	if s.webui != nil {
 		r.Handle("/*", s.staticHandler())
 	}
+	// 未命中的路径 / 不支持的方法也走统一 JSON 错误信封（#346）；API 前缀下的
+	// NotFound/MethodNotAllowed 由上面的子路由与静态回退兜底。
+	r.NotFound(s.handleAPINotFound)
+	r.MethodNotAllowed(s.handleAPIMethodNotAllowed)
 	return r
 }
 
@@ -335,6 +342,33 @@ func (s *Server) middlewareRecover(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// middlewareAPIBodyLimit 在 API 入口统一限制请求体为 1 MiB（07 §9）。
+// Content-Length 已超限时直接返回 JSON 413，避免先读入超大 body；未知长度（chunked）
+// 交给 MaxBytesReader 在读取时报 MaxBytesError，由各解码器映射为同一个 JSON 信封。
+func (s *Server) middlewareAPIBodyLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > maxBodyBytes {
+			fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
+				"请求体超过 1 MiB", map[string]any{"limit_bytes": maxBodyBytes}, false)
+			return
+		}
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleAPINotFound(w http.ResponseWriter, r *http.Request) {
+	fail(w, r, http.StatusNotFound, domain.CodeNotFound, "接口不存在",
+		map[string]any{"path": r.URL.Path}, false)
+}
+
+func (s *Server) handleAPIMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	fail(w, r, http.StatusMethodNotAllowed, domain.CodeValidationError, "该接口不支持此 HTTP 方法",
+		map[string]any{"method": r.Method, "path": r.URL.Path}, false)
 }
 
 // statusRecorder 记录状态码与字节数，供访问日志使用。
@@ -396,7 +430,7 @@ func (s *Server) staticHandler() http.Handler {
 	fileServer := http.FileServer(http.FS(s.webui))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, s.cfg.APIPrefix) {
-			http.NotFound(w, r)
+			s.handleAPINotFound(w, r)
 			return
 		}
 		if r.URL.Path != "/" {

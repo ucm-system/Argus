@@ -221,6 +221,14 @@ func renderWithWarnings(spec ports.JobSpec, tmpOverride string) (*batchv1.Job, [
 		LabelManaged: "true",
 		LabelJobID:   jobID,
 	}
+	// Pod 模板必须同步 Job 的平台定位标签：runner Pod 快照按 task/attempt/runner-seq
+	// 查 Pod，只靠 controller 注入的 job-name 找不到它（#340）。spec.Labels 的自定义
+	// 标签与 role/runner 名也一并带到 Pod，Job 仍是它们的第一来源。
+	for k, v := range labels {
+		if _, exists := podLabels[k]; !exists {
+			podLabels[k] = v
+		}
+	}
 	podAnnotations := map[string]string{
 		AnnRunnerKey: runnerKey(spec.TaskID, spec.AttemptNo, spec.Seq),
 	}

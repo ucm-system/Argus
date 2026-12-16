@@ -101,6 +101,7 @@ import type {
   TaskStatus,
   ValidationIssue,
   WaitingReason,
+  WaitingReasonCounts,
   WaitingTask,
 } from './types'
 import { normalizeRunner } from './normalize'
@@ -3007,7 +3008,13 @@ export const mockApi: Api = {
         })
       }
     }
-    const byReason = { slot_waiting: 0, queue_full: 0, insufficient_resources: 0, gang_pending: 0 }
+    const byReason: WaitingReasonCounts = {
+      slot_waiting: 0,
+      global_limit: 0,
+      queue_full: 0,
+      insufficient_resources: 0,
+      gang_pending: 0,
+    }
     for (const runner of waitingRunners) byReason[runner.waiting_reason] += 1
 
     const active = Object.values(state.tasks).filter((t) => t.status === 'running').length

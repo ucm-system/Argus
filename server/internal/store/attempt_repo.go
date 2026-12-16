@@ -122,8 +122,8 @@ func (r *AttemptRepo) Create(ctx context.Context, tx pgx.Tx, p CreateAttemptPara
 		Trigger:   trigger,
 	}
 	_, err := r.s.db(tx).Exec(ctx, `
-		INSERT INTO task_attempts (task_id, attempt_no, status, trigger)
-		VALUES ($1,$2,$3,$4)`,
+		INSERT INTO task_attempts (task_id, attempt_no, status, trigger, started_at)
+		VALUES ($1,$2,$3,$4,now())`,
 		a.TaskID, a.AttemptNo, a.Status, trigger)
 	if err != nil {
 		return nil, fmt.Errorf("store: insert attempt %s#%d: %w", a.TaskID, a.AttemptNo, err)

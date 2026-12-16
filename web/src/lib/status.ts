@@ -48,9 +48,10 @@ export const DEPLOY_STATE_META: Record<DeployState, StatusMeta> = {
   blocked: { label: '被阻塞', tone: 'err' },
 }
 
-/** 排队原因的中文枚举（v2 4 值，D-32/D-69：precheck_gate / global_limit 已取消）。 */
+/** 排队原因的中文枚举（v2 5 值，D-32/D-69：precheck_gate 已取消；global_limit 保留）。 */
 export const WAITING_REASON_CN: Record<WaitingReason, string> = {
   slot_waiting: '端点被占用或平台并发已满',
+  global_limit: '全局并发已满',
   queue_full: '队列已满',
   insufficient_resources: '资源不足',
   gang_pending: 'gang 未满足',

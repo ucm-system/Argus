@@ -978,7 +978,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 | `exports.harvested` | attempt_no、runner_seq、keys[]、落档路径（§5.12） |
 | `deploy.state_changed` | attempt_no、deploy-state `phase`（含 `queued`）、水位计数与原因原文（**无位次**，D-46）、已等待时长、pod 数、message（源自 deploy-state.json 副本，非平台轮询 Genet） |
 | `clean.finished` / `task.finished` | 结果与计数（`cleanup_failed` 标志） |
-| `report.written` | 报告路径 |
+| `report.written` | 报告写入成功后只发一次；载荷 `{path: "report.json"}` 用 Task 目录内相对路径（不含内部存储绝对路径） |
 | `resync_required` | 回放越窗，客户端整页重建（C-9.2） |
 
 事件只描述事实，不携带凭据；`payload` 里禁止出现 secret 值。**日志内容不走 SSE**（会把它变成大流量通道），日志走独立的流式读取接口（C-7.5）。

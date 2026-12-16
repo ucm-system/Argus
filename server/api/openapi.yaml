@@ -63,7 +63,8 @@ info:
     统一信封 `{code, message, detail, retryable, trace_id}`（07 §3、C-8.1），`code` 只取附录 D（v2）的枚举，
     HTTP 状态按 07 §3 的映射表；校验失败的 `detail.issues[] = [{path, code, message}]`，`path` 形如
     `runners[2].input`（jsonl 校验失败带行号）。**设计里没有 422**：结构与引用类校验一律 400
-    `VALIDATION_ERROR`，故本文件不声明 422。
+    `VALIDATION_ERROR`，故本文件不声明 422。未知 API 路径（404）、不支持的方法（405）、超过 1 MiB 的请求体（413）
+    也返回同一个 JSON 信封；面向调用方的 `message` 不泄露 Go 内部类型。
 
     # 分页
 
@@ -74,7 +75,8 @@ info:
     # SSE
 
     `GET /api/v1/tasks/{task_id}/events` 返回 `text/event-stream`：`id` 为事件 `seq`，客户端带
-    `Last-Event-ID` 从 `seq+1` 回放；窗口 24h、单次 ≤1000 条，越窗先发 `resync_required`；心跳 15s 一行
+    `Last-Event-ID` 从 `seq+1` 回放；缺省不回放（只推实时），显式 `0` 从头回放，非法值 400；
+    窗口 24h、单次 ≤1000 条，越窗先发 `resync_required`；心跳 15s 一行
     `: ping`；60s 无事件即断开（07 §7、C-9.2）。
 
   license:
@@ -518,6 +520,8 @@ paths:
         07 §5.1、§6：过滤 `status`、`submitter`、`runner`；游标编码 `(submitted_at, id)` 倒序，
         客户端只回传不解析；**排序固定**，没有 `sort` 参数（07 §6「排序固定为提交时间倒序」）。
         未知过滤字段返回 400（07 §6）。多值过滤用逗号：`status=running,queued`。
+        `status` 必须是合法 `TaskStatus`；`limit`/`page`/`page_size` 必须是范围内的整数，超界或非法返回 400
+        （不静默回退默认值）。offset 分页 `page`/`page_size` 与游标分页 `cursor`/`limit` 互斥，混用返回 400。
       tags: [tasks]
       parameters:
         - name: status
@@ -541,13 +545,14 @@ paths:
           required: false
           description: |-
             提交者（`tasks.submitted_by`，身份源 subject）。多值用逗号：`submitter=dev,qa`（07 §6 的多值约定）。
+            裸 subject 与 `user:<subject>` 两种写法都接受（服务端统一按 `user:<subject>` 匹配）。
           schema:
             type: string
         - name: page
           in: query
           required: false
           description: |-
-            offset 分页页码（从 1 开始）；与 `cursor` 互斥——给了 `page` 就忽略 `cursor`（D-61）。
+            offset 分页页码（从 1 开始）；与 `cursor`/`limit` 互斥，混用返回 400（D-61）。
             UI 用这套拿"第几页/共几页"，agent 与 CLI 仍用 `cursor`/`limit`。
           schema:
             type: integer
@@ -555,7 +560,7 @@ paths:
         - name: page_size
           in: query
           required: false
-          description: offset 分页每页条数（默认 20，上限 100）
+          description: offset 分页每页条数（默认 20，上限 100；与 cursor/limit 互斥，混用返回 400）
           schema:
             type: integer
             minimum: 1
@@ -720,6 +725,7 @@ paths:
         不影响 Task 成败；管道照常推进 `seq+1`——**即使跳过的是 `abort_task` 的 pre_check**
         （用户显式决定继续，高于 `on_failure` 策略）。`running` / `preparing` 的先 foreground 删 Job
         再落终态（与 watchdog 超时路径同款），随后到达的 Watch 回调 CAS 失败按幂等忽略。
+        全部非 clean runner 都被手动跳过（`executed=0`）时按「不影响成败」判 `succeeded`，不落无原因的 `failed`。
         **`role: clean` 不可跳**（收口动作）→ 409 `CONFLICT detail.reason=clean_not_skippable`。
         `skipped` 是终态：要重跑走整 Task retry（D-69）。审计 `runner.skip`。
         重复调用语义（07 §8）：已 `skipped` 时返回 **200** 且状态不变；其他终态 → 409 `CONFLICT`。
@@ -803,8 +809,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: |
-            状态冲突：`CONFLICT`（Task 仍在执行）、`ATTEMPT_EXHAUSTED`（attempt 达上限，§12.7）、
-            `CANCELED`（取消正在收口）。
+            状态冲突：`CONFLICT`（Task 仍在执行或已取消，`canceled` 是终局不可重试）、
+            `ATTEMPT_EXHAUSTED`（attempt 达上限，§12.7）。
           headers:
             X-Request-Id:
               $ref: '#/components/headers/X-Request-Id'
@@ -980,7 +986,8 @@ paths:
         `runner_finished`、`exports_harvested`、`clean_finished`、`cleanup_failed`、`task_finished`、
         `report.written`、`resync_required`。
 
-        规则：从 `Last-Event-ID + 1` 回放；窗口 24h、单次 ≤1000 条，越窗先发 `event: resync_required`
+        规则：从 `Last-Event-ID + 1` 回放（缺省不回放、只推实时；显式 `0` 从头回放；非法值 400）；
+        窗口 24h、单次 ≤1000 条，越窗先发 `event: resync_required`
         （客户端整页重建）；心跳 15s 一行 `: ping`；60s 无事件或客户端断开即释放；同一用户同一 Task 的
         并发连接有上限，超限 429；只发状态事实，不发日志正文、不发凭据。
       tags: [tasks]
@@ -989,7 +996,9 @@ paths:
         - name: Last-Event-ID
           in: header
           required: false
-          description: 上一次收到的事件 `seq`；缺省表示不回放（只推实时事件）
+          description: |-
+            上一次收到的事件 `seq`；缺省表示不回放（只推实时事件），显式 `0` 表示从头回放。
+            非整数或负数返回 400 `VALIDATION_ERROR`。
           schema:
             type: string
       responses:
@@ -1300,7 +1309,7 @@ paths:
         07 §5.1：Task 内 runner 严格串行（线性管道），`seq` 从 1 递增（含注入的 service-deploy /
         precheck / service-clean）。缺省返回**最新 attempt**（§7.2），`?attempt=<n>` 切历史 attempt；
         attempt 级权威形态见 `/tasks/{id}/attempts/{n}/runners`。
-      tags: [attempts]
+      tags: [tasks]
       parameters:
         - $ref: '#/components/parameters/TaskId'
         - $ref: '#/components/parameters/AttemptQuery'
@@ -1334,7 +1343,7 @@ paths:
       description: |
         07 §5.2：单个 runner 执行记录的完整投影（`task_runners` 行，03 §3.1）。
         `input_ref` / `exports_ref` / `result_ref` / `log_ref` 都是相对 `<storage-root>/<task_id>/` 的落档引用。
-      tags: [attempts]
+      tags: [tasks]
       parameters:
         - $ref: '#/components/parameters/TaskId'
         - $ref: '#/components/parameters/RunnerSeq'
@@ -1376,7 +1385,7 @@ paths:
 
         `FAILED` 的 runner 也可能有可读结果（ARCHITECTURE §8.5「部分结果必须可以单独获取」）。
         deploy / clean 角色无结果产物（404）。
-      tags: [attempts]
+      tags: [tasks]
       parameters:
         - $ref: '#/components/parameters/TaskId'
         - $ref: '#/components/parameters/RunnerSeq'
@@ -1411,7 +1420,7 @@ paths:
         翻页用 `offset` + `limit`，同一坐标系由响应头 `X-Log-Offset`（本次结束处的字节偏移，下次从这里继续）
         与 `X-Log-Coverage`（本次覆盖的时间段 `<start>/<end>`）交代。**日志不走 SSE**——那会把它变成
         大流量通道（C-9.2）；超过 10k 行由前端虚拟滚动（07 §5.2）。
-      tags: [attempts]
+      tags: [tasks]
       parameters:
         - $ref: '#/components/parameters/TaskId'
         - $ref: '#/components/parameters/RunnerSeq'
@@ -1477,8 +1486,9 @@ paths:
         本端点把空窗期说清楚——Pod 在哪、什么阶段、卡在什么条件、最近发生了什么。
         **观测层红线（§6）：降级是数据不是错误**——K8s 未接线 / 不可达 / 无权限一律 200 +
         `available=false` + `reason`，绝不 5xx；只有 Task / runner 不存在才 404。
-        按 Pod 上的 `argus.io/task-id` / `argus.io/attempt` / `argus.io/runner-seq` 标签定位。
-      tags: [attempts]
+        按 Pod 上的 `argus.io/task` / `argus.io/attempt` / `argus.io/runner-seq` 标签定位
+        （Job 与 Pod 模板使用同一组标签）。
+      tags: [tasks]
       parameters:
         - $ref: '#/components/parameters/TaskId'
         - $ref: '#/components/parameters/RunnerSeq'
@@ -2665,7 +2675,9 @@ paths:
         `GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}/artifacts?with_tag=true`，
         按 `(image, page)` 缓存 `AG_HARBOR_CACHE_TTL` + 单飞。`next_page` 缺省 = 没有下一页。
 
-        `available:false` 的语义与 `/images` 完全一致（降级即数据）。
+        `image` 必须是合法的 `project/repository` 仓库名，非法语法（如裸 `badname`、带 tag/digest）
+        返回 400；仓库不存在返回 200 + `available:false, reason:not_found`，不再误报凭据/权限问题。
+        `available:false` 的其余语义与 `/images` 一致（降级即数据）。
       tags: [images]
       parameters:
         - name: image
@@ -4178,10 +4190,12 @@ components:
               type: integer
             failed:
               type: integer
+              description: 仅 status=failed；canceled 单独计入 canceled，不混入 failed
             skipped:
               type: integer
             canceled:
               type: integer
+              description: 被取消的 runner（status=canceled），与 failed 分开计数
         revision:
           type: integer
           format: int64
@@ -4761,8 +4775,9 @@ components:
         pods_message:
           type: string
           description: |
-            Pod 快照为空时的原因：归档副本还没有产生（`service-deploy` 还在排队或尚未写入），
-            或副本已归档但部署还没产出 Pod。读取位置以 `task_attempts.deploy_state_ref` 为准
+            Pod 快照为空时的原因，按模式/phase 区分：外接模式无部署；ready 或无集群 Pod 的
+            deploy runner（pod_count=0，如 mock-deploy）；blocked 带原因；只有确未写入或未就绪时
+            才提示部署排队。读取位置以 `task_attempts.deploy_state_ref` 为准
             （可读布局在 Task 根目录，旧 attempt 在 `attempts/<n>/`）。
         deploy_timeout_seconds:
           type: integer
@@ -6655,10 +6670,11 @@ components:
     WaitingReasonCounts:
       type: object
       description: |
-        `waiting_reason` 的 4 个取值的计数，键与 `WaitingReason`（03 §3.2 CHECK 约束）逐字一致。
+        `waiting_reason` 的 5 个取值的计数，键与 `WaitingReason`（03 §3.2 CHECK 约束）逐字一致。
         没有排队的取值记 0，**不省略键**——前端据此渲染固定列，也避免"未知原因"被静默吞掉。
       required:
         - slot_waiting
+        - global_limit
         - queue_full
         - insufficient_resources
         - gang_pending
@@ -6667,7 +6683,11 @@ components:
         slot_waiting:
           type: integer
           minimum: 0
-          description: 平台：端点被其他 Task 的 runner 独占/持有，或全局并发已满（C-4.3/C-4.4）
+          description: 平台：端点被其他 Task 的 runner 独占/持有（C-4.3）
+        global_limit:
+          type: integer
+          minimum: 0
+          description: 平台：全局并发达到 AG_CONCURRENCY_MAX（C-4.4）
         queue_full:
           type: integer
           minimum: 0
@@ -7788,7 +7808,7 @@ components:
           description: '`true` 时 `nodes` 才有意义；`false` 时看 `reason`'
         reason:
           type: string
-          enum: [registry_not_configured, auth_failed, tls_error, unreachable, upstream_error]
+          enum: [registry_not_configured, auth_failed, tls_error, unreachable, upstream_error, not_found]
           description: available=false 时的原因
         message:
           type: string
@@ -7831,7 +7851,7 @@ components:
           type: boolean
         reason:
           type: string
-          enum: [registry_not_configured, auth_failed, tls_error, unreachable, upstream_error]
+          enum: [registry_not_configured, auth_failed, tls_error, unreachable, upstream_error, not_found]
         message:
           type: string
         registry:
