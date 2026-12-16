@@ -106,6 +106,29 @@ func TestFailureFromState(t *testing.T) {
 	})
 }
 
+// #360：失败快照新增的 reason_code / next_action（旧 schema 兼容、可缺省）透传到 Failure.detail。
+func TestFailureFromStateReadableFieldsForwardCompatible(t *testing.T) {
+	withNew := parseOrFail(t, []byte(`{"phase":"blocked","failure":{"code":"DEPLOY_BLOCKED",`+
+		`"reason":"blocked","reason_code":"release_failed","message":"部署未完成：Genet 报告部署失败。",`+
+		`"next_action":"请检查部署配置后重试任务。"}}`))
+	f := FailureFromState(withNew)
+	if f == nil {
+		t.Fatal("应归类出 Failure")
+	}
+	if f.Detail["reason_code"] != "release_failed" || f.Detail["next_action"] != "请检查部署配置后重试任务。" {
+		t.Fatalf("detail 应透传 reason_code/next_action，得到 %+v", f.Detail)
+	}
+	if f.Message != "部署未完成：Genet 报告部署失败。" {
+		t.Fatalf("message 应为可读结论，得到 %q", f.Message)
+	}
+	// 旧 runner 不写新字段：照常解析，不因缺字段报错。
+	old := parseOrFail(t, []byte(`{"phase":"blocked","failure":{"code":"DEPLOY_BLOCKED","reason":"blocked","message":"legacy"}}`))
+	of := FailureFromState(old)
+	if of == nil || of.Detail["reason_code"] != nil || of.Detail["next_action"] != nil {
+		t.Fatalf("旧快照应兼容（无新字段），得到 %+v", of)
+	}
+}
+
 // TestTimeoutFailureFromState：部署超窗由平台收口（execution.md §9.3「超窗」/
 // ARCHITECTURE §7.4）——runner 自己不判超时，平台按最近快照归类 DEPLOY_BLOCKED(reason=timeout)。
 func TestTimeoutFailureFromState(t *testing.T) {

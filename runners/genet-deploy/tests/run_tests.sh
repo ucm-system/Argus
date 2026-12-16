@@ -276,7 +276,10 @@ check_eq "S4: exit=1" "1" "${RC}"
 assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
 F="${RUN_OUT_DIR}/deploy-state.json"
 check_eq "S4: genet_status=failed（原值保留）" "failed" "$(jf "$F" 'd["genet_status"]')"
-check_contains "S4: failure.message 带 releaseName 上下文" "${RN}" "$(jf "$F" 'd["failure"]["message"]')"
+check_contains "S4: failure.message 中文可读" "部署未完成" "$(jf "$F" 'd["failure"]["message"]')"
+check_eq "S4: failure.reason_code=release_failed（机器原码）" "release_failed" "$(jf "$F" 'd["failure"]["reason_code"]')"
+check_contains "S4: failure.next_action 给出下一步建议" "重试" "$(jf "$F" 'd["failure"]["next_action"]')"
+check_contains "S4: 诊断日志保留 releaseName/Genet 原文" "${RN}" "$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
 stop_stub
 
 # ============== S5 blocked（endpoint.status=blocked）==============
@@ -354,7 +357,7 @@ if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_P
 run_deploy "${CASE}" "${NOPORT_PARAMS}" "t-s12" "AG_DEPLOY_TIMEOUT=60"; RC=$?
 check_eq "S12: exit=0（WARN 不拦）" "0" "${RC}"
 check_eq "S12: 已发 POST（继续部署）" "1" "$(counter post_install)"
-check_contains "S12: 日志有 ports 告警" "未声明任何 ports" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S12: 日志有可读的 HTTP 端口告警" "未声明任何 HTTP 端口" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
 assert_state "${CASE}" "ready" "none"
 stop_stub
 
@@ -567,8 +570,8 @@ if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_P
 run_deploy "${CASE}" "${BIGMEM_PARAMS}" "t-s22" "AG_DEPLOY_TIMEOUT=60"; RC=$?
 check_eq "S22: exit=0（warn-only，预检没有拦截权）" "0" "${RC}"
 check_eq "S22: 已发 POST（继续部署）" "1" "$(counter post_install)"
-check_contains "S22: limits.memory 超阈值 WARN" "limits.memory=512Gi 超过告警阈值" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
-check_contains "S22: /dev/shm 超半 WARN" "超过 limits.memory 的一半" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S22: limits.memory 超阈值提示" "limits.memory=512Gi 超过建议上限" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S22: /dev/shm 超半提示" "超过 limits.memory 的一半" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
 assert_state "${CASE}" "ready" "none"
 stop_stub
 
@@ -579,7 +582,8 @@ if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_P
 run_deploy "${CASE}" "${PARAMS}" "t-s23" "AG_DEPLOY_TIMEOUT=60"; RC=$?
 check_eq "S23: exit=0（栅栏重试后部署成功）" "0" "${RC}"
 check_eq "S23: POST 恰好 3 次（2 次栅栏拒 + 1 次成功）" "3" "$(counter post_install)"
-check_contains "S23: 日志有栅栏重试记录" "栅栏拒绝" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S23: 用户日志有可读的重试提示" "部署申请提交繁忙" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S23: 诊断日志保留栅栏细节" "identity fence" "$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
 assert_state "${CASE}" "ready" "none"
 stop_stub
 
@@ -603,7 +607,8 @@ check_eq "S24: exit=1（release failed，D-47 折叠）" "1" "${RC}"
 F="${RUN_OUT_DIR}/deploy-state.json"
 check_eq "S24: deploy-state.model_path（失败终态也写）" "/models/MP-Visibility-7B" "$(jf "$F" 'd["model_path"]')"
 check_eq "S24: model_path_source（顶层键，推荐写法）" "spec_top_key" "$(jf "$F" 'd["model_path_source"]')"
-check_contains "S24: 日志带 model_path 值" "model_path=/models/MP-Visibility-7B（来源=spec_top_key）" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S24: 用户日志带模型路径值" "模型路径：/models/MP-Visibility-7B" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S24: 诊断日志带 model_path 来源" "model_path=/models/MP-Visibility-7B source=spec_top_key" "$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
 assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
 stop_stub
 
@@ -727,6 +732,99 @@ E="${RUN_OUT_DIR}/exports.env"
 check_eq "S9b: AG_MODEL_PATH（serve 首参字面路径）" "/models/Literal-7B" "$(sed -n 's/^AG_MODEL_PATH=//p' "${E}" 2>/dev/null)"
 assert_state "${CASE}" "ready" "none"
 stop_stub
+
+# ============== S30 用户日志精简：内部术语/编号只在诊断日志（#360）==============
+echo "-- S30 用户日志面向提交者：无内部术语/编号，成功日志给地址/模型/模型路径"
+CASE="s30"; RN="$(relname t-s30 1)"
+start_stub "${CASE}" --ready-after 0
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s30" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S30: exit=0" "0" "${RC}"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S30: 统一 runner 名 genet-deploy" "genet-deploy" "${ULOG}"
+check_contains "S30: 成功日志带服务地址" "服务地址 http://" "${ULOG}"
+check_contains "S30: 成功日志带模型名" "模型 Qwen3-32B" "${ULOG}"
+check_contains "S30: 成功日志带模型路径" "模型路径 /models/Qwen3-32B" "${ULOG}"
+LEAK=0
+for badword in "service-deploy" "package_type" "digest=" "noWait" "D-45" "R3" "issue #" "callInfo" "releaseName" "ns=" "POST /api" "GET /api" "accept 锚点" "phase=" "endpoint.status"; do
+  case "${ULOG}" in *"${badword}"*) LEAK=1; echo "    leak: ${badword}" ;; esac
+done
+check_eq "S30: 用户日志不含内部术语/设计编号/接口细节" "0" "${LEAK}"
+DLOG="$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
+check_contains "S30: 诊断日志保留 releaseName" "releaseName=${RN}" "${DLOG}"
+check_contains "S30: 诊断日志保留内部接口路径" "POST /api/open/helm/uc-packages" "${DLOG}"
+check_contains "S30: 诊断日志保留设计编号" "D-45" "${DLOG}"
+stop_stub
+
+# ============== S31 轮询进度与心跳（#360）==============
+echo "-- S31 轮询期间有可读进度与固定间隔心跳（已等待时长/Pod 状态）"
+CASE="s31"; start_stub "${CASE}" --ready-after 4
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s31" "AG_DEPLOY_TIMEOUT=60" "AG_DEPLOY_PROGRESS_INTERVAL=1" \
+  "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60"; RC=$?
+check_eq "S31: exit=0" "0" "${RC}"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S31: 有已提交部署申请的进度" "部署申请已提交" "${ULOG}"
+check_contains "S31: 有 Pod 进度" "Pod 已就绪" "${ULOG}"
+check_contains "S31: 有已等待时长" "已等待" "${ULOG}"
+check_contains "S31: 长时间等待有心跳" "仍在等待" "${ULOG}"
+check_contains "S31: 最终成功日志" "部署成功" "${ULOG}"
+stop_stub
+
+# ============== S32 失败结论结构化：reason_code/message/next_action（#360）==============
+echo "-- S32 失败终态带可读 message/reason_code/next_action，旧 reason 保留"
+CASE="s32"; start_stub "${CASE}" --fail-after 1
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s32" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S32: exit=1" "1" "${RC}"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S32: failure.code 兼容 DEPLOY_BLOCKED" "DEPLOY_BLOCKED" "$(jf "$F" 'd["failure"]["code"]')"
+check_eq "S32: failure.reason 兼容 blocked" "blocked" "$(jf "$F" 'd["failure"]["reason"]')"
+check_eq "S32: failure.reason_code=release_failed" "release_failed" "$(jf "$F" 'd["failure"]["reason_code"]')"
+check_contains "S32: failure.message 中文可读" "部署未完成" "$(jf "$F" 'd["failure"]["message"]')"
+check_contains "S32: failure.next_action 可执行建议" "请检查部署配置" "$(jf "$F" 'd["failure"]["next_action"]')"
+check_contains "S32: 顶层 reason 中文可读" "部署未完成" "$(jf "$F" 'd["reason"]')"
+assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
+stop_stub
+
+# ============== S33 SIGTERM 原子写终态（#361，native）==============
+echo "-- S33 SIGTERM：先原子写终态（blocked/终止原因/最后阶段/已等待）再 exit 143"
+if [ "${MODE}" = "native" ]; then
+  CASE="s33"; start_stub "${CASE}" --ready-after 30
+  BASE_URL="http://127.0.0.1:${STUB_PORT}"
+  OUT_DIR="${WORK}/${CASE}/out"; mkdir -p "${OUT_DIR}"
+  env AG_TASK_ID="t-s33" AG_ATTEMPT=1 AG_RUNNER_SEQ=1 AG_OUTPUT_DIR="${OUT_DIR}" \
+      AG_GENET_BASE_URL="${BASE_URL}" GENET_API_KEY="${TOKEN}" \
+      AG_DEPLOY_POLL_FAST_INTERVAL=1 AG_DEPLOY_POLL_FAST_WINDOW=60 AG_DEPLOY_PROGRESS_INTERVAL=1 \
+      AG_DEPLOY_TIMEOUT=60 AG_PARAMS_FILE="${PARAMS}" \
+      bash "${DEPLOY_DIR}/run.sh" > "${OUT_DIR}/stdout.txt" 2> "${OUT_DIR}/stderr.txt" &
+  RUN_PID=$!
+  F="${OUT_DIR}/deploy-state.json"
+  i=0
+  while [ "${i}" -lt 80 ]; do
+    if [ -s "${F}" ] && grep -q '"phase":"\(accepted\|deploying\|queued\)"' "${F}" 2>/dev/null; then break; fi
+    sleep 0.2; i=$((i + 1))
+  done
+  sleep 1   # 确保处于轮询等待中
+  kill -TERM "${RUN_PID}" 2>/dev/null
+  RC=0; wait "${RUN_PID}" || RC=$?
+  check_eq "S33: 退出码 143" "143" "${RC}"
+  RUN_OUT_DIR="${OUT_DIR}"
+  assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
+  check_eq "S33: 终态不再显示 deploying" "blocked" "$(jf "$F" 'd["phase"]')"
+  check_eq "S33: failure.reason_code=terminated（未到窗口，不冒称超时）" "terminated" "$(jf "$F" 'd["failure"]["reason_code"]')"
+  check_contains "S33: failure.message 说明终止原因" "终止信号" "$(jf "$F" 'd["failure"]["message"]')"
+  check_contains "S33: 终态含最后阶段" "最后阶段" "$(jf "$F" 'd["reason"]')"
+  check_contains "S33: 终态含下一步建议" "重新提交" "$(jf "$F" 'd["failure"]["next_action"]')"
+  WAITED="$(jf "$F" 'd["waited_seconds"]')"
+  if [ "${WAITED:-0}" -ge 1 ]; then ok "S33: waited_seconds 为实际已等待时长（${WAITED}s）"; else bad "S33: waited_seconds 应 >=1，得到 ${WAITED}"; fi
+  ULOG="$(cat "${OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+  check_contains "S33: 用户日志说明终止与最后阶段" "部署已终止" "${ULOG}"
+  check_contains "S33: 用户日志带已等待时长" "已等待" "${ULOG}"
+  stop_stub
+else
+  echo "    (docker 模式跳过：需向容器内 runner PID 发 SIGTERM)"
+fi
 
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="
 [ "${FAIL}" -eq 0 ]

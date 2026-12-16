@@ -91,8 +91,12 @@ type QueueWatermark struct {
 // DEPLOY_FAILED（调 Genet 失败）与 DEPLOY_BLOCKED（blocked / 超窗）。
 type DeployFailure struct {
 	Code    string `json:"code"`              // DEPLOY_FAILED | DEPLOY_BLOCKED
-	Reason  string `json:"reason,omitempty"`  // genet_call_failed | blocked | timeout | superseded | uninstalling | uninstalled
-	Message string `json:"message,omitempty"` // Genet 原文（D-47：detail.reason 保留原文）
+	Reason  string `json:"reason,omitempty"`  // 兼容旧字段：genet_call_failed | blocked | timeout | superseded | uninstalling | uninstalled
+	Message string `json:"message,omitempty"` // 面向提交者的中文可读结论（#360）；原始 Genet 文本在诊断日志/raw
+	// ReasonCode 是细分机器原因（#360，前向兼容新增；旧 runner 不写）。
+	ReasonCode string `json:"reason_code,omitempty"`
+	// NextAction 是给提交者的下一步建议（中文可读，#360）。
+	NextAction string `json:"next_action,omitempty"`
 }
 
 // Identity 是任务身份块（issue #310 审计，可选）：genet-deploy 把平台注入的身份 env
@@ -230,6 +234,14 @@ func (s *DeployState) validate() error {
 	}
 	if strings.ContainsAny(s.ServedModelName, "\n\r") {
 		return fmt.Errorf("deploystate: served_model_name contains a newline")
+	}
+	if f := s.Failure; f != nil {
+		if strings.ContainsAny(f.ReasonCode, "\n\r") {
+			return fmt.Errorf("deploystate: failure.reason_code contains a newline")
+		}
+		if strings.ContainsAny(f.NextAction, "\n\r") {
+			return fmt.Errorf("deploystate: failure.next_action contains a newline")
+		}
 	}
 	return nil
 }
