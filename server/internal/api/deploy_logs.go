@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -153,7 +152,7 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 		// 日志文件还没落盘：原因以采集器快照为准（没有权限 / 开流失败 / 采集已结束），不再一律
 		// 归为"还没写出"。响应带上采集器已发现的容器拓扑，前端据此拼文件名、给容器页签。
 		writeJSON(w, http.StatusOK, s.deployLogsWithoutEntries(taskID, attemptNo, logDir, logsDir, pods, snap, podParam,
-			s.deployNotCollectedMessage(podParam, "Pod "+podParam+" 的日志文件尚未落盘", snap, domain.TaskStatus(task.Status).IsTerminal())))
+			s.deployNotCollectedMessage(podParam, snap, domain.TaskStatus(task.Status).IsTerminal())))
 		return
 	}
 	files := stream.files
@@ -197,8 +196,7 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 	// 文件存在但**只有标记行**（采集窗口里没采到任何真实日志，如整段无权限、容器没输出）：
 	// 正文解释不了"为什么没有内容"，message 给出真实原因——现场恰恰是任务结束后来看。
 	if window == "full" && offset == 0 && onlyMarkerLines(lines) {
-		lead := "Pod " + podParam + " 的日志只有采集标记、没有可读内容"
-		if msg := s.deployNotCollectedMessage(podParam, lead, snap, domain.TaskStatus(task.Status).IsTerminal()); msg != "" {
+		if msg := s.deployNotCollectedMessage(podParam, snap, domain.TaskStatus(task.Status).IsTerminal()); msg != "" {
 			out["message"] = msg
 		}
 	}
@@ -1064,47 +1062,31 @@ func (p *deployPodSnap) streamErrors() []string {
 	return out
 }
 
-// podLogAccessRemedy 是"没有 pods/log get 权限"的修复指引（服务 Pod 在 Genet 的命名空间，
-// chart 的命名空间级 Role 管不到，必须是集群级授权）。
-const podLogAccessRemedy = "请给 argusd 的 ServiceAccount 授予该命名空间 pods/log 的 get 权限" +
-	"（Helm chart：保持 rbac.clusterRead 开启并升级 chart，<release>-view ClusterRole 已包含；也可自行绑定 Role / ClusterRole），" +
-	"授权后运行中的任务会自动开始采集"
-
 // collectorDisabled：argusd 没有配置存储根时编排层不构造采集器（orchestrator.New），不会有人写 Pod 日志。
 func (s *Server) collectorDisabled() bool { return s.cfg == nil || s.cfg.StorageRoot == "" }
 
-// deployNotCollectedMessage 解释"Pod 已知但拿不到日志内容"（lead 区分"文件还没落盘"与
-// "文件只有采集标记"两种形态），原因以采集器快照为准：
+// deployNotCollectedMessage 解释"Pod 已知但拿不到日志内容"。用户主文案只说人话，
+// 一行内说清原因/下一步；原始权限错误与容器开流错误留在 collector_error / pods[].containers[].log_error：
 //   - 采集器未启用（没配存储根）；
 //   - 命名空间级没有读取 Pod 日志的权限（access_error；它同时会让每个容器的开流失败，
 //     所以排在容器错误之前——权限是可修复的原因，容器的 forbidden 只是它的表现）；
 //   - 该 Pod 的日志流打不开（快照记了每个容器的 log_error）；
 //   - Task 已结束、采集已停止：这段日志无法补采；
 //   - 其余：采集器还没跟上，落盘后自动显示。
-func (s *Server) deployNotCollectedMessage(pod, lead string, snap *deployPodsSnapshot, taskEnded bool) string {
+func (s *Server) deployNotCollectedMessage(pod string, snap *deployPodsSnapshot, taskEnded bool) string {
 	if s.collectorDisabled() {
-		return lead + "：部署 Pod 日志采集器未启用（argusd 没有配置存储根 storage_root），服务 Pod 日志不会被采集"
+		return "未启用日志采集。"
 	}
 	if accessErr := snap.accessError(); accessErr != "" {
-		ns := snap.namespace
-		if ns == "" {
-			ns = "服务所在"
-		}
-		msg := lead + "：采集器没有读取 " + ns + " 命名空间 Pod 日志的权限（pods/log get；" + accessErr + "）"
-		// 快照里各容器的开流失败是 Kubernetes 的原话（带 ServiceAccount 与资源名），管理员照着就能改 RBAC。
-		if errs := snap.pod(pod).streamErrors(); len(errs) > 0 {
-			msg += "。Kubernetes 返回：" + strings.Join(errs, "；")
-		}
-		return msg + "。" + podLogAccessRemedy + "；已结束任务的这段日志无法补采"
+		return "没有读取服务 Pod 日志的权限，请联系管理员授权 pods/log。"
 	}
 	if errs := snap.pod(pod).streamErrors(); len(errs) > 0 {
-		return lead + "：采集器打不开它的日志流（" + strings.Join(errs, "；") + "）"
+		return "暂时打不开这个 Pod 的日志流，稍后再试。"
 	}
 	if taskEnded {
-		return lead + "：Task 已结束、采集已停止，这个 Pod 运行期间采集器没有写出它的日志" +
-			"（采集器未运行、尚未解析到部署，或容器没有输出），这段日志无法补采"
+		return "任务结束前没有采集到日志，无法补采。"
 	}
-	return lead + "：采集器还没写出这个 Pod 的日志（尚未解析到部署，或容器还没有输出），落盘后自动显示"
+	return "Pod 日志还没出现，稍后会自动显示。"
 }
 
 // deployLogsEmptyMessage 区分三种"没有 Pod 日志"，说明断在哪一环：
@@ -1127,20 +1109,18 @@ func (s *Server) deployLogsEmptyMessage(ctx context.Context, taskID string, atte
 		return msg
 	}
 	if s.collectorDisabled() {
-		return "部署 Pod 日志采集器未启用（argusd 没有配置存储根 storage_root），服务 Pod 日志不会被采集"
+		return "未启用日志采集。"
 	}
 	if snap != nil {
-		msg := "采集器已启动但还没有匹配到服务 Pod：服务尚未就绪，或 deploy-state.json 的 label_selector 没有命中任何 Pod"
 		if accessErr := snap.accessError(); accessErr != "" {
-			msg += "。另外采集器没有读取 Pod 所在命名空间日志的权限，匹配到 Pod 后也读不到日志——" + accessErr + "。" + podLogAccessRemedy
+			return "没有读取服务 Pod 日志的权限，请联系管理员授权 pods/log。"
 		}
-		return msg
+		return "采集器还没找到服务 Pod，稍后会自动刷新。"
 	}
 	if names := deployStatePodNames(state); len(names) > 0 {
-		return fmt.Sprintf("部署已记录 %d 个 Pod（%s），但采集器还没有写出日志：logcollect 未运行、尚未解析到部署，或 Pod 日志尚未落盘",
-			len(names), strings.Join(names, ", "))
+		return "日志还没开始采集，稍后会自动刷新。"
 	}
-	return "当前没有 Deploy Pod（排队中或 Pod 已回收）"
+	return "当前没有可读取的部署 Pod。"
 }
 
 // deployPodFacts 读 pods.json 的 name → {ready, restarts, containers}（读不到时空表）。

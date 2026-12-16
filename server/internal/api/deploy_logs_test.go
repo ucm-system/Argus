@@ -51,39 +51,37 @@ func TestDeployLogPodsIncludeUnstreamedContainers(t *testing.T) {
 	}
 }
 
-// "日志文件尚未落盘"必须说出真实原因（采集器快照记录的），而不是一律"还没写出"。
+// 没有日志时给一句人话；原始权限/开流错误由 collector_error / containers[].log_error 承载。
 func TestDeployNotOnDiskMessageReasons(t *testing.T) {
 	srv := &Server{cfg: &config.Config{StorageRoot: t.TempDir()}}
 	snap := func(body string) *deployPodsSnapshot { return readDeployPodsSnapshotOf(t, body) }
 
-	if msg := srv.deployNotCollectedMessage("pod-a", "Pod pod-a 的日志文件尚未落盘", nil, false); !strings.Contains(msg, "日志文件尚未落盘：采集器还没写出") {
-		t.Fatalf("没有快照、Task 运行中 = 采集器还没跟上：%q", msg)
+	if msg := srv.deployNotCollectedMessage("pod-a", nil, false); msg != "Pod 日志还没出现，稍后会自动显示。" {
+		t.Fatalf("没有快照、Task 运行中：%q", msg)
 	}
-	if msg := srv.deployNotCollectedMessage("pod-a", "Pod pod-a 的日志文件尚未落盘", nil, true); !strings.Contains(msg, "Task 已结束") || !strings.Contains(msg, "无法补采") {
-		t.Fatalf("没有快照、Task 已结束 = 采集已停止、无法补采：%q", msg)
+	if msg := srv.deployNotCollectedMessage("pod-a", nil, true); msg != "任务结束前没有采集到日志，无法补采。" {
+		t.Fatalf("没有快照、Task 已结束：%q", msg)
 	}
-	msg := srv.deployNotCollectedMessage("pod-a", "Pod pod-a 的日志文件尚未落盘", snap(`{"namespace":"genet-infer","pods":[
+	msg := srv.deployNotCollectedMessage("pod-a", snap(`{"namespace":"genet-infer","pods":[
 		{"name":"pod-a","containers":[{"name":"vllm","log_error":"container vllm is waiting to start","log_error_since":"2026-12-05T12:00:00Z"}]}]}`), true)
-	if !strings.Contains(msg, "采集器打不开它的日志流") || !strings.Contains(msg, "自 2026-12-05T12:00:00Z 起：container vllm is waiting to start") {
-		t.Fatalf("容器开流失败应原样带出：%q", msg)
+	if msg != "暂时打不开这个 Pod 的日志流，稍后再试。" {
+		t.Fatalf("容器开流失败的用户文案：%q", msg)
 	}
-	msg = srv.deployNotCollectedMessage("pod-a", "Pod pod-a 的日志文件尚未落盘", snap(`{"namespace":"genet-infer","access_error":"pods \"pod-a\" is forbidden: User cannot get resource \"pods/log\"","pods":[
+	msg = srv.deployNotCollectedMessage("pod-a", snap(`{"namespace":"genet-infer","access_error":"pods \"pod-a\" is forbidden: User cannot get resource \"pods/log\"","pods":[
 		{"name":"pod-a","containers":[{"name":"vllm","log_error":"pods \"pod-a\" is forbidden","log_error_since":"2026-12-05T12:00:00Z"}]}]}`), true)
-	for _, want := range []string{"日志文件尚未落盘", "没有读取 genet-infer 命名空间 Pod 日志的权限", "cannot get resource", "pods/log", "无法补采"} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("无权限时的说明应包含 %q：%q", want, msg)
-		}
+	if msg != "没有读取服务 Pod 日志的权限，请联系管理员授权 pods/log。" {
+		t.Fatalf("无权限时的用户文案：%q", msg)
 	}
-	// 同样的快照，0 Pod 场景（采集器没匹配到 Pod）也要点出权限问题。
-	if msg := srv.deployLogsEmptyMessage(context.Background(), "task-x", 1, "", snap(`{"access_error":"forbidden","pods":[]}`)); !strings.Contains(msg, "还没有匹配到服务 Pod") || !strings.Contains(msg, "forbidden") {
+	// 同样的快照，0 Pod 场景（采集器没匹配到 Pod）也给短句权限提示。
+	if msg := srv.deployLogsEmptyMessage(context.Background(), "task-x", 1, "", snap(`{"access_error":"forbidden","pods":[]}`)); msg != "没有读取服务 Pod 日志的权限，请联系管理员授权 pods/log。" {
 		t.Fatalf("0 Pod 且无权限：%q", msg)
 	}
 	// 没配存储根：编排层根本不会构造采集器。
 	disabled := &Server{cfg: &config.Config{}}
-	if msg := disabled.deployNotCollectedMessage("pod-a", "Pod pod-a 的日志文件尚未落盘", nil, false); !strings.Contains(msg, "采集器未启用") {
+	if msg := disabled.deployNotCollectedMessage("pod-a", nil, false); msg != "未启用日志采集。" {
 		t.Fatalf("采集器未启用：%q", msg)
 	}
-	if msg := disabled.deployLogsEmptyMessage(context.Background(), "task-x", 1, "", nil); !strings.Contains(msg, "采集器未启用") {
+	if msg := disabled.deployLogsEmptyMessage(context.Background(), "task-x", 1, "", nil); msg != "未启用日志采集。" {
 		t.Fatalf("采集器未启用（0 Pod）：%q", msg)
 	}
 }

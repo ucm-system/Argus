@@ -3070,17 +3070,17 @@ export const mockApi: Api = {
         truncated: false,
         next_offset: 0,
         message: deploying
-          ? '部署还在排队（Genet / Volcano 层），Pod 尚未创建 —— 等 Pod 起来后这里会按 Pod 分页签显示日志。'
+          ? 'Pod 还没创建，稍后会自动刷新。'
           : task.deploy
-            ? 'Pod 已被回收，日志随 Pod 一起消失（MVP 未落盘）。'
-            : '外接模式（无部署），没有部署 Pod 日志。',
+            ? 'Pod 已回收，没有可查看的日志。'
+            : '外接模式，没有部署 Pod 日志。',
       }
     }
 
     if (pods.length >= 2 && !query.pod) {
       throw new ApiClientError(409, {
         code: 'CONFLICT',
-        message: '该部署有多个 Pod，必须指定 pod 参数',
+        message: '请选择一个 Pod 查看日志。',
         detail: { reason: 'pod_ambiguous', available_pods: pods.map((pod) => pod.name) },
         retryable: false,
       })

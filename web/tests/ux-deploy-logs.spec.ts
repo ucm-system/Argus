@@ -22,10 +22,55 @@ test('Deploy 服务 Pod 日志：按当前 Pod 下载 <pod>.log', async ({ page 
   const button = page.getByTestId('download-deploy-log')
   await expect(button).toBeVisible({ timeout: 20_000 })
   const firstTab = page.getByTestId('deploy-log-pod-tab').first()
-  const podName = (await firstTab.innerText()).split('\n')[0]!.trim()
+  const podName = await firstTab.getAttribute('data-pod-name')
+  expect(podName).toBeTruthy()
   const [download] = await Promise.all([page.waitForEvent('download'), button.click()])
   expect(download.suggestedFilename()).toBe(`${podName}.log`)
   await expect(page.getByTestId('deploy-log-download-notice')).toContainText('已开始下载')
+})
+
+test('Pod 页签只显示服务后缀：完整名字留作提示，选中仍按完整 Pod 名请求日志', async ({ page }) => {
+  await asOperator(page, LIVE_RUN)
+  const release = 'arg-6644baf9dcb1-dev'
+  const fullPods = [`${release}-mock-llm-0`, `${release}-mock-llm-1`]
+  await page.evaluate(async ({ releaseName, names }) => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as {
+      mockApi: Record<string, (...args: any[]) => Promise<unknown>>
+    }
+    const w = window as unknown as { __deployPodsSeen: string[] }
+    w.__deployPodsSeen = []
+    mod.mockApi.getTaskDeploy = async (taskId: string) => ({
+      task_id: taskId,
+      deploy: { phase: 'ready', release_name: releaseName },
+      pods: names.map((name) => ({ name, ready: true, restarts: 0 })),
+    })
+    mod.mockApi.getTaskDeployLogs = async (taskId: string, query: { pod?: string }) => {
+      const selected = query.pod ?? names[0] ?? ''
+      w.__deployPodsSeen.push(selected)
+      return {
+        task_id: taskId,
+        pods: names.map((name) => ({ name, ready: true, restarts: 0, containers: [{ name: '', size_bytes: 12 }] })),
+        entries: [{ pod: selected, container: '', offset: 0, line_count: 1, text: `line-for-${selected}` }],
+        gaps: [],
+        window: 'full',
+        truncated: false,
+        next_offset: 1,
+      }
+    }
+  }, { releaseName: release, names: fullPods })
+  await openDeployPods(page)
+  const tabs = page.getByTestId('deploy-log-pod-tab')
+  await expect(tabs).toHaveCount(2)
+  await expect(tabs.nth(0)).toHaveText('mock-llm-0')
+  await expect(tabs.nth(1)).toHaveText('mock-llm-1')
+  await expect(tabs.nth(0)).toHaveAttribute('data-pod-name', fullPods[0]!)
+  await expect(tabs.nth(0)).toHaveAttribute('title', fullPods[0]!)
+  await expect(tabs.nth(0)).toHaveAttribute('aria-label', fullPods[0]!)
+  await expect(page.getByText('mock-llm-0.log', { exact: true })).toBeVisible()
+  await tabs.nth(1).click()
+  await expect(page.getByTestId('deploy-log-line').first()).toHaveText(`line-for-${fullPods[1]}`)
+  const seen = await page.evaluate(() => (window as unknown as { __deployPodsSeen: string[] }).__deployPodsSeen)
+  expect(seen).toContain(fullPods[1])
 })
 
 test('Runner 日志标记行保留 restart/gap 原文并分隔显示', async ({ page }) => {
@@ -154,8 +199,7 @@ test('日志尚未落盘且采集器没有权限：横幅说明原因，文件�
   await asOperator(page, LIVE_RUN)
   // 现场（2026-12-05）：chart 的集群只读 Role 漏了 pods/log get，采集器一直开流失败。
   // 服务端按真实原因回应：collector_error + 快照里的容器拓扑（单容器 Pod = 默认容器）。
-  const message =
-    'Pod genet-denied-0 的日志文件尚未落盘：采集器没有读取 genet-infer 命名空间 Pod 日志的权限（pods/log get）。请给 argusd 的 ServiceAccount 授予该权限'
+  const message = '没有读取服务 Pod 日志的权限，请联系管理员授权 pods/log。'
   await page.evaluate(async (msg: string) => {
     const mod = (await import('/src/api/mock.ts')) as unknown as { mockApi: Record<string, (...args: any[]) => Promise<unknown>> }
     mod.mockApi.getTaskDeploy = async (taskId: string) => ({
@@ -209,12 +253,12 @@ test('日志尚未落盘且服务端没给容器清单：按默认容器显示 <
       window: 'full',
       truncated: false,
       next_offset: 0,
-      message: 'Pod genet-pending-0 的日志文件尚未落盘：采集器还没写出这个 Pod 的日志（尚未解析到部署，或容器还没有输出），落盘后自动显示',
+      message: 'Pod 日志还没出现，稍后会自动显示。',
     })
   })
   await openDeployPods(page)
   // 运行中、采集器还没跟上：原因留在终端里，不出横幅。
-  await expect(page.getByTestId('deploy-log-empty-entries')).toContainText('落盘后自动显示')
+  await expect(page.getByTestId('deploy-log-empty-entries')).toContainText('稍后会自动显示')
   await expect(page.getByTestId('deploy-log-collector-error')).toHaveCount(0)
   await expect(page.getByText('genet-pending-0.log', { exact: true })).toBeVisible()
   await expect(page.getByText(/genet-pending-0\.main\.log/)).toHaveCount(0)

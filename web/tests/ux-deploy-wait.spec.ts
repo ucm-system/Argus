@@ -37,7 +37,7 @@ async function mockEmptyPodLogs(page: Page, podName: string): Promise<void> {
       window: 'full',
       truncated: false,
       next_offset: 0,
-      message: 'Pod 日志文件尚未写入磁盘（尚未解析到部署，或容器还没有输出），写入后自动显示',
+      message: 'Pod 日志还没出现，稍后会自动显示。',
     })
   }, podName)
 }
@@ -184,7 +184,7 @@ test('Pod 未调度 + 英文原因：主区原样展示调度器原文，不猜�
   await page.getByTestId('deploy-log-source').getByRole('button', { name: '服务 Pod 日志' }).click()
   const empty = page.getByTestId('deploy-log-empty-entries')
   await expect(empty).toContainText('Pod 尚未被调度，暂无容器日志')
-  await expect(empty).toContainText('等待集群为它分配节点')
+  await expect(empty).toContainText('等待调度，Pod 启动后会自动显示日志。')
   await expect(page.getByTestId('deploy-log-scroller').getByText('尚未解析到部署').first()).not.toBeVisible()
 
   await page.getByRole('tab', { name: '执行信息' }).click()

@@ -52,7 +52,7 @@ func TestDeploySnapshotPodsMessageClassification(t *testing.T) {
 		{
 			name:      "service 外接模式无部署",
 			hasDeploy: false,
-			want:      []string{"外接模式（无部署）", "没有部署 Pod 快照"},
+			want:      []string{"外接模式", "没有部署 Pod"},
 			notWant:   []string{"排队", "尚未创建"},
 		},
 		{
@@ -60,22 +60,22 @@ func TestDeploySnapshotPodsMessageClassification(t *testing.T) {
 			hasDeploy: true,
 			found:     true,
 			state:     deployStateSnapshot{Phase: "ready", PodCount: int64Ptr(0)},
-			want:      []string{"部署已就绪", "不创建集群 Pod", "pod_count=0"},
+			want:      []string{"部署已就绪", "不创建集群 Pod"},
 			notWant:   []string{"排队", "尚未创建"},
 		},
 		{
 			name:      "deploy-state 确实尚未写入",
 			hasDeploy: true,
 			found:     false,
-			want:      []string{"尚未写入", "排队"},
-			notWant:   []string{"外接模式", "不创建集群 Pod"},
+			want:      []string{"还没写入", "稍后会自动刷新"},
+			notWant:   []string{"外接模式", "不创建集群 Pod", "排队"},
 		},
 		{
 			name:      "phase blocked 按实际状态说明",
 			hasDeploy: true,
 			found:     true,
 			state:     deployStateSnapshot{Phase: "blocked", Reason: "release failed"},
-			want:      []string{"blocked", "release failed"},
+			want:      []string{"部署未完成", "没有 Pod 快照"},
 			notWant:   []string{"排队", "尚未创建"},
 		},
 		{
@@ -125,7 +125,7 @@ func TestDeployLogsEmptyMessageByArchivedState(t *testing.T) {
 
 	mock := writeState(t, `{"phase":"ready","pod_count":0,"pods":[]}`)
 	msg := mock.deployLogsEmptyMessage(context.Background(), "t-1", 1, "", nil)
-	if msg != "该部署不创建集群 Pod，没有 Deploy Pod 日志" {
+	if msg != "该部署不创建集群 Pod，没有 Pod 日志。" {
 		t.Fatalf("mock-deploy 0 Pod 的 message = %q", msg)
 	}
 	if strings.Contains(msg, "排队") || strings.Contains(msg, "尚未创建") {
@@ -134,17 +134,17 @@ func TestDeployLogsEmptyMessageByArchivedState(t *testing.T) {
 
 	blocked := writeState(t, `{"phase":"blocked","reason":"release failed","pods":[]}`)
 	msg = blocked.deployLogsEmptyMessage(context.Background(), "t-1", 1, "", nil)
-	if !strings.Contains(msg, "blocked") || !strings.Contains(msg, "release failed") {
+	if msg != "部署未完成，没有 Pod 日志。" {
 		t.Fatalf("blocked 的 message = %q", msg)
 	}
-	if strings.Contains(msg, "排队") {
+	if strings.Contains(msg, "排队") || strings.Contains(msg, "blocked") {
 		t.Fatalf("blocked 不应提示排队：%q", msg)
 	}
 
-	// 真正尚未归档且没有采集器快照：才保留"排队中或 Pod 已回收"的旧文案。
+	// 真正尚未归档且没有采集器快照：给一句中性短句。
 	missing := writeState(t, "")
 	msg = missing.deployLogsEmptyMessage(context.Background(), "t-1", 1, "", nil)
-	if msg != "当前没有 Deploy Pod（排队中或 Pod 已回收）" {
+	if msg != "当前没有可读取的部署 Pod。" {
 		t.Fatalf("无归档副本的 message = %q", msg)
 	}
 }

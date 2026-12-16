@@ -209,6 +209,48 @@ function toView(data: DeployLogs): DeployLogView {
   }
 }
 
+/** 部署 release 名：优先用快照字段，其次从 endpoint.deploy_ref / label_selector 取。 */
+function deployReleaseName(deploy: Deploy | null | undefined): string | null {
+  if (deploy?.release_name) return deploy.release_name
+  const ref = deploy?.endpoint?.deploy_ref
+  if (ref && ref.includes('/')) return ref.slice(ref.lastIndexOf('/') + 1) || null
+  const selector = deploy?.label_selector ?? ''
+  for (const part of selector.split(',')) {
+    const trimmed = part.trim()
+    if (trimmed.startsWith('helm-release-name=')) return trimmed.slice('helm-release-name='.length) || null
+  }
+  return null
+}
+
+/**
+ * Pod 页签显示名：去掉部署 release 前缀（`arg-<hash>[-<用户片段>]-`），只留服务后缀，
+ * 例如 `arg-6644baf9dcb1-dev-mock-llm-0` → `mock-llm-0`。完整名字保留在 title / aria-label /
+ * data-pod-name，下载仍用完整名字；若短名重复或为空则回退完整名，绝不丢失可辨别性。
+ */
+function podShortLabels(podNames: readonly string[], releaseName: string | null): Map<string, string> {
+  const names = [...new Set(podNames)]
+  const labels = new Map<string, string>()
+  const releasePrefix = releaseName ? `${releaseName}-` : ''
+  const allMatchRelease = releasePrefix && names.every((name) => name.startsWith(releasePrefix))
+  for (const name of names) {
+    let label = name
+    if (allMatchRelease) {
+      label = name.slice(releasePrefix.length)
+    } else {
+      // 快照没有 release_name 时的退路：至少去掉 `arg-<随机串>-`；用户名片段保持不动。
+      const match = /^arg-[a-z0-9]{6,}-(.+)$/i.exec(name)
+      if (match?.[1]) label = match[1]
+    }
+    labels.set(name, label)
+  }
+  const counts = new Map<string, number>()
+  for (const label of labels.values()) counts.set(label, (counts.get(label) ?? 0) + 1)
+  for (const [full, label] of labels) {
+    if (!label || (counts.get(label) ?? 0) > 1) labels.set(full, full)
+  }
+  return labels
+}
+
 /** 这次响应有没有带来日志行（"最后更新"只跟真正的日志行走，空响应不算刷新） */
 function hasLogLines(entries: DeployLogEntry[]): boolean {
   return entries.some(isRealEntry)
@@ -297,6 +339,10 @@ export function DeployLogsPanel({
     for (const item of meta) byName.set(item.name, { ...byName.get(item.name), ...item })
     return [...byName.values()]
   }, [pods, data])
+
+  const releaseName = useMemo(() => deployReleaseName(deploy), [deploy])
+  const podLabels = useMemo(() => podShortLabels(tabPods.map((item) => item.name), releaseName), [tabPods, releaseName])
+  const podLabel = useCallback((name: string) => podLabels.get(name) ?? name, [podLabels])
 
   // 页签默认选第一个 Pod；`pods` 变了就回落到第一个。外部传入的 `pod` 优先（Pod 拓扑表点击）。
   const selectedPod = useMemo(() => {
@@ -528,7 +574,8 @@ export function DeployLogsPanel({
     onPodChange?.(next)
   }
 
-  const logFileName = `${selectedPod ?? 'pod'}${selectedContainer ? `.${selectedContainer}` : ''}.log`
+  const selectedPodLabel = selectedPod ? podLabel(selectedPod) : null
+  const logFileName = `${selectedPodLabel ?? 'pod'}${selectedContainer ? `.${selectedContainer}` : ''}.log`
 
   /**
    * 下载**当前 Pod（与容器）**的落盘日志（D-59：`deploy/logs/<pod>[.<container>].log`）。
@@ -555,7 +602,7 @@ export function DeployLogsPanel({
       try {
         const blob = await api.downloadFile(taskId, candidate)
         saveBlob(blob, fileName)
-        setDownloadNotice(`${candidate} · ${formatBytes(blob.size)} 已开始下载`)
+        setDownloadNotice(`${formatBytes(blob.size)} · 已开始下载`)
         setDownloading(false)
         return
       } catch (e) {
@@ -618,7 +665,6 @@ export function DeployLogsPanel({
         return (
           <div className="px-5 py-4" data-testid="deploy-log-empty">
             <Banner tone="info" title="部署已就绪，不创建集群 Pod" data-testid="deploy-log-wait">
-              本次部署不创建集群 Pod，因此没有服务 Pod 日志。
             </Banner>
           </div>
         )
@@ -663,7 +709,7 @@ export function DeployLogsPanel({
         {live ? (
           // 部署已被受理但还没有可看的 Pod：原因由服务端给出（快照未归档 / 尚未产出 Pod），运行中会自动刷新。
           <Banner tone="warn" title="还没有可查看的服务 Pod">
-            {podsMessage ?? '部署快照尚未产生 Pod，出现后这里会自动显示。'}
+            {podsMessage ?? 'Pod 出现后会自动显示。'}
           </Banner>
         ) : (
           <EmptyState title="Pod 已回收" description={podsMessage ?? '历史日志可在产物区下载。'} />
@@ -696,12 +742,12 @@ export function DeployLogsPanel({
     data.entries.length === 0 && !data.collectorError && podUnscheduled
       ? {
           title: 'Pod 尚未被调度，暂无容器日志',
-          description: '等待集群为它分配节点；调度成功后会自动开始采集日志。',
+          description: '等待调度，Pod 启动后会自动显示日志。',
         }
       : data.entries.length === 0 && !data.collectorError && podScheduledNotReady
         ? {
             title: 'Pod 已调度，服务正在启动，暂无容器日志',
-            description: '正在拉取镜像、启动容器或加载模型，容器有输出后日志会自动出现。',
+            description: '服务启动后会自动显示日志。',
           }
         : null
   // 采集器报出的错误（没有读取 Pod 日志的权限等）用横幅说明：日志根本没在采集，不是"容器还没输出"，
@@ -709,10 +755,25 @@ export function DeployLogsPanel({
   const collectorNotice = pendingPodNotice
     ? null
     : data.collectorError
-      ? { tone: 'warn' as const, title: '服务 Pod 日志没有被采集', testId: 'deploy-log-collector-error' }
+      ? { tone: 'warn' as const, title: '无法读取服务 Pod 日志', testId: 'deploy-log-collector-error' }
       : !live && lineCount === 0 && data.message
-        ? { tone: 'info' as const, title: '没有采集到这个 Pod 的日志', testId: 'deploy-log-no-log' }
+        ? { tone: 'info' as const, title: '没有 Pod 日志', testId: 'deploy-log-no-log' }
         : null
+  const collectorDiagnostics = collectorNotice
+    ? [
+        ...(data.collectorError ? [{ label: '采集错误', value: data.collectorError }] : []),
+        ...tabPods
+          .filter((item) => item.name === selectedPod)
+          .flatMap((item) =>
+            (item.containers ?? [])
+              .filter((c) => c.log_error)
+              .map((c) => ({
+                label: `容器 ${c.name || '默认'}`,
+                value: `${c.log_error}${c.log_error_since ? ` · ${c.log_error_since}` : ''}`,
+              })),
+          ),
+      ]
+    : []
 
   const panel = (
     <div
@@ -736,9 +797,24 @@ export function DeployLogsPanel({
         </p>
       ) : null}
       {collectorNotice ? (
-        <Banner tone={collectorNotice.tone} title={collectorNotice.title} data-testid={collectorNotice.testId}>
-          {data.message ?? '该 Pod 运行期间没有采到日志内容（原因见服务端 collector_error / 容器的 log_error）。'}
-        </Banner>
+        <>
+          <Banner tone={collectorNotice.tone} title={collectorNotice.title} data-testid={collectorNotice.testId}>
+            {data.message ?? '没有采集到日志。'}
+          </Banner>
+          {collectorDiagnostics.length > 0 ? (
+            <details className="text-2xs text-fg-3" data-testid="deploy-log-error-diagnostics">
+              <summary className="w-fit cursor-pointer hover:text-fg-2">查看诊断信息</summary>
+              <dl className="mt-1 flex flex-col gap-1 border-t border-line-soft pt-2">
+                {collectorDiagnostics.map((row) => (
+                  <div key={`${row.label}-${row.value}`} className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:gap-3">
+                    <dt className="shrink-0">{row.label}</dt>
+                    <dd className="min-w-0 break-all font-mono">{row.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          ) : null}
+        </>
       ) : null}
       {/* Pod 页签（多 Pod 不合并，切页签 = 换 ?pod=）+ 容器页签 + 面板特有动作；状态与复制/下载在下一行工具条 */}
       <div className="flex flex-wrap items-center gap-2">
@@ -748,8 +824,11 @@ export function DeployLogsPanel({
               key={item.name}
               type="button"
               role="tab"
+              aria-label={item.name}
               aria-selected={selectedPod === item.name}
               data-testid="deploy-log-pod-tab"
+              data-pod-name={item.name}
+              data-pod-label={podLabel(item.name)}
               onClick={() => switchPod(item.name)}
               className={cn(
                 'inline-flex h-8 items-center gap-1.5 rounded-sm px-2.5 font-mono text-xs transition-colors duration-150',
@@ -760,7 +839,7 @@ export function DeployLogsPanel({
               )}
               title={`${item.name}${(item.restarts ?? 0) > 0 ? ` · 重启 ${item.restarts} 次` : ''}`}
             >
-              {item.name}
+              {podLabel(item.name)}
               {(item.restarts ?? 0) > 0 ? <Badge tone="warn">重启 {item.restarts}</Badge> : null}
             </button>
           ))}
@@ -911,7 +990,7 @@ export function DeployLogsPanel({
                 <div key={`${entry.pod}-${entry.container ?? ''}-${entry.offset}`}>
                   {discontinuous ? (
                     <p className="mb-1 font-mono text-2xs text-log-muted" data-testid="deploy-log-segment-header">
-                      ── {entry.pod}{entry.container ? ` · ${entry.container}` : ''} · 从第 {entry.offset} 行 ──
+                      ── {podLabel(entry.pod)}{entry.container ? ` · ${entry.container}` : ''} · 从第 {entry.offset} 行 ──
                     </p>
                   ) : null}
                   <LogBlock rows={rows} prefs={prefs} lineNumberWidthCh={lineNumberWidthCh} />
@@ -928,7 +1007,7 @@ export function DeployLogsPanel({
             >
               <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
               <span>
-                ⚠ 此处不连续：{gap.reason}（{formatGapTime(gap.from)} → {formatGapTime(gap.to)}，Pod {gap.pod}
+                ⚠ 此处不连续：{gap.reason}（{formatGapTime(gap.from)} → {formatGapTime(gap.to)}，Pod {podLabel(gap.pod)}
                 {gap.container ? ` · 容器 ${gap.container}` : ''}）
               </span>
               <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
@@ -972,8 +1051,8 @@ export function DeployLogsPanel({
       size="xl"
       title="服务 Pod 日志"
       description={selectedPod ? (
-        <span className="break-all font-mono text-xs">
-          {selectedPod}{selectedContainer ? ` / ${selectedContainer}` : ''}
+        <span className="break-all font-mono text-xs" title={selectedPod}>
+          {selectedPodLabel}{selectedContainer ? ` / ${selectedContainer}` : ''}
         </span>
       ) : undefined}
     >

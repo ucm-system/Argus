@@ -690,8 +690,8 @@ func TestIT_DeployLogsEmptyReasonsAndContainers(t *testing.T) {
 		return entries[0].(map[string]any)
 	}
 
-	// 1) 连 deploy-state.json 都没有：排队中 / Pod 已回收。
-	if msg, _ := get("")["message"].(string); msg != "当前没有 Deploy Pod（排队中或 Pod 已回收）" {
+	// 1) 连 deploy-state.json 都没有：一句中性短句。
+	if msg, _ := get("")["message"].(string); msg != "当前没有可读取的部署 Pod。" {
 		t.Fatalf("无 Pod 快照时的 message = %q", msg)
 	}
 
@@ -702,14 +702,14 @@ func TestIT_DeployLogsEmptyReasonsAndContainers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, taskID, "deploy-state.json"), []byte(snapshot), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if msg, _ := get("")["message"].(string); !strings.Contains(msg, "部署已记录 1 个 Pod（"+collectPodName+"）") {
+	if msg, _ := get("")["message"].(string); msg != "日志还没开始采集，稍后会自动刷新。" {
 		t.Fatalf("有 Pod 快照但无日志时的 message = %q", msg)
 	}
 	// 快照里有的 Pod 即使还没有日志文件，带 ?pod= 请求也是 200 + "尚未落盘"（不是 404）；
 	// 响应带日志目录引用，前端下载落盘日志不再自己拼路径。
 	body := get("?pod=" + collectPodName)
-	if msg, _ := body["message"].(string); !strings.Contains(msg, "日志文件尚未落盘") {
-		t.Fatalf("Pod 尚无日志文件时带 ?pod= 应 200 并说明尚未落盘：%v", body)
+	if msg, _ := body["message"].(string); msg != "Pod 日志还没出现，稍后会自动显示。" {
+		t.Fatalf("Pod 尚无日志文件时带 ?pod= 应 200 并给出短句：%v", body)
 	}
 	if dir, _ := body["log_dir"].(string); dir != artifactpath.RunnerDir("service-deploy")+"/logs" {
 		t.Fatalf("log_dir = %q，应为可读布局下 deploy runner 的日志目录", dir)
@@ -725,8 +725,8 @@ func TestIT_DeployLogsEmptyReasonsAndContainers(t *testing.T) {
 	if ce, _ := body["collector_error"].(string); !strings.Contains(ce, "no permission to read pod logs") {
 		t.Fatalf("无权限时响应应带 collector_error：%v", body)
 	}
-	if msg, _ := body["message"].(string); !strings.Contains(msg, "没有读取 "+collectNS+" 命名空间 Pod 日志的权限") || !strings.Contains(msg, "日志文件尚未落盘") {
-		t.Fatalf("无权限时的 message 应说明是权限问题：%q", msg)
+	if msg, _ := body["message"].(string); msg != "没有读取服务 Pod 日志的权限，请联系管理员授权 pods/log。" {
+		t.Fatalf("无权限时的 message 应给短句与下一步：%q", msg)
 	}
 	snapPods, _ := body["pods"].([]any)
 	if len(snapPods) != 1 {
@@ -755,7 +755,7 @@ func TestIT_DeployLogsEmptyReasonsAndContainers(t *testing.T) {
 
 	// 3) 采集器已启动（写了 pods.json）但没匹配到 Pod。
 	write("logs/pods.json", `{"pods":[]}`)
-	if msg, _ := get("")["message"].(string); !strings.Contains(msg, "采集器已启动但还没有匹配到服务 Pod") {
+	if msg, _ := get("")["message"].(string); msg != "采集器还没找到服务 Pod，稍后会自动刷新。" {
 		t.Fatalf("采集器未匹配到 Pod 时的 message = %q", msg)
 	}
 	if err := os.Remove(filepath.Join(logsDir, "pods.json")); err != nil {
@@ -809,8 +809,8 @@ func TestIT_DeployLogsEmptyReasonsAndContainers(t *testing.T) {
 	if !strings.Contains(textOf(firstEntry(body)), "collection stopped") {
 		t.Fatalf("标记行应原样返回：%v", firstEntry(body))
 	}
-	if msg, _ := body["message"].(string); !strings.Contains(msg, "只有采集标记") || !strings.Contains(msg, "没有读取 "+collectNS+" 命名空间 Pod 日志的权限") {
-		t.Fatalf("只有标记行时 message 应给出真实原因（权限）：%q", msg)
+	if msg, _ := body["message"].(string); msg != "没有读取服务 Pod 日志的权限，请联系管理员授权 pods/log。" {
+		t.Fatalf("只有标记行时 message 应给短句权限提示：%q", msg)
 	}
 }
 

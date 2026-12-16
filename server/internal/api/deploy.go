@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -302,39 +301,34 @@ func deployStateReasonSuffix(state deployStateSnapshot) string {
 //   - blocked 等其他 phase 按实际状态说明。
 func deploySnapshotPodsMessage(hasDeploy bool, state deployStateSnapshot, found bool) string {
 	if !hasDeploy {
-		return "该 Task 是外接模式（无部署），没有部署 Pod 快照"
+		return "外接模式，没有部署 Pod。"
 	}
 	if !found {
-		return "deploy-state.json 尚未写入，暂时没有 Pod 快照：部署可能仍在排队（service-deploy 尚未写出 deploy-state.json）"
+		return "部署信息还没写入，稍后会自动刷新。"
 	}
 	if state.Phase == "blocked" {
-		msg := "部署状态为 blocked" + deployStateReasonSuffix(state) + "，没有部署 Pod 快照"
+		msg := "部署未完成，没有 Pod 快照。"
 		if state.PodCount != nil && *state.PodCount == 0 {
-			msg += "；该 deploy runner 不创建集群 Pod（pod_count=0）"
+			msg += "该部署不创建集群 Pod。"
 		}
 		return msg
 	}
 	if deployStateHasNoClusterPods(state, true) {
 		if state.Phase == "ready" {
-			return "部署已就绪；该 deploy runner 不创建集群 Pod（pod_count=0）"
+			return "部署已就绪，不创建集群 Pod。"
 		}
-		return fmt.Sprintf("deploy-state.json 已归档（phase=%s）；该 deploy runner 不创建集群 Pod（pod_count=0），没有部署 Pod 快照",
-			deployStatePhaseLabel(state))
+		return "该部署不创建集群 Pod。"
 	}
 	switch state.Phase {
 	case "ready":
-		podCount := int64(0)
-		if state.PodCount != nil {
-			podCount = *state.PodCount
-		}
-		return fmt.Sprintf("部署已就绪（pod_count=%d），但 deploy-state.json 里还没有 Pod 快照", podCount)
+		return "部署已就绪，Pod 信息还没到。"
 	case "queued", "accepted", "deploying":
-		return fmt.Sprintf("deploy-state.json 已归档（phase=%s），部署仍在排队/进行中，尚未产出 Pod 快照", state.Phase)
+		return "部署进行中，Pod 还没有创建。"
 	default:
 		if state.Phase != "" {
-			return fmt.Sprintf("deploy-state.json 已归档（phase=%s），还没有 Pod 快照", state.Phase)
+			return "部署还没有创建 Pod。"
 		}
-		return "deploy-state.json 已归档但还没有 Pod 快照（服务尚未创建 Pod）"
+		return "部署还没有创建 Pod。"
 	}
 }
 
@@ -345,27 +339,26 @@ func deployStateLogsEmptyMessage(state deployStateSnapshot, found bool) string {
 		return ""
 	}
 	if state.Phase == "blocked" {
-		msg := "部署状态为 blocked" + deployStateReasonSuffix(state) + "，没有 Deploy Pod 日志"
+		msg := "部署未完成，没有 Pod 日志。"
 		if state.PodCount != nil && *state.PodCount == 0 {
-			msg += "；该 deploy runner 不创建集群 Pod（pod_count=0）"
+			msg += "该部署不创建集群 Pod。"
 		}
 		return msg
 	}
 	if deployStateHasNoClusterPods(state, true) {
 		if state.Phase == "ready" {
-			return "该部署不创建集群 Pod，没有 Deploy Pod 日志"
+			return "该部署不创建集群 Pod，没有 Pod 日志。"
 		}
-		return fmt.Sprintf("该 deploy runner 不创建集群 Pod（pod_count=0，phase=%s），没有 Deploy Pod 日志",
-			deployStatePhaseLabel(state))
+		return "该部署不创建集群 Pod，没有 Pod 日志。"
 	}
 	switch state.Phase {
 	case "ready":
 		return "" // 已就绪但快照里有 Pod 记录：交给采集器是否跟上的说明
 	case "queued", "accepted", "deploying":
-		return fmt.Sprintf("deploy-state.json 已归档（phase=%s），部署仍在排队/进行中，尚未产生 Deploy Pod 日志", state.Phase)
+		return "部署进行中，还没有 Pod 日志。"
 	default:
 		if state.Phase != "" {
-			return fmt.Sprintf("deploy-state.json 已归档（phase=%s），还没有 Deploy Pod 日志", state.Phase)
+			return "部署还没有产生 Pod 日志。"
 		}
 		return ""
 	}
