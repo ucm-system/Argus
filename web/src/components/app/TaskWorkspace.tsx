@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { ChevronRight, Download } from 'lucide-react'
+import { ChevronRight, Download, SkipForward } from 'lucide-react'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, RunnerExecution, TaskDetail, TaskEvent } from '@/api/types'
@@ -286,7 +286,7 @@ export function TaskWorkspace({
                 <div className="flex flex-wrap items-center gap-2">
                   <RunnerStatusBadge status={runner.status} />
                   <h2 className="text-base font-semibold">{runner.name}</h2>
-                  {canSkip ? <Button size="sm" variant="ghost" data-testid="skip-runner" disabled={Boolean(skipBlocked)} title={skipBlocked ?? '跳过当前步骤'} onClick={() => onSkip(runner)}>跳过</Button> : null}
+                  {canSkip ? <Button size="sm" variant="secondary" icon={<SkipForward className="size-3.5" aria-hidden />} data-testid="skip-runner" disabled={Boolean(skipBlocked)} title={skipBlocked ?? '跳过当前步骤'} onClick={() => onSkip(runner)}>跳过</Button> : null}
                   {canSkip && skipBlocked ? <span className="text-2xs text-fg-3">{skipBlocked}</span> : null}
                 </div>
                 <p className="mt-1 text-xs text-fg-3">{RUNNER_ROLE_LABEL[runner.role]} · <span className="font-mono">{runner.runner_name}@{runner.runner_version}</span> · {runnerDuration(runner)}</p>

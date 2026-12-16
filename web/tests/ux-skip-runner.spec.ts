@@ -21,6 +21,8 @@ test('① #177 跳过 queued runner：二次确认 → skipped，下一条推进
   const skipBtn = page.getByTestId('skip-runner')
   await expect(skipBtn).toBeVisible()
   await expect(skipBtn).toBeEnabled()
+  // 明确是带边框按钮（不是纯文字感的 ghost）
+  expect(await skipBtn.evaluate((el) => getComputedStyle(el).borderTopStyle)).not.toBe('none')
   await skipBtn.click()
 
   const dialog = page.getByRole('dialog').filter({ hasText: '跳过 perf-sweep' })
