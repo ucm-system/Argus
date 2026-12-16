@@ -370,7 +370,7 @@ func (r *RunnerRunRepo) ListWaiting(ctx context.Context, tx pgx.Tx, limit int) (
 		return nil, fmt.Errorf("store: list waiting task_runners: %w", err)
 	}
 	defer rows.Close()
-	var out []WaitingRunner
+	out := make([]WaitingRunner, 0)
 	for rows.Next() {
 		var w WaitingRunner
 		if err := rows.Scan(&w.TaskID, &w.AttemptNo, &w.Seq, &w.Name, &w.RunnerName,

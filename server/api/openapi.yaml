@@ -478,6 +478,7 @@ paths:
       summary: Task 列表（游标分页，按提交时间倒序）
       description: |
         列出 Task，可按 `status`、`submitter`、`runner` 过滤。游标编码 `(submitted_at, id)` 并倒序，客户端只回传不解析；**排序固定**，没有 `sort` 参数。未知过滤字段返回 400。多值过滤用逗号：`status=running,queued`。`status` 必须是合法 `TaskStatus`；`limit`/`page`/`page_size` 必须是范围内的整数，超界或非法返回 400（不静默回退默认值）。`page`/`page_size` 与 `cursor`/`limit` 互斥，混用返回 400。
+        所有字符串过滤值先按 URL 编码解码再校验：非法百分号编码、非法 UTF-8、NUL 或其他控制字符返回 400 `VALIDATION_ERROR`（不会作为数据库错误变成 500）。合法 Unicode 过滤值（如中文 `submitter`）正常生效。
       tags: [tasks]
       parameters:
         - name: status
@@ -551,6 +552,7 @@ paths:
         三个维度的**取值与计数**。过滤参数与 `GET /api/v1/tasks` 完全一致（同名的多值约定也一样），
         但计数**不受当前页限制**：它回答"在当前过滤条件下，这一列有哪些值、各多少条"。
         计数按维度独立计算（即每个维度只应用其它维度的过滤，不应用自己那维，标准的 facet 语义）。
+        字符串过滤值按与 `GET /api/v1/tasks` 相同的规则解码并校验：非法编码、非法 UTF-8、NUL 或控制字符返回 400 `VALIDATION_ERROR`。
       tags: [tasks]
       parameters:
         - name: status
@@ -2152,6 +2154,9 @@ paths:
       description: |
         集群概要，**不返回凭据**。`clusters.kubeconfig_key` 是挂载目录内的文件名，
         本投影不暴露；`last_check_result` 是最近一次连通性检查的结论（原文）。
+        按 `name` 升序做游标分页：`limit` 默认 50、范围 1..200，`cursor` 回传上一页的
+        `next_cursor`；`has_more=false` 时 `next_cursor` 为 null。非法 `limit`/`cursor`
+        或未知查询参数返回 400 `VALIDATION_ERROR`。
       tags: [clusters]
       parameters:
         - $ref: '#/components/parameters/Cursor'
@@ -4902,7 +4907,7 @@ components:
 
     ClusterList:
       type: object
-      description: 集群分页信封
+      description: 集群分页信封（按 `name` 升序；`limit`/`cursor` 见 `GET /api/v1/clusters`）
       required: [items, has_more]
       additionalProperties: true
       properties:

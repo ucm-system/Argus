@@ -289,8 +289,16 @@ export const realApi: Api = {
   },
 
   async listClusters(): Promise<Cluster[]> {
-    const data = await request<unknown>('/clusters')
-    return asArray<Cluster>(data)
+    // GET /clusters 是游标分页（契约声明 cursor/limit，默认每页 50）；沿 next_cursor 取完所有页。
+    const out: Cluster[] = []
+    let cursor: string | undefined
+    for (;;) {
+      const page = asPage<Cluster>(await request<unknown>(`/clusters${qs({ limit: 200, cursor })}`))
+      out.push(...page.items)
+      if (!page.has_more || !page.next_cursor || page.next_cursor === cursor) break
+      cursor = page.next_cursor
+    }
+    return out
   },
 
   async getQueueStatus(): Promise<QueueStatus> {

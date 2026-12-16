@@ -63,3 +63,24 @@ func DecodeSeqCursor(cur string) (int64, error) {
 	}
 	return n, nil
 }
+
+// EncodeClusterCursor 把按 name 升序的集群列表末位名字编码成不透明游标（#378）。
+func EncodeClusterCursor(name string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte("c|" + name))
+}
+
+// DecodeClusterCursor 解出集群游标里的上一页末位 name；空串返回空（从头开始）。
+func DecodeClusterCursor(cur string) (string, error) {
+	if cur == "" {
+		return "", nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(cur)
+	if err != nil || !strings.HasPrefix(string(raw), "c|") {
+		return "", fmt.Errorf("%w: 集群游标非法", ErrBadCursor)
+	}
+	name := strings.TrimPrefix(string(raw), "c|")
+	if name == "" {
+		return "", fmt.Errorf("%w: 集群游标非法", ErrBadCursor)
+	}
+	return name, nil
+}
