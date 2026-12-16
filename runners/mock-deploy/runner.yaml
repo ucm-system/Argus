@@ -1,5 +1,5 @@
 name: mock-deploy
-version: 1.2.9
+version: 1.2.10
 display_name: Mock 服务接入（内置）
 description: |
   内置 deploy Runner：用于接入平台内置的常驻 mock 服务（或任意 OpenAI 兼容服务）。默认无需填写任何输入：`url` 缺省指向集群内 `http://mock-llm:18080/v1`，`model_path` 缺省为 `/models/Qwen3-32B`，并把 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`、`AG_DEPLOY_REF` 导出给后续 Runner。
@@ -16,7 +16,7 @@ input_format: jsonl             # 空输入合法：全部走 env 缺省
 
 # 独立镜像（1.2.5 起解除 D-80「同镜像」约束，D-85）：CI 由 runner.yml 按
 # runner.yaml.version 自动构建发布；本地联调 tag：build-push.ps1 -Component runner:mock-deploy。
-image: ghcr.io/ucm-system/argus-runner-mock-deploy:1.2.9
+image: ghcr.io/ucm-system/argus-runner-mock-deploy:1.2.10
 
 resources:
   cpu: "100m"

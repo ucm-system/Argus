@@ -2,6 +2,12 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.2.10（2026-12-16）
+
+- 修复未填 `model_name` 且 `/models` 返回多个模型时，取首项管道因 SIGPIPE(141) 在 `set -euo pipefail` 下静默终止、未写 `deploy-state.json` / `exports.env` 的问题（#369）：`sed -n '1p'` 读完输入后只输出首行；读取失败时写入 `DEPLOY_FAILED` 失败状态并以可读原因退出。
+- 新增 `tests/run_tests.sh` 回归测试：本地 stub 的 `/models` 返回多个模型，覆盖 `model_name` 缺失/为空时成功取首项并写产物，以及显式 `model_name` 仍优先。
+- `run.sh` 内容发生变化，`version` 与 `image` tag 同步从 1.2.9 升到 1.2.10；新镜像需由下一次 Runner 发布流水线构建。
+
 ## 1.2.9（2026-12-16）
 
 - `runner.yaml`：`description` 精简为面向使用者的用途、输入、产物与限制说明；检查并清理参数/环境变量说明中的内部编号与开发变更口吻。历史版本说明原样保留在本文件下方。
