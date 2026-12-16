@@ -606,7 +606,9 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 	k := rr.Key()
 
 	// 先把 Pod 日志落盘（终态推进后异步删 Job，日志必须先落地）。
-	if o.Phase != "canceled" {
+	// 仅当本回调仍是该执行记录的收口者时才采集：已被取消/跳过/看门狗先落库的行，
+	// Job 可能正在被 Foreground 删除，晚到采集只能读到 containerd 错误文本（#363）。
+	if o.Phase != "canceled" && runnerLogCaptureAllowed(rr) {
 		s.captureRunnerLogs(k, o, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 	}
 
@@ -673,6 +675,19 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		f := s.failureFromOutcome(rr, o)
 		return s.finishFailed(ctx, k, f, exitCode)
 	}
+}
+
+// runnerLogCaptureAllowed 判断 JobFinished 是否仍应采集 runner 日志（#363）。
+//
+// 只有执行记录仍在准备/运行、且没有取消意图时，Job 才还没进入删除流程。
+// 取消（CancelTask 置 cancel_requested / 已落 canceled）、手动跳过（skipped）、
+// 看门狗超时（已先落 failed 再删 Job）等路径的晚到回调不得再读容器日志——
+// Pod 已被删除时 kubelet/containerd 返回的是错误文本，不是日志。
+func runnerLogCaptureAllowed(rr *store.RunnerRun) bool {
+	if rr == nil || rr.CancelRequested {
+		return false
+	}
+	return rr.Status == string(domain.RunnerPreparing) || rr.Status == string(domain.RunnerRunning)
 }
 
 // finishSucceeded 处理成功的 runner：产物校验（D-74）→ exports 收割（C-5.4）→ 推进。

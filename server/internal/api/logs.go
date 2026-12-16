@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/ucm-system/testplane/server/internal/domain"
+	"github.com/ucm-system/testplane/server/internal/executor"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
 
@@ -101,18 +102,20 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 }
 
 // pickLogFiles 按优先级选日志文件：
-// stdout 模式：stdout.log 存在就只用它；否则按文件名排序返回全部 *.log；
-// stderr 模式：只认 stderr.log。
+//   - stdout 模式：stdout.log 存在、非空且不是 K8s/containerd 错误响应文本时只用它；
+//     缺失/为空/整段是已知错误文本时回退同目录其余可读 *.log（deploy.log 优先，
+//     其余按文件名排序），并跳过内容为已知错误文本的文件——不能把那句错误回给 UI。
+//   - stderr 模式：只认 stderr.log（内容为 K8s/containerd 错误文本时同样不可读）。
 func pickLogFiles(dir, stream string) []string {
 	if stream == "stderr" {
 		p := filepath.Join(dir, "stderr.log")
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+		if usableLogFile(p) {
 			return []string{p}
 		}
 		return nil
 	}
 	preferred := filepath.Join(dir, "stdout.log")
-	if info, err := os.Stat(preferred); err == nil && !info.IsDir() && info.Size() > 0 {
+	if usableLogFile(preferred) {
 		return []string{preferred}
 	}
 	entries, err := os.ReadDir(dir)
@@ -124,14 +127,49 @@ func pickLogFiles(dir, stream string) []string {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
 			continue
 		}
+		// 平台保留名：stdout/stderr 属于各自的流，不参与 stdout 的回退拼接。
+		if e.Name() == "stdout.log" || e.Name() == "stderr.log" {
+			continue
+		}
+		if !usableLogFile(filepath.Join(dir, e.Name())) {
+			continue
+		}
 		names = append(names, e.Name())
 	}
-	sort.Strings(names)
+	// deploy runner 自己的 deploy.log（完整部署时间线）优先于其它 *.log。
+	sort.Slice(names, func(i, j int) bool {
+		if (names[i] == "deploy.log") != (names[j] == "deploy.log") {
+			return names[i] == "deploy.log"
+		}
+		return names[i] < names[j]
+	})
 	out := make([]string, 0, len(names))
 	for _, n := range names {
 		out = append(out, filepath.Join(dir, n))
 	}
 	return out
+}
+
+// usableLogFile 报告日志文件存在、非空、可读且内容不是 K8s/containerd 错误响应文本。
+// 超过 MaxK8sLogErrorBytes 的文件不可能是整段错误响应，不再读取（也避免读大文件）。
+func usableLogFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() <= 0 {
+		return false
+	}
+	if info.Size() > executor.MaxK8sLogErrorBytes {
+		return true
+	}
+	fh, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer fh.Close()
+	raw, err := io.ReadAll(io.LimitReader(fh, executor.MaxK8sLogErrorBytes+1))
+	if err != nil {
+		return false
+	}
+	return !executor.K8sLogErrorText(string(raw))
 }
 
 // readLogFiles 把一组文件当成一条连续的字节流来读。

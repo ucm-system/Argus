@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
+	"github.com/ucm-system/testplane/server/internal/executor"
 	"github.com/ucm-system/testplane/server/internal/ports"
 	"github.com/ucm-system/testplane/server/internal/report"
 	"github.com/ucm-system/testplane/server/internal/store"
@@ -172,9 +174,92 @@ func (s *Scheduler) backfillDeployEndpoint(ctx context.Context, k domain.RunnerK
 	}
 }
 
+// writeRunnerLogStream 把 runner 日志流落到 <logsDir>/stdout.log：
+//   - 先写临时文件，成功后才原子改名；任何失败都删临时文件，绝不触碰已有 stdout.log；
+//   - 改名之前校验临时文件内容：整段是 K8s/containerd 错误响应（#363）时返回
+//     *executor.K8sLogError，丢弃临时文件，不把错误文本写成正文、也不覆盖已有真实日志。
+//
+// 返回 written 表示是否真正写了 stdout.log。
+func writeRunnerLogStream(logsDir string, rc io.Reader) (bool, error) {
+	if err := os.MkdirAll(logsDir, 0o770); err != nil {
+		return false, err
+	}
+	tmpPath := filepath.Join(logsDir, AttemptLogFileName+".tmp")
+	finalPath := filepath.Join(logsDir, AttemptLogFileName)
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return false, err
+	}
+	cleanup := func() {
+		if f != nil {
+			_ = f.Close()
+			f = nil
+		}
+		_ = os.Remove(tmpPath)
+	}
+	if _, err := io.Copy(f, rc); err != nil {
+		cleanup()
+		return false, err
+	}
+	if err := f.Close(); err != nil {
+		f = nil
+		cleanup()
+		return false, err
+	}
+	f = nil
+	// 内容校验（#363）：错误响应可能来自旧版本 executor 或任意 Executor 实现，落盘前兜底。
+	text, err := capturedLogErrorText(tmpPath)
+	if err != nil {
+		cleanup()
+		return false, err
+	}
+	if text != "" {
+		cleanup()
+		return false, &executor.K8sLogError{Text: text}
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		cleanup()
+		return false, err
+	}
+	return true, nil
+}
+
+// capturedLogErrorText 检查落盘前的内容是否整段为已知 K8s/containerd 错误文本；
+// 返回 trim 后的错误原文，正常日志/超长文件返回空串。
+func capturedLogErrorText(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Size() == 0 || info.Size() > executor.MaxK8sLogErrorBytes {
+		return "", nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if executor.K8sLogErrorText(string(raw)) {
+		return strings.TrimSpace(string(raw)), nil
+	}
+	return "", nil
+}
+
+// logRunnerLogsFailed 记录 runner 日志采集失败：K8s/containerd 错误响应单独一条
+// 结构化 WARN（带 log_error 原文），其余维持既有 runner_logs_failed 告警。
+func (s *Scheduler) logRunnerLogsFailed(k domain.RunnerKey, job string, err error) {
+	var kerr *executor.K8sLogError
+	if errors.As(err, &kerr) {
+		s.logf("orchestrator: WARN runner_logs_rejected: %s job %s reason=k8s_error_text log_error=%q",
+			k.ID(), job, kerr.Text)
+		return
+	}
+	s.logf("orchestrator: WARN runner_logs_failed: %s job %s: %v", k.ID(), job, err)
+}
+
 // captureRunnerLogs 把容器 stdout/stderr 流写到 <task>/attempts/<n>/runners/<seq>/logs/stdout.log
 // （temp + rename 原子落盘）。全程 best effort：失败只 WARN，绝不改状态（多留一个 Job 比丢
-// 一份日志便宜）。
+// 一份日志便宜）。K8s/containerd 错误响应文本会被拒绝并记结构化 log_error（#363），
+// 不写 stdout.log、不覆盖已有真实日志。
 func (s *Scheduler) captureRunnerLogs(k domain.RunnerKey, o ports.JobOutcome, artifactName ...string) {
 	if s.cfg.StorageRoot == "" {
 		return
@@ -187,41 +272,22 @@ func (s *Scheduler) captureRunnerLogs(k domain.RunnerKey, o ports.JobOutcome, ar
 		h := ports.JobHandle{Namespace: s.cfg.Namespace, JobName: o.Handle.JobName}
 		rc, err := s.exec.Logs(ctx, h)
 		if err != nil {
-			s.logf("orchestrator: WARN runner_logs_failed: %s job %s: %v", k.ID(), h.JobName, err)
+			s.logRunnerLogsFailed(k, h.JobName, err)
 			return
 		}
 		if rc == nil {
-			s.logf("orchestrator: WARN runner_logs_failed: %s: executor returned a nil stream", k.ID())
+			s.logf("orchestrator: WARN runner_logs_failed: %s job %s: executor returned a nil stream", k.ID(), h.JobName)
 			return
 		}
 		defer rc.Close()
 
 		logsDir := filepath.Join(s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactName...), "logs")
-		if err := os.MkdirAll(logsDir, 0o770); err != nil {
-			s.logf("orchestrator: WARN runner_logs_failed: %s: %v", k.ID(), err)
-			return
-		}
-		tmpPath := filepath.Join(logsDir, AttemptLogFileName+".tmp")
-		f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		written, err := writeRunnerLogStream(logsDir, rc)
 		if err != nil {
-			s.logf("orchestrator: WARN runner_logs_failed: %s: %v", k.ID(), err)
+			s.logRunnerLogsFailed(k, h.JobName, err)
 			return
 		}
-		if _, err := io.Copy(f, rc); err != nil {
-			f.Close()
-			_ = os.Remove(tmpPath)
-			s.logf("orchestrator: WARN runner_logs_failed: %s: %v", k.ID(), err)
-			return
-		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(tmpPath)
-			s.logf("orchestrator: WARN runner_logs_failed: %s: %v", k.ID(), err)
-			return
-		}
-		finalPath := filepath.Join(logsDir, AttemptLogFileName)
-		if err := os.Rename(tmpPath, finalPath); err != nil {
-			_ = os.Remove(tmpPath)
-			s.logf("orchestrator: WARN runner_logs_failed: %s: %v", k.ID(), err)
+		if !written {
 			return
 		}
 		// log_ref 回填（终态已落库，引用事后补；空值不覆盖）。
