@@ -94,3 +94,29 @@ func TestResourcesFromQueueEmptyAndInvalid(t *testing.T) {
 		t.Fatalf("内存 0 是已知 0，得到 %d", rs[1].Allocated)
 	}
 }
+
+// 其他加速卡型号（昇腾 910C / 950 等）不需要改动枚举：资源键含 ascend/gpu/npu 就会自动进入卡片。
+func TestResourcesFromQueueAutoRecognizesAcceleratorModels(t *testing.T) {
+	q := &Queue{
+		Allocated: QuantityMap{
+			"huawei.com/Ascend910C": "3",
+			"huawei.com/Ascend950":  "6",
+			"nvidia.com/gpu":        "2",
+		},
+		PhysicalCapacity: QuantityMap{
+			"huawei.com/Ascend910C": "8",
+			"huawei.com/Ascend950":  "8",
+			"nvidia.com/gpu":        "8",
+		},
+	}
+	rs, known := ResourcesFromQueue(q)
+	if !known || len(rs) != 3 {
+		t.Fatalf("新加速卡型号应自动进入资源列表: (%+v,%v)", rs, known)
+	}
+	want := map[string]string{"huawei.com/Ascend910C": "Ascend910C", "huawei.com/Ascend950": "Ascend950", "nvidia.com/gpu": "gpu"}
+	for _, r := range rs {
+		if r.Group != "accelerator" || r.Unit != "count" || want[r.Type] != r.Short || r.IsShare {
+			t.Fatalf("新加速卡归类错误: %+v", r)
+		}
+	}
+}

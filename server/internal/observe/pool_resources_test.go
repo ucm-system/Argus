@@ -118,3 +118,37 @@ func TestPool_IgnoresSentinelCPUQuota(t *testing.T) {
 		t.Fatalf("内存水位错误: %+v", mem)
 	}
 }
+
+// 后端/K8s 出现新的加速卡资源键时，无需白名单或改前端枚举，BuildPool 自动加入对应卡片。
+func TestPool_AutoRecognizesAscend910CAnd950(t *testing.T) {
+	g := fixtureGenet()
+	g.Queue.Queue.PhysicalCapacity["huawei.com/Ascend910C"] = "8"
+	g.Queue.Queue.Capability["huawei.com/Ascend910C"] = "8"
+	g.Queue.Queue.Allocated["huawei.com/Ascend910C"] = "3"
+	g.Queue.Queue.PhysicalCapacity["huawei.com/Ascend950"] = "8"
+	g.Queue.Queue.Capability["huawei.com/Ascend950"] = "8"
+	g.Queue.Queue.Allocated["huawei.com/Ascend950"] = "6"
+	k := fixtureK8s()
+	k.Nodes[0].Allocatable["huawei.com/Ascend910C"] = 8
+	k.Nodes[0].Allocatable["huawei.com/Ascend950"] = 8
+	k.ClusterRequests["huawei.com/Ascend910C"] = 3
+	k.ClusterRequests["huawei.com/Ascend950"] = 6
+	pool := BuildPool(g, k, 0, time.Now()).Pool
+	for _, key := range []string{"huawei.com/Ascend910C", "huawei.com/Ascend950"} {
+		d := findDevice(pool.Devices, key)
+		if d == nil {
+			t.Fatalf("缺少自动识别的资源卡 %s: %+v", key, pool.Devices)
+		}
+		if d.Group != "accelerator" || d.Unit != "count" || d.Physical != 8 {
+			t.Fatalf("%s 资源归类/物理量错误: %+v", key, d)
+		}
+	}
+	c := findDevice(pool.Devices, "huawei.com/Ascend910C")
+	if c.Short != "Ascend910C" || c.Allocated != 3 || c.Schedulable != 5 {
+		t.Fatalf("Ascend910C 资源水位错误: %+v", c)
+	}
+	n := findDevice(pool.Devices, "huawei.com/Ascend950")
+	if n.Short != "Ascend950" || n.Allocated != 6 || n.Schedulable != 2 {
+		t.Fatalf("Ascend950 资源水位错误: %+v", n)
+	}
+}

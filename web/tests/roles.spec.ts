@@ -33,6 +33,10 @@ test('viewer：能看到 Task 列表与集群概览，看不到管理台', async
   expect(labels).not.toContain('运行列表')
   expect(labels).toContain('Task 列表')
   expect(labels).toContain('集群概览')
+  // 集群概览在 Task 分组里紧跟 Task 列表，不属于能力目录
+  expect(labels.indexOf('Task 列表')).toBeLessThan(labels.indexOf('集群概览'))
+  expect(labels.indexOf('集群概览')).toBeLessThan(labels.indexOf('提交 Task'))
+  expect(labels.indexOf('集群概览')).toBeLessThan(labels.indexOf('Runner 目录'))
   // D-89：部署 YAML 库对 viewer 可读（写按钮置灰）
   expect(labels).toContain('部署 YAML 库')
   expect(labels).not.toContain('管理台')

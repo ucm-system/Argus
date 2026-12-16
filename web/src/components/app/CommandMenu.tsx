@@ -66,9 +66,9 @@ const TASK_ID_RE = /\bt-\d{8}-[a-z0-9]{2,}\b/i
 
 const NAV_ITEMS: Array<{ to: string; label: string; icon: LucideIcon; minRole?: Exclude<Role, 'viewer'>; keywords: string }> = [
   { to: '/', label: 'Task 列表', icon: Layers, keywords: 'tasks runs overview dashboard home 首页 概览 任务列表' },
+  { to: '/clusters', label: '集群概览', icon: Server, keywords: 'cluster pool queue volcano 资源池 资源 队列 并发名额 集群与队列' },
   { to: '/submit', label: '提交 Task', icon: PlusCircle, keywords: '新建 create submit task' },
   { to: '/runners', label: 'Runner 目录', icon: Boxes, keywords: 'runner testers 目录 catalog' },
-  { to: '/clusters', label: '集群概览', icon: Server, keywords: 'cluster pool queue volcano 资源池 资源 队列 并发名额 集群与队列' },
   { to: '/deploy-yamls', label: '部署 YAML 库', icon: FileCode, keywords: 'deploy yaml values 部署 库 genet' },
   { to: '/docs', label: '文档', icon: BookOpen, keywords: 'docs help 手册 使用说明' },
   { to: '/api', label: 'API', icon: Terminal, keywords: 'openapi 接口 rest' },

@@ -83,6 +83,9 @@ test('③ 有阻塞：服务表出现阻塞层徽标，抽屉展示 evidence 三
   const gpu = page.getByTestId('pool-device-gpu')
   await expect(gpu).toContainText('0')
   await expect(gpu).toContainText('不足')
+  // 其他加速卡型号按资源键自动成卡，不需要前端白名单
+  await expect(page.getByTestId('pool-device-Ascend910C')).toContainText('5')
+  await expect(page.getByTestId('pool-device-Ascend950')).toContainText('2')
 
   // 服务表：阻塞环节徽标（节点资源）+ 面向用户的原因说明（原文收进抽屉里的原始诊断）
   const row = page.getByTestId('pool-service-row').first()
