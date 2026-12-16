@@ -26,6 +26,9 @@ func LenientProject(raw []byte, deployStateRef string) domain.DeployDoc {
 	doc.GenetStatus = s.GenetStatus
 	doc.Reason = s.Reason
 	doc.LabelSelector = s.LabelSelector
+	doc.ServedModelName = s.ServedModelName
+	doc.ModelPath = s.ModelPath
+	doc.EndpointStatus = s.EndpointStatus
 	if s.WaitedSeconds > 0 {
 		doc.WaitedSeconds = ptrInt64(s.WaitedSeconds)
 	}

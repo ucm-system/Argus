@@ -167,7 +167,7 @@ test('⑥ 失败 Task：阶段 / 影响 / 下一步 +「查看失败日志」主
 
   await expect(verdict).toContainText('accuracy-dataset-a')
   await expect(verdict).toContainText('后续 1 个步骤未运行')
-  await expect(verdict).toContainText('修正输入或环境后重试')
+  await expect(verdict).toContainText('修正输入或运行环境')
   await expect(page.getByTestId('runner-nav-3')).toHaveAttribute('aria-current', 'true')
   await expect(page.getByTestId('runner-log-scroller')).toBeVisible()
   await verdict.locator('summary', { hasText: '查看诊断信息' }).click()
@@ -185,8 +185,8 @@ test('⑦ 服务不可用：precheck 阶段的文案准确，日志直达 preche
   await expect(verdict).toBeVisible({ timeout: 20_000 })
   await expect(verdict).toContainText('服务就绪检查失败')
   await expect(verdict).toContainText('后续 2 个步骤未运行')
-  await expect(verdict).toContainText('503 / 超时')
-  await expect(verdict).toContainText('401 / 403')
+  await expect(verdict).toContainText('503 或超时')
+  await expect(verdict).toContainText('401 或 403')
 
   await expect(page.getByTestId('runner-nav-2')).toHaveAttribute('aria-current', 'true')
   await expect(page.getByTestId('runner-log-scroller')).toBeVisible()

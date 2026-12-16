@@ -8,11 +8,10 @@ import { expect, test } from '@playwright/test'
  *  - 浏览器侧再确认用户主流程（/docs）没有内部编号与行话。
  */
 
-test('① 用户可见文案检查脚本通过（默认范围）', () => {
+test('① 用户可见文案检查脚本通过（全仓范围）', () => {
   const script = fileURLToPath(new URL('../scripts/check-copy-quality.mjs', import.meta.url))
   const output = execFileSync(process.execPath, [script], { encoding: 'utf8' })
   expect(output).toContain('发现 0 个违规')
-  expect(output).toContain('暂未检查 2 个由其他 Agent 处理的文件')
 })
 
 test('② /docs 主流程没有内部编号、设计行话与标点拼接', async ({ page }) => {

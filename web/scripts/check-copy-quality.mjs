@@ -22,15 +22,6 @@ const here = dirname(fileURLToPath(import.meta.url))
 const webRoot = resolve(here, '..')
 const srcRoot = join(webRoot, 'src')
 
-/**
- * 这些文件已分给其他 Issue 的 Agent（#362）处理；本分支不能修改它们。
- * 默认检查跳过，合并前由 lead 去掉此清单或运行 `--all` 复核。
- */
-const FROZEN_BY_OTHER_OWNERS = new Set([
-  'src/components/app/TaskWorkspace.tsx',
-  'src/components/app/RunnerResultPanel.tsx',
-])
-
 /** mock 数据是测试夹具，不是界面文案；真实文案以 src 中组件为准。 */
 const FIXTURE_FILES = new Set(['src/api/mock.ts'])
 
@@ -175,16 +166,13 @@ function scanFile(file) {
 }
 
 const args = new Set(process.argv.slice(2))
-const includeAll = args.has('--all')
 const outputJson = args.has('--json')
 const files = collectFiles(srcRoot).filter((file) => {
   const rel = pathOf(file)
   if (FIXTURE_FILES.has(rel)) return false
-  if (!includeAll && FROZEN_BY_OTHER_OWNERS.has(rel)) return false
   return true
 })
 
-const skipped = [...FROZEN_BY_OTHER_OWNERS].filter((rel) => !includeAll)
 const allViolations = []
 let checkedTotal = 0
 for (const file of files) {
@@ -194,9 +182,6 @@ for (const file of files) {
 }
 
 console.log(`文案质量检查：扫描 ${files.length} 个源文件、${checkedTotal} 条用户可见字符串，发现 ${allViolations.length} 个违规。`)
-if (skipped.length > 0) {
-  console.log(`暂未检查 ${skipped.length} 个由其他 Agent 处理的文件（--all 可一并检查）：${skipped.join('、')}`)
-}
 if (allViolations.length > 0) {
   for (const item of allViolations) {
     console.error(`  ${item.file}:${item.line}:${item.column} [${item.kind}] ${JSON.stringify(item.text)}`)

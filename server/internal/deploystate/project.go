@@ -28,14 +28,17 @@ import (
 // 为空则不填 deploy_state_ref 键。
 func (s *DeployState) Project(deployStateRef string) domain.DeployDoc {
 	doc := domain.DeployDoc{
-		ReleaseName:   s.ReleaseName,
-		Namespace:     s.Namespace,
-		Phase:         s.Phase,
-		GenetStatus:   s.GenetStatus,
-		Reason:        s.Reason,
-		WaitedSeconds: ptrInt64(s.WaitedSeconds),
-		PodCount:      ptrInt64(s.PodCount()),
-		LabelSelector: s.LabelSelector,
+		ReleaseName:     s.ReleaseName,
+		Namespace:       s.Namespace,
+		Phase:           s.Phase,
+		GenetStatus:     s.GenetStatus,
+		Reason:          s.Reason,
+		WaitedSeconds:   ptrInt64(s.WaitedSeconds),
+		PodCount:        ptrInt64(s.PodCount()),
+		LabelSelector:   s.LabelSelector,
+		ServedModelName: s.ServedModelName,
+		ModelPath:       s.ModelPath,
+		EndpointStatus:  s.EndpointStatus,
 	}
 	if deployStateRef != "" {
 		doc.DeployStateRef = deployStateRef

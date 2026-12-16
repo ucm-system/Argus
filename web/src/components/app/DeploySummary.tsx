@@ -199,7 +199,7 @@ function deployOutcome(deploy: Deploy | null, snapshot: DeploySnapshot | null, r
       tone: 'ok',
       title: deploy ? '部署完成，服务地址已生成' : '服务接入完成',
       description: deploy
-        ? `部署步骤已成功结束，服务地址与模型信息已提供给后续步骤。${phaseSuffix}服务能否响应请求，以就绪检查的结果为准。`
+        ? `部署步骤已成功结束，服务地址与模型信息已传给后续步骤。${phaseSuffix}服务能否响应请求，以就绪检查的结果为准。`
         : '服务接入步骤已成功结束，后续测试可以使用该服务。',
       next: '在左侧查看后续步骤的结果；服务输出可在「日志」中查看。',
     }

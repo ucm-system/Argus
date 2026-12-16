@@ -144,6 +144,9 @@ jobs:
       - name: typecheck + build
         working-directory: web
         run: pnpm build
+      - name: 用户可见文案质量门禁
+        working-directory: web
+        run: pnpm run check:copy
       - name: 安装浏览器
         working-directory: web
         run: pnpm exec playwright install --with-deps chromium

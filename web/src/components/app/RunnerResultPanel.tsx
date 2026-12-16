@@ -76,7 +76,7 @@ function JsonResult({ taskId, seq }: { taskId: string; seq: number }) {
         aria-label="搜索指标"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="搜索指标名、统计口径或 labels…"
+        placeholder="搜索指标名、统计方式或 labels…"
         className="max-w-lg"
       />
       {filtered.metrics.length > 0 ? (
@@ -194,7 +194,7 @@ export function RunnerResultPanel({
   }
 
   if (runner.status === 'skipped') {
-    return <EmptyState title="该执行项未运行" description="前序失败、取消或手动跳过时，没有结果是正常状态。" />
+    return <EmptyState title="该步骤未运行" description="前序失败、取消或手动跳过时，没有结果是正常状态。" />
   }
   if (runner.status === 'canceled') return <EmptyState title="执行被终止" description="已生成的文件仍可在「文件」中查看。" />
   if (available.length === 0) {

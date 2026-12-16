@@ -34,6 +34,10 @@ type DeployDoc struct {
 	WaitedSeconds  *int64 `json:"waited_seconds,omitempty"`
 	PodCount       *int64 `json:"pod_count,omitempty"`
 	LabelSelector  string `json:"label_selector,omitempty"`
+	// ---- 可读的部署展示字段（来自 deploy-state.json；供结果页摘要/排障展示） ----
+	ServedModelName string `json:"served_model_name,omitempty"`
+	ModelPath       string `json:"model_path,omitempty"`
+	EndpointStatus  string `json:"endpoint_status,omitempty"`
 
 	// ---- 队列：只有水位，没有位次 ----
 	Queue *DeployQueue `json:"queue,omitempty"`

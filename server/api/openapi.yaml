@@ -1031,7 +1031,7 @@ paths:
       operationId: getTaskDeploy
       summary: 部署快照（deploy-state 副本 / 排队水位 / Endpoint / Pods）
       description: |
-        返回 Task 的部署快照：提交时冻结的部署描述与 `deploy-state.json` 副本摘要，以及 Pod 拓扑（`pods[]`：名称、角色、节点、重启次数）。部署由内置的 deploy runner 执行并周期性写入 `deploy-state.json`，平台按 attempt 归档。`phase` 取 `queued` / `accepted` / `deploying` / `ready` / `blocked`；多 Pod 场景用 `pods[]` 还原拓扑，`Endpoint.url` 只取 deploy runner 导出的值。外接模式（无部署）返回 `deploy: null`、`pods: []`。本端点不含日志正文，日志用 `GET /tasks/{id}/deploy/logs`。`phase=blocked` 时 runner 判失败（`DEPLOY_BLOCKED`），Task 结束为 `service_unavailable`。
+        返回 Task 的部署快照：提交时冻结的部署描述与 `deploy-state.json` 副本摘要，以及 Pod 拓扑（`pods[]`：名称、角色、节点、重启次数）。部署由内置的 deploy runner 执行并周期性写入 `deploy-state.json`，平台按 attempt 归档。`phase` 取 `queued` / `accepted` / `deploying` / `ready` / `blocked`；多 Pod 场景用 `pods[]` 还原拓扑，`Endpoint.url` 只取 deploy runner 导出的值。外接模式（无部署）返回 `deploy: null`、`pods: []`。本端点不含日志正文，日志用 `GET /tasks/{id}/deploy/logs`。`phase=blocked` 时 runner 判失败（`DEPLOY_BLOCKED`），Task 结束为 `service_unavailable`。`pods[]` 会合并采集器 `pods.json` 的最新事实：同名 Pod 的 `ready`、`restarts`、`containers`、`size_bytes`、`started_at`、`last_seen_at` 以采集器为准（`node` 非空时同样更新），保留 deploy-state 中的 `role`、`phase`、`logs` 等字段；采集器已发现但 deploy-state 尚未刷新的 Pod 会追加在列表末尾。日志端点的 `pods[]` 同样来自采集器快照，二者返回一致的重启与就绪状态。
       tags: [tasks]
       parameters:
         - $ref: '#/components/parameters/TaskId'
@@ -1062,6 +1062,8 @@ paths:
         部署 Pod 日志在 deploy runner 的产物目录
         `runners/<deploy_runner>/logs/<pod>.log`（按 Pod 一份、持续追加），
         本端点是它的读取口，并对"断过"的地方显式标 gap。
+        `gaps[]` 从当前 Pod 的各容器日志与采集器快照推导：覆盖容器重启、日志流异常断开/重连、
+        采集中断后恢复等真实事实；不会为正常结束的日志伪造缺口。
         盘上缺失才降级实时读 `pods/log`（只读，不授予 `pods/exec`），并在响应里标注实时窗口。
 
         **排队期没有 Pod** 时返回 `200` + `pods: []` + `entries: []` + `message`，
@@ -3778,13 +3780,15 @@ components:
           $ref: '#/components/schemas/ErrorCode'
         message:
           type: string
-          description: 给人看的失败说明
+          description: 给人看的失败说明。部署失败时优先为该阶段的中文可读结论（旧快照可能保留原始英文说明）。
         detail:
           type: object
           additionalProperties: true
           description: |
             结构化细节，常见键：`task_id`、`attempt_no`、`seq`、`k8s_reason`、
             `exit_code`、`image_digest`、`http_status`（pre_check 用）、`reason`（deploy 用）。
+            部署失败还可带 `reason_code`（细分机器原因，如 `release_failed`、`terminated`、`deploy_timeout`）
+            与 `next_action`（面向提交者的下一步建议）；`reason` 保留旧版归类 token。
             `RUNNER_TIMEOUT` 专有键：`timeout_seconds`（**到点的时限**，冻结值——来自提交体
             `runners[].timeout_seconds` 或平台默认 `AG_RUNNER_TIMEOUT`）、`platform_max_seconds`
             （平台上界 `AG_RUNNER_TIMEOUT_MAX`，默认 86400）、`source`（`watchdog` 权威判定 /
@@ -4468,7 +4472,7 @@ components:
             `superseded`/`uninstalling`/`uninstalled`），原样保留不翻译——两根轴之一
         reason:
           type: [string, 'null']
-          description: "`phase=blocked` 时的归类原因原文"
+          description: "`phase=blocked` 时的可读原因（新快照为中文阶段/终止说明，旧快照可能为原始归类 token）"
         waited_seconds:
           type: [integer, 'null']
           description: 部署排队/执行已等待时长（UI 展示用）
@@ -4477,6 +4481,15 @@ components:
         label_selector:
           type: [string, 'null']
           description: "服务 Pod 的 label selector（collector 按 Pod 落盘日志的依据）"
+        served_model_name:
+          type: [string, 'null']
+          description: "deploy runner 观测到的服务模型名（仅展示；为空时看 Endpoint.model_name）"
+        model_path:
+          type: [string, 'null']
+          description: "deploy runner 解析或推断出的模型路径（仅展示；为空时看 Endpoint.model_path）"
+        endpoint_status:
+          type: [string, 'null']
+          description: "deploy runner 观测到的服务端点状态（如 pending / ready / blocked）"
         queue:
           type: object
           additionalProperties: true
@@ -4501,7 +4514,8 @@ components:
             - type: 'null'
           description: |
             部署失败详情：`code ∈ {DEPLOY_FAILED,DEPLOY_BLOCKED}`；
-            `detail.reason ∈ {blocked,timeout,superseded,uninstalling,uninstalled}` 保留 Genet 原文
+            `message` 为可读结论，`detail.reason ∈ {blocked,timeout,superseded,uninstalling,uninstalled}` 保留旧归类 token；
+            `detail.reason_code` 给细分机器原因，`detail.next_action` 给下一步建议。
         uninstall:
           anyOf:
             - $ref: '#/components/schemas/DeployUninstall'
@@ -4593,7 +4607,24 @@ components:
         restarts:
           type: integer
           minimum: 0
-          description: "容器重启次数（OOM / 探针失败 / 驱逐都会导致重启）"
+          description: "容器重启次数（OOM / 探针失败 / 驱逐都会导致重启）。`/deploy` 与 `/deploy/logs` 都返回采集器观测到的最新值"
+        containers:
+          type: array
+          description: "采集器发现的容器日志流（与 `/deploy/logs` 的 `pods[].containers` 同形）；旧数据可能缺省"
+          items:
+            $ref: '#/components/schemas/DeployLogContainer'
+        size_bytes:
+          type: integer
+          format: int64
+          description: "该 Pod 全部日志流（含滚段）的落盘字节数；来自采集器时启用"
+        started_at:
+          type: [string, 'null']
+          format: date-time
+          description: "采集器观测到的 Pod 启动/首次发现时间"
+        last_seen_at:
+          type: [string, 'null']
+          format: date-time
+          description: "采集器最近一次观测到该 Pod 的时间"
         logs:
           type: array
           description: "该 Pod 的日志分段（200 MiB 一段）"
@@ -4648,8 +4679,9 @@ components:
         gaps:
           type: array
           description: |
-            日志缺口（Pod 重启、Pod 晚于 deploy 受理启动）。平台不假装连续，
-            前端据此在时间轴上画"这里断过"。
+            当前所选 Pod（或唯一 Pod）的日志缺口：容器重启、日志流异常断开/重连、
+            采集中断后恢复等。平台不假装连续，前端据此在时间轴上画"这里断过"。
+            0 Pod / 外接模式时为空数组。
           items:
             $ref: '#/components/schemas/DeployLogGap'
         window:
@@ -4764,17 +4796,22 @@ components:
       properties:
         pod:
           type: string
+        container:
+          type: string
+          description: "所属容器日志流（可选；空/缺省表示默认容器 `<pod>.log`，多容器时与日志文件名 `<pod>.<container>.log` 对应）"
         from:
           type: string
           format: date-time
+          description: "缺口开始时间（事实区间或采集器可确认的观测区间；不确定时不伪造精确断流时刻）"
         to:
           type: string
           format: date-time
+          description: "缺口结束/恢复观测时间"
         reason:
           type: string
           description: |
-            `pod restarted`（restart_count > 0）或
-            `pod started after deploy accepted`（Pod 晚于部署受理才启动）
+            缺口事实：`pod restarted`（restart_count > 0）、日志中的 `log gap: <from> – <to>, <reason>` 原文、
+            采集中断后恢复（`collection stopped: <reason>`）或 `pod terminated` 后恢复。自由文本，前端直接展示。
 
     Endpoint:
       type: object
