@@ -34,6 +34,12 @@
 #   S38 services 500 降级：任务级不可用 → 保留全局水位与 queueName/poolType，不判失败
 #   S39 services 200 但无本任务 item：不跨 release 复用别人的位次，position null
 #   S40 旧 /queue 形状 + 新 services：任务级字段仍能合并，计数仍取全局水位
+#   S41 ready 瞬间队列切 running：收尾补取队列，成功快照不停在 queued
+#   S42 POST 403 策略/资源拒绝：DEPLOY_FAILED/genet_rejected，保留原文，下一步查队列/节点/策略（#377）
+#   S43 POST 403 凭据错误：仍归 genet_auth_failed，退出 2，下一步检查 API Key（#377）
+#   S44 GET 403 策略/资源拒绝：同 S42（不误报认证，不发 POST）（#377）
+#   S45 GET 403 凭据错误：仍归 genet_auth_failed，退出 2（#377）
+#   S46 GET 401（错误 API Key）：仍归 genet_auth_failed，退出 2（#377 回归）
 #
 # 每个 case 断言 deploy-state.json：
 #   1. python -c "import json;json.load(...)" 可解析（任务验收口径）；
@@ -1041,6 +1047,89 @@ check_eq "S41: 成功快照 source 仍为任务级" "genet:/api/open/queue+servi
 ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
 check_contains "S41: 用户日志记录运行中队列摘要" "队列 genet-exclusive：运行中" "${ULOG}"
 check_contains "S41: 用户日志也保留了就绪前的排队状态" "队列 genet-exclusive：排队中" "${ULOG}"
+stop_stub
+
+# ============== S42 POST 403 非鉴权（策略/资源）：不得归 genet_auth_failed ==============
+echo "-- S42 POST 403 fullPool policy：业务拒绝 DEPLOY_FAILED/genet_rejected，下一步查队列/节点/策略"
+CASE="s42"
+start_stub "${CASE}" --post-403 policy
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s42" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S42: exit=1（策略拒绝是部署失败，不是凭据/输入错误）" "1" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S42: failure.reason=genet_rejected" "genet_rejected" "$(jf "$F" 'd["failure"].get("reason")')"
+check_eq "S42: failure.reason_code=genet_rejected" "genet_rejected" "$(jf "$F" 'd["failure"].get("reason_code")')"
+check_contains "S42: message 保留 Genet 原文" "fullPool policy has no effective nodes in pool exclusive" "$(jf "$F" 'd["failure"].get("message","")')"
+NEXT="$(jf "$F" 'd["failure"].get("next_action","")')"
+check_contains "S42: next_action 指向队列" "队列" "${NEXT}"
+check_contains "S42: next_action 指向节点" "节点" "${NEXT}"
+check_contains "S42: next_action 指向资源池策略" "策略" "${NEXT}"
+case "${NEXT}" in *"API Key"*|*"认证"*) bad "S42: 非鉴权 403 的 next_action 不得让用户检查 API Key/认证";; *) ok "S42: next_action 不提 API Key/认证";; esac
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S42: 用户日志带出 Genet 可读原因" "fullPool policy has no effective nodes in pool exclusive" "${ULOG}"
+case "${ULOG}" in *"API Key"*|*"认证失败"*) bad "S42: 用户日志不得说认证失败/检查 API Key";; *) ok "S42: 用户日志不误导到 API Key";; esac
+DIAG="$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
+check_contains "S42: 诊断日志标记 non-auth rejection" "non-auth rejection" "${DIAG}"
+check_eq "S42: POST 恰好 1 次（403 不重试）" "1" "$(counter post_install)"
+stop_stub
+
+# ============== S43 POST 403 真鉴权失败：仍归 genet_auth_failed ==============
+echo "-- S43 POST 403 invalid API key：认证失败 genet_auth_failed，退出 2"
+CASE="s43"
+start_stub "${CASE}" --post-403 auth
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s43" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S43: exit=2（认证失败）" "2" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S43: failure.reason=genet_auth_failed" "genet_auth_failed" "$(jf "$F" 'd["failure"].get("reason")')"
+check_eq "S43: failure.reason_code=genet_auth_failed" "genet_auth_failed" "$(jf "$F" 'd["failure"].get("reason_code")')"
+check_contains "S43: next_action 检查 API Key" "API Key" "$(jf "$F" 'd["failure"].get("next_action","")')"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S43: 用户日志说明认证失败" "Genet 认证失败" "${ULOG}"
+stop_stub
+
+# ============== S44 GET 403 非鉴权（策略/资源）：预检查询同样不误报认证 ==============
+echo "-- S44 GET 403 fullPool policy：业务拒绝 genet_rejected，退出 1，不发 POST"
+CASE="s44"
+start_stub "${CASE}" --get-403 policy
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s44" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S44: exit=1（非鉴权 403）" "1" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S44: failure.reason=genet_rejected" "genet_rejected" "$(jf "$F" 'd["failure"].get("reason")')"
+check_contains "S44: message 保留 Genet 原文" "fullPool policy has no effective nodes in pool exclusive" "$(jf "$F" 'd["failure"].get("message","")')"
+NEXT="$(jf "$F" 'd["failure"].get("next_action","")')"
+case "${NEXT}" in *"API Key"*|*"认证"*) bad "S44: 非鉴权 GET 403 不得让用户检查 API Key/认证";; *) ok "S44: next_action 不提 API Key/认证";; esac
+check_eq "S44: 未发 POST（GET 被策略拒绝即终止）" "0" "$(counter post_install)"
+stop_stub
+
+# ============== S45 GET 403 真鉴权失败：仍归 genet_auth_failed ==============
+echo "-- S45 GET 403 invalid API key：认证失败 genet_auth_failed，退出 2"
+CASE="s45"
+start_stub "${CASE}" --get-403 auth
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s45" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S45: exit=2（认证失败）" "2" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S45: failure.reason=genet_auth_failed" "genet_auth_failed" "$(jf "$F" 'd["failure"].get("reason")')"
+check_eq "S45: 未发 POST" "0" "$(counter post_install)"
+stop_stub
+
+# ============== S46 GET 401：401 仍一律按认证失败处理 ==============
+echo "-- S46 GET 401 wrong API key：401 恒为认证失败，仍归 genet_auth_failed"
+CASE="s46"
+start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s46" "AG_DEPLOY_TIMEOUT=60" "GENET_API_KEY=wrong-token"; RC=$?
+check_eq "S46: exit=2（401 认证失败）" "2" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S46: failure.reason=genet_auth_failed" "genet_auth_failed" "$(jf "$F" 'd["failure"].get("reason")')"
+check_contains "S46: next_action 检查 API Key" "API Key" "$(jf "$F" 'd["failure"].get("next_action","")')"
 stop_stub
 
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="

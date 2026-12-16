@@ -2,6 +2,13 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.0.22（2026-12-16）
+
+- 修复 Genet 403 一律报成 `genet_auth_failed`/“检查 API Key”的问题（issue #377）：现在只有 401 以及响应体明确指向 API Key/令牌/凭据的 403 才算认证失败（`genet_auth_failed`，退出码 2，下一步检查 API Key）。
+- 非鉴权 403（资源池策略、配额、节点/队列等，如 `{"error":"fullPool policy has no effective nodes in pool exclusive"}`）按 Genet 业务拒绝处理：`DEPLOY_FAILED` + `reason/reason_code=genet_rejected`，退出码 1；`failure.message` 保留响应体的可读原因，`next_action` 指向检查 Genet 队列、节点资源与资源池策略/配额。用户日志同样带出可读原因，错误提示不再把排障方向引向 API Key。POST 与轮询/预检 GET 的 401/403 统一走同一判定。
+- 测试：stub Genet 新增 `--post-403 auth|policy`、`--get-403 auth|policy` 注入；新增 S42–S46 回归用例覆盖 POST/GET 的非鉴权策略 403、凭据 403 与 401；server `deploystate.FailureFromState` 新增非鉴权 403 透传用例（`DEPLOY_FAILED/genet_rejected`、原因与 next_action 保留、不含 API Key 字样）。
+- 内容发生变化，`version` 与 `image` tag 同步从 1.0.21 升到 1.0.22；新镜像需由下一次 Runner 发布流水线构建（本次未发布）。
+
 ## 1.0.21（2026-12-16）
 
 - 就绪收尾前再取一次任务级队列状态：避免部署已成功、但最后一次定期抓取仍停在 `queued/blocked`，导致归档快照/页面显示“排队中”的矛盾。若队列端点失败仍保留上次水位，不影响部署成功。

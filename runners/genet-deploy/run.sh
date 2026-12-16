@@ -22,7 +22,9 @@
 #        POST 202     → 进入轮询；
 #        POST 400/409 → GET 复核当幂等成功（文案含 already has protected metadata 视为已存在；
 #                       复核仍 404 → 请求被真拒，DEPLOY_FAILED）；
-#        POST 401/403 → 凭据类错误，退出码 2（execution §9.3 第 6 步）；
+#        POST 401 / 凭据类 403 → 认证失败 genet_auth_failed，退出码 2；
+#        POST 其它 403（策略/资源/配额等，如 fullPool policy 无可用节点）→ 业务拒绝
+#          DEPLOY_FAILED/genet_rejected，保留 Genet 原文并提示检查队列/节点/策略，退出码 1；
 #        POST 5xx/超时→ **不断定"未创建"**（Genet 202 后台异步 apply），进入轮询。
 #   4. 轮询（单飞）：前 AG_DEPLOY_POLL_FAST_WINDOW 秒每 AG_DEPLOY_POLL_FAST_INTERVAL 秒，
 #      之后指数退避至上限 AG_DEPLOY_POLL_SLOW_INTERVAL 秒；单请求 connect 5s / 总 10s；
@@ -41,7 +43,7 @@
 #      phase=blocked，平台五值没有 deploy failed 子态）或 endpoint.status=blocked
 #        → failure{code:DEPLOY_BLOCKED, reason, message=Genet 原文}，退出 1；
 #      Genet 调不通 / 5xx / 超窗（AG_DEPLOY_TIMEOUT，缺省 259200s）
-#        → 超窗/blocked：failure{code:DEPLOY_BLOCKED, reason:timeout|blocked}；Genet 调用被拒/认证失败：failure{code:DEPLOY_FAILED, reason:...}，退出 1；
+#        → 超窗/blocked：failure{code:DEPLOY_BLOCKED, reason:timeout|blocked}；Genet 调用被拒/认证失败：failure{code:DEPLOY_FAILED, reason:...}，退出 1（认证失败退出 2）；
 #      参数/凭据类错误 → 退出码 2（§5.8：输入/环境错误在任何执行动作前退出）。
 #
 # deploy-state.json 字段（与 deploystate.Parse 对齐）：release_name / namespace /
@@ -57,7 +59,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.21"
+VERSION="1.0.22"
 RUNNER_NAME="genet-deploy"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
@@ -667,6 +669,49 @@ genet_err_msg() {
 
 curl_err_msg() { head -c 200 "${RAW}/curl-error.txt" 2>/dev/null | tr '\r\n' '  ' || true; }
 
+# genet_error_is_auth CODE —— 只有真正的认证失败才归 genet_auth_failed（issue #377）。
+#   · 401 按 RFC 7235 恒为认证失败；
+#   · 403 是「已识别身份、但无权/被策略拒绝」，Genet 同时用它承载资源池策略、配额、
+#     namespace 绑定范围等业务拒绝（如 fullPool policy has no effective nodes in pool
+#     exclusive）。只有响应体明确指向 API Key / 令牌 / 凭据/认证问题时才按认证失败处理；
+#     其余 403 必须保留原文，按 Genet 业务拒绝（genet_rejected）给出队列/节点/策略建议。
+# genet_err_msg 已单行化、截断 300B；这里只看大小写无关的关键词，不拿 HTTP code 一刀切。
+genet_error_is_auth() {
+  local code="$1" msg
+  case "${code}" in
+    401) return 0 ;;
+    403) ;;
+    *) return 1 ;;
+  esac
+  msg="$(genet_err_msg | tr '[:upper:]' '[:lower:]' || true)"
+  case "${msg}" in
+    *"api key"*|*"api_key"*|*"apikey"*|*"unauthorized"*|*"unauthenticated"*|*"authentication"*|*"credential"*|\
+    *"invalid token"*|*"expired token"*|*"token expired"*|*"missing token"*|*"access token"*|*"bearer token"*|\
+    *"鉴权"*|*"认证"*|*"凭据"*|*"令牌"*|*"密钥"*)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# finish_genet_denied CODE SUBJECT —— 统一处理 401/403（POST 与 GET 共用，issue #377）。
+# 认证失败：genet_auth_failed + 退出码 2（与既有契约一致）；
+# 非鉴权 403：DEPLOY_FAILED / genet_rejected + 退出码 1，message 保留 Genet 可读原文，
+# next_action 指向队列、节点、资源池策略/配额（不得再让用户去检查 API Key）。
+finish_genet_denied() {
+  local code="$1" subject="$2" msg
+  msg="$(genet_err_msg | sed -E 's/[[:space:]]+$//')"
+  if genet_error_is_auth "${code}"; then
+    diag "${subject} ${code} auth failed: ${msg}"
+    finish 2 blocked "Genet 认证失败，无法部署。" \
+      DEPLOY_FAILED genet_auth_failed "Genet 认证失败：平台配置的访问凭据无效或已过期。" \
+      "genet_auth_failed" "请联系平台管理员检查 Genet API Key 配置后重试。"
+  fi
+  diag "${subject} ${code} non-auth rejection (policy/resource/quota): ${msg}"
+  finish 1 blocked "Genet 拒绝了${subject}。" \
+    DEPLOY_FAILED genet_rejected "Genet 拒绝了${subject}（HTTP ${code}）${msg:+：${msg}}。" \
+    "genet_rejected" "请检查 Genet 队列、节点资源与资源池策略（队列/节点是否可用、配额是否充足）后重试任务。"
+}
+
 # log2 MSG —— 写日志文件 + **stderr**。在命令替换子 shell 里必须用它（log 走 stdout 会
 # 被 `VAR="$(fn)"` 捕获污染返回值——post_release 的重试日志曾把返回的 HTTP code 拼成
 # 「202（  ）<日志全文>」，外层 case 全部失配）。
@@ -1231,10 +1276,7 @@ while :; do
             esac
             ;;
           401|403)
-            diag "POST ${CODE} auth failed: $(genet_err_msg)"
-            finish 2 blocked "Genet 认证失败，无法部署。" \
-              DEPLOY_FAILED genet_auth_failed "Genet 认证失败：平台配置的访问凭据无效或已过期。" \
-              "genet_auth_failed" "请联系平台管理员检查 Genet API Key 配置后重试。"
+            finish_genet_denied "${CODE}" "部署申请"
             ;;
           000|5*)
             # 超时 / 5xx：**不得断定未创建**（202 后台异步，R-G:320）→ 按受理处理进轮询。
@@ -1254,10 +1296,7 @@ while :; do
         esac
         ;;
       401|403)
-        diag "GET ${CODE} auth failed: $(genet_err_msg)"
-        finish 2 blocked "Genet 认证失败，无法部署。" \
-          DEPLOY_FAILED genet_auth_failed "Genet 认证失败：平台配置的访问凭据无效或已过期。" \
-          "genet_auth_failed" "请联系平台管理员检查 Genet API Key 配置后重试。"
+        finish_genet_denied "${CODE}" "部署记录查询"
         ;;
       *)
         # 5xx / 连接失败 / 其他：瞬态，重试 GET（不盲 POST——release 可能已存在）。
@@ -1293,10 +1332,7 @@ while :; do
         fi
         ;;
       401|403)
-        diag "GET ${CODE} auth failed: $(genet_err_msg)"
-        finish 2 blocked "Genet 认证失败，无法继续部署。" \
-          DEPLOY_FAILED genet_auth_failed "Genet 认证失败：平台配置的访问凭据无效或已过期。" \
-          "genet_auth_failed" "请联系平台管理员检查 Genet API Key 配置后重试。"
+        finish_genet_denied "${CODE}" "部署状态查询"
         ;;
       *)
         # 5xx / 000 / 其他 4xx：瞬态，不得断定失败，继续轮询到窗口用尽。

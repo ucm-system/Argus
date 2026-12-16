@@ -102,7 +102,10 @@ hash 前缀不变）。
    **不断定"未创建"**（Genet 202 后台异步 apply），按受理处理进轮询；
 3. POST 202 → 轮询；POST 400/409 → GET 复核当幂等成功（文案含 `already has protected
    metadata` 即同名已存在——Genet 同名再 POST 是 400，不是幂等成功）；复核仍 404 = 请求被真拒
-   → `DEPLOY_FAILED`；POST 401/403 → 凭据类错误 → 退出码 2；
+   → `DEPLOY_FAILED`；POST 401 / 响应体明确为凭据错误的 403 → `genet_auth_failed` → 退出码 2；
+   POST 其它 403（资源池策略/配额/节点等，如 `fullPool policy has no effective nodes in pool
+   exclusive`）→ `DEPLOY_FAILED/genet_rejected` → 退出码 1，`failure.message` 保留 Genet 可读
+   原文，`next_action` 指向检查队列/节点/资源池策略（issue #377）；
 4. 其余 POST 5xx/超时 → **不断定"未创建"**（Genet 202 后台异步 apply），按受理处理进轮询；
    轮询期 GET 404 在宽限窗（缺省 180s）内 → `phase=accepted`，超出 → `DEPLOY_FAILED`。
    **failure.message 带 POST 失败上下文**（issue #315A：POST 被栅栏/5xx 拒过时，
@@ -153,7 +156,8 @@ SIGKILL（OOMKilled）不可捕获，由平台按 `k8s_reason` 区分归因。
 |---|---|---|
 | release status ∈ {failed, superseded, uninstalling, uninstalled} 或 endpoint.status=blocked | `{code: DEPLOY_BLOCKED, reason: blocked, reason_code: release_failed/endpoint_blocked, message: 中文结论, next_action: 建议}` | 1 |
 | Genet 调不通 / 5xx 轮询耗尽 / 超窗（`AG_DEPLOY_TIMEOUT`，缺省 259200s） | `{code: DEPLOY_BLOCKED, reason: timeout, reason_code: deploy_timeout, message, next_action}`（超窗）；`{code: DEPLOY_FAILED, reason: genet_call_failed, reason_code, message, next_action}`（创建被拒/认证除外） | 1 |
-| 参数/输入错误、凭据缺失或认证失败（401/403） | `{code: DEPLOY_FAILED, reason: invalid_input / genet_auth_failed, reason_code: missing_* / invalid_* / genet_auth_failed, message, next_action}` | 2 |
+| 参数/输入错误、凭据缺失或认证失败（401 / 响应体明确为凭据错误的 403） | `{code: DEPLOY_FAILED, reason: invalid_input / genet_auth_failed, reason_code: missing_* / invalid_* / genet_auth_failed, message, next_action}` | 2 |
+| 非鉴权 403（资源池策略/配额/节点/队列拒绝，如 fullPool policy 无可用节点） | `{code: DEPLOY_FAILED, reason: genet_rejected, reason_code: genet_rejected, message: 保留 Genet 原文, next_action: 检查队列/节点/资源池策略}` | 1 |
 | SIGTERM（取消/超时/Job 删除/外部终止） | 先原子写 `phase: blocked` + `failure{code: DEPLOY_BLOCKED, reason: timeout|blocked, reason_code: platform_timeout|terminated, message, next_action}`，保留最后阶段/waited_seconds，再 exit 143 | 143 |
 
 > 注：超窗归类按文档三方口径（execution §9.3 / ARCHITECTURE §7.5 / deploystate fixtures）为
