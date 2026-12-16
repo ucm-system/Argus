@@ -90,7 +90,7 @@ export function toApiError(e: unknown): ApiErrorBody {
     // fetch 在网络层失败时抛 TypeError：后端没起 / 代理不通
     return {
       code: 'ENDPOINT_UNREACHABLE',
-      message: '连不上控制面（检查后端是否在 8080，或 vite 代理）',
+      message: '连不上控制面，请检查网络后重试',
       detail: { reason: e.message },
       retryable: true,
     }

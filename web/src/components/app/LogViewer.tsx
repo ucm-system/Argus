@@ -221,7 +221,7 @@ export function LogViewer({
             ) : undefined
           }
         >
-          服务端单次最多返回 64 KiB，页面已自动续读；完整原文请以 {source?.label ?? '日志文件'} 为准。
+          完整原文请查看 {source?.label ?? '日志文件'}。
         </Banner>
       ) : null}
 
@@ -232,7 +232,7 @@ export function LogViewer({
           <div data-testid={`${testIdPrefix}-pending`} role="status" className={cn(dialogOpen && 'min-h-0 flex-1 overflow-auto')}>
             <Banner tone="warn" title={pending?.title ?? '等待 Pod 就绪，暂无日志'}>
               <span className="block">
-                runner 的 Pod 尚未就绪或尚未写入日志，面板会自动刷新。
+                Pod 尚未就绪或还没有写入日志，面板会自动刷新。
               </span>
               {pending?.lines?.length ? (
                 <dl className="mt-2 grid gap-x-6 gap-y-1 font-mono text-2xs sm:grid-cols-2">
@@ -266,7 +266,7 @@ export function LogViewer({
         <>
           {error ? (
             <p role="alert" className="text-xs text-danger-text">
-              {error.code}：{error.message}（已收到的日志保留，下一轮会自动重试）
+              {error.code}：{error.message}（已收到的日志保留，稍后自动重试）
             </p>
           ) : null}
           <LogTerminalFrame
@@ -396,7 +396,7 @@ export function LogViewer({
           </LogTerminalFrame>
           {foldedRevisions > 0 ? (
             <p data-testid={`${testIdPrefix}-folded`} className="text-2xs leading-4 text-fg-3">
-              已按终端语义折叠 {foldedRevisions} 次回车（\r）进度刷新；下载仍是原始文件。
+              已折叠 {foldedRevisions} 次进度刷新（\r）；下载仍是原始文件。
             </p>
           ) : null}
         </>

@@ -41,7 +41,7 @@ test('② tls_error：只降级 Genet 区块，K8s 数字仍在', async ({ page 
   const banner = page.getByTestId('pool-degraded')
   await expect(banner).toBeVisible()
   await expect(banner).toContainText('Genet 的证书不受信任（请检查 CA 证书配置）')
-  await expect(banner).toContainText('集群侧数据仍然可用')
+  await expect(banner).toContainText('集群数据仍可用')
 
   // K8s 数字仍在：设备口径来自 K8s 节点 allocatable（Ascend910 物理 16）
   const card = page.getByTestId('pool-device-Ascend910')

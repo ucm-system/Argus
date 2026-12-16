@@ -186,8 +186,9 @@ test('⑦ 服务不可用：precheck 阶段的文案准确，日志直达 preche
   await expect(verdict).toBeVisible({ timeout: 20_000 })
   await expect(verdict).toContainText('服务就绪检查失败')
   await expect(verdict).toContainText('后续 2 个步骤未运行')
-  await expect(verdict).toContainText('503 或超时')
-  await expect(verdict).toContainText('401 或 403')
+  await expect(verdict).toContainText('查看诊断里的 HTTP 状态')
+  await expect(verdict).toContainText('503 等待就绪')
+  await expect(verdict).toContainText('401/403 检查凭据')
 
   await expect(page.getByTestId('runner-nav-2')).toHaveAttribute('aria-current', 'true')
   await expect(page.getByTestId('runner-log-scroller')).toBeVisible()

@@ -21,78 +21,78 @@ export interface ErrorCopy {
 const COPY: Record<string, ErrorCopy> = {
   DEPLOY_FAILED: {
     stage: '服务部署失败',
-    explain: '部署步骤失败退出，服务没有进入可用状态，本次测试没有执行',
-    next: '查看部署日志中的失败原因，修正部署描述后重新提交',
+    explain: '部署失败，服务未就绪，测试未执行',
+    next: '查看部署日志，修正部署描述',
   },
   DEPLOY_BLOCKED: {
     stage: '服务未能就绪',
-    explain: '平台等待了较长时间，服务仍未就绪（可能仍在排队或被阻塞），本次测试没有执行',
-    next: '确认集群资源是否足够后重新提交；不再需要这次 Task 时可取消，避免继续占用资源',
+    explain: '服务长时间未就绪，可能仍在排队或被阻塞，测试未执行',
+    next: '检查集群资源；不再需要时可取消，避免继续占用资源',
   },
   ENDPOINT_UNREACHABLE: {
     stage: '被测服务无法连接',
-    explain: '在等待时限内一直无法连接被测服务，后续步骤没有执行',
-    next: '检查服务地址和网络连通性后重新提交',
+    explain: '无法连接被测服务，后续步骤未执行',
+    next: '检查服务地址和网络连通性',
   },
   PRECHECK_FAILED: {
     stage: '服务就绪检查未通过',
-    explain: '服务没有通过可用性检查，测试步骤没有执行；可根据诊断中的 HTTP 状态判断是服务尚未就绪，还是配置有误',
-    next: '503 或超时：等服务就绪后重新提交；401 或 403：检查凭据引用和鉴权配置',
+    explain: '服务未通过可用性检查，测试未执行',
+    next: '查看诊断里的 HTTP 状态：503 等待就绪，401/403 检查凭据',
   },
   RUNNER_NONZERO_EXIT: {
     stage: '测试运行失败',
-    explain: 'Runner 进程以非零状态退出，测试没有正常完成',
-    next: '先查看 Runner 日志并修正输入或运行环境，然后重新提交',
+    explain: 'Runner 异常退出，测试未完成',
+    next: '先查看 Runner 日志，修正输入或运行环境',
   },
   RUNNER_TIMEOUT: {
     stage: '测试运行超时',
     explain: '执行超过时限，被平台终止，结果不完整',
-    next: '调大提交时的超时时间（timeout_seconds）或减少负载后重新提交',
+    next: '调大 runner 超时设置或减少负载',
   },
   RESULT_MISSING: {
     stage: '没有生成结果文件',
-    explain: 'Runner 正常结束，但没有写出结果文件，无法生成报告',
-    next: '确认 Runner 会向 /workspace/output 写入结果文件，并检查 Runner 版本后重新提交',
+    explain: 'Runner 已结束，但没有写出结果文件',
+    next: '确认 Runner 会向 /workspace/output 写入结果文件，并检查 Runner 版本',
   },
   RESULT_INVALID: {
     stage: '结果文件格式不符合要求',
-    explain: 'Runner 写出了结果文件，但内容不符合平台的格式要求，无法用于生成报告',
-    next: '按结果文件格式说明修正 Runner 输出后重新提交',
+    explain: '结果文件不符合平台格式，无法生成报告',
+    next: '按结果文件格式说明修正 Runner 输出',
   },
   EXPORT_INVALID: {
     stage: '导出参数无法读取',
-    explain: 'Runner 正常结束（退出码为 0），但平台无法读取它导出的环境变量，后续步骤缺少所需参数',
-    next: '检查 Runner 输出的导出参数格式后重新提交',
+    explain: 'Runner 已结束，但导出的环境变量无法读取，后续步骤缺少参数',
+    next: '检查 Runner 输出的导出参数格式',
   },
   IMAGE_PULL_FAILED: {
     stage: '镜像拉取失败',
-    explain: '执行环境无法拉取 Runner 镜像，这个 Runner 没有启动',
-    next: '确认镜像地址和仓库凭据后重新提交；持续失败请联系平台管理员',
+    explain: 'Runner 镜像拉取失败，步骤没有启动',
+    next: '确认镜像地址和仓库凭据；持续失败请联系平台管理员',
   },
   MOUNT_UNAVAILABLE: {
     stage: '存储挂载不可用',
-    explain: '执行环境声明的存储挂载不存在，Runner 无法启动',
-    next: '检查执行环境（Profile）的挂载配置，修正后重新提交',
+    explain: '声明的存储挂载不存在，Runner 无法启动',
+    next: '检查执行环境的挂载配置',
   },
   EXECUTOR_UNAVAILABLE: {
     stage: '平台暂时无法执行',
-    explain: '平台暂时无法在集群上创建或查询执行任务，这是平台侧问题，不是测试失败',
-    next: '稍后重试；如果持续出现，请把 Task ID 和原始诊断信息发给平台管理员',
+    explain: '平台暂时无法创建或查询执行任务，属于平台侧问题',
+    next: '稍后重试；持续出现请把 Task ID 和诊断信息发给管理员',
   },
   EXECUTOR_POD_ERROR: {
     stage: '执行环境异常退出',
-    explain: '运行 Runner 的容器在集群侧异常退出（例如被驱逐或内存不足），不是测试用例本身的问题',
-    next: '确认集群侧原因后重新提交',
+    explain: '执行容器在集群侧异常退出（如被驱逐或内存不足），不是测试本身的问题',
+    next: '确认集群侧原因',
   },
   CANCELED: {
     stage: 'Task 已取消',
     explain: 'Task 已被取消，尚未执行的 Runner 不会补跑',
-    next: '如需结果，请用「修改并重新提交」生成新的 Task',
+    next: '如需结果，请修改配置后重新提交新 Task',
   },
   INTERNAL_ERROR: {
     stage: '平台处理出错',
     explain: '平台出现了未归类的错误，当前状态以事件记录为准',
-    next: '把 Task ID 和原始诊断信息发给平台管理员排查',
+    next: '把 Task ID 和诊断信息发给平台管理员',
   },
 }
 
@@ -111,22 +111,22 @@ export function humanSeconds(seconds: unknown): string | null {
 
 /**
  * RUNNER_TIMEOUT 的 explain（#160 / #366）：后端在 detail 里给了**到点的时限**与平台上界，
- * 文案把两个数都说出来——用户看到「10m 到点」能立刻分清是自己提交的 timeout_seconds
- * 还是平台默认，而不是以为平台偷偷加了限制。detail 缺失时退回通用句，不编数字。
+ * 主文案只说事实（到点时限 + 上限）；具体来源与原始诊断留给日志 / 折叠信息。
+ * detail 缺失时退回通用句，不编数字。
  */
 function timeoutExplain(detail: Record<string, unknown> | null | undefined): string {
   const limit = humanSeconds(detail?.timeout_seconds)
   const max = humanSeconds(detail?.platform_max_seconds)
   if (!limit) return '执行超过时限，被平台终止，结果不完整'
-  const maxPart = max ? `，平台允许的最长时限为 ${max}` : ''
-  return `执行达到 ${limit} 时限后被平台终止，结果不完整；该时限来自提交时的超时设置（timeout_seconds）或平台默认值${maxPart}`
+  const maxPart = max ? `（平台上限 ${max}）` : ''
+  return `执行达到 ${limit} 时限后被平台终止，结果不完整${maxPart}`
 }
 
 /** 兜底：后端出现了映射表之外的码 —— 只说事实，不猜根因。 */
 const FALLBACK: ErrorCopy = {
   stage: '执行失败',
-  explain: '执行过程中出现平台未能归类的错误，具体原因见诊断信息和日志',
-  next: '可先重试；如果仍然失败，请把 Task ID 和原始诊断信息发给平台管理员',
+  explain: '平台出现未归类的错误，原因见诊断信息和日志',
+  next: '可先重试；仍失败请把 Task ID 和诊断信息发给管理员',
 }
 
 export function errorCopy(code: string | null | undefined, ctx?: ErrorContext): ErrorCopy {
@@ -135,7 +135,7 @@ export function errorCopy(code: string | null | undefined, ctx?: ErrorContext): 
   if (!base) return FALLBACK
   if (code === 'RUNNER_TIMEOUT' && ctx?.detail) {
     const next = ctx.detail.source === 'executor'
-      ? '调大提交时的超时时间（timeout_seconds）后重新提交；如果 Runner 在等待外部资源（例如指标上报），加长时限只会延长等待'
+      ? '可调大 runner 超时后重试；若在等待外部资源，加时无效'
       : base.next
     return { ...base, explain: timeoutExplain(ctx.detail), next }
   }

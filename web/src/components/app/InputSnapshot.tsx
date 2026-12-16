@@ -144,7 +144,7 @@ export function InputSnapshot({
           </pre>
         ) : error != null ? (
           <p className="mt-1 text-2xs text-danger-text" role="status">
-            输入原文读取失败（{error.code}）：收起后再展开可重试，或用「查看完整文件」直接下载。
+            输入原文读取失败（{error.code}）：收起后重试，或查看完整文件。
           </p>
         ) : (
           <p className="mt-1 text-2xs text-fg-3">读取输入原文…</p>

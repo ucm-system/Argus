@@ -35,8 +35,7 @@ test('① #160 结果视图：超时失败写明到点的时限与平台上界',
   await expect(verdict).toContainText('10m')
   await expect(verdict).toContainText('24h')
   await expect(verdict).toContainText('执行达到 10m 时限后被平台终止')
-  await expect(verdict).toContainText('该时限来自提交时的超时设置（timeout_seconds）或平台默认值')
-  await expect(verdict).toContainText('平台允许的最长时限为 24h')
+  await expect(verdict).toContainText('（平台上限 24h）')
   await expect(verdict).not.toContainText('watchdog')
   await expect(verdict).not.toContainText('AG_RUNNER_TIMEOUT')
   // 原始错误码仍在可折叠的「原始诊断信息」里

@@ -46,7 +46,7 @@ test('① 0 个测试 runner：允许提交（D-77，只验证服务能否启动
   // 中性说明（不再是置灰警告）：只跑 服务来源 + precheck/clean
   const hint = page.getByTestId('runner-empty-hint')
   await expect(hint).toBeVisible()
-  await expect(hint).toContainText('未添加测试 runner')
+  await expect(hint).toContainText('未添加测试 Runner')
   await expect(hint).toContainText('适合验证服务能否启动')
 
   // 提交/校验保持可用：dry-run 通过（mock 校验同样允许 0 个 runner）
@@ -230,7 +230,7 @@ test('⑦ 只有 pre_check 角色的 Runner：目录空仍可提交（服务来�
 
   const hint = page.getByTestId('runner-empty-registered')
   await expect(hint).toBeVisible({ timeout: 15_000 })
-  await expect(hint).toContainText('目录里暂无测试类 Runner')
+  await expect(hint).toContainText('还没有测试类 Runner')
 
   // D-77：服务来源（genet-deploy）+ precheck（auto 注入）仍可提交
   const submit = page.getByTestId('submit-task')

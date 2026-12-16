@@ -28,11 +28,11 @@ const POLL_MS = 30_000
 
 function volcanoUnavailableText(detail: string | null | undefined): string {
   switch (detail) {
-    case 'crd_missing': return '当前集群未安装或未启用 Volcano，无法读取调度队列；平台并发名额信息仍然有效。'
-    case 'rbac_forbidden': return '当前账号没有读取 Volcano 队列的权限，请联系管理员补充只读权限。'
-    case 'scheduler_unavailable': return 'Volcano 调度器暂时不可用，请稍后刷新；平台并发名额信息仍然有效。'
+    case 'crd_missing': return '集群未安装或未启用 Volcano，无法查看调度队列。'
+    case 'rbac_forbidden': return '当前账号没有读取 Volcano 队列的权限，请联系管理员开通。'
+    case 'scheduler_unavailable': return 'Volcano 调度器暂时不可用，请稍后刷新。'
     case 'disabled': return '当前环境未启用 Volcano 队列观测。'
-    default: return '暂时无法读取 Volcano 队列，请稍后刷新；无法确认目前是否有人排队。'
+    default: return '暂时无法读取 Volcano 队列，请稍后刷新。'
   }
 }
 

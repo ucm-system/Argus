@@ -292,8 +292,8 @@ function DegradedBanners({ sources }: { sources: ObserveSources }) {
   if (genetDown && k8sDown) {
     return (
       <div className="px-5 pb-1 pt-4">
-        <Banner tone="err" role="alert" title="观测不可用" data-testid="pool-degraded">
-          {genetText}，{k8sText}。设备数量、服务列表和阻塞原因来自这两个数据源，目前无法确认；显示「—」不代表 0。
+        <Banner tone="err" role="alert" title={`观测不可用：${genetText}，${k8sText}`} data-testid="pool-degraded">
+          设备、服务与阻塞情况暂无法确认；显示「—」不代表 0。
         </Banner>
       </div>
     )
@@ -302,7 +302,7 @@ function DegradedBanners({ sources }: { sources: ObserveSources }) {
     return (
       <div className="px-5 pb-1 pt-4">
         <Banner tone="warn" title={`Genet 数据暂不可用：${genetText}`} data-testid="pool-degraded">
-          配额和服务列表来自 Genet，本区块暂按「未知（—）」显示；集群侧数据仍然可用，照常显示。
+          配额与服务列表显示为「—」；集群数据仍可用。
         </Banner>
       </div>
     )
@@ -310,7 +310,7 @@ function DegradedBanners({ sources }: { sources: ObserveSources }) {
   return (
     <div className="px-5 pb-1 pt-4">
       <Banner tone="warn" title={`集群数据暂不可用：${k8sText}`} data-testid="pool-degraded">
-        当前可用数量和阻塞原因来自集群侧，本区块暂时无法确认；Genet 数据仍然可用，照常显示。
+        可用数量与阻塞原因暂无法确认；Genet 数据仍可用。
       </Banner>
     </div>
   )
@@ -337,7 +337,7 @@ function DeviceSection({
     return (
       <div className="px-5 py-4">
         <p data-testid="pool-devices-empty" className="text-sm text-fg-3">
-          {genetAvailable ? '池内暂无设备数据（资源池为空，或队列尚未创建）' : '设备数据暂不可用（Genet 不可用，未知不代表 0）'}
+          {genetAvailable ? '池内暂无设备数据（资源池为空或队列尚未创建）' : '设备数据暂不可用（Genet 不可用）'}
         </p>
       </div>
     )
@@ -465,12 +465,12 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
       {/* 空语义横幅（红线）：折叠时也保持可见 */}
       {!k8sDown && p.nodes.total === 0 ? (
         <Banner tone="warn" title="池内无可用节点" data-testid="pool-empty-nodes">
-          平台在集群里没有找到池节点（选择规则「{p.nodes.selector || '自动识别'}」没有匹配到带加速卡的节点）；设备和负载显示为「—」，不按 0 处理。
+          选择规则「{p.nodes.selector || '自动识别'}」没有匹配到带加速卡的节点；设备与负载显示为「—」。
         </Banner>
       ) : null}
       {!genetDown && p.queue_present === false ? (
         <Banner tone="warn" title="队列尚未创建">
-          资源池 {p.type || '—'} 还没有创建队列 {p.queue}（平台尚未创建），这不代表队列空闲。
+          资源池 {p.type || '—'} 尚未创建队列 {p.queue}；这不代表队列空闲。
         </Banner>
       ) : null}
 
@@ -517,7 +517,7 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
         </div>
           {known && diff !== 0 ? (
             <p className="mt-2 text-2xs text-fg-3" data-testid="pool-workload-diff">
-              两个来源相差 {Math.abs(diff)}：统计范围不同，偶尔不一致是正常的；如果长期不为 0，建议进一步检查。
+              两个来源相差 {Math.abs(diff)}（统计范围不同）；长期不一致建议检查。
             </p>
           ) : null}
         </div>
@@ -570,7 +570,7 @@ function ServiceSection({
           <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
           <span className="font-medium text-fg-2">服务</span>
           {genetDown ? (
-            <span className="text-xs text-fg-3">服务列表来自 Genet，暂不可用（未知不代表没有服务）；集群侧的 Pod 状态和事件仍会在下方显示</span>
+            <span className="text-xs text-fg-3">服务列表来自 Genet，暂不可用；集群 Pod 状态仍可查看</span>
           ) : svcs && svcs.summary.total === 0 ? (
             <span className="text-xs text-fg-3">当前无服务（Genet 清单为空）</span>
           ) : svcs && svcs.summary.total >= 0 ? (
@@ -579,7 +579,7 @@ function ServiceSection({
               {svcs.summary.unknown > 0 ? ` · 未知 ${svcs.summary.unknown}` : ''}
             </span>
           ) : (
-            <span className="text-xs text-fg-3">数量暂不可用（Genet 不可用，未知不代表没有服务）</span>
+            <span className="text-xs text-fg-3">数量暂不可用（不代表没有服务）</span>
           )}
         </summary>
         <div className="pb-3">
@@ -705,7 +705,7 @@ function BlockedSection({ blocked, sources }: { blocked: BlockedStatus | null; s
           <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
           <span className="font-medium text-fg-2">阻塞原因</span>
           {anyDown ? (
-            <span className="text-xs text-fg-3">暂时无法判断是否阻塞（数据源不可用，不代表没有阻塞）</span>
+            <span className="text-xs text-fg-3">暂时无法判断（数据源不可用，不代表没有阻塞）</span>
           ) : items.length > 0 ? (
             <span className="text-xs tabular-nums text-fg-3">{items.length} 条阻塞 · 可展开查看原始信息</span>
           ) : (

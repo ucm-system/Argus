@@ -496,9 +496,8 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                         当前页没有匹配「{search}」的 Task
                       </span>
                       <span className="max-w-md text-2xs leading-[18px] text-fg-3" data-testid="empty-search-scope">
-                        查找只在当前页 {items.length} 条内进行，不跨页。要找的 Task 可能不在这一页：
-                        翻页查找，或清除页内查找。
-                        {activeChips.length > 0 ? '也可以放宽列筛选后再试。' : ''}
+                        查找只在当前页 {items.length} 条内进行，不跨页；找不到可翻页或清除查找。
+                        {activeChips.length > 0 ? '也可放宽列筛选。' : ''}
                       </span>
                     </>
                   ) : (

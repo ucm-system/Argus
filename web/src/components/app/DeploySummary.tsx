@@ -91,30 +91,30 @@ function waitedSecondsOf(deploy: Deploy | null, active: boolean, runner: RunnerE
 
 /** 已知归类 token → 人读原因。未知 token / 内部英文不进主文案，只进诊断。 */
 const REASON_TEXT: Record<string, string> = {
-  timeout: '部署等待超时，服务未在时限内就绪，本次测试没有执行。',
-  blocked: '部署未能继续推进到就绪状态，本次测试没有执行。',
-  genet_call_failed: '部署请求失败，服务没有创建，本次测试没有执行。',
+  timeout: '服务未在时限内就绪，本次测试未执行。',
+  blocked: '服务未就绪，本次测试未执行。',
+  genet_call_failed: '部署请求失败，服务未创建，测试未执行。',
   superseded: '部署被更新的发布替换，没有继续完成。',
   uninstalling: '部署正在被清理，没有就绪。',
   uninstalled: '部署已被清理，没有就绪。',
-  endpoint_not_ready: '服务地址已经生成，但服务还没有就绪。',
-  endpoint_pending: '服务地址已经生成，但服务还没有就绪。',
-  endpoint_blocked: '服务端点被部署方标记为阻塞，没有就绪。',
+  endpoint_not_ready: '服务地址已生成，服务尚未就绪。',
+  endpoint_pending: '服务地址已生成，服务尚未就绪。',
+  endpoint_blocked: '服务端点被标记为阻塞，尚未就绪。',
   release_not_visible: '部署记录暂时不可见，无法确认服务状态。',
 }
 
 /** 已知归类 token → 可执行建议；后端给了 next_action 时永远优先用后端的。 */
 const NEXT_ACTION: Record<string, string> = {
-  timeout: '确认集群资源与部署配置后重新提交；若资源紧张，可调整部署规格或稍后再试。',
-  blocked: '查看部署日志确认阻塞原因；修复部署配置或资源后重新提交。',
-  genet_call_failed: '查看部署日志中的失败原因；修正部署配置或环境后重新提交。',
+  timeout: '检查资源与部署配置，修正后重新提交；资源紧张时稍后再试。',
+  blocked: '查看部署日志确认阻塞原因，修复后重新提交。',
+  genet_call_failed: '查看部署日志，修正部署配置或环境后重新提交。',
   superseded: '重新提交任务以创建新的部署。',
   uninstalling: '等待清理结束后重新提交任务。',
   uninstalled: '重新提交任务以创建新的部署。',
-  endpoint_not_ready: '查看部署日志确认 Pod 与模型加载状态；服务就绪后重新提交。',
-  endpoint_pending: '查看部署日志确认 Pod 与模型加载状态；服务就绪后重新提交。',
-  endpoint_blocked: '查看部署日志确认阻塞原因；修复部署配置或资源后重新提交。',
-  release_not_visible: '查看部署日志确认发布记录；持续不可见时联系平台管理员。',
+  endpoint_not_ready: '查看部署日志确认 Pod 与模型状态，就绪后重新提交。',
+  endpoint_pending: '查看部署日志确认 Pod 与模型状态，就绪后重新提交。',
+  endpoint_blocked: '查看部署日志确认阻塞原因，修复后重新提交。',
+  release_not_visible: '查看部署日志；持续不可见请联系平台管理员。',
 }
 
 const UNINSTALL_META: Record<DeployUninstallState, { label: string; tone: Tone }> = {
@@ -207,9 +207,9 @@ function deployOutcome(
       tone: 'ok',
       title: deploy ? '部署完成，服务地址已生成' : '服务接入完成',
       description: deploy
-        ? `部署步骤已成功结束，服务地址与模型信息已传给后续步骤。${phaseSuffix}服务能否响应请求，以就绪检查的结果为准。`
+        ? `服务地址与模型信息已传给后续步骤；是否可用以就绪检查为准。${phaseSuffix}`
         : '服务接入步骤已成功结束，后续测试可以使用该服务。',
-      next: '在左侧查看后续步骤的结果；服务输出可在「日志」中查看。',
+      next: '可在左侧查看后续步骤结果，服务输出见「日志」。',
     }
   }
   if (runner.status === 'canceled') {
@@ -288,7 +288,7 @@ function cleanOutcome(deploy: Deploy | null, snapshot: DeploySnapshot | null, ru
         ctx.message ??
         readable(cleanupErrors[0]) ??
         '清理步骤未能完成，部署资源可能仍有残留。',
-      next: ctx.nextAction ?? '重新提交任务或联系平台管理员继续清理；具体错误可在诊断信息中查看。',
+      next: ctx.nextAction ?? '重新提交任务或联系平台管理员继续清理；错误详情见诊断信息。',
     }
   }
   if (runner.status === 'succeeded' || uninstall?.state === 'verified') {
@@ -585,7 +585,7 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
 
       {runner.role === 'clean' && cleanupErrors.length > 0 && outcome.tone === 'err' ? (
         <p className="text-xs leading-[18px] text-fg-2" data-testid="deploy-summary-cleanup-hint">
-          清理错误原文已折叠到诊断信息，展开即可查看。
+          清理错误原文见诊断信息。
         </p>
       ) : null}
 
@@ -607,7 +607,7 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
 
       {runner.role === 'deploy' && runner.exports_ref ? (
         <p className="text-2xs text-fg-3">
-          供后续步骤使用的导出文件（exports.env）保留在「文件」中，机器读取的变量不在这里展开。
+          导出变量保存在「文件」的 exports.env 中。
         </p>
       ) : null}
     </div>

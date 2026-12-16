@@ -143,7 +143,7 @@ export function FormErrorSummary({ error, issues = [], onJumpTo, className }: Fo
       ) : null}
 
       <p className="text-2xs leading-[16px] text-fg-3">
-        这个摘要不会自动消失。改完再点「校验」或「提交」；如果一连串问题只报了一条，先修这条再看下一轮。
+        这个摘要不会自动消失；修改后请重新校验或提交。
       </p>
     </div>
   )

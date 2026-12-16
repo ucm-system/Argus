@@ -64,7 +64,7 @@ export function DeployYamlLibraryPicker({
       onClose={onClose}
       size="lg"
       title="从部署 YAML 库选择"
-      description="平台内建的部署描述沉淀：选一份已跑通的 yaml 填进服务来源，可继续修改"
+      description="选一份已跑通的部署 YAML 填入服务来源，可继续修改。"
     >
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto" data-testid="deploy-yaml-library-picker">
         {entries === null && !error ? <LoadingBlock label="正在读取部署 YAML 库…" /> : null}
@@ -75,7 +75,7 @@ export function DeployYamlLibraryPicker({
         ) : null}
         {entries?.length === 0 ? (
           <p className="px-1 py-3 text-xs text-fg-3">
-            库里还没有条目。可以在「部署 YAML 库」页面把跑通的部署描述存进来，之后这里就能直接选。
+            库里还没有条目；可在「部署 YAML 库」页面添加。
           </p>
         ) : null}
         {entries?.map((entry) => (

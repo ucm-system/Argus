@@ -729,7 +729,7 @@ function MountsTab() {
         open={helpOpen}
         onClose={() => setHelpOpen(false)}
         title="Pod 里不能直接填 NFS 地址"
-        description="restricted PodSecurity 会以 restricted volume type “nfs” 拒绝建 Pod —— 这里只填集群里已存在的 PVC 名"
+        description="只填集群里已存在的 PVC 名；NFS 地址会被 Pod 安全策略拒绝。"
         footer={
           <>
             <Button size="sm" variant="secondary" data-testid="copy-pv-pvc" onClick={() => void copyYaml()}>
@@ -743,15 +743,11 @@ function MountsTab() {
       >
         <div className="flex flex-col gap-3 text-xs">
           <p className="leading-relaxed text-fg-2">
-            平台不创建 PV/PVC，也不解析 NFS / CephFS / CSI 的协议字段：它只把 claim_name 渲染成
-            volumes[].persistentVolumeClaim，挂进所有 runner Job（含 pre_check）。
-            改完保存就生效，不需要重启，也不用 helm upgrade。
+            平台不创建 PV/PVC，只把已有的 PVC 挂进全部 Runner（含 pre_check）。保存即生效，无需重启。
           </p>
           <p className="leading-relaxed text-fg-2">
-            想让同一个 PVC 出现在多个路径（如 /models 和 /mnt/model）？用「别名路径」——
-            一条挂载点记录里填 alias_paths，渲染成同一条 volume 的多个挂载。
-            <span className="text-fg">不要建两条记录指向同一个 PVC</span>：部分存储后端（NFS）
-            同一卷挂两次会让 Pod 一直卡在 ContainerCreating。
+            同一个 PVC 要挂到多个路径时，用「别名路径」（alias_paths）。
+            <span className="text-fg">不要重复登记同一个 PVC</span>：部分存储后端（NFS）重复挂卷会让 Pod 卡在 ContainerCreating。
           </p>
           <pre
             data-testid="pv-pvc-yaml"
@@ -768,7 +764,7 @@ function MountsTab() {
       <Card>
         <CardHeader
           title="挂载点"
-          sub={<span data-testid="mounts-explainer">claim_name 渲染成 PVC 卷挂进 runner Job；PV/PVC（含 NFS）要先在集群里建好</span>}
+          sub={<span data-testid="mounts-explainer">引用集群里已有的 PVC；PV/PVC 需先创建好</span>}
           actions={
             <>
               <Button size="sm" variant="secondary" data-testid="mounts-help-open" onClick={() => setHelpOpen(true)}>
@@ -1002,7 +998,7 @@ function MountsTab() {
               路径：{pendingDelete.mount_path} · PVC：{pendingDelete.claim_name}
             </p>
           ) : null}
-          <p className="text-2xs text-fg-3">只影响之后提交的 Task；已提交 Task 的 runner 快照已冻结，不受影响。</p>
+          <p className="text-2xs text-fg-3">只影响之后提交的 Task，已提交的不受影响。</p>
           {error ? <ErrorState error={error} compact /> : null}
         </div>
       </Dialog>
@@ -1203,17 +1199,17 @@ export function AdminPage() {
     return (
       <>
         <Banner role="alert" tone="warn" title="无权限：本页仅 admin 可见">
-          当前角色 {auth.role ?? '未知'}；需要 admin 角色才能维护 Profile / 集群 / Secret 与查看审计。
+          当前角色 {auth.role ?? '未知'}；需要 admin 角色才能使用管理台。
         </Banner>
         <p className="text-2xs leading-[16px] text-fg-3">
-        管理台只维护「东西在哪」：Profile 指定集群与队列，集群条目只记 kubeconfig 文件名，Secret 只登记引用（凭据不经过浏览器）；新建、编辑、删除都会记一条审计，在 Audit 页签里可查。
+          管理台维护 Profile、集群与 Secret 引用（凭据不经过浏览器），所有改动都会记入审计。
       </p>
 
       <Card>
           <CardHeader tone="muted" title="管理台" />
           <CardBody>
             <p className="text-xs text-fg-2">
-              这一页不会把你跳走：留在原地，等你换成 admin 身份（或让管理员加组）后刷新即可。
+              不会自动跳转；换成 admin 身份后刷新即可。
             </p>
           </CardBody>
         </Card>

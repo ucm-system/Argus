@@ -44,7 +44,7 @@ test('集群：Volcano 不可用给人类说明，排队 Runner 不显示 seq', 
     }
     document.querySelector('[data-testid="clusters-refresh"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
-  await expect(page.getByText('当前集群未安装或未启用 Volcano，无法读取调度队列；平台并发名额信息仍然有效。')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByText('集群未安装或未启用 Volcano，无法查看调度队列。')).toBeVisible({ timeout: 20_000 })
   await expect(page.locator('main')).not.toContainText('Volcano 快照不可用')
   await expect(page.locator('main')).not.toContainText(/seq \d+/)
 })

@@ -151,8 +151,8 @@ export function RunnersPage() {
             title={query ? `没有匹配「${query}」的 Runner` : roleFilter === 'all' ? '目录里还没有 Runner' : `没有${RUNNER_ROLE_LABEL[roleFilter]}角色的 Runner`}
             description={
               roleFilter === 'all'
-                ? '把 runner.yaml + entry 文件放进 runners/<name>/，平台重启后会自动发现。'
-                : '换一个角色筛选项看看；deploy / clean 角色只随平台内置。'
+                ? '把 Runner 文件放进 runners/<name>/，重启平台后自动发现。'
+                : '换一个角色看看；deploy / clean 仅平台内置。'
             }
           />
           )
@@ -271,7 +271,7 @@ export function RunnersPage() {
                             <TD className="text-xs text-fg-3">{old.exclusive ? '是' : '否'}</TD>
                             <TD className="tabular-nums text-xs text-fg-3">{old.parameters.length}</TD>
                             <TD className="text-xs text-fg-3" colSpan={2}>
-                              目录里已移除；历史 Task 仍按 name@version 引用
+                              已从目录移除；历史 Task 仍按 name@version 引用
                             </TD>
                           </TR>
                         ))

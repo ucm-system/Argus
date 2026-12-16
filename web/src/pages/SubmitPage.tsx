@@ -1355,7 +1355,7 @@ export function SubmitPage() {
               data-testid="runner-empty-hint"
               className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-2xs leading-[16px] text-fg-3"
             >
-              未添加测试 runner：本次只执行 服务来源 → precheck（auto 时）→ clean，适合验证服务能否启动
+              未添加测试 Runner：不执行测试，适合验证服务能否启动。
             </p>
           ) : null}
 
@@ -1365,7 +1365,7 @@ export function SubmitPage() {
               data-testid="runner-empty-registered"
               className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-2xs leading-[16px] text-fg-3"
             >
-              目录里暂无测试类 Runner；可只提交服务来源 + precheck（auto 注入）
+              还没有测试类 Runner；仍可提交，只部署并检查服务。
             </p>
           ) : null}
 
@@ -1565,8 +1565,8 @@ export function SubmitPage() {
                 </div>
                 {/* 平台默认绑定（2026-12-05）：管理员登记同名凭据引用后，用户不必手填 GENET_API_KEY 这类必填凭据 */}
                 <p className="text-xs leading-5 text-fg-3">
-                  Runner 必填的凭据（如 genet-deploy 的 <code className="font-mono">GENET_API_KEY</code>）若管理员已登记同名凭据引用
-                  （管理台 → 凭据引用），提交时由平台自动绑定，这里可以不填；显式填写始终优先。
+                  管理员登记同名凭据引用后（管理台 → 凭据引用），Runner 必填的凭据（如 genet-deploy 的{' '}
+                  <code className="font-mono">GENET_API_KEY</code>）会自动绑定，可留空；手填优先。
                 </p>
                 {envRows.map((row, index) => (
                   // 窄屏三行（键 / 值 / 删除），宽屏一行：固定 192px 的键列在 390px 下会把值输入框挤到 ~54px

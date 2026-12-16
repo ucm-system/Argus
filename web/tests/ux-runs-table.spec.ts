@@ -222,7 +222,7 @@ test('⑤b 搜其它页才存在的完整 Task ID：空态说明范围，不谎�
   // 空态只说"当前页没有匹配"，绝不把范围外的 ID 说成"没有 Task / 放宽列筛选"
   await expect(empty).toContainText('当前页没有匹配「t-20261104-0011」的 Task')
   await expect(empty).toContainText('查找只在当前页 10 条内进行，不跨页')
-  await expect(empty).toContainText('要找的 Task 可能不在这一页')
+  await expect(empty).toContainText('找不到可翻页或清除查找')
   await expect(empty).not.toContainText('放宽列筛选')
   await expect(empty).not.toContainText('当前筛选条件下没有 Task')
 

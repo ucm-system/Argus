@@ -75,8 +75,8 @@ test('部署失败（旧后端，只有英文 reason）：中文归类主文案 
   await openTask(page, 't-20261105-0011')
 
   await expect(page.getByTestId('deploy-summary-title')).toHaveText('服务部署失败')
-  await expect(page.getByTestId('deploy-summary-message')).toContainText('部署请求失败，服务没有创建')
-  await expect(page.getByTestId('deploy-summary-next')).toContainText('查看部署日志中的失败原因')
+  await expect(page.getByTestId('deploy-summary-message')).toContainText('部署请求失败，服务未创建')
+  await expect(page.getByTestId('deploy-summary-next')).toContainText('查看部署日志，修正部署配置或环境')
   await expect(page.getByTestId('deploy-summary-status')).toContainText('被阻塞')
 
   const raw = page.getByTestId('deploy-summary').getByText(/not visible \(HTTP 500\)/).first()

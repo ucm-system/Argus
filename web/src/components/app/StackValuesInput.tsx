@@ -123,9 +123,9 @@ export function StackValuesInput({
           data-testid={`${testId}-hints`}
           className="flex flex-col gap-1 rounded-md border border-line bg-surface-2 px-3 py-2"
         >
-          <li className="text-2xs text-fg-3">提交前提示（不拦截提交；语义校验仍由 runner 与 Genet 负责）</li>
+          <li className="text-2xs text-fg-3">提交前提示（不拦截提交）</li>
           {hints.map((hint, index) => (
-            <li key={`${hint.scope}-${index}`} className="text-xs text-fg-2">
+            <li key={`${hint.scope}-${index}`} className="text-xs text-fg-2" title={hint.detail}>
               · {hint.text}
             </li>
           ))}
