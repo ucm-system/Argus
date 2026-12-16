@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, RefreshCw } from 'lucide-react'
 import { api } from '@/api'
 import type { QueueStatus } from '@/api/types'
-import { PoolPanel } from '@/components/app/PoolPanel'
 import { TasksTable } from '@/components/app/TasksTable'
 import { Button } from '@/components/ui/button'
 import { KpiSkeleton } from '@/components/ui/skeleton'
@@ -14,7 +13,7 @@ import { formatClock, formatNumber } from '@/lib/utils'
 import { cn } from '@/lib/utils'
 
 /**
- * 概览（D-62：与 Task 列表合并）。
+ * Task 列表：只负责 KPI 与全量 Task 表；集群概览（资源池/队列/服务/阻塞）在 /clusters。
  *
  * 刷新口径（web-and-delivery §2 + §2.4「列表不会自动刷新」）：
  *  - 排队摘要 = 一次 `queue-status`，便宜，每 30 秒自动重拉；
@@ -123,10 +122,6 @@ export function DashboardPage() {
           更新于 {formatClock(updatedAt.toISOString())}
         </p>
       ) : null}
-
-      {/* 资源池（观测层）：卡数三口径 / 队列双口径 / 服务 / 阻塞，四路数据 30s 自轮询；
-          概览页页头「刷新」也会带它重拉（refreshKey）。 */}
-      <PoolPanel refreshKey={tableRefreshKey} />
 
       {/* 全量 Task 表（真分页 + 列筛选，条件都在 URL 上） */}
       <TasksTable refreshKey={tableRefreshKey} />

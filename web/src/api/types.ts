@@ -1436,6 +1436,10 @@ export interface DeviceSources {
 export interface DeviceView {
   type: string
   short: string
+  /** 资源分组：CPU / 内存 / 加速卡 / 份额 */
+  group?: 'cpu' | 'memory' | 'accelerator' | 'share' | 'other'
+  /** 数值单位：CPU=millicores、内存=bytes、加速卡/份额=count */
+  unit?: 'millicores' | 'bytes' | 'count'
   /** genet.io/share-* 份额键：单独展示，绝不并入卡数（1 卡 = 4 份额） */
   is_share: boolean
   quota: number

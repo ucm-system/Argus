@@ -64,7 +64,7 @@ test('文档与 API：新结果路径可见，旧 Attempt 只作为历史兼容'
   await expect(page.getByText(/路径含 attempts 的接口只用于查看旧记录/)).toBeVisible()
 })
 
-test('概览：成功率有口径，资源池降级原因不重复', async ({ page }) => {
+test('Task 列表成功率有口径；集群概览资源池降级原因不重复', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByText('终态成功率')).toBeVisible({ timeout: 20_000 })
   await expect(page.getByText('成功 / 已结束 Task（含取消）')).toBeVisible()
@@ -72,6 +72,8 @@ test('概览：成功率有口径，资源池降级原因不重复', async ({ pa
     'href',
     '/?status=succeeded,failed,service_unavailable,canceled',
   )
+  await page.goto('/clusters')
+  await expect(page.getByTestId('pool-panel')).toBeVisible({ timeout: 20_000 })
   await page.evaluate(async () => {
     const mod = await import('/src/api/mock.ts') as unknown as { mockApi: { getPool: () => Promise<Record<string, unknown>> } }
     const original = mod.mockApi.getPool.bind(mod.mockApi)
@@ -79,8 +81,8 @@ test('概览：成功率有口径，资源池降级原因不重复', async ({ pa
       const data = await original() as Record<string, unknown> & { sources: Record<string, Record<string, unknown>> }
       return { ...data, sources: { ...data.sources, genet: { ...data.sources.genet, available: false, detail: 'unreachable' } } }
     }
-    document.querySelector('[data-testid="overview-refresh"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
+  await page.getByTestId('clusters-refresh').click()
   await expect(page.getByTestId('pool-degraded')).toContainText('Genet 不可达', { timeout: 20_000 })
   await expect(page.getByTestId('pool-sources')).not.toContainText('不可达')
 })

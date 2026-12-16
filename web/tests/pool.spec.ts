@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test'
 
 /**
- * 资源池面板（观测层前端）：概览页「全部 Task」之上的区块。
+ * 资源池面板（观测层前端）：集群概览页 /clusters 的主卡片；与 Task 列表分页。
  *
- * 四条验收（观测指南 §5.4，适配「不做单独页、放概览」的产品决定）：
+ * 验收（集群概览页独立后）：
  *  ① 空池 mock（?mock_pool=empty）→ 显示「池内无可用节点」，页面无「0 卡」字样；
  *  ② tls_error mock（?mock_pool=tls_error）→ 只降级 Genet 区块，K8s 数字仍在；
  *  ③ 有阻塞 mock（默认）→ 服务表出现「阻塞层」徽标，点行后抽屉展示 evidence 三条；
@@ -18,7 +18,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('① 空池：池内无可用节点，页面无「0 卡」字样', async ({ page }) => {
-  await page.goto('/?mock_pool=empty')
+  await page.goto('/clusters?mock_pool=empty')
   await expect(page.getByTestId('pool-panel')).toBeVisible({ timeout: 15_000 })
 
   // 三种空语义之一：池内无可用节点（K8s 节点 0 且可用）
@@ -37,7 +37,7 @@ test('① 空池：池内无可用节点，页面无「0 卡」字样', async ({
 })
 
 test('② tls_error：只降级 Genet 区块，K8s 数字仍在', async ({ page }) => {
-  await page.goto('/?mock_pool=tls_error')
+  await page.goto('/clusters?mock_pool=tls_error')
   await expect(page.getByTestId('pool-panel')).toBeVisible({ timeout: 15_000 })
 
   // 降级横幅给出 tls_error 的对号文案 + 重试入口
@@ -46,7 +46,7 @@ test('② tls_error：只降级 Genet 区块，K8s 数字仍在', async ({ page 
   await expect(banner).toContainText('Genet 的证书不受信任（请检查 CA 证书配置）')
   await expect(banner).toContainText('集群数据仍可用')
   await expect(page.getByTestId('pool-stat-nodes')).toContainText('9/9')
-  await expect(page.getByTestId('pool-stat-devices')).toContainText('—')
+  await expect(page.getByTestId('pool-stat-devices')).toContainText('全部充足')
   await expect(page.getByTestId('pool-stat-services')).toContainText('—')
   await expect(page.getByTestId('pool-stat-blocked')).toContainText('—')
 
@@ -54,6 +54,8 @@ test('② tls_error：只降级 Genet 区块，K8s 数字仍在', async ({ page 
   const card = page.getByTestId('pool-device-Ascend910')
   await expect(card).toBeVisible()
   await expect(card).toContainText('16')
+  await expect(page.getByTestId('pool-device-CPU')).toContainText('384 核')
+  await expect(page.getByTestId('pool-device-内存')).toContainText('732 GiB')
 
   // Genet 专属区块降级：服务清单不可用（不是「无服务」），阻塞面板说明「不代表没有阻塞」
   await expect(page.getByTestId('pool-services')).toContainText('服务列表来自 Genet')
@@ -62,15 +64,25 @@ test('② tls_error：只降级 Genet 区块，K8s 数字仍在', async ({ page 
 })
 
 test('③ 有阻塞：服务表出现阻塞层徽标，抽屉展示 evidence 三条', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/clusters')
   await expect(page.getByTestId('pool-panel')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByTestId('pool-stat-nodes')).toContainText('9/9')
-  await expect(page.getByTestId('pool-stat-devices')).toContainText('56')
+  await expect(page.getByTestId('pool-stat-devices')).toContainText('1 项不足')
   await expect(page.getByTestId('pool-stat-services')).toContainText('2')
   await expect(page.getByTestId('pool-stat-blocked')).toContainText('2')
 
-  // 服务区默认折叠：先展开再断言行内徽标与抽屉入口
-  await page.getByTestId('pool-services-toggle').click()
+  // 独立集群概览页：服务与阻塞原因直接展开，不再折叠
+  await expect(page.getByTestId('pool-services-toggle')).toHaveCount(0)
+  await expect(page.getByTestId('pool-blocked-toggle')).toHaveCount(0)
+  await expect(page.getByTestId('pool-services-heading')).toBeVisible()
+  await expect(page.getByTestId('pool-blocked-heading')).toBeVisible()
+
+  // 资源卡覆盖 CPU / 内存 / NPU / GPU；不足的 GPU 有明确状态与数字
+  await expect(page.getByTestId('pool-device-CPU')).toContainText('384 核')
+  await expect(page.getByTestId('pool-device-内存')).toContainText('732 GiB')
+  const gpu = page.getByTestId('pool-device-gpu')
+  await expect(gpu).toContainText('0')
+  await expect(gpu).toContainText('不足')
 
   // 服务表：阻塞环节徽标（节点资源）+ 面向用户的原因说明（原文收进抽屉里的原始诊断）
   const row = page.getByTestId('pool-service-row').first()
@@ -102,7 +114,7 @@ test('③ 有阻塞：服务表出现阻塞层徽标，抽屉展示 evidence 三
 })
 
 test('④ -1 渲染为「—」，未知有 tooltip 说明', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/clusters')
   await expect(page.getByTestId('pool-panel')).toBeVisible({ timeout: 15_000 })
 
   // 默认场景：Ascend910 的 quota/allocated = -1 → 卡内出现「—」（配额与已分配）

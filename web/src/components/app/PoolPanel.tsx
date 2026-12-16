@@ -246,7 +246,7 @@ export function PoolPanel({ refreshKey = 0 }: { refreshKey?: number }) {
       <CardBody className="flex flex-col gap-0 p-0">
         <PoolOverview pool={pool} svcs={svcs} blocked={blocked} />
 
-        <div className="grid gap-5 px-5 py-5 sm:px-6 lg:grid-cols-2">
+        <div className="grid items-stretch gap-5 px-5 py-5 sm:px-6 lg:grid-cols-2">
           <DeviceSection
             devices={pool.pool.devices}
             devicesKnown={pool.pool.devices_known}
@@ -331,9 +331,12 @@ function PoolOverview({ pool, svcs, blocked }: { pool: PoolStatus; svcs: Service
   const k8sText = degradedText(sources.k8s, 'k8s')
   const anyDown = genetDown || k8sDown
 
-  const physicalDevices = p.devices.filter((device) => !device.is_share)
-  const schedulableKnown = p.devices_known && physicalDevices.length > 0 && physicalDevices.every((device) => device.schedulable >= 0)
-  const schedulable = schedulableKnown ? physicalDevices.reduce((sum, device) => sum + device.schedulable, 0) : -1
+  const trackedResources = p.devices.filter((device) => resourceGroupOf(device) !== 'share')
+  const trackable = p.devices_known && trackedResources.length > 0
+  const shortageCount = trackedResources.filter((device) => {
+    const tone = resourceStatus(device).tone
+    return tone === 'warn' || tone === 'err'
+  }).length
 
   const serviceKnown = !genetDown && svcs != null && svcs.summary.total >= 0
   const blockedKnown = !anyDown && blocked != null
@@ -401,10 +404,10 @@ function PoolOverview({ pool, svcs, blocked }: { pool: PoolStatus; svcs: Service
         />
         <OverviewTile
           icon={Cpu}
-          label="可用设备"
-          value={schedulableKnown ? String(schedulable) : '—'}
-          detail={schedulableKnown ? `${physicalDevices.length} 类设备` : p.devices_known ? '部分数据不可用' : '数据暂不可用'}
-          tone={schedulableKnown ? 'ok' : 'muted'}
+          label="资源状态"
+          value={trackable ? (shortageCount > 0 ? `${shortageCount} 项不足` : '全部充足') : '—'}
+          detail={trackable ? `共 ${trackedResources.length} 类调度资源` : '数据暂不可用'}
+          tone={trackable ? (shortageCount > 0 ? 'warn' : 'ok') : 'muted'}
           testId="pool-stat-devices"
         />
         <OverviewTile
@@ -428,7 +431,7 @@ function PoolOverview({ pool, svcs, blocked }: { pool: PoolStatus; svcs: Service
   )
 }
 
-/* ================================================================ 设备口径（无框瓦片） */
+/* ================================================================ 调度资源（CPU / 内存 / 加速卡） */
 
 function SectionHeading({ title, meta }: { title: string; meta?: ReactNode }) {
   return (
@@ -437,6 +440,56 @@ function SectionHeading({ title, meta }: { title: string; meta?: ReactNode }) {
       {meta ? <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">{meta}</div> : null}
     </div>
   )
+}
+
+type ResourceGroup = 'cpu' | 'memory' | 'accelerator' | 'share' | 'other'
+
+function resourceGroupOf(d: DeviceView): ResourceGroup {
+  if (d.group) return d.group
+  if (d.type === 'cpu') return 'cpu'
+  if (d.type === 'memory') return 'memory'
+  if (d.is_share || d.type.toLowerCase().includes('share-')) return 'share'
+  const key = d.type.toLowerCase()
+  if (key.includes('gpu') || key.includes('ascend') || key.includes('npu')) return 'accelerator'
+  return 'other'
+}
+
+function resourceUnitOf(d: DeviceView): 'millicores' | 'bytes' | 'count' {
+  if (d.unit) return d.unit
+  const group = resourceGroupOf(d)
+  return group === 'cpu' ? 'millicores' : group === 'memory' ? 'bytes' : 'count'
+}
+
+function trimDecimal(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1).replace(/\.0$/, '')
+}
+
+function formatResourceValue(d: DeviceView, value: number): string {
+  if (value < 0) return '—'
+  const unit = resourceUnitOf(d)
+  if (unit === 'millicores') return `${trimDecimal(value / 1000)} 核`
+  if (unit === 'bytes') {
+    const gib = value / 1024 ** 3
+    if (gib >= 1) return `${trimDecimal(gib)} GiB`
+    const mib = value / 1024 ** 2
+    return `${trimDecimal(mib)} MiB`
+  }
+  return String(value)
+}
+
+function resourceStatus(d: DeviceView): { tone: 'ok' | 'warn' | 'err' | 'muted'; label: string } {
+  const group = resourceGroupOf(d)
+  if (d.overused || (d.allocated >= 0 && d.physical > 0 && d.allocated > d.physical)) return { tone: 'err', label: '超用' }
+  if (d.physical > 0 && d.schedulable === 0) return { tone: 'err', label: '不足' }
+  // 只有 Genet 的已用/物理口径时：已用满也直接提示不足（K8s 未提供该资源键，无法算余量）。
+  if (d.physical > 0 && d.schedulable < 0 && d.allocated >= d.physical) return { tone: 'err', label: '不足' }
+  if (d.physical > 0) {
+    if (d.schedulable >= 0 && d.schedulable / d.physical <= 0.1) return { tone: 'warn', label: '紧张' }
+    if (d.allocated >= 0 && d.allocated / d.physical >= 0.85) return { tone: 'warn', label: '紧张' }
+  }
+  if (group === 'share') return { tone: 'muted', label: '份额' }
+  if (d.schedulable < 0) return { tone: 'muted', label: '未知' }
+  return { tone: 'ok', label: '充足' }
 }
 
 function DeviceSection({
@@ -448,36 +501,37 @@ function DeviceSection({
   devices: DeviceView[]
   devicesKnown: boolean
   genetAvailable: boolean
-  /** 未配置池节点 selector（自动识别在生效）时的提示：紧贴设备瓦片展示——
-   * 埋在折叠的「调度器与池节点」里等于没人看见（issue #247：mismatch 标红了
-   * 数字却没给原因）。 */
+  /** 未配置池节点 selector（自动识别在生效）时的提示。 */
   selectorWarning?: string
 }) {
   if (!devicesKnown) {
-    // 红线：不出现「0 卡」。区分两种语义。
+    // 红线：不出现「0 卡」。资源数据未就绪时给空态，不编造 0。
     return (
-      <section className="flex min-w-0 flex-col gap-3" aria-label="设备">
+      <section className="flex h-full min-w-0 flex-col gap-3 rounded-lg border border-line-soft bg-surface-2/25 p-4" aria-label="设备">
         <SectionHeading title="设备" meta={<span className="text-xs text-fg-3">数据暂不可用</span>} />
         <div
           data-testid="pool-devices-empty"
-          className="flex min-h-[9.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-surface-2/30 px-4 py-6 text-center"
+          className="flex flex-1 flex-col items-center justify-center gap-2 rounded-md border border-dashed border-line bg-surface px-4 py-6 text-center"
         >
           <span className="flex size-9 items-center justify-center rounded-full bg-surface-2 text-fg-3" aria-hidden>
             <Cpu className="size-4" />
           </span>
           <p className="text-sm font-medium text-fg-2">{genetAvailable ? '池内暂无设备数据' : '设备数据暂不可用'}</p>
-          <p className="text-xs text-fg-3">{genetAvailable ? '资源池为空，或队列尚未创建' : 'Genet 不可用'}</p>
+          <p className="text-xs text-fg-3">{genetAvailable ? '资源池为空，或队列尚未创建' : 'Genet 不可用，等待集群数据'}</p>
         </div>
       </section>
     )
   }
   return (
-    <section className="flex min-w-0 flex-col gap-3" aria-label="设备">
-      <SectionHeading title="设备" meta={<span className="text-xs text-fg-3">{devices.length} 类</span>} />
+    <section className="flex h-full min-w-0 flex-col gap-3 rounded-lg border border-line-soft bg-surface-2/25 p-4" aria-label="设备">
+      <SectionHeading
+        title="设备"
+        meta={<span className="text-xs tabular-nums text-fg-3">{devices.length} 类资源</span>}
+      />
       {selectorWarning ? (
         <div
           data-testid="pool-selector-warning"
-          className="flex items-start gap-2 rounded-lg border border-warn/25 bg-warn-chip/40 px-3 py-2 text-xs leading-5 text-fg-2"
+          className="flex items-start gap-2 rounded-md border border-warn/25 bg-warn-chip/40 px-3 py-2 text-xs leading-5 text-fg-2"
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warn-text" aria-hidden />
           <span>
@@ -486,7 +540,7 @@ function DeviceSection({
           </span>
         </div>
       ) : null}
-      <div className="grid gap-3 xl:grid-cols-2" aria-label="设备数量">
+      <div className="grid flex-1 content-start gap-2.5 sm:grid-cols-2" aria-label="设备数量">
         {devices.map((d) => (
           <DeviceTile key={d.type} device={d} />
         ))}
@@ -495,92 +549,57 @@ function DeviceSection({
   )
 }
 
-/**
- * 容量环（用户裁决 2026-12-01：「可用资源数」用饼图承载）：
- *
- * 环 = 已分配 / 物理的占比（单口径，§2.7 两个口径不得合并——分母只取物理）；
- * 环心 = 可调度（平台的可用数）。三条硬约束：
- *  - 红线 #1：未知（-1）**不画环**——饼图会把未知渲染成 0%，与「未知 ≠ 0」冲突；退回纯文字瓦片；
- *  - 超用封顶 100%（>100% 画不出），由「超用」徽标单独表达；
- *  - 手写 SVG（stroke-dasharray），不为此引图表依赖。
- */
-function CapacityRing({ device: d }: { device: DeviceView }) {
-  if (d.allocated < 0 || d.physical <= 0) {
-    // 占位保持瓦片文字列对齐（同类池整体降级时全部无环，视觉一致）
-    return <div className="size-16 shrink-0" aria-hidden />
-  }
-  const over = d.allocated > d.physical
-  const ratio = Math.min(d.allocated / d.physical, 1)
-  const R = 26
-  const C = 2 * Math.PI * R
+function DeviceTile({ device: d }: { device: DeviceView }) {
+  const status = resourceStatus(d)
+  const mismatchTip = d.mismatch
+    ? `Genet 记录的物理数量与集群节点上报的数量不一致；两个来源的数据都保留，不自动判断哪个正确`
+    : undefined
+  const ratio = d.allocated >= 0 && d.physical > 0 ? Math.min(d.allocated / d.physical, 1) : null
+  const over = d.overused || (d.allocated >= 0 && d.physical > 0 && d.allocated > d.physical)
+  const barTone = over || status.tone === 'err' ? 'bg-danger' : status.tone === 'warn' ? 'bg-warn' : 'bg-success'
   return (
-    <div className="relative size-16 shrink-0">
-      <svg viewBox="0 0 64 64" className="size-16" role="img" aria-label={`${d.short} 已分配 ${d.allocated}/${d.physical}${over ? '，超用' : ''}`}>
-        <circle cx="32" cy="32" r={R} fill="none" strokeWidth="6" className="stroke-line-soft" />
-        <circle
-          cx="32"
-          cy="32"
-          r={R}
-          fill="none"
-          strokeWidth="6"
-          strokeLinecap="round"
-          className={over ? 'stroke-danger' : 'stroke-fg-2'}
-          strokeDasharray={`${(C * ratio).toFixed(1)} ${C.toFixed(1)}`}
-          transform="rotate(-90 32 32)"
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5">
-        <span className="text-lg font-semibold leading-none tabular-nums text-fg" title={d.schedulable < 0 ? UNKNOWN_TITLE : undefined}>
-          {num(d.schedulable)}
+    <div data-testid={`pool-device-${d.short}`} className="flex min-w-0 flex-col gap-2 rounded-md border border-line-soft bg-surface p-3">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="min-w-0 truncate text-sm font-medium text-fg">{d.short}</span>
+          {d.is_share ? <Tag mono>份额</Tag> : null}
+        </div>
+        <Badge tone={status.tone}>{status.label}</Badge>
+      </div>
+      {d.mismatch ? (
+        <p title={mismatchTip} className="text-2xs leading-4 text-warn-text" data-testid="pool-mismatch">
+          数据来源不一致
+        </p>
+      ) : null}
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+        <span
+          className={cn(
+            'text-xl font-semibold leading-7 tabular-nums tracking-tight',
+            status.tone === 'err' ? 'text-danger-text' : status.tone === 'warn' ? 'text-warn-text' : 'text-fg',
+          )}
+          title={d.schedulable < 0 ? UNKNOWN_TITLE : undefined}
+        >
+          {formatResourceValue(d, d.schedulable)}
         </span>
-        <span className="text-2xs leading-none text-fg-3">可用</span>
+        <span className="text-2xs text-fg-3">可用</span>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs tabular-nums text-fg-3">
+        <span>
+          已用{' '}
+          <span className="text-fg-2" title={d.allocated < 0 ? UNKNOWN_TITLE : undefined}>
+            {formatResourceValue(d, d.allocated)}
+          </span>{' '}
+          / {formatResourceValue(d, d.physical)}
+        </span>
+        <span title={d.quota < 0 ? UNKNOWN_TITLE : undefined}>配额 {formatResourceValue(d, d.quota)}</span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-3" aria-hidden>
+        {ratio !== null ? <div className={cn('h-full rounded-full', barTone)} style={{ width: `${Math.round(ratio * 100)}%` }} /> : null}
       </div>
     </div>
   )
 }
 
-function DeviceTile({ device: d }: { device: DeviceView }) {
-  const mismatchTip = d.mismatch
-    ? `Genet 记录的物理数量是 ${d.physical}，与集群节点上报的数量不一致；两个来源的数据都保留，不自动判断哪个正确`
-    : undefined
-  return (
-    <div data-testid={`pool-device-${d.short}`} className="flex min-w-0 items-center gap-4 rounded-lg border border-line-soft bg-surface-2/25 p-3.5">
-      <CapacityRing device={d} />
-      <div className="flex min-w-0 flex-col gap-1.5">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="min-w-0 truncate text-xs font-medium text-fg-3">{d.short}</span>
-          {d.is_share ? <Tag mono>份额</Tag> : null}
-          {d.mismatch ? (
-            <span title={mismatchTip} className="text-2xs text-warn-text" data-testid="pool-mismatch">
-              数据来源不一致
-            </span>
-          ) : null}
-          {d.overused ? <Badge tone="err">超用</Badge> : null}
-        </div>
-        <div className="flex flex-wrap items-baseline gap-x-1.5">
-          <span className="text-xl font-semibold leading-none tabular-nums tracking-tight text-fg sm:text-2xl" title={UNKNOWN_TITLE}>
-            {num(d.allocated)}
-          </span>
-          <span className="text-xs text-fg-3">/</span>
-          <span className="text-base tabular-nums text-fg-2" title={UNKNOWN_TITLE}>
-            {num(d.physical)}
-          </span>
-          <span className="text-2xs text-fg-3">已分配 / 物理</span>
-        </div>
-        <p className="text-xs tabular-nums text-fg-3">
-          配额 <span title={UNKNOWN_TITLE}>{num(d.quota)}</span>
-          <span className="mx-1.5" aria-hidden>
-            ·
-          </span>
-          当前可用{' '}
-          <span title={UNKNOWN_TITLE} data-testid={d.schedulable < 0 ? 'pool-unknown-value' : undefined}>
-            {num(d.schedulable)}
-          </span>
-        </p>
-      </div>
-    </div>
-  )
-}
 
 /* ================================================================ 队列（两个口径分列，§2.7） */
 
@@ -600,7 +619,11 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
   const queueName = genetDown ? '—' : p.queue_present === false ? `${p.queue || '—'}` : p.queue || '—'
 
   return (
-    <section data-testid="pool-queue" className="flex min-w-0 flex-col gap-3" aria-label="队列">
+    <section
+      data-testid="pool-queue"
+      className="flex h-full min-w-0 flex-col gap-3 rounded-lg border border-line-soft bg-surface-2/25 p-4"
+      aria-label="队列"
+    >
       <SectionHeading
         title="队列"
         meta={
@@ -610,7 +633,7 @@ function QueueSection({ pool }: { pool: PoolStatus }) {
           </>
         }
       />
-      <div className="flex min-w-0 flex-col gap-4 rounded-lg border border-line-soft bg-surface-2/25 p-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="text-2xs text-fg-3">队列名称</div>
@@ -708,9 +731,7 @@ function ServiceSection({
 
   return (
     <div data-testid="pool-services" className="rounded-lg border border-line-soft bg-surface">
-      <details className="group">
-        <summary data-testid="pool-services-toggle" className="flex min-h-12 cursor-pointer list-none flex-wrap items-center gap-2.5 px-4 py-3 text-sm [&::-webkit-details-marker]:hidden">
-          <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
+      <div data-testid="pool-services-heading" className="flex min-h-12 flex-wrap items-center gap-2.5 px-4 py-3 text-sm">
           <span className="font-semibold text-fg">服务</span>
           {genetDown ? (
             <span className="ml-auto text-xs text-fg-3">服务列表来自 Genet，暂不可用</span>
@@ -724,7 +745,7 @@ function ServiceSection({
           ) : (
             <span className="ml-auto text-xs text-fg-3">数据暂不可用</span>
           )}
-        </summary>
+        </div>
         <div className="border-t border-line-soft p-4">
           <TableWrap>
           <Table>
@@ -823,7 +844,6 @@ function ServiceSection({
           </Table>
         </TableWrap>
         </div>
-      </details>
     </div>
   )
 }
@@ -843,9 +863,7 @@ function BlockedSection({ blocked, sources }: { blocked: BlockedStatus | null; s
 
   return (
     <div data-testid="pool-blocked" className="rounded-lg border border-line-soft bg-surface">
-      <details className="group">
-        <summary data-testid="pool-blocked-toggle" className="flex min-h-12 cursor-pointer list-none flex-wrap items-center gap-2.5 px-4 py-3 text-sm [&::-webkit-details-marker]:hidden">
-          <ChevronRight className="size-3.5 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
+      <div data-testid="pool-blocked-heading" className="flex min-h-12 flex-wrap items-center gap-2.5 px-4 py-3 text-sm">
           <span className="font-semibold text-fg">阻塞原因</span>
           {anyDown ? (
             <span className="ml-auto text-xs text-fg-3">暂无法判断（不代表没有阻塞）</span>
@@ -854,10 +872,11 @@ function BlockedSection({ blocked, sources }: { blocked: BlockedStatus | null; s
           ) : (
             <span className="ml-auto text-xs text-fg-3">当前没有发现阻塞</span>
           )}
-        </summary>
-        {items.length > 0 ? (
-        <div className="flex flex-col gap-4 border-t border-line-soft p-4">
-          {ordered.map(([layer, list]) => (
+      </div>
+      <div className="flex flex-col gap-4 border-t border-line-soft p-4">
+          {items.length === 0 ? (
+            <p className="text-xs text-fg-3">{anyDown ? '数据源不可用，暂无法判断。' : '当前没有发现阻塞。'}</p>
+          ) : ordered.map(([layer, list]) => (
             <div key={layer} className="flex flex-col gap-2">
               <div className="flex items-center gap-2 text-2xs text-fg-3">
                 <span className="font-medium">{LAYER_LABEL[layer] ?? layer}</span>
@@ -870,9 +889,7 @@ function BlockedSection({ blocked, sources }: { blocked: BlockedStatus | null; s
               </div>
             </div>
           ))}
-        </div>
-        ) : null}
-      </details>
+      </div>
     </div>
   )
 }

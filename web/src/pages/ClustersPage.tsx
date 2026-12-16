@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
 import { api } from '@/api'
 import type { Cluster, QueueStatus } from '@/api/types'
+import { PoolPanel } from '@/components/app/PoolPanel'
 import { WaitingReasonTag } from '@/components/app/StatusBadge'
 import { runnerStatusMeta } from '@/lib/status'
 import { Badge } from '@/components/ui/badge'
@@ -94,6 +95,7 @@ export function ClustersPage() {
     return { clusters, queue }
   }, [])
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
+  const [poolRefreshKey, setPoolRefreshKey] = useState(0)
 
   useEffect(() => {
     if (data.data) setUpdatedAt(new Date())
@@ -101,6 +103,10 @@ export function ClustersPage() {
 
   // 水位快照 30s 轮询；出错时停掉，等用户手动刷新
   useInterval(data.reload, data.error ? null : POLL_MS)
+  const refreshAll = () => {
+    data.reload()
+    setPoolRefreshKey((key) => key + 1)
+  }
 
   const clusters: Cluster[] = data.data?.clusters ?? []
   const queue: QueueStatus | null = data.data?.queue ?? null
@@ -122,6 +128,9 @@ export function ClustersPage() {
   return (
     <>
       {data.error ? <ErrorState error={data.error} onRetry={data.reload} /> : null}
+
+      {/* 资源池：CPU / 内存 / 加速卡、Volcano 队列、服务与阻塞；独立页面展开查看，不折叠。 */}
+      <PoolPanel refreshKey={poolRefreshKey} />
 
       {/* 结论行：色点 + 一句话 + 去排队列表的链接；不染底不描边 */}
       {verdictLine && verdictTone ? (
@@ -196,7 +205,7 @@ export function ClustersPage() {
               icon={<RefreshCw className="size-3.5" aria-hidden />}
               aria-label="刷新集群与队列"
               data-testid="clusters-refresh"
-              onClick={data.reload}
+              onClick={refreshAll}
             >
               刷新
             </Button>

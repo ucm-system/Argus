@@ -50,7 +50,7 @@ test('② 集群页首次加载失败：给错误条，不谎报「还没有登�
   await expect(page.getByTestId('overview-refresh')).toBeVisible()
 
   await failMock(page, 'listClusters')
-  await page.getByRole('link', { name: '集群与队列' }).click()
+  await page.getByRole('link', { name: '集群概览' }).click()
 
   await expect(page.locator('main [role="alert"]').first()).toBeVisible()
   await expect(page.getByText('还没有登记集群')).toHaveCount(0)

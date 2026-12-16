@@ -307,7 +307,7 @@ test('⑦ D-62：导航里没有「运行列表」，概览页同时有 KPI 与�
   await expect(page.getByText('进行中 Task')).toBeVisible({ timeout: 15_000 })
 
   const labels = (await page.locator('nav[aria-label="主导航"] a').allInnerTexts()).map((text) => text.trim())
-  expect(labels).toContain('概览')
+  expect(labels).toContain('Task 列表')
   expect(labels).not.toContain('运行列表')
 
   // 同屏：KPI 四卡 + 队列摘要 + 全量表 + 分页栏

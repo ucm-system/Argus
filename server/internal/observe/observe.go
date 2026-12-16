@@ -103,6 +103,8 @@ func PoolSelectorAutoDetectWarning(totalNodes int) string {
 type DeviceView struct {
 	Type        string        `json:"type"`
 	Short       string        `json:"short"`
+	Group       string        `json:"group,omitempty"` // cpu | memory | accelerator | share
+	Unit        string        `json:"unit,omitempty"`  // millicores | bytes | count
 	IsShare     bool          `json:"is_share"`
 	Quota       int           `json:"quota"`       // -1 = 未知
 	Physical    int           `json:"physical"`    // -1 = 未知
@@ -397,7 +399,7 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 	k8sHasKey := map[string]bool{}
 	for i := range ks.Nodes {
 		for key, v := range ks.Nodes[i].Allocatable {
-			if !k8s.IsAcceleratorResourceKey(key) || k8s.IsShareResourceKey(key) {
+			if !k8s.IsSchedulingResourceKey(key) || k8s.IsShareResourceKey(key) {
 				continue
 			}
 			k8sPhysical[key] += v
@@ -426,13 +428,14 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 		pool.MetricsAvailable = q.MetricsAvailable != nil && *q.MetricsAvailable
 	}
 
-	// devices：Genet 起始，K8s 对齐（§3.3）。
-	genetDevices, genetKnown := genet.DevicesFromQueue(queueOf(g))
+	// devices：现在承载队列里所有可调度资源（CPU / 内存 / GPU / NPU / 份额）。
+	// Genet 起始，K8s 对齐（§3.3）；值的规范单位由 unit 标注（CPU millicores、内存 bytes、其余 count）。
+	genetResources, genetKnown := genet.ResourcesFromQueue(queueOf(g))
 	seen := map[string]int{}
-	for _, d := range genetDevices {
+	for _, d := range genetResources {
 		dv := DeviceView{
-			Type: d.Type, Short: d.Short, IsShare: d.IsShare,
-			Quota: d.Quota, Physical: d.Physical, Allocated: d.Allocated,
+			Type: d.Type, Short: d.Short, Group: d.Group, Unit: d.Unit, IsShare: d.IsShare,
+			Quota: int(d.Quota), Physical: int(d.Physical), Allocated: int(d.Allocated),
 			Overused: overused,
 			Sources: DeviceSources{
 				Physical:  sourceOrUnknown(d.Physical >= 0, SourceGenetQueue),
@@ -442,7 +445,7 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 		}
 		if dv.Sources.Physical == SourceGenetQueue && k8sHasKey[d.Type] {
 			// 两边都有物理口径：不等 → mismatch，两个数都保留（§3.3 / 验收 7.2-6）。
-			if int64(d.Physical) != k8sPhysical[d.Type] {
+			if d.Physical != k8sPhysical[d.Type] {
 				dv.Mismatch = true
 			}
 		}
@@ -472,12 +475,15 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 	}
 
 	// K8s 独有的加速卡键也要补进 devices（否则会漏掉 nvidia.com/gpu，§3.3）。
+	// 现在同样补 CPU / 内存：Genet 不可用时集群侧依然能给出本池资源水位。
 	for _, key := range sortedKeys(k8sHasKey) {
 		if _, ok := seen[key]; ok {
 			continue
 		}
+		group := genet.ResourceGroup(key)
+		unit := genet.ResourceUnit(key)
 		dv := DeviceView{
-			Type: key, Short: genet.ShortName(key), IsShare: false,
+			Type: key, Short: genet.ResourceShort(key), Group: group, Unit: unit, IsShare: false,
 			Quota: -1, Physical: -1, Allocated: -1,
 			Sources: DeviceSources{
 				Physical:  SourceUnknown,
@@ -489,6 +495,10 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 		// K8s 独有键：物理来自 K8s。
 		dv.Physical = int(k8sPhysical[key])
 		dv.Sources.Physical = SourceK8sAlloc
+		if ks.ClusterRequests != nil {
+			dv.Allocated = int(ks.ClusterRequests[key])
+			dv.Sources.Allocated = SourceK8sRequests
+		}
 		pool.Devices = append(pool.Devices, dv)
 	}
 	sortDeviceViews(pool.Devices)
@@ -582,12 +592,28 @@ func poolQueueName(g genet.Snapshot) string {
 	return strings.TrimSpace(name)
 }
 
-// sortDeviceViews 与 genet.SortDevices 同一排序规则：物理键在前、份额键在后，
-// 然后按 type 字典序（§3.1 硬性要求）。
+// sortDeviceViews 固定资源展示顺序：CPU → 内存 → 加速卡（GPU/NPU）→ 份额；
+// 同组按 type 字典序。份额永远最后（§3.1 红线 #4）。
 func sortDeviceViews(ds []DeviceView) {
+	rank := map[string]int{"cpu": 0, "memory": 1, "accelerator": 2, "share": 3}
+	groupOf := func(d DeviceView) string {
+		if d.Group != "" {
+			return d.Group
+		}
+		return genet.ResourceGroup(d.Type)
+	}
 	sort.SliceStable(ds, func(i, j int) bool {
-		if ds[i].IsShare != ds[j].IsShare {
-			return !ds[i].IsShare
+		gi, gj := groupOf(ds[i]), groupOf(ds[j])
+		if gi != gj {
+			ri, ok := rank[gi]
+			if !ok {
+				ri = 3
+			}
+			rj, ok := rank[gj]
+			if !ok {
+				rj = 3
+			}
+			return ri < rj
 		}
 		return ds[i].Type < ds[j].Type
 	})

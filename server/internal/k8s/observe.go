@@ -472,7 +472,7 @@ func nodeInfo(n *corev1.Node) NodeInfo {
 	}
 	for k, v := range n.Status.Allocatable {
 		if q, err := resource.ParseQuantity(v.String()); err == nil {
-			info.Allocatable[string(k)] = q.Value()
+			info.Allocatable[string(k)] = allocatableValue(string(k), q)
 		}
 	}
 	for _, t := range n.Spec.Taints {
@@ -483,6 +483,19 @@ func nodeInfo(n *corev1.Node) NodeInfo {
 		}
 	}
 	return info
+}
+
+// allocatableValue 统一资源值的内部单位：CPU=millicores，内存=bytes，其余=整数个。
+// 现有观测只用加速卡做自动识别；扩展 CPU/内存调度资源时复用同一份节点数据。
+func allocatableValue(key string, q resource.Quantity) int64 {
+	switch strings.ToLower(key) {
+	case "cpu":
+		return q.MilliValue()
+	case "memory":
+		return q.Value()
+	default:
+		return q.Value()
+	}
 }
 
 // isAcceleratorNode 判断节点是否带加速卡分配量（自动识别池节点）。
@@ -505,6 +518,12 @@ func IsAcceleratorResourceKey(k string) bool {
 func IsShareResourceKey(k string) bool {
 	lk := strings.ToLower(k)
 	return strings.HasPrefix(lk, "genet.io/share-") || strings.Contains(lk, "/share-")
+}
+
+// IsSchedulingResourceKey 是池视图跟踪的可调度资源：CPU / 内存 / GPU / NPU（不含份额键）。
+func IsSchedulingResourceKey(k string) bool {
+	lk := strings.ToLower(k)
+	return lk == "cpu" || lk == "memory" || IsAcceleratorResourceKey(k)
 }
 
 // podInfo 投影。Release 归属优先 label app.kubernetes.io/instance，其次 release
@@ -543,20 +562,21 @@ func podInfo(p *corev1.Pod) PodInfo {
 	return info
 }
 
-// podRequests 累加容器 requests 里**加速卡键**的数量（cpu/memory 不进这里——
-// 可调度余量只按设备键算）。
+// podRequests 累加容器 requests 里的可调度资源：CPU=millicores、内存=bytes、加速卡=个数。
+// 只收 K8s 调度相关键；份额键是 Genet 虚拟资源，节点/Pod 上不出现。
 func podRequests(p *corev1.Pod) map[string]int64 {
 	out := map[string]int64{}
 	for i := range p.Spec.Containers {
 		for k, v := range p.Spec.Containers[i].Resources.Requests {
-			if !IsAcceleratorResourceKey(string(k)) || IsShareResourceKey(string(k)) {
+			key := string(k)
+			if !IsSchedulingResourceKey(key) || IsShareResourceKey(key) {
 				continue
 			}
 			q, err := resource.ParseQuantity(v.String())
 			if err != nil {
 				continue
 			}
-			out[string(k)] += q.Value()
+			out[key] += allocatableValue(key, q)
 		}
 	}
 	if len(out) == 0 {

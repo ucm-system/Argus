@@ -6718,12 +6718,12 @@ components:
           $ref: '#/components/schemas/PoolNodes'
         devices:
           type: array
-          description: "设备列表（物理键在前、份额键在后，按 type 字典序）。"
+          description: "队列与池节点里所有参与调度的资源：CPU → 内存 → 加速卡（GPU/NPU）→ 份额。CPU 值单位为 millicores、内存为 bytes、其余为个数；-1 仍表示未知。份额键单独展示，不并入卡数。"
           items:
             $ref: '#/components/schemas/DeviceView'
         devices_known:
           type: boolean
-          description: "是否拿到了任何加速卡数据；false 时前端渲染「无设备数据」而不是 0 卡。"
+          description: "是否拿到了任何调度资源数据（CPU/内存/GPU/NPU/份额）；false 时前端渲染「暂无资源数据」而不是 0。"
         workloads:
           $ref: '#/components/schemas/Workloads'
         allocated:
@@ -6764,8 +6764,8 @@ components:
     DeviceView:
       type: object
       description: |
-        一类设备的数据。所有数值 `-1` = 未知（解析失败或字段缺省），**永远不用 0 表示未知**；前端渲染 `—`。`is_share=true` 是 Genet 份额键（1 卡 = 4 份额），单独展示、不计入卡数。
-      required: [type, short, is_share, quota, physical, allocated, schedulable, overused, mismatch, sources]
+        一类调度资源的容量水位，覆盖 CPU、内存、GPU/NPU 加速卡与 Genet 份额。所有数值 `-1` = 未知（解析失败、字段缺省、或 Genet/Volcano 的极大哨兵值），**永远不用 0 表示未知**；前端渲染 `—`。数值单位由 `unit` 标注：CPU=`millicores`、内存=`bytes`、其余=`count`。`is_share=true` 是 Genet 份额键（1 卡 = 4 份额），单独展示、不计入卡数。
+      required: [type, short, group, unit, is_share, quota, physical, allocated, schedulable, overused, mismatch, sources]
       additionalProperties: true
       properties:
         type:
@@ -6773,18 +6773,26 @@ components:
           description: 原始键，如 `huawei.com/Ascend910`
         short:
           type: string
-          description: 去前缀短名，如 `Ascend910`
+          description: 展示短名，如 `CPU`、`内存`、`Ascend910`、`gpu`
+        group:
+          type: string
+          enum: [cpu, memory, accelerator, share, other]
+          description: 资源分组，用于固定展示顺序与卡片样式
+        unit:
+          type: string
+          enum: [millicores, bytes, count]
+          description: 该资源所有数值的单位；CPU=millicores、内存=bytes、加速卡/份额=count
         is_share:
           type: boolean
         quota:
           type: integer
-          description: 配额（Genet capability）；-1 = 未知
+          description: 配额（Genet capability；CPU=millicores、内存=bytes、其余按 unit）；-1 = 未知或极大哨兵值
         physical:
           type: integer
-          description: 物理卡数（Genet physicalCapacity，缺省回退 K8s Σ allocatable）；-1 = 未知
+          description: 物理/池容量（Genet physicalCapacity，缺省回退 K8s Σ allocatable；按 unit）；-1 = 未知
         allocated:
           type: integer
-          description: 已用（Genet allocated，该表只列已占用的键——缺键回退 K8s Σ requests 并标注来源）；-1 = 未知
+          description: 已用（Genet allocated；缺键回退 K8s Σ requests 并标注来源；按 unit）；-1 = 未知
         schedulable:
           type: integer
           description: |

@@ -1,0 +1,120 @@
+package observe
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ucm-system/testplane/server/internal/genet"
+	"github.com/ucm-system/testplane/server/internal/k8s"
+)
+
+// 池资源必须覆盖队列里所有参与调度的资源：CPU、内存、GPU/NPU、份额。
+func TestPool_AllSchedulingResourcesCPUAndMemory(t *testing.T) {
+	enabled := true
+	overused := false
+	g := genet.Snapshot{
+		Genet: genet.SourceState{Available: true},
+		Queue: &genet.QueueResponse{
+			Enabled: &enabled, MetricsAvailable: &enabled, SchedulerName: "volcano", PoolType: "exclusive", QueueName: "genet-exclusive",
+			Queue: &genet.Queue{
+				Name: "genet-exclusive", State: "Open", Overused: &overused,
+				Allocated:        genet.QuantityMap{"cpu": "96", "memory": "768Gi", "huawei.com/Ascend910": "12", "nvidia.com/gpu": "2"},
+				PhysicalCapacity: genet.QuantityMap{"cpu": "160", "memory": "1536Gi", "huawei.com/Ascend910": "64", "nvidia.com/gpu": "8"},
+				Capability:       genet.QuantityMap{"cpu": "160", "memory": "1536Gi", "huawei.com/Ascend910": "64", "nvidia.com/gpu": "8"},
+				Running:          1, Inqueue: 2, Pending: 0, Unknown: 0, Completed: 5,
+			},
+		},
+		PodGroups: []genet.PodGroupSummary{}, Releases: []genet.Release{},
+	}
+	k := k8s.ObserveSnapshot{
+		Available: true,
+		Nodes: []k8s.NodeInfo{
+			{Name: "npu-1", Ready: true, Allocatable: map[string]int64{"cpu": 96000, "memory": 1024 << 30, "huawei.com/Ascend910": 8}},
+			{Name: "gpu-1", Ready: true, Allocatable: map[string]int64{"cpu": 64000, "memory": 512 << 30, "nvidia.com/gpu": 8}},
+		},
+		ClusterRequests: map[string]int64{"cpu": 32000, "memory": 256 << 30, "huawei.com/Ascend910": 4, "nvidia.com/gpu": 2},
+	}
+	pool := BuildPool(g, k, 0, time.Now()).Pool
+	if len(pool.Devices) != 4 {
+		t.Fatalf("devices 应含 CPU + 内存 + 2 种加速卡，得到 %+v", pool.Devices)
+	}
+	wantOrder := []string{"cpu", "memory", "huawei.com/Ascend910", "nvidia.com/gpu"}
+	for i, want := range wantOrder {
+		if pool.Devices[i].Type != want {
+			t.Fatalf("devices[%d] = %q，期望 %q（CPU → 内存 → 加速卡）", i, pool.Devices[i].Type, want)
+		}
+	}
+	cpu := findDevice(pool.Devices, "cpu")
+	if cpu == nil || cpu.Short != "CPU" || cpu.Group != "cpu" || cpu.Unit != "millicores" || cpu.Quota != 160000 || cpu.Physical != 160000 || cpu.Allocated != 96000 || cpu.Schedulable != 128000 {
+		t.Fatalf("CPU 资源水位错误: %+v", cpu)
+	}
+	if cpu.Sources.Schedulable != SourceK8sMinusReq || cpu.Sources.Allocated != SourceGenetQueue {
+		t.Fatalf("CPU 来源错误: %+v", cpu.Sources)
+	}
+	mem := findDevice(pool.Devices, "memory")
+	if mem == nil || mem.Short != "内存" || mem.Group != "memory" || mem.Unit != "bytes" || mem.Quota != 1536<<30 || mem.Physical != 1536<<30 || mem.Allocated != 768<<30 || mem.Schedulable != 1280<<30 {
+		t.Fatalf("内存资源水位错误: %+v", mem)
+	}
+	asc := findDevice(pool.Devices, "huawei.com/Ascend910")
+	if asc == nil || asc.Group != "accelerator" || asc.Unit != "count" || asc.Physical != 64 || asc.Allocated != 12 || asc.Schedulable != 4 || !asc.Mismatch {
+		t.Fatalf("NPU 资源水位错误: %+v", asc)
+	}
+	gpu := findDevice(pool.Devices, "nvidia.com/gpu")
+	if gpu == nil || gpu.Short != "gpu" || gpu.Physical != 8 || gpu.Allocated != 2 || gpu.Schedulable != 6 || gpu.Mismatch {
+		t.Fatalf("GPU 资源水位错误: %+v", gpu)
+	}
+}
+
+// Genet 不可用时，CPU / 内存 / 加速卡仍可由 K8s 节点与全集群 requests 给出物理量、已用与可调度余量。
+func TestPool_ResourcesFromK8sWhenGenetDown(t *testing.T) {
+	k := k8s.ObserveSnapshot{
+		Available: true,
+		Nodes: []k8s.NodeInfo{{Name: "node-1", Ready: true, Allocatable: map[string]int64{
+			"cpu": 64000, "memory": 512 << 30, "nvidia.com/gpu": 8,
+		}}},
+		ClusterRequests: map[string]int64{"cpu": 8000, "memory": 64 << 30, "nvidia.com/gpu": 2},
+	}
+	pool := BuildPool(genet.Snapshot{}, k, 0, time.Now()).Pool
+	if !pool.DevicesKnown || len(pool.Devices) != 3 {
+		t.Fatalf("K8s 可用时应列出 CPU/内存/GPU: known=%v devices=%+v", pool.DevicesKnown, pool.Devices)
+	}
+	cpu := findDevice(pool.Devices, "cpu")
+	if cpu == nil || cpu.Physical != 64000 || cpu.Allocated != 8000 || cpu.Schedulable != 56000 || cpu.Quota != -1 {
+		t.Fatalf("K8s CPU 水位错误: %+v", cpu)
+	}
+	if cpu.Sources.Physical != SourceK8sAlloc || cpu.Sources.Allocated != SourceK8sRequests || cpu.Sources.Schedulable != SourceK8sMinusReq {
+		t.Fatalf("K8s CPU 来源错误: %+v", cpu.Sources)
+	}
+	mem := findDevice(pool.Devices, "memory")
+	if mem == nil || mem.Physical != 512<<30 || mem.Allocated != 64<<30 || mem.Schedulable != 448<<30 {
+		t.Fatalf("K8s 内存水位错误: %+v", mem)
+	}
+	gpu := findDevice(pool.Devices, "nvidia.com/gpu")
+	if gpu == nil || gpu.Physical != 8 || gpu.Allocated != 2 || gpu.Schedulable != 6 {
+		t.Fatalf("K8s GPU 水位错误: %+v", gpu)
+	}
+}
+
+// 配额里 CPU/内存的 Volcano 极大兜底值不进入展示，落 -1（未知），不影响物理量来自 K8s 的正常显示。
+func TestPool_IgnoresSentinelCPUQuota(t *testing.T) {
+	g := fixtureGenet()
+	g.Queue.Queue.Capability["cpu"] = "9223372036854775807"
+	g.Queue.Queue.Allocated["memory"] = "512Gi"
+	k := fixtureK8s()
+	k.Nodes[0].Allocatable["cpu"] = 96000
+	k.Nodes[0].Allocatable["memory"] = 512 << 30
+	k.Nodes[1].Allocatable["cpu"] = 96000
+	k.ClusterRequests["cpu"] = 16000
+	pool := BuildPool(g, k, 0, time.Now()).Pool
+	cpu := findDevice(pool.Devices, "cpu")
+	if cpu == nil || cpu.Quota != -1 {
+		t.Fatalf("哨兵 CPU 配额应为未知 -1: %+v", cpu)
+	}
+	if cpu.Physical != 192000 || cpu.Schedulable != 176000 {
+		t.Fatalf("CPU 物理/可用应来自 K8s: %+v", cpu)
+	}
+	mem := findDevice(pool.Devices, "memory")
+	if mem == nil || mem.Allocated != 512<<30 || mem.Physical != 512<<30 {
+		t.Fatalf("内存水位错误: %+v", mem)
+	}
+}

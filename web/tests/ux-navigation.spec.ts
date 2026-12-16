@@ -92,15 +92,15 @@ test('④a 命令面板：Ctrl+K 打开、输入过滤、Enter 跳转、Esc 关�
   await page.keyboard.press('Control+k')
   await expect(dialog).toBeVisible()
   await expect(input).toBeFocused()
-  await expect(dialog.getByRole('option', { name: /概览/ }).first()).toBeVisible()
+  await expect(dialog.getByRole('option', { name: /Task 列表/ }).first()).toBeVisible()
   await expect(dialog.getByRole('group', { name: 'Task' })).toBeVisible({ timeout: 10_000 })
   // operator：7 个页面（管理台只对 admin 出现）
   await expect(dialog.getByRole('group', { name: '页面' }).getByRole('option')).toHaveCount(7)
 
-  // 输入过滤：只剩「集群与队列」这个页面，Enter 跳转，面板关闭，焦点回到页头触发按钮
+  // 输入过滤：只剩「集群概览」这个页面，Enter 跳转，面板关闭，焦点回到页头触发按钮
   await input.fill('集群')
   await expect(dialog.getByRole('group', { name: '页面' }).getByRole('option')).toHaveCount(1)
-  await expect(dialog.getByRole('option', { name: '集群与队列' })).toHaveAttribute('aria-selected', 'true')
+  await expect(dialog.getByRole('option', { name: '集群概览' })).toHaveAttribute('aria-selected', 'true')
   await input.press('Enter')
   await expect(dialog).toHaveCount(0)
   await expect(page).toHaveURL(/\/clusters$/)
