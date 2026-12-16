@@ -20,7 +20,8 @@ import (
 // 部署端点族（03 §4.4 / D-70）：平台不直连 Genet——部署由内置 service-deploy runner
 // 执行，状态经 deploy-state.json 副本承载。本端点读 tasks.deploy（增量合并列）与
 // deploy-state.json 归档副本，phase ∈ queued|accepted|deploying|ready|blocked；
-// queue.position 恒 null（D-46）。外接模式（无部署）返回 deploy:null、pods:[]。
+// queue 含全局水位与任务级队列状态；queue.position 在 Genet 未提供位次（旧后端/未排队）时
+// 为 null，新接口 queuePosition>0 时原样返回。外接模式（无部署）返回 deploy:null、pods:[]。
 // 归档副本的位置以 task_attempts.deploy_state_ref 为准（可读布局在 Task 根目录，
 // 旧 attempt 在 attempts/<n>/，artifactpath.DeployStateRef）。
 

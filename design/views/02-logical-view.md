@@ -201,7 +201,7 @@ stateDiagram-v2
 
 | deploy-state `phase` | Task 状态 | 平台动作 |
 |---|---|---|
-| `queued` | `running` | 展示水位 + 原因 + 已等待时长（**没有位次**，D-46）；不按分钟级超时判失败；平台归档副本 |
+| `queued` | `running` | 展示全局水位 + 任务级队列状态（队列名/状态/阻塞原因/条件；Genet 提供真实 `queuePosition` 时展示位次，缺失为 null 不编造（D-46 旧裁决：旧后端无位次））+ 原因 + 已等待时长；不按分钟级超时判失败；平台归档副本 |
 | `accepted` / `deploying` | `running` | 同上；`pod_count` / `label_selector` 出现后 collector 开始按 Pod 采日志（§9.2） |
 | `ready` | `running` | service-deploy 退出 0，收割 exports 四件套；**`endpoint.status=ready` 只代表地址可解析**，可用性仍由 pre_check 判定（D-45） |
 | `blocked` | `running`（即将终态） | service-deploy 以 `DEPLOY_BLOCKED` 退出；Genet 的 `failed/superseded/uninstalling/uninstalled` 都折叠到这里（D-47） |

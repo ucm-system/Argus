@@ -15,14 +15,10 @@ import (
 // （03 §4.4）。键名与 domain.DeployDoc 一致；调用方只填变化的键，合并由 jsonb `||`
 // 完成（见 TaskRepo.SetDeploy：绝不能整段覆盖，否则 release_name 会被冲掉）。
 //
-// `queue.position` 恒为 null（D-46：Genet 只给水位计数、没有位次），
-// 保留该键只为兼容前端与 openapi；不要删。
+// `queue.position`：旧平台/旧 runner 没有任务级队列位次时为 null；新 Genet 提供
+// 真实 queuePosition 时**原样保留**（不再强制清空）。该键无 omitempty，nil 即显式 null。
 func (s *Store) RecordDeployState(ctx context.Context, taskID string, attemptNo int,
 	deployStateRef string, snap domain.DeployDoc) error {
-	// 恒显式写 null：Queue.Position 为 nil 时 MarshalJSON 输出 "position": null。
-	if snap.Queue != nil {
-		snap.Queue.Position = nil
-	}
 	return s.InTx(ctx, func(tx pgx.Tx) error {
 		if _, err := s.Tasks.Lock(ctx, tx, taskID); err != nil {
 			return err

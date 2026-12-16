@@ -4511,9 +4511,19 @@ components:
           type: object
           additionalProperties: true
           description: |
-            队列水位 `{phase,pending,inqueue,running,position}`——**只有计数，没有位次**；
-            `position` **恒为 null，保留字段只为向后兼容**（排队发生在 Volcano 层，Genet 只给计数）。
-            前端不得展示「第 N 位」，改为展示 `waited_seconds`（已等待时长）。
+            部署任务的队列观测快照。旧后端或旧 runner 可能只提供
+            `{phase,pending,inqueue,running,position}`，也可能没有 `queue`（null）；
+            字段缺失表示未知，不要编造。字段说明：
+            - `phase`：工作负载/PodGroup 阶段（如 `Pending`、`Inqueue`、`Running`）；有任务级队列项时取其 `phase`，否则取全局队列 `queue.state`。
+            - `pending` / `inqueue` / `running`：全局队列水位计数（非负整数），来自 Genet `GET /api/open/queue`。
+            - `position`：本任务在队列中的真实位次（正整数）。Genet 未提供（旧后端没有任务级队列接口，或任务未在排队）时为 `null`；为 `null` 时不要展示位次。
+            - `status`：本任务队列状态，小写（`queued`、`blocked`、`running`、`completed` 等）；缺失表示旧后端或未匹配到任务项。
+            - `name` / `pool_type`：队列名与池类型（如 `exclusive`、`shared`、`baremetal`）。
+            - `waiting_seconds`：本任务在队列中已等待的秒数（非负）。
+            - `total_queued`：队列中的排队总数（非负）。
+            - `block_reason`：调度器给出的阻塞原因原文（单行）；`pod_group_name` 为对应 PodGroup 名；`conditions` 为 PodGroup 条件数组，每项含 `type`/`status`/`reason`/`message`（已单行化，最多保留 16 条）。
+            - `observed_at`：本次采集时间（RFC3339 UTC）；`source` 为来源标识：`genet:/api/open/queue` 仅全局水位，`genet:/api/open/queue+services` 含任务级队列项。
+            任务级字段来自 Genet `GET /api/open/queue/services`（按 releaseName 与 namespace 匹配本任务）。该接口不可用、超时或响应异常时按 best-effort 降级，只保留全局水位（`position` 为 `null`），不影响部署结果；旧 runner 不写任务级字段。
         endpoint:
           anyOf:
             - $ref: '#/components/schemas/Endpoint'

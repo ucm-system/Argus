@@ -110,8 +110,14 @@ hash 前缀不变）。
 
 **轮询与状态写出**：前 30s 每 2s、之后指数退避至上限 15s；单请求 connect 5s / 总 10s；
 每轮把状态**原子写** `$AG_OUTPUT_DIR/deploy-state.json`（mktemp + mv，temp+rename）。
-5xx / 连接失败 / 超时一律视为瞬态，**不得断定失败**，窗口内继续轮询。队列水位低频查询
-（每 5 轮，best-effort，失败不改旧值）；水位只有计数、没有位次（D-46：`queue.position` 恒 null）。
+5xx / 连接失败 / 超时一律视为瞬态，**不得断定失败**，窗口内继续轮询。队列观测低频查询
+（每 5 轮，best-effort，失败保留旧值）：`GET /api/open/queue` 取全局水位，
+`GET /api/open/queue/services` 取任务级队列项（按 `releaseName == RELEASE_NAME`，且
+`NAMESPACE` 非空时同时要求 `namespace == NAMESPACE`，不跨 release/租户）。
+新接口提供 `queuePosition`（>0）时写入真实位次；旧 Genet 没有该接口（404）或 5xx/超时/
+不可解析/响应里没有本任务 item 时，只保留全局水位与全局 `queueName`/`poolType`，
+`position: null`、不写任务级 `status` 等字段，**绝不判部署失败**。
+D-46 的"只承诺水位"仍是旧 Genet 的兼容基线；新接口是增强来源。
 
 **日志（面向提交者，#360）**：
 
@@ -120,6 +126,10 @@ hash 前缀不变）。
   与未就绪原因、端点状态，以及失败结论 + **下一步建议**；成功日志给服务地址、模型名、模型路径。
 - 状态变化立即输出 `进度：…（已等待 …）`；同一状态每 `AG_DEPLOY_PROGRESS_INTERVAL` 秒
   （缺省 30）输出一条 `仍在等待：…` 心跳。轮询/提交重试期间都不会长时间静默。
+- 队列摘要只在队列信息变化时输出一条（`observed_at` 刷新不触发重复），例如
+  `队列 genet-exclusive：排队中（第 3 位，已等 42 秒）；队列水位：待入队 3 / 排队中 1 / 运行中 2；阻塞原因：…`；
+  无任务项/旧 Genet 时保持原有 `队列水位：等待 X / 排队 Y / 运行 Z` 文案。任务级原始响应
+  与字段只写 `raw/`，不进用户日志。
 - 诊断日志写 `raw/diagnostics.log`：接口路径、字段名、原始响应摘要、设计/issue 编号、
   `releaseName`、`values_digest` 等内部细节只进这里；`AG_DEPLOY_DEBUG=1` 时同步到 stderr。
   凭据仍绝不打印。
@@ -163,7 +173,7 @@ SIGKILL（OOMKilled）不可捕获，由平台按 `k8s_reason` 区分归因。
 | `genet_status` / `endpoint_status` | 原值保留（排障要能区分"Genet 说 deployed、平台说 deploying"，§9.5） | 直接取 `status` / `callInfo.endpoint.status`，不归一化 |
 | `waited_seconds` | ≥ 0 | `now - start`，非负 |
 | `pods[]` | `name` 非空；`restarts` ≥ 0 | 取 Genet `pods[]`（name/nodeName/ready/restarts），restarts 负值钳 0；`role` 是按名字约定的展示性提示 |
-| `queue` | 计数 ≥ 0；`position` 恒 null（D-46） | `/api/open/queue` 的 `queue.pending/inqueue/running`，负值钳 0，`position: null` |
+| `queue` | 计数 ≥ 0；`waiting_seconds` / `total_queued` 非负；`position` 为 `null` 或正整数；字符串单行且不超长；`conditions` 最多 16 条；`observed_at` 为 RFC3339（UTC） | 全局水位取 `/api/open/queue` 的 `queue.pending/inqueue/running`（负值钳 0）；任务级项取 `/api/open/queue/services`（`releaseName == RELEASE_NAME`，namespace 已知时匹配 `namespace`）：`position` 仅 `queuePosition>0` 时写入，`status`、`name`、`pool_type`、`waiting_seconds`、`total_queued`、`block_reason`、`pod_group_name`、`conditions`、`observed_at`、`source`（`genet:/api/open/queue+services`；仅全局水位时为 `genet:/api/open/queue`）。接口缺失/异常/无 item 时只写全局水位，`position: null`，省略任务级字段 |
 | `exports` | 键 `^[A-Za-z_][A-Za-z0-9_]*$`，值不含换行 | ready 时的导出副本（`AG_MODEL_PATH` 仅在解析到模型路径时出现），写前 `tr -d '\r\n'` |
 | `identity` | 可选块（issue #310）；写了则 `task_id` 非空、`user_label` 是脱敏 K8s label value | 平台注入的身份 env 原样抄录：`AG_TASK_ID` / `AG_ATTEMPT` / `genet-deploy` / `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（独立运行缺省 unknown） |
 | `model_path` / `model_path_source` / `served_model_name` | 可选展示字段（issue #315B）；值不含换行 | 任何 phase 都写（失败终态也可见）；source ∈ {spec_top_key, script_body, serve_first, mount_infer, 空} |

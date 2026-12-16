@@ -2,6 +2,13 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.0.20（2026-12-16）
+
+- 任务级调度队列观测：每 5 轮轮询（best-effort）除 `GET /api/open/queue` 全局水位外，再查 `GET /api/open/queue/services`，按 `releaseName == RELEASE_NAME` 且（namespace 已知时）`namespace == NAMESPACE` 匹配本任务；把 `queuePosition`（>0 才写真实位次，否则 `position: null`）、`queueStatus`、`phase`、`queueName`、`poolType`、`waitingSeconds`、`totalQueued`、`blockReason`、`podGroupName`、`podGroupConditions`（单行化、最多 8 条）写入 `deploy-state.queue`，并附 `observed_at`（RFC3339 UTC）与 `source`（`genet:/api/open/queue+services`；仅全局水位时为 `genet:/api/open/queue`）。
+- 兼容降级：旧 Genet 没有 `/api/open/queue/services`（404）、500/超时/不可解析或返回中没有本任务 item 时，只保留全局水位与全局 `queueName`/`poolType`，不写 `status` 等任务级字段、`position` 保持 `null`，绝不判部署失败；旧 `/api/open/queue` 形状（只有 `queue.state/pending/inqueue/running`）继续兼容。
+- 用户日志：`queue_hint` 扩展为简洁摘要（如 `队列 genet-exclusive：排队中（第 3 位，已等 42 秒）；队列水位：待入队 3 / 排队中 1 / 运行中 2；阻塞原因：…`），只在队列信息变化时输出一条（`observed_at` 变化不触发），不再随进度心跳重复；无任务项/旧 Genet 时保持原有 `队列水位：等待 X / 排队 Y / 运行 Z` 文案。原始响应与字段仍只进 `raw/`。
+- 内容发生变化，`version` 与 `image` tag 同步从 1.0.19 升到 1.0.20；新镜像需由下一次 Runner 发布流水线构建（本次未发布）。
+
 ## 1.0.19（2026-12-16）
 
 - 修复未解析出 `model_path` 时把“未能解析出模型路径”的用户提示写进 `exports.env`、导致平台收割报 `EXPORT_INVALID` 的问题。提示仍写用户日志，`exports.env` 保持纯 KV 行，不导出空 `AG_MODEL_PATH`。

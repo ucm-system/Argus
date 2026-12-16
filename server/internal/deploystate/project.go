@@ -19,7 +19,11 @@ import (
 //     永远是 attempt 1 的值，重试后必须随快照刷新——`FindTaskIDByReleaseName`
 //     （observe 的 owned_by 归属）与 UI 都读它；namespace 由 Genet API Key 绑定、
 //     平台提交时并不知道（assemble 不写），快照是唯一来源；
-//   - queue.position 恒 nil（D-46：只有水位、没有位次）；
+//   - queue 原样投影：pending/inqueue/running 是全局水位；position 透传本任务真实位次
+//     （旧平台/旧 runner 没有任务级队列，缺失为 nil；新 Genet /api/open/queue/services
+//     给出 queuePosition 时保留，不强制清空）；其余任务级字段（status/name/pool_type/
+//     waiting_seconds/total_queued/block_reason/pod_group_name/conditions/observed_at/
+//     source）按 deploy-state 原值复制，缺失省略；
 //   - failure 直接复用 FailureFromState：与 runner 记录落库（report / orchestrator）
 //     **同一套口径**，归档副本与落库失败码不会各说一套（code 取 FailureCode()，
 //     retryable 取附录 D 码级默认，detail 带 reason / deploy_phase）。
@@ -44,13 +48,41 @@ func (s *DeployState) Project(deployStateRef string) domain.DeployDoc {
 		doc.DeployStateRef = deployStateRef
 	}
 	if q := s.Queue; q != nil {
-		doc.Queue = &domain.DeployQueue{
-			Phase:    q.Phase,
-			Pending:  q.Pending,
-			Inqueue:  q.Inqueue,
-			Running:  q.Running,
-			Position: nil, // 恒 null（D-46）
+		dq := &domain.DeployQueue{
+			Phase:        q.Phase,
+			Pending:      q.Pending,
+			Inqueue:      q.Inqueue,
+			Running:      q.Running,
+			Status:       q.Status,
+			Name:         q.Name,
+			PoolType:     q.PoolType,
+			BlockReason:  q.BlockReason,
+			PodGroupName: q.PodGroupName,
+			ObservedAt:   q.ObservedAt,
+			Source:       q.Source,
 		}
+		// 指针字段逐个复制，避免投影结果与解析结果共享可变状态。
+		if q.Position != nil {
+			v := *q.Position
+			dq.Position = &v
+		}
+		if q.WaitingSeconds != nil {
+			v := *q.WaitingSeconds
+			dq.WaitingSeconds = &v
+		}
+		if q.TotalQueued != nil {
+			v := *q.TotalQueued
+			dq.TotalQueued = &v
+		}
+		if len(q.Conditions) > 0 {
+			dq.Conditions = make([]domain.DeployQueueCondition, len(q.Conditions))
+			for i, c := range q.Conditions {
+				dq.Conditions[i] = domain.DeployQueueCondition{
+					Type: c.Type, Status: c.Status, Reason: c.Reason, Message: c.Message,
+				}
+			}
+		}
+		doc.Queue = dq
 	}
 	doc.Failure = FailureFromState(s)
 	return doc

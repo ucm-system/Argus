@@ -43,12 +43,17 @@
 #   修复启发式回退被 set -e 打成静默 exit 1（函数尾部 && 链 + 无 return 0）；模型路径启发式
 #   支持字面量 \n 脚本体与引号包裹形态，解析不到不导出空 AG_MODEL_PATH；POST body 改走
 #   stdin（Windows ANSI 代码页会把 argv 里的非 ASCII 转成 GBK，且避开单参数长度上限）。
+#   v1.0.20 = 任务级调度队列观测：低频查 Genet /api/open/queue/services（按 releaseName +
+#   namespace 匹配本任务），把 queuePosition/queueStatus/phase/waitingSeconds/totalQueued/
+#   blockReason/podGroupConditions 等写入 deploy-state.queue；旧 Genet 无该接口/调用失败时
+#   降级为原有全局水位（position 仍可为 null，不判部署失败）。用户日志只在队列信息变化时
+#   打一条简洁摘要，原始字段仍只进 raw/。
 #
 # 部署描述（values）怎么写：见本目录 README.md 与 CHANGELOG.md 的历史说明，示例见
 #   项目 genet-values/examples/（4 种带卡形态，全部实测跑通）。
 # =============================================================================
 name: genet-deploy
-version: 1.0.19
+version: 1.0.20
 display_name: Genet 服务部署（内置）
 
 # description：注册表/提交页展示给人或 Agent 的用途、输入、产物与限制说明。
@@ -84,7 +89,7 @@ input_view: uc-stack-v3
 # image: runner 容器镜像 —— **CI / release 发布的默认引用**（tag = 本文件 version）。
 # 集群拉不到 ghcr 时**不要改这里**：用 Helm values 换仓库（runners.imagePrefixMap /
 # runners.imageOverrides / AG_RUNNER_IMAGE_*）——那条路径不参与内容哈希，也不会撞版本钉。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.19
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.20
 
 # resources: 只发 HTTP 轮询，不碰加速卡。
 resources:

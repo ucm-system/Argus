@@ -27,6 +27,13 @@
 #   S24 model_path 回显 ：失败终态也写 deploy-state.model_path（含来源），日志带值（issue #315B）
 #   S25 简易解析器      ：脚本体变量名无关（WEIGHTS）→ script_parse（docker；issue #315 增强）
 #   S26 权威 release 名 ：AG_DEPLOY_RELEASE_NAME 优先（issue #334；防重试漂移）
+#   S35 任务级队列 (queued)：/api/open/queue/services 命中 → 真实位次/状态/阻塞原因/条件
+#                       入 deploy-state.queue，用户日志有简洁摘要（原始字段只在 raw/）
+#   S36 任务级队列状态更新：排队中 → 运行中（item 变化只打一条摘要，不刷屏）
+#   S37 services 404 降级：旧 Genet（只有旧 /queue 形状）→ 只留水位，position null
+#   S38 services 500 降级：任务级不可用 → 保留全局水位与 queueName/poolType，不判失败
+#   S39 services 200 但无本任务 item：不跨 release 复用别人的位次，position null
+#   S40 旧 /queue 形状 + 新 services：任务级字段仍能合并，计数仍取全局水位
 #
 # 每个 case 断言 deploy-state.json：
 #   1. python -c "import json;json.load(...)" 可解析（任务验收口径）；
@@ -219,7 +226,7 @@ EMPTY_PARAMS="${WORK}/params-empty.yaml"
 
 # ============== S1 ready ==============
 echo "-- S1 ready：POST 202 → 轮询 → ready（exports 四件套）"
-CASE="s1"; start_stub "${CASE}" --ready-after 0
+CASE="s1"; start_stub "${CASE}" --ready-after 0 --queue-services 404 --legacy-queue
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
 RN="$(relname t-s1 1)"
 run_deploy "${CASE}" "${PARAMS}" "t-s1" "AG_DEPLOY_TIMEOUT=60"; RC=$?
@@ -238,7 +245,11 @@ F="${RUN_OUT_DIR}/deploy-state.json"
 check_eq "S1: deploy-state.release_name" "${RN}" "$(jf "$F" 'd["release_name"]')"
 check_eq "S1: deploy-state.genet_status=deployed" "deployed" "$(jf "$F" 'd["genet_status"]')"
 check_eq "S1: deploy-state.endpoint_status=ready" "ready" "$(jf "$F" 'd["endpoint_status"]')"
-check_eq "S1: queue.position 恒 null（D-46）" "null" "$(jf "$F" 'd["queue"]["position"]')"
+check_eq "S1: 旧 Genet 降级时 queue.position 为 null" "null" "$(jf "$F" 'd["queue"]["position"]')"
+check_eq "S1: 旧队列水位保留 pending|inqueue|running=3|1|2" "3|1|2" \
+  "$(jf "$F" 'str(d["queue"]["pending"])+"|"+str(d["queue"]["inqueue"])+"|"+str(d["queue"]["running"])')"
+check_eq "S1: 旧 Genet 降级不编造 status" "null" "$(jf "$F" 'd["queue"].get("status")')"
+check_eq "S1: 旧水位来源标识" "genet:/api/open/queue" "$(jf "$F" 'd["queue"].get("source")')"
 check_eq "S1: deploy-state.exports 与 exports.env 四件套一致" "4" "$(jf "$F" 'len(d["exports"])')"
 check_contains "S1: label_selector" "helm-release-name=${RN}" "$(jf "$F" 'd["label_selector"]')"
 check_eq "S1: POST 恰好 1 次" "1" "$(counter post_install)"
@@ -863,6 +874,155 @@ if grep -q '^AG_MODEL_PATH=' "${E}" 2>/dev/null; then bad "S34: 未解析路径�
 check_contains "S34: exports 仍含服务地址与模型名" "AG_SERVED_URL=http://" "$(cat "${E}" 2>/dev/null)"
 check_contains "S34: exports 仍含模型名导出" "AG_SERVED_MODEL_NAME=" "$(cat "${E}" 2>/dev/null)"
 check_contains "S34: 用户日志保留缺少 model_path 的提示" "未能解析出模型路径" "$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+stop_stub
+
+# ============== S35 任务级队列（queued）：位次/状态/阻塞原因/条件 + 简洁日志 ==============
+echo "-- S35 任务级队列 queued：真实位次、状态、阻塞原因、水位进入 deploy-state.queue"
+CASE="s35"; RN="$(relname t-s35 1)"
+start_stub "${CASE}" --ready-after 2
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s35" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S35: exit=0（队列接口不阻断部署）" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S35: queue.position=3（真实位次）" "3" "$(jf "$F" 'd["queue"]["position"]')"
+check_eq "S35: queue.status=queued" "queued" "$(jf "$F" 'd["queue"]["status"]')"
+check_eq "S35: queue.phase 取任务项 phase=Inqueue" "Inqueue" "$(jf "$F" 'd["queue"]["phase"]')"
+check_eq "S35: queue.name=genet-exclusive" "genet-exclusive" "$(jf "$F" 'd["queue"]["name"]')"
+check_eq "S35: queue.pool_type=exclusive" "exclusive" "$(jf "$F" 'd["queue"]["pool_type"]')"
+check_eq "S35: queue.waiting_seconds=42" "42" "$(jf "$F" 'd["queue"]["waiting_seconds"]')"
+check_eq "S35: queue.total_queued=5" "5" "$(jf "$F" 'd["queue"]["total_queued"]')"
+check_contains "S35: queue.block_reason 保留原文" "insufficient resources" "$(jf "$F" 'd["queue"].get("block_reason","")')"
+check_contains "S35: queue.pod_group_name" "-engine-pg-0" "$(jf "$F" 'd["queue"].get("pod_group_name","")')"
+check_eq "S35: conditions 保留 type/status/reason/message" "Unschedulable|True|InsufficientResources|stub: not enough accelerators" \
+  "$(jf "$F" 'd["queue"]["conditions"][0]["type"]+"|"+d["queue"]["conditions"][0]["status"]+"|"+d["queue"]["conditions"][0]["reason"]+"|"+d["queue"]["conditions"][0]["message"]')"
+check_eq "S35: queue.source=genet:/api/open/queue+services" "genet:/api/open/queue+services" "$(jf "$F" 'd["queue"].get("source","")')"
+OBS="$(jf "$F" 'd["queue"].get("observed_at","")')"
+case "${OBS}" in
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ok "S35: observed_at 是 RFC3339 UTC（${OBS}）" ;;
+  *) bad "S35: observed_at 不是 RFC3339 UTC（${OBS}）" ;;
+esac
+check_eq "S35: 全局水位计数保留 3|1|2" "3|1|2" \
+  "$(jf "$F" 'str(d["queue"]["pending"])+"|"+str(d["queue"]["inqueue"])+"|"+str(d["queue"]["running"])')"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S35: 用户日志有简洁队列摘要（队列名+状态+位次+等待）" "队列 genet-exclusive：排队中（第 3 位，已等 42 秒）" "${ULOG}"
+check_contains "S35: 用户日志有任务队列水位" "队列水位：待入队 3 / 排队中 1 / 运行中 2" "${ULOG}"
+check_contains "S35: 用户日志有阻塞原因" "阻塞原因：insufficient resources (stub)" "${ULOG}"
+if grep -qE '"queueStatus"|podGroupConditions|"queuePosition"|"podGroupName"' "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null; then
+  bad "S35: 用户日志不应出现原始队列 JSON 字段"
+else
+  ok "S35: 用户日志不出现原始队列 JSON 字段"
+fi
+DLOG="$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
+check_contains "S35: 诊断日志有队列观测记录" "queue update:" "${DLOG}"
+RAWQ="$(cat "${RUN_OUT_DIR}/raw/queue-services.json" 2>/dev/null)"
+check_contains "S35: 任务级响应原文只留 raw（queuePosition）" '"queuePosition": 3' "${RAWQ}"
+GOT="$(counter get_queue_services)"; if [ "${GOT:-0}" -ge 1 ]; then ok "S35: /api/open/queue/services 已调用（${GOT} 次）"; else bad "S35: /api/open/queue/services 未调用"; fi
+stop_stub
+
+# ============== S36 队列状态更新：queued → running，摘要只在变化时打一条 ==============
+echo "-- S36 任务项 queued→running：deploy-state.queue 状态更新，摘要不随心跳刷屏"
+CASE="s36"
+start_stub "${CASE}" --ready-after 6.5 --queue-running-after 3
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s36" "AG_DEPLOY_TIMEOUT=60" \
+  "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60" "AG_DEPLOY_PROGRESS_INTERVAL=1"; RC=$?
+check_eq "S36: exit=0" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S36: 终态 queue.status=running（任务项状态已更新）" "running" "$(jf "$F" 'd["queue"]["status"]')"
+check_eq "S36: 终态 queue.phase=Running（取任务项 phase）" "Running" "$(jf "$F" 'd["queue"]["phase"]')"
+check_eq "S36: running 项未给位次 → position=null" "null" "$(jf "$F" 'd["queue"]["position"]')"
+check_eq "S36: running 项无 block_reason" "null" "$(jf "$F" 'd["queue"].get("block_reason")')"
+check_eq "S36: running 项未给 waitingSeconds → 省略不编造" "null" "$(jf "$F" 'd["queue"].get("waiting_seconds")')"
+check_eq "S36: queue.name=genet-exclusive" "genet-exclusive" "$(jf "$F" 'd["queue"]["name"]')"
+check_eq "S36: queue.pool_type=exclusive" "exclusive" "$(jf "$F" 'd["queue"]["pool_type"]')"
+check_eq "S36: conditions[0].type=Ready" "Ready" "$(jf "$F" 'd["queue"]["conditions"][0]["type"]')"
+check_eq "S36: source 仍为任务级来源" "genet:/api/open/queue+services" "$(jf "$F" 'd["queue"].get("source","")')"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S36: 首次摘要为排队中（第 3 位）" "队列 genet-exclusive：排队中（第 3 位，已等 42 秒）" "${ULOG}"
+check_contains "S36: 变化后摘要为运行中" "队列 genet-exclusive：运行中" "${ULOG}"
+QCOUNT="$(printf '%s\n' "${ULOG}" | grep -c "队列 genet-exclusive：" || true)"
+check_eq "S36: 队列摘要在变化时才打（queued+running 共 2 条，不随心跳重复）" "2" "${QCOUNT}"
+stop_stub
+
+# ============== S37 services 404 + 旧 /queue 形状：降级为旧水位、position null ==============
+echo "-- S37 services 404（旧 Genet）+ 旧队列水位：部署成功，queue 只有旧水位/position null"
+CASE="s37"
+start_stub "${CASE}" --ready-after 2 --queue-services 404 --legacy-queue
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s37" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S37: exit=0（旧 Genet 不判部署失败）" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S37: queue.position=null" "null" "$(jf "$F" 'd["queue"]["position"]')"
+check_eq "S37: 旧水位 3|1|2 保留" "3|1|2" \
+  "$(jf "$F" 'str(d["queue"]["pending"])+"|"+str(d["queue"]["inqueue"])+"|"+str(d["queue"]["running"])')"
+check_eq "S37: phase 回落旧 queue.state=Pending" "Pending" "$(jf "$F" 'd["queue"]["phase"]')"
+check_eq "S37: 不编造 status" "null" "$(jf "$F" 'd["queue"].get("status")')"
+check_eq "S37: 旧 /queue 无 queueName 时不编造 name" "null" "$(jf "$F" 'd["queue"].get("name")')"
+check_eq "S37: 旧 /queue 无 poolType 时不编造 pool_type" "null" "$(jf "$F" 'd["queue"].get("pool_type")')"
+check_eq "S37: 降级来源标识为全局水位" "genet:/api/open/queue" "$(jf "$F" 'd["queue"].get("source","")')"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S37: 无 item 时保持旧 queue_hint 文案" "队列水位：等待 3 / 排队 1 / 运行 2" "${ULOG}"
+if grep -q "第 3 位" "${ULOG}" 2>/dev/null; then bad "S37: 降级时不应出现位次"; else ok "S37: 降级日志不出现位次"; fi
+stop_stub
+
+# ============== S38 services 500：保留新全局水位/name/pool_type，不判失败 ==============
+echo "-- S38 services 500：任务级不可用，保留全局水位与 queueName/poolType，部署成功"
+CASE="s38"
+start_stub "${CASE}" --ready-after 2 --queue-services 500
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s38" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S38: exit=0（services 500 不判部署失败）" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S38: queue.position=null" "null" "$(jf "$F" 'd["queue"]["position"]')"
+check_eq "S38: 全局水位 3|1|2 保留" "3|1|2" \
+  "$(jf "$F" 'str(d["queue"]["pending"])+"|"+str(d["queue"]["inqueue"])+"|"+str(d["queue"]["running"])')"
+check_eq "S38: 全局 queueName 写入 name" "genet-exclusive" "$(jf "$F" 'd["queue"].get("name","")')"
+check_eq "S38: 全局 poolType 写入 pool_type" "exclusive" "$(jf "$F" 'd["queue"].get("pool_type","")')"
+check_eq "S38: 不编造 status" "null" "$(jf "$F" 'd["queue"].get("status")')"
+check_eq "S38: 降级来源=全局水位" "genet:/api/open/queue" "$(jf "$F" 'd["queue"].get("source","")')"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S38: 降级摘要仍给水位" "队列水位：等待 3 / 排队 1 / 运行 2" "${ULOG}"
+if grep -q "阻塞原因" "${ULOG}" 2>/dev/null; then bad "S38: 降级时不应编造阻塞原因"; else ok "S38: 降级日志不出现阻塞原因"; fi
+stop_stub
+
+# ============== S39 services 200 但无本任务 item：不复用别人的位次，position null ==============
+echo "-- S39 services 200 无本任务 item：不跨 release，position null，只留全局水位/name/pool_type"
+CASE="s39"
+start_stub "${CASE}" --ready-after 2 --queue-services missing
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s39" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S39: exit=0" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S39: 未命中 item → position=null" "null" "$(jf "$F" 'd["queue"]["position"]')"
+check_eq "S39: 未命中 item → status 省略" "null" "$(jf "$F" 'd["queue"].get("status")')"
+check_eq "S39: 未命中 item → phase 回落全局 queue.state=Pending" "Pending" "$(jf "$F" 'd["queue"]["phase"]')"
+check_eq "S39: name 取全局 queueName" "genet-exclusive" "$(jf "$F" 'd["queue"].get("name","")')"
+check_eq "S39: pool_type 取全局 poolType" "exclusive" "$(jf "$F" 'd["queue"].get("pool_type","")')"
+check_eq "S39: 不计入未命中的条件" "null" "$(jf "$F" 'd["queue"].get("conditions")')"
+stop_stub
+
+# ============== S40 旧 /queue 形状 + 新 services：任务级字段仍可合并 ==============
+echo "-- S40 旧 /queue 形状 + 新 services：任务级位次/状态可合并，水位计数仍取全局"
+CASE="s40"
+start_stub "${CASE}" --ready-after 2 --legacy-queue
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s40" "AG_DEPLOY_TIMEOUT=60"; RC=$?
+check_eq "S40: exit=0" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S40: 位次取自任务项=3" "3" "$(jf "$F" 'd["queue"]["position"]')"
+check_eq "S40: status=queued" "queued" "$(jf "$F" 'd["queue"]["status"]')"
+check_eq "S40: phase 取任务项=Inqueue" "Inqueue" "$(jf "$F" 'd["queue"]["phase"]')"
+check_eq "S40: name/pool_type 回落到任务项" "genet-exclusive|exclusive" \
+  "$(jf "$F" 'd["queue"].get("name","")+"|"+d["queue"].get("pool_type","")')"
+check_eq "S40: 旧 /queue 的计数仍为 3|1|2" "3|1|2" \
+  "$(jf "$F" 'str(d["queue"]["pending"])+"|"+str(d["queue"]["inqueue"])+"|"+str(d["queue"]["running"])')"
+check_eq "S40: source=+services" "genet:/api/open/queue+services" "$(jf "$F" 'd["queue"].get("source","")')"
 stop_stub
 
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="

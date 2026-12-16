@@ -27,7 +27,10 @@
 #   4. 轮询（单飞）：前 AG_DEPLOY_POLL_FAST_WINDOW 秒每 AG_DEPLOY_POLL_FAST_INTERVAL 秒，
 #      之后指数退避至上限 AG_DEPLOY_POLL_SLOW_INTERVAL 秒；单请求 connect 5s / 总 10s；
 #      每轮把状态**原子写** $AG_OUTPUT_DIR/deploy-state.json（mktemp + mv，temp+rename）；
-#      队列水位低频查询（每 5 轮一次，best-effort，无位次——D-46：queue.position 恒 null）；
+#      队列观测低频查询（每 5 轮一次，best-effort）：全局水位 GET /api/open/queue +
+#      任务级队列项 GET /api/open/queue/services（按 releaseName + namespace 匹配）。
+#      新接口的 queuePosition/queueStatus/blockReason 等写进 deploy-state.queue；
+#      旧 Genet 无该接口或调用失败时降级为只有全局水位（position 仍为 null，不判失败）；
 #      GET 404 在宽限窗（AG_DEPLOY_POLL_NOTFOUND_GRACE，缺省 180s）内 → phase=accepted；
 #      5xx / 连接失败 / 超时 → 瞬态，**不得断定失败**，窗口内继续轮询。
 #   5. 就绪（两根轴，D-45）：genet_status=deployed 且 callInfo.endpoint.status=ready
@@ -44,7 +47,8 @@
 # deploy-state.json 字段（与 deploystate.Parse 对齐）：release_name / namespace /
 # genet_status / endpoint_status / phase(五值) / reason / waited_seconds /
 # label_selector / values_digest(前向兼容扩展，Parse 放行未知字段) / pods[] /
-# queue{phase,pending,inqueue,running,position:null} / exports / identity(审计，
+# queue{phase,pending,inqueue,running,position,status,name,pool_type,waiting_seconds,
+# total_queued,block_reason,pod_group_name,conditions[],observed_at,source} / exports / identity(审计，
 # issue #310：task/attempt/runner/submitted_by/user_label) / model_path + model_path_source
 # + served_model_name(只读展示字段，issue #315B：任何 phase 都写) / failure。
 #
@@ -53,7 +57,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.19"
+VERSION="1.0.20"
 RUNNER_NAME="genet-deploy"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
@@ -719,17 +723,107 @@ post_release() {
 window_left() { local l=$(( WINDOW - $(date +%s) + START )); [ "${l}" -lt 0 ] && l=0; printf '%s' "${l}"; }
 window_expired() { [ "$(window_left)" -le 0 ]; }
 
-# --- 队列水位（D-46：只有水位、没有位次；低频 best-effort，失败不改旧值）---------
+# --- 队列观测（低频 best-effort；失败保留旧值，绝不判部署失败）--------------------
+# 全局水位 GET /api/open/queue 是基础；任务级队列项 GET /api/open/queue/services 是增强：
+# 仅接受 releaseName == RELEASE_NAME 且（NAMESPACE 非空时）namespace == NAMESPACE 的项，
+# 不跨 release / 跨租户。旧 Genet 没有 /services（404）或 5xx/超时/不可解析时，只写全局
+# 水位（position: null，不写任务级字段），与旧行为兼容。
 fetch_queue() {
-  local code
+  local code observed base merged
   code="$(genet_request GET /api/open/queue)"
-  [ "${code}" = "200" ] || return 0
-  QUEUE_JSON="$(jq -c 'def nn: if type == "number" and . >= 0 then . else 0 end;
-    {phase: ((.queue.state // .queue.phase // "") | tostring),
-     pending: ((.queue.pending // 0) | nn),
-     inqueue: ((.queue.inqueue // 0) | nn),
-     running: ((.queue.running // 0) | nn),
-     position: null}' "${RAW}/body.json" 2>/dev/null || printf 'null')" || QUEUE_JSON="null"
+  if [ "${code}" != "200" ]; then
+    diag "queue: GET /api/open/queue -> ${code} (keep previous watermark)"
+    return 0
+  fi
+  if ! jq -e 'type == "object"' "${RAW}/body.json" >/dev/null 2>&1; then
+    diag "queue: /api/open/queue response is not a JSON object (keep previous watermark)"
+    return 0
+  fi
+  cp -f "${RAW}/body.json" "${RAW}/queue.json" 2>/dev/null || true
+  observed="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  base="$(jq -c --arg observed "${observed}" '
+    def nn: if type == "number" and . >= 0 then (floor | tonumber) else 0 end;
+    def oneline: tostring | gsub("[\r\n\t]+"; " ") | gsub(" +"; " ") | sub("^ +"; "") | sub(" +$"; "");
+    def optstr: if . == null then "" else (tostring | oneline) end;
+    def cap($n): .[0:$n];
+    ((.queue // {}) | if type == "object" then . else {} end) as $q |
+    {
+      phase: ((($q.state // $q.phase // "") | optstr) | cap(256)),
+      pending: (($q.pending // 0) | nn),
+      inqueue: (($q.inqueue // 0) | nn),
+      running: (($q.running // 0) | nn),
+      position: null
+    }
+    + ((((.queueName // $q.name // "") | optstr) | cap(256)) as $n | if $n != "" then {name: $n} else {} end)
+    + ((((.poolType // $q.poolType // "") | optstr) | cap(64)) as $p | if $p != "" then {pool_type: $p} else {} end)
+    + {observed_at: $observed, source: "genet:/api/open/queue"}
+  ' "${RAW}/body.json" 2>/dev/null || true)"
+  if [ -z "${base}" ] || ! printf '%s' "${base}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    diag "queue: failed to build watermark from /api/open/queue (keep previous watermark)"
+    return 0
+  fi
+  QUEUE_JSON="${base}"
+
+  code="$(genet_request GET /api/open/queue/services)"
+  if [ "${code}" != "200" ]; then
+    diag "queue: GET /api/open/queue/services -> ${code} (task-level queue unavailable; keep global watermark)"
+    return 0
+  fi
+  if ! jq -e '(.items | type) == "array"' "${RAW}/body.json" >/dev/null 2>&1; then
+    diag "queue: /api/open/queue/services response has no items array (keep global watermark)"
+    return 0
+  fi
+  cp -f "${RAW}/body.json" "${RAW}/queue-services.json" 2>/dev/null || true
+  merged="$(jq -c --argjson base "${base}" --arg rn "${RELEASE_NAME}" --arg ns "${NAMESPACE}" --arg observed "${observed}" '
+    def nn: if type == "number" and . >= 0 then (floor | tonumber) else 0 end;
+    def oneline: tostring | gsub("[\r\n\t]+"; " ") | gsub(" +"; " ") | sub("^ +"; "") | sub(" +$"; "");
+    def optstr: if . == null then "" else (tostring | oneline) end;
+    def cap($n): .[0:$n];
+    def taskmatch: ((.releaseName // "") == $rn) and (($ns == "") or ((.namespace // "") == $ns));
+    def prio:
+      ((.queueStatus // "") | tostring | ascii_downcase) as $s |
+      if $s == "queued" or $s == "blocked" then 0
+      elif $s == "running" then 1
+      elif $s == "completed" then 3
+      else 2 end;
+    def pick:
+      ([.items[]? | select(type == "object") | select(taskmatch)]
+       | sort_by(prio, ((.queuePosition // 0) | nn))) | .[0];
+    if ((.items | type) != "array") then $base
+    else (pick) as $it |
+      if $it == null then $base
+      else
+        $base as $b |
+        ((($it.podGroupConditions // []) | if type == "array" then . else [] end
+          | [ .[]? | select(type == "object") | {
+                type: (((.type // "") | optstr) | cap(64)),
+                status: (((.status // "") | optstr) | cap(64)),
+                reason: (((.reason // "") | optstr) | cap(128)),
+                message: (((.message // "") | optstr) | cap(512))
+              } | select((.type + .status + .reason + .message) != "") ] | .[0:8])) as $cs |
+        {
+          phase: ((($it.phase // "") | optstr) as $p | if $p != "" then $p else ($b.phase // "") end | cap(256)),
+          pending: $b.pending, inqueue: $b.inqueue, running: $b.running,
+          position: (if (($it.queuePosition | type) == "number") and ($it.queuePosition > 0) then ($it.queuePosition | floor) else null end),
+          name: ((($it.queueName // "") | optstr) as $n | if $n != "" then $n else ($b.name // "") end | cap(256)),
+          pool_type: ((($it.poolType // "") | optstr) as $p | if $p != "" then $p else ($b.pool_type // "") end | cap(64))
+        }
+        + (((($it.queueStatus // "") | tostring | ascii_downcase | oneline) | cap(64)) as $st | if $st != "" then {status: $st} else {} end)
+        + (if (($it.waitingSeconds | type) == "number") and ($it.waitingSeconds >= 0) then {waiting_seconds: ($it.waitingSeconds | floor)} else {} end)
+        + (if (($it.totalQueued | type) == "number") and ($it.totalQueued >= 0) then {total_queued: ($it.totalQueued | floor)} else {} end)
+        + (((($it.blockReason // "") | optstr) | cap(1024)) as $br | if $br != "" then {block_reason: $br} else {} end)
+        + (((($it.podGroupName // "") | optstr) | cap(256)) as $pg | if $pg != "" then {pod_group_name: $pg} else {} end)
+        + (if ($cs | length) > 0 then {conditions: $cs} else {} end)
+        + {observed_at: $observed, source: "genet:/api/open/queue+services"}
+      end
+    end
+  ' "${RAW}/body.json" 2>/dev/null || true)"
+  if [ -z "${merged}" ] || ! printf '%s' "${merged}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    diag "queue: failed to merge task-level queue item (keep global watermark)"
+    return 0
+  fi
+  QUEUE_JSON="${merged}"
+  diag "queue: $(printf '%s' "${QUEUE_JSON}" | jq -c 'del(.observed_at)' 2>/dev/null || printf '%s' "${QUEUE_JSON}")"
 }
 
 # --- release 响应解析（只取 Genet 返回值，禁止自行推导，R8）----------------------
@@ -807,6 +901,7 @@ LAST_REASON=""
 EP_WARN_AT=0     # issue #244：endpoint pending 早期告警的上次报告时刻（秒）
 LAST_PROGRESS_KEY=""
 LAST_PROGRESS_AT=0
+LAST_QUEUE_LOG_KEY=""
 
 set_phase() { LAST_PHASE="$1"; LAST_REASON="$2"; write_state "${LAST_PHASE}" "${LAST_REASON}" "" "" ""; }
 
@@ -842,7 +937,51 @@ pod_progress() {
 
 queue_hint() {
   [ -n "${QUEUE_JSON:-}" ] && [ "${QUEUE_JSON}" != "null" ] || return 0
-  printf '%s' "${QUEUE_JSON}" | jq -r '"；队列水位：等待 \(.pending) / 排队 \(.inqueue) / 运行 \(.running)"' 2>/dev/null || true
+  printf '%s' "${QUEUE_JSON}" | jq -r '
+    def st_cn:
+      if . == "queued" then "排队中"
+      elif . == "blocked" then "已阻塞"
+      elif . == "running" then "运行中"
+      elif . == "completed" then "已完成"
+      else . end;
+    (.status // "") as $st |
+    (.position // 0) as $pos |
+    (.waiting_seconds // null) as $wait |
+    (if $st != "" then
+       "；队列 " + ((.name // "") | if . == "" then "未知" else . end) + "：" + ($st | st_cn)
+       + (if ($pos > 0) or ($wait != null) then
+            "（"
+            + (if $pos > 0 then "第 " + ($pos | tostring) + " 位" else "" end)
+            + (if ($pos > 0) and ($wait != null) then "，" else "" end)
+            + (if $wait != null then "已等 " + (($wait | floor) | tostring) + " 秒" else "" end)
+            + "）"
+          else "" end)
+       + "；队列水位：待入队 " + ((.pending // 0) | tostring) + " / 排队中 " + ((.inqueue // 0) | tostring) + " / 运行中 " + ((.running // 0) | tostring)
+     else
+       "；队列水位：等待 " + ((.pending // 0) | tostring) + " / 排队 " + ((.inqueue // 0) | tostring) + " / 运行 " + ((.running // 0) | tostring)
+     end)
+    + (if ((.block_reason // "") | length) > 0 then "；阻塞原因：" + .block_reason else "" end)
+  ' 2>/dev/null || true
+}
+
+# queue_signature —— 稳定队列指纹（去掉 observed_at，避免只因抓取时间变化而重复打日志）。
+queue_signature() {
+  [ -n "${QUEUE_JSON:-}" ] && [ "${QUEUE_JSON}" != "null" ] || return 0
+  printf '%s' "${QUEUE_JSON}" | jq -c 'del(.observed_at)' 2>/dev/null || printf '%s' "${QUEUE_JSON}"
+}
+
+# log_queue_update —— 队列信息发生变化时只打一条用户可读摘要（不刷屏、不含原始 JSON）；
+# 无任务级队列信息时保持原有水位文案。原始字段/来源只进 raw/diagnostics.log。
+log_queue_update() {
+  local sig hint
+  sig="$(queue_signature)"
+  [ -n "${sig}" ] || return 0
+  [ "${sig}" = "${LAST_QUEUE_LOG_KEY}" ] && return 0
+  LAST_QUEUE_LOG_KEY="${sig}"
+  hint="$(queue_hint)"
+  hint="${hint#；}"
+  [ -n "${hint}" ] && log "${hint}"
+  diag "queue update: ${sig}"
 }
 
 # progress KEY MESSAGE —— 状态变化立即输出；同一状态按 PROGRESS_INTERVAL 输出心跳。
@@ -904,8 +1043,10 @@ classify_release() {  # 前提：parse_release 已执行
     pending-*)
       if pods_unscheduled; then
         set_phase queued "等待调度：尚未分配节点，Pod 还未开始运行"
-        progress "queued:${GENET_STATUS}:${PODS_JSON}:${PODS_HINT}:${QUEUE_JSON}" \
-          "等待集群调度资源，尚未分配节点（$(pod_progress)）$(queue_hint)"
+        # 队列摘要由 log_queue_update 在队列信息变化时单独输出一条；进度心跳不再重复携带，
+        # 避免同一队列水位每个心跳刷屏（queue_signature 不含 observed_at）。
+        progress "queued:${GENET_STATUS}:${PODS_JSON}:${PODS_HINT}" \
+          "等待集群调度资源，尚未分配节点（$(pod_progress)）"
       else
         set_phase deploying "正在创建和启动 Pod：$(pod_progress)"
         progress "pods:${GENET_STATUS}:${PODS_JSON}:${PODS_HINT}" "服务正在启动，$(pod_progress)"
@@ -1126,7 +1267,7 @@ while :; do
   else
     # ---- 轮询（单飞）----
     POLL_N=$(( POLL_N + 1 ))
-    if [ $(( POLL_N % 5 )) -eq 1 ]; then fetch_queue; fi   # 低频水位（每 5 轮，best-effort）
+    if [ $(( POLL_N % 5 )) -eq 1 ]; then fetch_queue; log_queue_update; fi   # 低频队列观测（每 5 轮，best-effort）
     CODE="$(genet_request GET "/api/open/helm/releases/${RELEASE_NAME}")"
     case "${CODE}" in
       200)
