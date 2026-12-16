@@ -1,5 +1,3 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
 import type { SseStatus } from '@/api/sse'
 import type { TaskEvent } from '@/api/types'
 import {
@@ -117,31 +115,6 @@ function eventText(event: TaskEvent, runnerName: (seq: number | null | undefined
   return base
 }
 
-/** 不超过这个条数就全部展示，不分关键 / 过程 */
-const SHOW_ALL_LIMIT = 8
-
-/**
- * 关键事件 = 能改变判断的那几类：提交、开始跑、落终态、失败、清理、需要重建。
- * `runner_started` / `exports_harvested` / `report.written` 这类过程事件把 6 个节点的管道又回放一遍，
- * 18 条里失败的只有 1 条（识图审计）——默认只给关键的，其余折叠进「展开全部」。
- */
-function isKeyEvent(event: TaskEvent): boolean {
-  switch (event.type) {
-    case 'submitted':
-    case 'task_finished':
-    case 'clean_finished':
-    case 'cleanup_failed':
-    case 'resync_required':
-      return true
-    case 'runner_finished':
-      return event.to !== 'succeeded'
-    case 'state_changed':
-      return event.to === 'running' || event.to === 'cancelling' || event.to === 'failed' || event.to === 'canceled'
-    default:
-      return false
-  }
-}
-
 export function EventTimeline({
   events,
   connection,
@@ -155,27 +128,6 @@ export function EventTimeline({
   /** seq → runner 名（详情页把当前 attempt 的 runners 传进来；目录等没有 runner 的地方不传） */
   runnerName?: (seq: number | null | undefined) => string | undefined
 }) {
-  const listRef = useRef<HTMLOListElement>(null)
-  const [expanded, setExpanded] = useState(false)
-
-  const collapsible = events.length > SHOW_ALL_LIMIT
-  const visible = useMemo(() => {
-    if (!collapsible || expanded) return events
-    return events.filter(isKeyEvent)
-  }, [events, collapsible, expanded])
-  const hiddenCount = events.length - visible.length
-
-  /*
-   * 自动滚到最新：只滚**列表自己**。原来对底部哨兵 `scrollIntoView`，它会把整个 <main> 一起拖到底——
-   * 执行细节页一打开 scrollTop 就是 1800+，页头、执行概览、管道时间线全被滚出视口
-   * （实测 1833 / 2725；识图审计的执行细节截图因此全是被滚走后的中段）。
-   */
-  useEffect(() => {
-    const list = listRef.current
-    if (!list) return
-    list.scrollTop = list.scrollHeight
-  }, [visible.length, expanded])
-
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex items-center gap-2 text-xs text-fg-3">
@@ -197,12 +149,12 @@ export function EventTimeline({
       {events.length === 0 ? (
         <p className="py-4 text-center text-xs text-fg-3">还没有事件</p>
       ) : (
-        /* 竖向时间线：时间列 · 圆点 + 连接线 · 事件文案。
+        /* 展开「执行事件」后展示全部事件：外层折叠已经是唯一开关，不再二次折叠/嵌套滚动。
            `role="list"`：Tailwind preflight 把 ol 的 list-style 清掉了，显式补回列表语义。 */
-        <ol ref={listRef} role="list" className="max-h-[22rem] overflow-y-auto pr-1">
-          {visible.map((event, index) => {
+        <ol role="list" className="pr-1">
+          {events.map((event, index) => {
             const first = index === 0
-            const last = index === visible.length - 1
+            const last = index === events.length - 1
             const failed =
               event.to === 'failed' || event.to === 'service_unavailable' || event.type === 'resync_required'
             return (
@@ -232,26 +184,6 @@ export function EventTimeline({
           })}
         </ol>
       )}
-      {hiddenCount > 0 ? (
-        <button
-          type="button"
-          data-testid="events-expand-all"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(true)}
-          className="inline-flex h-8 items-center gap-1 self-start text-xs font-medium text-primary-text hover:underline"
-        >
-          <ChevronDown className="size-3.5" aria-hidden />
-          展开全部 {events.length} 条（另有 {hiddenCount} 条过程事件）
-        </button>
-      ) : expanded && collapsible ? (
-        <button
-          type="button"
-          onClick={() => setExpanded(false)}
-          className="inline-flex h-8 items-center gap-1 self-start text-xs font-medium text-primary-text hover:underline"
-        >
-          只看关键事件
-        </button>
-      ) : null}
     </div>
   )
 }

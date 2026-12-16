@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Download } from 'lucide-react'
+import { ChevronRight, Download } from 'lucide-react'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, RunnerExecution, TaskDetail, TaskEvent } from '@/api/types'
@@ -312,9 +312,15 @@ export function TaskWorkspace({
         </div>
       </section>
 
-      <details className="rounded-lg border border-line bg-surface px-5 py-4" data-testid="task-events-panel">
+      <details className="group rounded-lg border border-line bg-surface px-5 py-4" data-testid="task-events-panel">
         {/* summary 的可点高度：≥32px（ui-audit 的可点元素下限），文字基线仍与标题一致 */}
-        <summary className="flex min-h-8 cursor-pointer items-center text-sm font-medium">执行事件 <span className="ml-1 text-xs font-normal text-fg-3">{events.length} 条</span></summary>
+        <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="size-4 shrink-0 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />
+          <span>执行事件</span>
+          <span className="text-xs font-normal tabular-nums text-fg-3">{events.length} 条</span>
+          <span className="ml-auto text-xs font-medium text-primary-text group-open:hidden">展开</span>
+          <span className="ml-auto hidden text-xs font-normal text-fg-3 group-open:inline">收起</span>
+        </summary>
         <div className="mt-4"><EventTimeline events={events} connection={eventConnection} ended={terminal} runnerName={(seq) => task.runners.find((item) => item.seq === seq)?.name} /></div>
       </details>
     </>

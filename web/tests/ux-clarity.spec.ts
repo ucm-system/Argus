@@ -8,7 +8,7 @@ import { expect, test, type Page } from '@playwright/test'
  *  ③ 只有 1 页时不渲染翻页控件（没有"看起来能点其实不能点"的死箭头）；
  *  ④ 弹窗初始焦点在面板上，不在关闭按钮（文件弹窗的 × 不再一打开就带焦点环）；
  *  ⑤ 状态两形态：普通态 = 色点+文字（无底无框），注意态 = 染底胶囊；
- *  ⑥ 事件圆点按结果着色（失败红）；过程事件默认折叠，可展开全部；
+ *  ⑥ 事件圆点按结果着色（失败红）；展开执行事件后直接显示全部事件；
  *  ⑦ 顶栏没有「新建 Task」（页面自己的主操作不再被顶栏蓝按钮抢焦点）；
  *  ⑧ 命令面板 Esc 两段式：有输入先清空，再按才关闭；
  *  ⑨ 详情页元信息只出现一次（Attempt / 耗时 / 提交人 / 时间）。
@@ -117,7 +117,7 @@ test('⑤ 状态两形态：普通态色点+文字（无底），注意态染底
   expect(okBg, '成功徽标不应染底（色点 + 文字）').toBe('rgba(0, 0, 0, 0)')
 })
 
-test('⑥ 事件圆点按结果着色（失败红）+ 过程事件默认折叠', async ({ page }) => {
+test('⑥ 事件圆点按结果着色（失败红）；展开执行事件即显示全部', async ({ page }) => {
   await asRole(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto(`/tasks/${FAILED}?tab=detail`)
@@ -129,9 +129,8 @@ test('⑥ 事件圆点按结果着色（失败红）+ 过程事件默认折叠',
   await expect(failedLine.first()).toBeVisible()
   await expect(failedLine.first().locator('span.rounded-full').last()).toHaveClass(/bg-danger/)
 
-  // 过程事件折叠：默认只显示关键事件 + 展开入口
-  await expect(page.getByTestId('events-expand-all')).toBeVisible()
-  await page.getByTestId('events-expand-all').click()
+  // 外层「执行事件」是唯一展开开关：展开后直接展示全部事件，不再二次折叠或内嵌滚动
+  await expect(page.getByTestId('events-expand-all')).toHaveCount(0)
   await expect(page.getByTestId('task-events-panel').locator('li').count()).resolves.toBeGreaterThan(4)
 })
 

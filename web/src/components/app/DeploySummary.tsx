@@ -35,8 +35,8 @@ const CJK = /[\u3400-\u9fff]/
 interface Outcome {
   tone: Tone
   title: string
-  description: string
-  next: string | null
+  description?: string
+  next?: string | null
 }
 
 const TONE_BAR: Record<Tone, string> = {
@@ -206,10 +206,8 @@ function deployOutcome(
     return {
       tone: 'ok',
       title: deploy ? '部署完成，服务地址已生成' : '服务接入完成',
-      description: deploy
-        ? `服务地址与模型信息已传给后续步骤；是否可用以就绪检查为准。${phaseSuffix}`
-        : '服务接入步骤已成功结束，后续测试可以使用该服务。',
-      next: '可在左侧查看后续步骤结果，服务输出见「日志」。',
+      description: phaseSuffix || undefined,
+      next: null,
     }
   }
   if (runner.status === 'canceled') {
@@ -488,7 +486,9 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
             <RunnerStatusBadge status={runner.status} />
             {deploy && uninstallMeta ? <Badge tone={uninstallMeta.tone}>{uninstallMeta.label}</Badge> : null}
           </div>
-          <p className="mt-1 max-w-3xl text-xs leading-[18px] text-fg-2" data-testid="deploy-summary-message">{outcome.description}</p>
+          {outcome.description ? (
+            <p className="mt-1 max-w-3xl text-xs leading-[18px] text-fg-2" data-testid="deploy-summary-message">{outcome.description}</p>
+          ) : null}
           {outcome.next ? (
             <p className="mt-1 max-w-3xl text-xs leading-[18px] text-fg-2" data-testid="deploy-summary-next">
               <span className="font-medium text-fg">下一步：</span>{outcome.next}
@@ -605,11 +605,6 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
         </details>
       ) : null}
 
-      {runner.role === 'deploy' && runner.exports_ref ? (
-        <p className="text-2xs text-fg-3">
-          导出变量保存在「文件」的 exports.env 中。
-        </p>
-      ) : null}
     </div>
   )
 }
