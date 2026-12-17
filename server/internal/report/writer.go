@@ -417,7 +417,7 @@ func classifyArtifact(rel string) string {
 		return "report"
 	case strings.HasSuffix(rel, ".exports.env"):
 		return "export"
-	case strings.Contains(rel, "/input/"):
+	case strings.Contains(rel, "/input/") || strings.HasPrefix(rel, "input/"):
 		return "other"
 	default:
 		return "raw"
