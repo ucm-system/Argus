@@ -462,11 +462,8 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 
 	// ---- 7. 输入校验（D-67：jsonl 带行号 + 字段名）----
 	for _, u := range users {
-		issues := domain.ValidateInputCardinality(u.spec.InputFormat, u.in.Input, u.spec.Parameters, u.spec.InputCardinality)
-		for _, is := range issues {
-			is.Path = fmt.Sprintf("runners[%d].input", indexRunners(m, u.in))
-			ve.Issues = append(ve.Issues, is)
-		}
+		validateInputAt(ve, u.spec, u.in.Input,
+			fmt.Sprintf("runners[%d].input", indexRunners(m, u.in)))
 		// runner 级 env 校验（issue #246）：键名合法 + 不用平台保留前缀（AG_* 会被
 		// 平台强制注入覆写，静默 shadowing 太坑，提交期直接拒）。
 		idx := indexRunners(m, u.in)
@@ -492,6 +489,15 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 				})
 			}
 		}
+	}
+	// 平台注入行同样按 Runner 的 input_format / parameters / input_cardinality 校验
+	// （#389）：deploy.input 与显式 precheck.input 以前直到渲染阶段才进入管道，
+	// 绕过了 runners[] 的校验循环，single Runner 的第二条记录在 dry_run 时仍 valid=true。
+	if deploySpec != nil && m.Task.Deploy != nil {
+		validateInputAt(ve, *deploySpec, m.Task.Deploy.Input, "task.deploy.input")
+	}
+	if precheck.fromManifest != nil && precheck.runner != nil {
+		validateInputAt(ve, *precheck.runner, precheck.fromManifest.Input, "task.precheck.input")
 	}
 	if !ve.Empty() {
 		return nil, ve
@@ -649,6 +655,16 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 
 	// ---- 组装管道 ----
 	return a.buildPipeline(ctx, m, users, precheck, deploySpec, taskID, actor, actorEmail, now, defaultSecrets)
+}
+
+// validateInputAt 按 Runner 声明的 input_format / parameters / input_cardinality 校验输入原文，
+// 并把每条 issue 的 path 改写到提交体中的字段位置（runners[i].input / task.deploy.input /
+// task.precheck.input）。行号与字段名保持 domain 校验器的原值。
+func validateInputAt(ve *domain.ValidationError, spec domain.RunnerSpec, raw, path string) {
+	for _, is := range domain.ValidateInputCardinality(spec.InputFormat, raw, spec.Parameters, spec.InputCardinality) {
+		is.Path = path
+		ve.Issues = append(ve.Issues, is)
+	}
 }
 
 // defaultSecret 是平台默认绑定：按环境变量名查已登记的凭据引用（secret_refs.name == 环境变量名，

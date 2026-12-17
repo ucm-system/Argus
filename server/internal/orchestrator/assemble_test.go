@@ -520,6 +520,90 @@ func TestAssembleJSONLInputCardinalitySingle(t *testing.T) {
 	}
 }
 
+// issue #389：deploy.input 也要按 deploy runner 的 input_format / input_cardinality /
+// parameters 校验（以前直到 buildPipeline 才进入管道，绕过了提交校验）。
+// mock-deploy 声明 clean_runner：配对 clean 同样声明 single，空输入不应被误判。
+func TestAssembleDeployInputCardinalitySingle(t *testing.T) {
+	c := catalogWithBuiltin()
+	deploy := testSpec("mock-deploy", "1.2.11", domain.RoleDeploy)
+	deploy.OnFailure = domain.OnFailureAbortTask
+	deploy.InputCardinality = domain.InputCardinalitySingle
+	deploy.CleanRunner = "mock-clean"
+	deploy.Parameters = []domain.Param{{Name: "url", Type: "string"}}
+	clean := testSpec("mock-clean", "1.0.0", domain.RoleClean)
+	clean.OnFailure = domain.OnFailureAbortTask
+	clean.InputCardinality = domain.InputCardinalitySingle
+	c.specs["mock-deploy@1.2.11"] = deploy
+	c.specs["mock-clean@1.0.0"] = clean
+
+	newManifest := func(input string) *Manifest {
+		return &Manifest{Task: TaskBody{
+			Name:     "deploy-input-cardinality",
+			Deploy:   &DeployManifest{Runner: "mock-deploy", Version: "1.2.11", Input: input},
+			Precheck: json.RawMessage(`"off"`),
+			Runners:  []RunnerInput{},
+		}}
+	}
+
+	// 第二条有效记录在第 4 行（第 1 行注释、第 3 行空行不计）；clean 协同注入。
+	bad := newManifest("# 注释\n{\"url\":\"http://service.invalid/v1\"}\n\n{\"url\":\"http://service.invalid/v1\"}\n")
+	_, err := testAssembler(c).Assemble(context.Background(), bad, "t-20261110-DEP1", "dev", "", nil)
+	var ve *domain.ValidationError
+	if !errAs(err, &ve) {
+		t.Fatalf("期望 ValidationError，实际 %T %v", err, err)
+	}
+	if len(ve.Issues) != 1 {
+		t.Fatalf("issues = %+v, want one TOO_MANY_RECORDS", ve.Issues)
+	}
+	is := ve.Issues[0]
+	if is.Code != domain.IssueCodeTooManyRecords || is.Path != "task.deploy.input" || is.Line != 4 {
+		t.Fatalf("issue = %+v, want TOO_MANY_RECORDS at task.deploy.input line 4", is)
+	}
+
+	// 单条 deploy 输入（含注释与空行）合法：注入 deploy 与 clean，clean 的空输入不算多条。
+	good := newManifest("# 注释\n{\"url\":\"http://service.invalid/v1\"}\n\n")
+	p, err := testAssembler(c).Assemble(context.Background(), good, "t-20261110-DEP2", "dev", "", nil)
+	if err != nil {
+		t.Fatalf("单条 deploy 输入应通过（含 clean 注入）: %v", err)
+	}
+	if p.Runners[0].Name != "mock-deploy" || p.Runners[0].Role != domain.RoleDeploy {
+		t.Fatalf("seq=1 应为 deploy 行: %+v", p.Runners)
+	}
+	last := p.Runners[len(p.Runners)-1]
+	if last.Name != "mock-clean" || last.Role != domain.RoleClean {
+		t.Fatalf("声明 clean_runner 应注入 clean 行: %+v", p.Runners)
+	}
+}
+
+// issue #389：显式 precheck 对象的 input 与 runners[].input 同规则校验，不能绕过 cardinality。
+func TestAssembleExplicitPrecheckInputCardinalitySingle(t *testing.T) {
+	c := catalogWithBuiltin()
+	pc := testSpec("strict-probe", "1.0.0", domain.RolePreCheck)
+	pc.OnFailure = domain.OnFailureAbortTask
+	pc.InputCardinality = domain.InputCardinalitySingle
+	pc.Parameters = []domain.Param{{Name: "target", Type: "string"}}
+	c.specs["strict-probe@1.0.0"] = pc
+
+	m := baseManifest()
+	m.Task.Precheck = json.RawMessage(`{
+		"runner":"strict-probe","version":"1.0.0",
+		"execution":{"profile":"k8s-npu"},
+		"input":"{\"target\":\"a\"}\n{\"target\":\"b\"}\n"
+	}`)
+	_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-PRE1", "dev", "", nil)
+	var ve *domain.ValidationError
+	if !errAs(err, &ve) {
+		t.Fatalf("期望 ValidationError，实际 %T %v", err, err)
+	}
+	if len(ve.Issues) != 1 {
+		t.Fatalf("issues = %+v, want one TOO_MANY_RECORDS", ve.Issues)
+	}
+	is := ve.Issues[0]
+	if is.Code != domain.IssueCodeTooManyRecords || is.Path != "task.precheck.input" || is.Line != 2 {
+		t.Fatalf("issue = %+v, want TOO_MANY_RECORDS at task.precheck.input line 2", is)
+	}
+}
+
 func TestAssembleExportKeyDup(t *testing.T) {
 	c := catalogWithBuiltin()
 	c.specs["dup-a@1.0.0"] = func() domain.RunnerSpec {
