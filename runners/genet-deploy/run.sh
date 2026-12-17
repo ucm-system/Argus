@@ -113,6 +113,7 @@ NAMESPACE=""        # 来自 Genet 返回（API Key 绑定的 ns），不自行�
 GENET_STATUS=""     # helm release.status 原值
 ENDPOINT_STATUS=""  # callInfo.endpoint.status 原值
 PODS_JSON="[]"      # PodRef[]
+EP_MSG=""           # callInfo.endpoint.message；GET 持续失败时尚未 parse_release 也可能被超时提示引用
 PODS_HINT=""        # 用户可读的未就绪原因摘要（只用于日志，不写 deploy-state schema）
 QUEUE_JSON="null"   # QueueWatermark | null
 EXPORTS_JSON="null" # ready 时的四件套副本 | null
@@ -261,7 +262,7 @@ if [ "${POST_QUEUE_TIMEOUT}" -gt 0 ] && [ -r "${STATE_FILE}" ]; then
     if ((.release_name // "") == $rn) or ((.release_name // "") == "")
     then (.queue_done_at // "") else "" end' "${STATE_FILE}" 2>/dev/null || true)"
   if [ -n "${_prev_qda}" ]; then
-    _prev_done_epoch="$(printf '%s' "${_prev_qda}" | jq -r 'try fromdateiso8601 catch empty' 2>/dev/null || true)"
+    _prev_done_epoch="$(jq -rn --arg t "${_prev_qda}" '$t | try fromdateiso8601 catch empty' 2>/dev/null || true)"
     if [ -n "${_prev_done_epoch}" ]; then
       QUEUE_DONE_AT="${_prev_done_epoch}"
       QUEUE_DONE_AT_ISO="${_prev_qda}"
@@ -951,6 +952,9 @@ pod_restarts_hint() {
 check_post_queue_timeout() {
   [ "${POST_QUEUE_TIMEOUT}" -gt 0 ] || return 0
   [ -n "${QUEUE_DONE_AT}" ] || return 0
+  # 总窗口优先：单次请求跨过 AG_DEPLOY_TIMEOUT 时，不在失败分支里把 post-queue
+  # 超时覆盖成更高优先级；交回循环顶部的 deploy_timeout 收口。
+  if window_expired; then return 0; fi
   local el="$1" stage=0 msg
   if [ "$(( el * 12 ))" -ge "$(( POST_QUEUE_TIMEOUT * 11 ))" ]; then
     stage=3
@@ -961,12 +965,12 @@ check_post_queue_timeout() {
   fi
   if [ "${stage}" -gt "${POST_QUEUE_WARN_STAGE:-0}" ]; then
     POST_QUEUE_WARN_STAGE="${stage}"
-    msg="提示：排队已完成，等待服务就绪已 $(fmt_duration "${el}")（上限 $(fmt_duration "${POST_QUEUE_TIMEOUT}")）；当前发布状态：$(status_cn "${GENET_STATUS}")（${GENET_STATUS:-未知}），服务端点：$(status_cn "${ENDPOINT_STATUS}")（${ENDPOINT_STATUS:-未知}），$(pod_progress)$(pod_restarts_hint)${EP_MSG:+；Genet 提示：$(printf '%s' "${EP_MSG}" | cut -c1-160)}"
+    msg="提示：排队已完成，等待服务就绪已 $(fmt_duration "${el}")（上限 $(fmt_duration "${POST_QUEUE_TIMEOUT}")）；当前发布状态：$(status_cn "${GENET_STATUS}")（${GENET_STATUS:-未知}），服务端点：$(status_cn "${ENDPOINT_STATUS}")（${ENDPOINT_STATUS:-未知}），$(pod_progress)$(pod_restarts_hint)${EP_MSG:+；Genet 提示：$(printf '%s' "${EP_MSG:-}" | cut -c1-160)}"
     log "${msg}"
     diag "post-queue WARN stage=${stage} elapsed=${el}s limit=${POST_QUEUE_TIMEOUT}s release=${GENET_STATUS} endpoint=${ENDPOINT_STATUS} pods=${PODS_JSON} ep_msg=${EP_MSG}"
   fi
   if [ "${el}" -ge "${POST_QUEUE_TIMEOUT}" ]; then
-    msg="排队已完成后的就绪等待超时：已等待 $(fmt_duration "${el}")（上限 $(fmt_duration "${POST_QUEUE_TIMEOUT}")），服务仍未就绪。当前发布状态：$(status_cn "${GENET_STATUS}")（${GENET_STATUS:-未知}），服务端点：$(status_cn "${ENDPOINT_STATUS}")（${ENDPOINT_STATUS:-未知}），$(pod_progress)$(pod_restarts_hint)${EP_MSG:+；Genet 提示：$(printf '%s' "${EP_MSG}" | cut -c1-160)}"
+    msg="排队已完成后的就绪等待超时：已等待 $(fmt_duration "${el}")（上限 $(fmt_duration "${POST_QUEUE_TIMEOUT}")），服务仍未就绪。当前发布状态：$(status_cn "${GENET_STATUS}")（${GENET_STATUS:-未知}），服务端点：$(status_cn "${ENDPOINT_STATUS}")（${ENDPOINT_STATUS:-未知}），$(pod_progress)$(pod_restarts_hint)${EP_MSG:+；Genet 提示：$(printf '%s' "${EP_MSG:-}" | cut -c1-160)}"
     diag "post-queue timeout queue_done_at=${QUEUE_DONE_AT_ISO} elapsed=${el}s limit=${POST_QUEUE_TIMEOUT}s release=${GENET_STATUS} endpoint=${ENDPOINT_STATUS} pods=${PODS_JSON} ep_msg=${EP_MSG}"
     finish 1 blocked "部署未就绪：排队已完成后的就绪等待超时。" \
       DEPLOY_BLOCKED blocked "${msg}" \
@@ -1177,6 +1181,7 @@ classify_release() {  # 前提：parse_release 已执行
         # 就绪前的旧值。收尾前补一次 best-effort 刷新，避免成功快照仍显示“排队中”。
         fetch_queue
         log_queue_update
+        note_queue_done
         local model_src="genet"
         if [ "${EP_MODEL}" = "${RELEASE_NAME}" ] && [ -n "${SERVED_NAME}" ]; then
           EP_MODEL="${SERVED_NAME}"; model_src="spec(script served-model-name)"
@@ -1210,7 +1215,7 @@ classify_release() {  # 前提：parse_release 已执行
       # deployed + endpoint pending **不可**当 ready（D-45 / 映射表 #8）。
       set_phase deploying "服务已部署，等待服务端点就绪：$(pod_progress)"
       progress "endpoint_wait:${ENDPOINT_STATUS:-pending}:${PODS_JSON}:${PODS_HINT}" \
-        "服务已部署，正在等待服务端点就绪：$(pod_progress)${EP_MSG:+；Genet 提示：$(printf '%s' "${EP_MSG}" | cut -c1-160)}"
+        "服务已部署，正在等待服务端点就绪：$(pod_progress)${EP_MSG:+；Genet 提示：$(printf '%s' "${EP_MSG:-}" | cut -c1-160)}"
       # issue #244：deployed 但 endpoint 长时间 pending ≈ values 缺 service.role/HTTP
       # 端口（Genet 没有可暴露的 Service 就永远不会 ready）。轮询原本全程静默，
       # 只能靠翻日志判断卡住——这里做节流告警（首报 10 分钟、之后每 5 分钟一条）。
@@ -1411,6 +1416,9 @@ while :; do
         diag "GET ${CODE} before POST curl_rc=$(curl_rc) curl_err=$(curl_err_msg) genet_err=$(genet_err_msg) -> transient, retry"
         set_phase queued "暂时无法连接 Genet，正在自动重试"
         progress "connecting:${CODE}" "正在连接 Genet 并确认部署申请状态（暂时失败，将自动重试）"
+        # 重启恢复后 ACCEPTED_AT 为空：即使 release GET 持续失败，也要按恢复的锚点
+        # 检查 post-queue 截止时间（不能一直拖到总窗口）。
+        check_post_queue_timeout "$(queue_done_elapsed)"
         backoff; nap
         continue
         ;;

@@ -48,6 +48,8 @@
 #   S52 阈值内 ready：正常成功，不误报（#394）
 #   S53 AG_DEPLOY_POST_QUEUE_TIMEOUT=0/off：关闭，保持旧行为（#394）
 #   S54 总窗口先耗尽：仍按 deploy_timeout 收口，不被 post-queue 覆盖（#394）
+#   S55 重启恢复 queue_done_at：jq 正确解析旧锚点且不覆盖（#394 评审）
+#   S56 重启恢复后 release GET 持续失败：仍按 post-queue 截止时间收口（#394 评审）
 #
 # 每个 case 断言 deploy-state.json：
 #   1. python -c "import json;json.load(...)" 可解析（任务验收口径）；
@@ -1196,7 +1198,7 @@ CASE="s49"
 start_stub "${CASE}" --ready-after 60 --queue-running-after 4 --queue-services-fail-after 8
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
 run_deploy "${CASE}" "${PARAMS}" "t-s49" "AG_DEPLOY_TIMEOUT=120" \
-  "AG_DEPLOY_POST_QUEUE_TIMEOUT=5" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=8" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60" \
   "AG_DEPLOY_PROGRESS_INTERVAL=10"; RC=$?
 check_eq "S49: exit=1（接口 500 不把计时重置/延后到总窗口）" "1" "${RC}"
 assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
@@ -1214,7 +1216,7 @@ CASE="s50"
 start_stub "${CASE}" --ready-after 60 --queue-running-after 4 --queue-services-empty-after 8
 if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
 run_deploy "${CASE}" "${PARAMS}" "t-s50" "AG_DEPLOY_TIMEOUT=120" \
-  "AG_DEPLOY_POST_QUEUE_TIMEOUT=5" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=8" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60" \
   "AG_DEPLOY_PROGRESS_INTERVAL=10"; RC=$?
 check_eq "S50: exit=1（item 消失不重置锚点）" "1" "${RC}"
 assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
@@ -1284,6 +1286,45 @@ F="${RUN_OUT_DIR}/deploy-state.json"
 check_eq "S54: reason_code=deploy_timeout（总窗口优先）" "deploy_timeout" "$(jf "$F" 'd["failure"].get("reason_code","")')"
 check_eq "S54: failure.reason=timeout" "timeout" "$(jf "$F" 'd["failure"].get("reason","")')"
 stop_stub
+
+# ============== S55 重启恢复 queue_done_at：锚点正确解析且单调保留 =============
+echo "-- S55 重启恢复 queue_done_at：jq fromdateiso8601 解析旧锚点，不被新观测覆盖"
+CASE="s55"
+start_stub "${CASE}" --ready-after 3 --queue-running-after 0.1
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+TASK="t-s55"; RN="$(relname "${TASK}" 1)"
+OUT="${WORK}/${CASE}/out"; mkdir -p "${OUT}"
+OLD_QDA="$("${PY}" -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+"${PY}" -c 'import json,sys; json.dump({"release_name":sys.argv[2],"phase":"deploying","queue_done_at":sys.argv[3]}, open(sys.argv[1],"w",encoding="utf-8"), ensure_ascii=False)' \
+  "${OUT}/deploy-state.json" "${RN}" "${OLD_QDA}"
+run_deploy "${CASE}" "${PARAMS}" "${TASK}" "AG_DEPLOY_TIMEOUT=60" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=30" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60"; RC=$?
+check_eq "S55: exit=0（恢复旧锚点且阈值内 ready）" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S55: queue_done_at 保持恢复的旧锚点（不被新时间覆盖）" "${OLD_QDA}" "$(jf "$F" 'd.get("queue_done_at","")')"
+DIAG="$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
+check_contains "S55: 诊断日志记录恢复锚点" "restored queue_done_at=${OLD_QDA}" "${DIAG}"
+stop_stub
+
+# ============== S56 重启恢复后 GET 持续失败：仍检查 post-queue 截止时间 =============
+echo "-- S56 重启恢复后 release GET 持续失败：按恢复锚点收口，不拖到总窗口"
+CASE="s56"; TASK="t-s56"; RN="$(relname "${TASK}" 1)"
+OUT="${WORK}/${CASE}/out"; mkdir -p "${OUT}"
+OLD_QDA="$("${PY}" -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+"${PY}" -c 'import json,sys; json.dump({"release_name":sys.argv[2],"phase":"deploying","queue_done_at":sys.argv[3]}, open(sys.argv[1],"w",encoding="utf-8"), ensure_ascii=False)' \
+  "${OUT}/deploy-state.json" "${RN}" "${OLD_QDA}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:1"; else BASE_URL="http://127.0.0.1:1"; fi
+SECONDS=0
+run_deploy "${CASE}" "${PARAMS}" "${TASK}" "AG_DEPLOY_TIMEOUT=20" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=4" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60"; RC=$?
+DUR=$SECONDS
+check_eq "S56: exit=1（GET 持续失败仍按 post-queue 截止收口）" "1" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S56: reason_code=post_queue_not_ready" "post_queue_not_ready" "$(jf "$F" 'd["failure"].get("reason_code","")')"
+check_eq "S56: queue_done_at 保留恢复的旧锚点" "${OLD_QDA}" "$(jf "$F" 'd.get("queue_done_at","")')"
+check_eq "S56: 早于总窗口 20s 收口（实际耗时 <15s）" "True" "$([ "${DUR}" -lt 15 ] && echo True || echo False)"
 
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="
 [ "${FAIL}" -eq 0 ]
