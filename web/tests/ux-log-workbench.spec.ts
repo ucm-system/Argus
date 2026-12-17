@@ -359,3 +359,91 @@ test('加载更多与切换 Pod 不产生未读提示', async ({ page }) => {
   await page.waitForTimeout(500)
   await expect(page.getByTestId('deploy-log-new-logs')).toHaveCount(0)
 })
+
+test('Runner 进度卡：独立进度通道原地更新，进度行不进入日志', async ({ page }) => {
+  await asOperator(page, LIVE_RUN)
+  await installRunnerLogs(page, 'before\nplain log line\n')
+  await page.evaluate(async () => {
+    let tick = 0
+    const mod = (await import('/src/api/mock.ts')) as unknown as {
+      mockApi: Record<string, (...args: any[]) => Promise<unknown>>
+    }
+    mod.mockApi.getRunnerProgress = async (taskId: string, seq: number) => {
+      tick += 1
+      const percent = Math.min(100, 20 + tick * 20)
+      return {
+        task_id: taskId,
+        attempt_no: 1,
+        runner_seq: seq,
+        progress: {
+          version: 1,
+          label: 'Progress',
+          percent,
+          rows: [`Progress: ${percent}%|█████| ${percent}/100`, `POST=${tick * 10} RECV=${tick * 9}`],
+          updated_at: '2026-12-17T08:00:00.000Z',
+          done: percent >= 100,
+        },
+      }
+    }
+  })
+
+  const card = page.getByTestId('runner-progress-card')
+  await expect(card).toBeVisible({ timeout: 5_000 })
+  await expect(card.getByTestId('runner-progress-label')).toHaveText('Progress')
+  await expect(card.getByTestId('runner-progress-row')).toHaveCount(2)
+  const percent = card.getByTestId('runner-progress-percent')
+  await expect(percent).not.toHaveText('20%') // 首帧 null 后的轮询已经推进
+  const first = await percent.innerText()
+  await expect.poll(async () => percent.innerText(), { timeout: 4_000 }).not.toBe(first)
+  const value = Number((await percent.innerText()).replace('%', ''))
+  expect(value).toBeGreaterThan(20)
+  await expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow', String(value))
+  // 进度只在卡片里更新，不变成一行一行的 stdout 日志。
+  const scroller = page.getByTestId('runner-log-scroller')
+  await expect(scroller).not.toContainText('Progress:')
+  await expect(scroller).not.toContainText('POST=')
+})
+
+test('Deploy Pod 日志：overlap 轮询刷新 CR 原地改写的尾行', async ({ page }) => {
+  await asOperator(page, LIVE_RUN)
+  await page.evaluate(async () => {
+    const mod = (await import('/src/api/mock.ts')) as unknown as {
+      mockApi: Record<string, (...args: any[]) => Promise<unknown>>
+    }
+    const pod = 'workbench-pod-0'
+    mod.mockApi.getTaskDeploy = async (taskId: string) => ({
+      task_id: taskId,
+      deploy: { phase: 'ready' },
+      pods: [{ name: pod, ready: true, restarts: 0, role: 'main' }],
+    })
+    let polls = 0
+    mod.mockApi.getTaskDeployLogs = async (taskId: string, query: Record<string, unknown> = {}) => {
+      const overlap = Number(query.overlap ?? 0)
+      let text = 'Progress:  10%|#         | 1/10'
+      if (overlap > 0) {
+        polls += 1
+        text = polls === 1
+          ? 'Progress:  60%|######    | 6/10'
+          : 'Progress: 100%|##########| 10/10'
+      }
+      return {
+        task_id: taskId,
+        pods: [{ name: pod, ready: true, restarts: 0, containers: [{ name: '' }] }],
+        entries: [{ pod, container: '', offset: 0, line_count: 1, text }],
+        gaps: [],
+        window: 'full',
+        truncated: false,
+        next_offset: 0,
+      }
+    }
+  })
+  await openDeployPods(page)
+  const scroller = page.getByTestId('deploy-log-scroller')
+  await expect(scroller).toContainText('10%', { timeout: 20_000 })
+  await expect(page.getByTestId('deploy-log-line')).toHaveCount(1)
+  await expect(scroller).toContainText('60%', { timeout: 9_000 })
+  await expect(scroller).not.toContainText('10%')
+  await expect(page.getByTestId('deploy-log-line')).toHaveCount(1)
+  await expect(scroller).toContainText('100%', { timeout: 9_000 })
+  await expect(page.getByTestId('deploy-log-line')).toHaveCount(1)
+})

@@ -85,11 +85,11 @@ RUN set -eux; \
         tqdm
 
 # Runner 自身代码。全部放 /runner（只读），运行期需要的可写目录在下面单独建。
-COPY run.sh run_acc.py /runner/
+COPY run.sh run_acc.py argus_progress.py /runner/
 # Windows 检出的 CRLF 会让 `#!/usr/bin/env bash` 变成 `bash\r`，启动即 "not found"。
 # 构建期统一转 LF，避免依赖 .gitattributes 的覆盖率。
 RUN set -eux; \
-    sed -i 's/\r$//' /runner/run.sh /runner/run_acc.py; \
+    sed -i 's/\r$//' /runner/run.sh /runner/run_acc.py /runner/argus_progress.py; \
     chmod +x /runner/run.sh
 
 # 运行期需要的目录：
@@ -124,7 +124,7 @@ RUN set -eu; \
 v = getattr(m, '__version__', ''); \
 print('ais_bench', v, 'python', sys.version.split()[0]); \
 sys.exit(0 if v.startswith('3.1') else 1)"; \
-    python -c "import ast; ast.parse(open('/runner/run_acc.py', encoding='utf-8').read())"; \
+    python -c "import ast; [ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_acc.py', '/runner/argus_progress.py')]"; \
     test -x /runner/run.sh; \
     test -w /tmp/aisbench-ws; \
     test -w /workspace/output; \

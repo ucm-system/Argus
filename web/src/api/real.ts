@@ -43,6 +43,7 @@ import type {
   PoolStatus,
   ProfileWrite,
   QueueStatus,
+  RunnerProgressResponse,
   Report,
   Result,
   Runner,
@@ -226,6 +227,12 @@ export const realApi: Api = {
     return { text: text.text, offset: text.offset, coverage: text.coverage }
   },
 
+  getRunnerProgress(taskId: string, seq: number, query: { attempt?: number } = {}): Promise<RunnerProgressResponse> {
+    return request<RunnerProgressResponse>(
+      `/tasks/${encodeURIComponent(taskId)}/runners/${seq}/progress${qs(attemptQ(query.attempt))}`,
+    )
+  },
+
   async getRunnerPod(taskId: string, seq: number, query: { attempt?: number } = {}): Promise<RunnerPodSnapshot> {
     return request<RunnerPodSnapshot>(`/tasks/${encodeURIComponent(taskId)}/runners/${seq}/pod${qs({ attempt: query.attempt })}`)
   },
@@ -254,6 +261,7 @@ export const realApi: Api = {
         container: query.container,
         // `tail_lines` 与 `offset` 二选一 —— 同时传会 400，"要看最新"时干脆不带 offset
         offset: useTail ? undefined : (query.offset ?? 0),
+        overlap: useTail ? undefined : query.overlap,
         limit: query.limit,
         tail_lines: useTail ? query.tail_lines : undefined,
       })}`,

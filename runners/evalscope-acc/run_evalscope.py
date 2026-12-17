@@ -33,8 +33,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+_RUNNER_DIR = Path(__file__).resolve().parent
+if str(_RUNNER_DIR) not in sys.path:
+    sys.path.insert(0, str(_RUNNER_DIR))
+import argus_progress  # noqa: E402
+
 RUNNER_NAME = "evalscope-acc"
-RUNNER_VERSION = "1.0.0"
+RUNNER_VERSION = "1.0.1"
 SCHEMA_VERSION = "2.0"
 
 # 退出码（§5.8）：0 成功 / 1 业务失败 / 2 参数或输入错误。
@@ -532,7 +537,11 @@ def _terminate_process(proc: subprocess.Popen[str] | None) -> None:
         if os.name != "nt":
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
         else:
-            proc.terminate()
+            # proc 是进度适配器；Windows 上必须按进程树杀，不能只杀包装进程
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
     except OSError:
         try:
             proc.terminate()
@@ -552,36 +561,53 @@ def run_command(cmd: list[str], env: dict[str, str], cwd: Path,
     """流式运行 evalscope，输出同时进平台日志与 logs/evalscope*.log。"""
     global _CURRENT_PROC
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("w", encoding="utf-8", errors="replace") as sink:
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(cwd),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                start_new_session=(os.name != "nt"),
-            )
-        except OSError as exc:
-            message = f"无法启动 evalscope 命令 {cmd[0]!r}：{exc}\n"
+    # 统一进度适配器：EvalScope 的 TqdmLogging 在 TTY 下用 tqdm（外层 Running[eval]
+    # + 各数据集内层条）不断用 CR/ANSI 重绘。适配器把当前进度行写独立快照、stdout
+    # 只保留普通日志与最终行；evalscope*.log 由适配器按原始字节落盘。
+    progress_file = argus_progress.default_progress_file(
+        str(Path(log_path).resolve().parent.parent)
+    )
+    argus_progress.clear_progress(progress_file)
+    try:
+        log_path.write_bytes(b"")
+    except OSError as exc:
+        message = f"无法初始化 evalscope 日志 {log_path}：{exc}\n"
+        sys.stderr.write(message)
+        return 1, False
+    wrapped = argus_progress.wrap_command(cmd, progress_file, raw_log=str(log_path))
+    try:
+        proc = subprocess.Popen(
+            wrapped,
+            cwd=str(cwd),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+            start_new_session=(os.name != "nt"),
+        )
+    except OSError as exc:
+        message = f"无法启动 evalscope 命令 {cmd[0]!r}：{exc}\n"
+        with log_path.open("a", encoding="utf-8", errors="replace") as sink:
             sink.write(message)
-            sys.stderr.write(message)
-            return 127, False
-        _CURRENT_PROC = proc
+        sys.stderr.write(message)
+        return 127, False
+    _CURRENT_PROC = proc
+    try:
         assert proc.stdout is not None
-        try:
-            for line in proc.stdout:
-                sink.write(line)
-                sink.flush()
-                sys.stdout.write(line)
+        out = getattr(sys.stdout, "buffer", None)
+        while True:
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            if out is not None:
+                out.write(chunk)
+                out.flush()
+            else:
+                sys.stdout.write(chunk.decode("utf-8", "replace"))
                 sys.stdout.flush()
-            code = proc.wait()
-        finally:
-            _CURRENT_PROC = None
+        code = proc.wait()
+    finally:
+        _CURRENT_PROC = None
     return code, _CANCEL_REQUESTED
 
 

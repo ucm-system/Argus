@@ -14,6 +14,13 @@ from cal_prefix_hit_rate import *
 import prefix_env
 logging.getLogger().setLevel(logging.INFO)
 
+# 图片里 /runner/argus_progress.py、仓库里 runners/aisbench-prefix/argus_progress.py
+# 都在本文件的上一级；显式加入，不再依赖调用方的 PYTHONPATH。
+_RUNNER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _RUNNER_DIR not in sys.path:
+    sys.path.insert(0, _RUNNER_DIR)
+import argus_progress  # noqa: E402
+
 # 当前写进 ais_bench 模型配置的 batch_size（= 本阶段实际并发）。
 # 预热阶段用的是 dp/prefix_num，全量阶段用的是 --concurrency，
 # sidecar 里必须带上它，否则 summarize.py 分不清一行指标属于哪个并发。
@@ -143,8 +150,15 @@ def run_aisbench(cmd):
     3. **退出码**：ais_bench 非零 → 4；超时 → 5；run.sh 据此区分失败类型。
     """
     timeout = prefix_env.env_float("AGP_RUN_TIMEOUT", 0.0)
-    proc = subprocess.Popen(["bash", "-o", "pipefail", "-c", cmd],
-                            start_new_session=True)
+    progress_file = argus_progress.default_progress_file(
+        os.environ.get("AG_OUTPUT_DIR", "") or os.getcwd()
+    )
+    argus_progress.clear_progress(progress_file)
+    wrapped = argus_progress.wrap_command(
+        ["bash", "-o", "pipefail", "-c", cmd],
+        progress_file,
+    )
+    proc = subprocess.Popen(wrapped, start_new_session=True)
     try:
         rc = proc.wait(timeout=timeout if timeout > 0 else None)
     except subprocess.TimeoutExpired:

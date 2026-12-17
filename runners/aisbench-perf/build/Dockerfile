@@ -75,14 +75,14 @@ RUN groupadd -g ${RUNNER_GID} runner \
  && chown -R ${RUNNER_UID}:${RUNNER_GID} /runner /models /workspace /tmp/perf-ws /tmp/perf-state
 
 # ---- 执行入口与结果归一化（本仓库自有代码）-------------------------------------
-COPY run.sh run_perf.py result_mapping.py /runner/
+COPY run.sh run_perf.py result_mapping.py argus_progress.py /runner/
 
 # ---- vendored 工具（只读副本；本地改动见 tool/VENDORED.md）--------------------
 COPY tool /runner/tool
 
 # CRLF 归一到 LF：Windows 检出时 *.py / *.sh 可能带 CRLF，带 CRLF 的 shebang 在
 # Linux 里会报 `/usr/bin/env: 'python3\r'`。在镜像里擦一遍比要求人人配 .gitattributes 稳。
-RUN sed -i 's/\r$//' /runner/run.sh /runner/run_perf.py /runner/result_mapping.py \
+RUN sed -i 's/\r$//' /runner/run.sh /runner/run_perf.py /runner/result_mapping.py /runner/argus_progress.py \
  && find /runner/tool -type f -name '*.py' -exec sed -i 's/\r$//' {} + \
  && chmod 0755 /runner/run.sh \
  && chown -R ${RUNNER_UID}:${RUNNER_GID} /runner
@@ -118,7 +118,7 @@ sys.exit(0 if v.startswith('3.1') else 1)"; \
     test -w /tmp/perf-ws; test -w /workspace/output; \
     test -f /runner/tool/prefix_bench.py; test -x /runner/run.sh; \
     python -c "import ast,sys; \
-[ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_perf.py','/runner/result_mapping.py','/runner/tool/prefix_bench.py')]"; \
+ [ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_perf.py','/runner/result_mapping.py','/runner/argus_progress.py','/runner/tool/prefix_bench.py')]"; \
     id -u | grep -qx "${RUNNER_UID}"
 
 WORKDIR /workspace

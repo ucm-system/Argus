@@ -444,6 +444,8 @@ export interface DeployLogQuery {
   /** 多容器 Pod 选哪条容器日志流；不传取第一条（默认容器优先） */
   container?: string
   offset?: number
+  /** 增量轮询回退重取已消费的最后 N 行（0..10）；用于 CR 原地改写的尾行 */
+  overlap?: number
   limit?: number
   /** 只取该 Pod 末尾 N 行（先看最新）；与 offset 互斥 */
   tail_lines?: number
@@ -993,6 +995,25 @@ export interface LogChunk {
   text: string
   offset?: number
   coverage?: string | null
+}
+
+/** runner 侧进度适配器写出的当前进度帧（独立于日志字节流）。 */
+export interface RunnerProgress {
+  version: number
+  label: string
+  percent: number
+  /** 当前已渲染的行（不含 ANSI）；AISBench 双行 ProgressBar 为进度 + 统计两行 */
+  rows: string[]
+  updated_at?: string
+  done: boolean
+}
+
+/** `GET /api/v1/tasks/{task_id}/runners/{seq}/progress`：progress=null 表示尚未产出。 */
+export interface RunnerProgressResponse {
+  task_id: string
+  attempt_no: number
+  runner_seq: number
+  progress: RunnerProgress | null
 }
 
 /** `GET /api/v1/me`（dev 模式：`Authorization: Bearer <subject>`）。 */

@@ -153,7 +153,7 @@ curl -sS -X POST "$ARGUS/api/v1/tasks?dry_run=true"   -H "Authorization: Bearer 
 ### 怎么找信息
 
 - **看结果**：左侧选择 Runner，右侧默认展示主结果；HTML / CSV / JSON 可切换，JSON 指标可搜索。
-- **看日志**：失败 Task 自动打开失败 Runner 的日志，运行中 Task 自动跟随活动 Runner。宽日志横向滚动，TQDM 进度只保留最后一次刷新。
+- **看日志**：失败 Task 自动打开失败 Runner 的日志，运行中 Task 自动跟随活动 Runner。AISBench 等 Runner 的 tqdm 进度会显示在日志上方的实时进度卡（进度条 + 原始统计行），不把每次刷新写成日志；原始日志仍按行分页，TQDM 兜底折叠只保留最后一次刷新。
 - **看文件**：只显示当前 Runner 的文件，可搜索、按类型筛选和分页；不会再混入其它 Runner 的目录。
 - **看部署日志**：选择 deploy Runner → 日志 → 服务 Pod 日志，可按 Pod / 容器切换，并查看重启与日志缺口。
 
