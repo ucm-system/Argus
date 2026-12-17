@@ -49,12 +49,41 @@ func TestFailureFromOutcomeCodes(t *testing.T) {
 			wantCode: domain.CodeExecutorPodError, wantRetry: true, wantReason: "Evicted", wantExit: 137,
 		},
 		{
-			name: "OOMKilled + exit 137 → EXECUTOR_POD_ERROR",
+			name: "OOMKilled + exit 137 → EXECUTOR_OOM_KILLED",
 			out: ports.JobOutcome{
 				Phase: "failed", ExitCode: ec(137), K8sReason: "OOMKilled",
 				Message: "EXECUTOR_POD_ERROR: OOMKilled",
 			},
-			wantCode: domain.CodeExecutorPodError, wantRetry: true, wantReason: "OOMKilled", wantExit: 137,
+			wantCode: domain.CodeExecutorOOMKilled, wantRetry: true, wantReason: "OOMKilled", wantExit: 137,
+			wantMessage: "resources.memory",
+		},
+		{
+			// issue #284 评审：exit=137 + reason=Error/空 的 fallback 也要归 OOM。
+			name: "exit137 reason=Error fallback → EXECUTOR_OOM_KILLED",
+			out: ports.JobOutcome{
+				Phase: "failed", ExitCode: ec(137), K8sReason: "Error",
+				Message: "RUNNER_NONZERO_EXIT: container killed",
+			},
+			wantCode: domain.CodeExecutorOOMKilled, wantRetry: true, wantReason: "OOMKilled", wantExit: 137,
+			wantMessage: "resources.memory",
+		},
+		{
+			name: "exit137 empty reason fallback → EXECUTOR_OOM_KILLED",
+			out: ports.JobOutcome{
+				Phase: "failed", ExitCode: ec(137),
+				Message: "RUNNER_NONZERO_EXIT: exit 137",
+			},
+			wantCode: domain.CodeExecutorOOMKilled, wantRetry: true, wantReason: "OOMKilled", wantExit: 137,
+			wantMessage: "内存不足",
+		},
+		{
+			// reason=OOMKilled 但 exit!=137：不是 cgroup OOM，留在 PodError。
+			name: "OOMKilled + exit1 → EXECUTOR_POD_ERROR",
+			out: ports.JobOutcome{
+				Phase: "failed", ExitCode: ec(1), K8sReason: "OOMKilled",
+				Message: "EXECUTOR_POD_ERROR: OOMKilled",
+			},
+			wantCode: domain.CodeExecutorPodError, wantRetry: true, wantReason: "OOMKilled", wantExit: 1,
 		},
 		{
 			// Pod 异常但没有退出码（旧行为已对，锁住别回退）。

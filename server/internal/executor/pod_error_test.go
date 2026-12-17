@@ -5,11 +5,13 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 )
 
-// TestPodErrorClassification 是票 #22 的验收：
-//   - Evicted / OOMKilled → EXECUTOR_POD_ERROR，且 K8s 原文原因保留；
+// TestPodErrorClassification 是票 #22 / #284 的验收：
+//   - Evicted / 启动期 runtime 故障 → EXECUTOR_POD_ERROR；运行中 OOMKilled/exit137 → EXECUTOR_OOM_KILLED；
+//     K8s 原文原因保留；
 //   - Unschedulable **不许**判失败（仍留排队态：classifyOutcome 返回 terminal=false）。
 func TestPodErrorClassification(t *testing.T) {
 	t.Run("evicted → EXECUTOR_POD_ERROR", func(t *testing.T) {
@@ -37,7 +39,7 @@ func TestPodErrorClassification(t *testing.T) {
 		}
 	})
 
-	t.Run("oomkilled → EXECUTOR_POD_ERROR", func(t *testing.T) {
+	t.Run("oomkilled → EXECUTOR_OOM_KILLED", func(t *testing.T) {
 		pod := &corev1.Pod{Status: corev1.PodStatus{
 			ContainerStatuses: []corev1.ContainerStatus{{
 				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
@@ -46,8 +48,11 @@ func TestPodErrorClassification(t *testing.T) {
 			}},
 		}}
 		out, terminal := classifyOutcome(nil, pod, time.Unix(1_700_000_000, 0))
-		if !terminal || OutcomeCode(*out) != CodeExecutorPodError {
+		if !terminal || OutcomeCode(*out) != CodeExecutorOOMKilled {
 			t.Fatalf("out = %+v code=%q", out, OutcomeCode(*out))
+		}
+		if !strings.Contains(out.Message, "resources") {
+			t.Fatalf("OOM message 应提示调大 resources: %q", out.Message)
 		}
 		if out.K8sReason != "OOMKilled" {
 			t.Fatalf("K8sReason = %q", out.K8sReason)
@@ -80,6 +85,84 @@ func TestPodErrorClassification(t *testing.T) {
 		out, terminal := classifyOutcome(nil, pod, time.Unix(1_700_000_000, 0))
 		if !terminal || OutcomeCode(*out) != CodeRunnerNonZeroExit {
 			t.Fatalf("out = %+v code=%q（不应被 Pod 错误码吞掉）", out, OutcomeCode(*out))
+		}
+	})
+}
+
+// issue #284 评审：exit=137 fallback、LastTerminationState、以及启动期/非 OOM reason 的边界。
+func TestPodOOMKilledFallbackAndLastTerminationState(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	for _, reason := range []string{"", "Error"} {
+		t.Run("exit137 fallback reason="+reason, func(t *testing.T) {
+			pod := &corev1.Pod{Status: corev1.PodStatus{
+				ContainerStatuses: []corev1.ContainerStatus{{
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 137, Reason: reason,
+					}},
+				}},
+			}}
+			out, terminal := classifyOutcome(nil, pod, now)
+			if !terminal || OutcomeCode(*out) != CodeExecutorOOMKilled || out.K8sReason != "OOMKilled" {
+				t.Fatalf("exit=137 reason=%q 应归 OOM: terminal=%v out=%+v code=%q", reason, terminal, out, OutcomeCode(*out))
+			}
+			if !strings.Contains(out.Message, "resources.memory") {
+				t.Fatalf("OOM message 应提示调大 resources.memory: %q", out.Message)
+			}
+		})
+	}
+
+	t.Run("OOMKilled with exit!=137 stays pod error", func(t *testing.T) {
+		pod := &corev1.Pod{Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{{
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					ExitCode: 1, Reason: "OOMKilled",
+				}},
+			}},
+		}}
+		out, terminal := classifyOutcome(nil, pod, now)
+		if !terminal || OutcomeCode(*out) != CodeExecutorPodError || out.K8sReason != "OOMKilled" {
+			t.Fatalf("OOMKilled + exit=1 不应归 OOM: %+v code=%q", out, OutcomeCode(*out))
+		}
+	})
+
+	t.Run("Evicted with exit137 stays pod error", func(t *testing.T) {
+		pod := &corev1.Pod{Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{{
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					ExitCode: 137, Reason: "Evicted",
+				}},
+			}},
+		}}
+		out, terminal := classifyOutcome(nil, pod, now)
+		if !terminal || OutcomeCode(*out) != CodeExecutorPodError || out.K8sReason != "Evicted" {
+			t.Fatalf("Evicted 不应归 OOM: %+v code=%q", out, OutcomeCode(*out))
+		}
+	})
+
+	failedJob := &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
+		Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded",
+	}}}}
+	crashLoop := &corev1.Pod{Status: corev1.PodStatus{
+		ContainerStatuses: []corev1.ContainerStatus{{
+			RestartCount: 1,
+			State:        corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				ExitCode: 137, Reason: "OOMKilled",
+			}},
+		}},
+	}}
+	t.Run("lastState OOMKilled with Job failed", func(t *testing.T) {
+		out, terminal := classifyOutcome(failedJob, crashLoop, now)
+		if !terminal || OutcomeCode(*out) != CodeExecutorOOMKilled || out.K8sReason != "OOMKilled" {
+			t.Fatalf("LastTerminationState OOMKilled 应归 OOM: terminal=%v out=%+v code=%q", terminal, out, OutcomeCode(*out))
+		}
+		if !strings.Contains(out.Message, "resources.memory") {
+			t.Fatalf("OOM message 应提示 resources.memory: %q", out.Message)
+		}
+	})
+	t.Run("lastState OOMKilled but Job still active is not terminal", func(t *testing.T) {
+		if out, terminal := classifyOutcome(&batchv1.Job{}, crashLoop, now); terminal {
+			t.Fatalf("Job 未终态时不能凭 LastTerminationState 提前判失败: %+v", out)
 		}
 	})
 }

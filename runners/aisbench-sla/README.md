@@ -13,7 +13,7 @@
 工具的搜索策略是「预检 → 指数阶梯 → 二分收敛」：
 
 ```text
-预检（并发=1）    不达标即判「阈值与能力矛盾」，退出码 2
+预检（并发=1）    实际阈值越线才判「阈值与能力矛盾」；进程异常/指标无数据标 `preflight_unevaluable` 并指向点日志
 阶梯（start ×2）  直到某点不达标或到 --max
 二分（lo, hi）    收敛到 lo//8 或 --tolerance，最多 --max-bisect 次
 预算              --max-probes 限制总探测点数
@@ -217,8 +217,10 @@ SLA 搜索天然是多点数据（预检 + 指数阶梯 + 二分），平台长�
 |---|---|---|---|
 | 单组工具退出码 `0`（找到可行并发；含到上限仍达标的 `max_unbounded`） | `0` | `succeeded` | — |
 | 多组中至少一组工具退出码 `0` 且摘要有效（其他组失败） | `0` | `succeeded` | —（失败组进 `notes`） |
-| 工具退出码 `2`（预检：并发=1 就不达标） | `1` | `failed` | `SLA_PRECHECK_FAILED` |
-| 工具退出码 `3`（没有任何并发点达标） | `1` | `failed` | `SLA_NO_FEASIBLE_CONCURRENCY` |
+| 工具退出码 `2`（预检：并发=1 的指标实际越线） | `1` | `failed` | `SLA_PRECHECK_FAILED` |
+| 工具退出码 `2` 但摘要 status=`preflight_unevaluable`（进程异常退出/指标无数据，无法判定） | `1` | `failed` | `RUNNER_NONZERO_EXIT`（提示查看点日志，不提示放宽 SLA） |
+| 工具退出码 `3`（没有任何并发点达到 SLA 阈值） | `1` | `failed` | `SLA_NO_FEASIBLE_CONCURRENCY` |
+| 工具退出码 `3` 且摘要 status=`unevaluable`（起始点进程异常/指标无数据） | `1` | `failed` | `RUNNER_NONZERO_EXIT`（提示查看点日志，不提示放宽 SLA） |
 | 工具退出码 `1`（参数/执行错误，如缺 `--sla`、`--work-path` 不存在、ais_bench 起不来） | `1` | `failed` | `RUNNER_NONZERO_EXIT` |
 | 工具被信号终止 / OOM / 解释器缺失 | `1` | `failed` | `RUNNER_NONZERO_EXIT` |
 | 工具退出码 `0` 但 `sla_summary.json` **缺失/损坏/空/没有 points**，或只做了 dry-run | `1` | `failed` | `RESULT_INVALID` |
@@ -541,8 +543,8 @@ ais_bench 的逐点产物在 `sla_out/`。实测一次 3 点真跑（`--data_num
 | 成功路径 | `--request_rate=0`，`start=1 max=4` | 退出码 0、`status=succeeded`、六项指标的 name/unit/statistic/labels、artifacts 齐全、`sla_max_concurrency == max_ok_concurrency`（没有降级点） |
 | 并发压不满 → 降级 | `--request_rate=0.05`（在飞量被频率卡在 1） | 退出码 0 但 `sla_max_concurrency < max_ok_concurrency`、`notes` 有「并发点降级」、`sla_points.csv` 里有 `degraded=true` 的行 |
 | metrics_info（两个端点） | 起**两个** mock vLLM，`metrics_info` 指两者，stub 同时推流量 | 退出码 0；`labels.endpoint` 覆盖 2 个端点且聚合那条仍在；`sla_summary.points[].hit_rate_by_endpoint` 齐；`workload.metrics_info` 有值；`result.html` 出「按 metrics 端点」表 |
-| 退出码 2 | `--start=2` + `STUB_FAIL_AT=1`（预检点失败） | Runner 退出码 1、`error.code=SLA_PRECHECK_FAILED`、`detail.tool_status=preflight_failed` |
-| 退出码 3 | `--start=1` + `STUB_FAIL_AT=1`（首个探测点失败） | Runner 退出码 1、`error.code=SLA_NO_FEASIBLE_CONCURRENCY`、`detail.tool_status=none_passed` |
+| 执行/指标不可判定（原工具退出码 2 场景） | `--start=2` + `STUB_FAIL_AT=1`（预检点进程异常/无指标） | Runner 退出码 1、`error.code=RUNNER_NONZERO_EXIT`、`detail.tool_status=preflight_unevaluable`；提示查看点日志，不提示放宽 SLA |
+| 执行/指标不可判定（原工具退出码 3 场景） | `--start=1` + `STUB_FAIL_AT=1`（首个探测点进程异常/无指标） | Runner 退出码 1、`error.code=RUNNER_NONZERO_EXIT`、`detail.tool_status=unevaluable`；不误报 `SLA_NO_FEASIBLE_CONCURRENCY` |
 | 多行 JSONL（两组） | 同一输入文件写两行，不同 SLA / `max` | Runner 退出码 0；`sla_out/g1`、`g2` 各有摘要；metrics 的 `labels.group` 覆盖 {1,2} 且不撞键；`result.csv` 首列 `group` 有两组；`result.html` 出结论速览与两组；组 2 使用独立 `argus-g2` work_path |
 
 另外整轮用 `ENDPOINT_API_KEY=sk-test-SECRET123` 跑，最后 `grep -r` 产物目录与 `work_path`：

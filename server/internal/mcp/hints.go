@@ -96,8 +96,13 @@ var errorHints = map[string]Hint{
 	},
 	"EXECUTOR_POD_ERROR": {
 		Code: "EXECUTOR_POD_ERROR", Retryable: true,
-		NextAction: "看 k8s_reason（OOM/Evicted/NodeLost/StartError），换节点或调 resources 后重新提交",
-		Hint:       "Pod 级异常不是测试失败；码级可重试以附录 D 为准（换节点/重调度后可能成功）",
+		NextAction: "看 k8s_reason（Evicted/NodeLost/StartError 等），换节点或检查启动期 runtime 故障后重新提交",
+		Hint:       "Pod 级异常不是测试失败；启动期 runtime 故障/驱逐归此码，码级可重试以附录 D 为准",
+	},
+	"EXECUTOR_OOM_KILLED": {
+		Code: "EXECUTOR_OOM_KILLED", Retryable: true,
+		NextAction: "调大 Runner 的 resources.memory 后重新提交或整 Task retry；不要只重试相同资源",
+		Hint:       "运行中容器被 cgroup OOM 杀（OOMKilled 或 exit=137 fallback），不是测试断言失败；码级可重试以附录 D 为准",
 	},
 	"IMAGE_PULL_FAILED": {
 		Code: "IMAGE_PULL_FAILED", Retryable: true,

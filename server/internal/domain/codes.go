@@ -30,7 +30,10 @@ const (
 	CodeExecutorUnavailable     = "EXECUTOR_UNAVAILABLE"
 	// CodeExecutorPodError 是 Pod 侧异常终止（Evicted / OOMKilled / 节点驱逐等）：
 	// 平台侧错误（附录 D：可重试=是），detail.k8s_reason 保留 K8s 原文原因。
-	CodeExecutorPodError    = "EXECUTOR_POD_ERROR"
+	CodeExecutorPodError = "EXECUTOR_POD_ERROR"
+	// CodeExecutorOOMKilled 是运行中容器被 cgroup OOM 杀（K8s reason=OOMKilled）：
+	// 独立归类便于提示调大 resources.memory（issue #284）；平台侧错误、可重试。
+	CodeExecutorOOMKilled   = "EXECUTOR_OOM_KILLED"
 	CodeImagePullFailed     = "IMAGE_PULL_FAILED"
 	CodeMountUnavailable    = "MOUNT_UNAVAILABLE"
 	CodeExportInvalid       = "EXPORT_INVALID"
@@ -83,6 +86,7 @@ var retryableByCode = map[string]bool{
 	CodeResourceExhausted:        true,
 	CodeExecutorUnavailable:      true,
 	CodeExecutorPodError:         true, // 附录 D：可重试=是（换节点/重调度后可能成功）
+	CodeExecutorOOMKilled:        true, // 内存不足：调大 resources 后重试可能成功
 	CodeImagePullFailed:          true,
 	CodeEndpointUnreachable:      true,
 	CodePrecheckFailed:           true,

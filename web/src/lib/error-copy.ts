@@ -81,8 +81,13 @@ const COPY: Record<string, ErrorCopy> = {
   },
   EXECUTOR_POD_ERROR: {
     stage: '执行环境异常退出',
-    explain: '执行容器在集群侧异常退出（如被驱逐或内存不足），不是测试本身的问题',
+    explain: '执行容器在集群侧异常退出（如被驱逐或启动期运行时故障），不是测试本身的问题',
     next: '确认集群侧原因',
+  },
+  EXECUTOR_OOM_KILLED: {
+    stage: '执行容器内存不足',
+    explain: '执行容器在运行中内存不足被系统终止（OOMKilled），不是测试本身的问题',
+    next: '调大 Runner 的 resources.memory 后重新提交或重试',
   },
   CANCELED: {
     stage: 'Task 已取消',
