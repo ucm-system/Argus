@@ -1,0 +1,92 @@
+name: evalscope-acc
+version: 1.0.0
+display_name: EvalScope 精度测试
+description: |
+  用 EvalScope（固定 1.16.0）对已在线的 OpenAI 兼容服务做精度评测，输出各数据集与子集的分数、样本数、原始预测和报告。只报告指标，不判定是否达标；阈值由下游根据 `metrics` 中的 `accuracy` 等分数自行判断。
+
+  输入为 JSONL：每个非空行是一条独立实验组，按出现顺序从 1 编号为 `group`；空白行与 `#` 开头的注释行跳过。每行必须包含 `datasets`（必填，数组，支持：`aime24`、`aime25`、`aime26`、`arc`、`arc_agi_2`、`ceval`、`cmath`、`cmmlu`、`general_fc`、`gpqa_diamond`、`gsm8k`、`longbench_v2`、`mmlu`），其余字段各自独立套默认值。也可以写挂载卷里的仓库目录名（`ai2_arc`、`arc-agi-2`、`GeneralFunctionCall-Test`、`LongBench-v2`），会自动归一为对应 benchmark。`dataset_base_path` 默认 `/mnt/private/dataset/evalscope`；`batch_size` 默认 8；`limit` 默认 0（全部样本，>0 时每个数据集/子集最多取 N 条，适合冒烟）；`ignore_errors` 默认 true（单条请求失败不中止其余样本）。`extra_info` 会原样记录在结果元数据中。示例：`{"datasets":["gsm8k"],"batch_size":8,"limit":0}`。
+
+  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`；鉴权用 Task secrets 的 `ENDPOINT_API_KEY`（可选，不提供时以无鉴权运行）。Runner 镜像已自包含 EvalScope 与全部运行依赖，运行期强制离线（HF/ModelScope/Transformers 离线开关），不会下载模型、分词器或数据集；数据必须已由共享存储挂载到 `dataset_base_path/<数据集目录>`。本 Runner 不保存到旧 Jenkins 的 Mongo 库，也不写入数据集目录；产物写入 `AG_OUTPUT_DIR`：`result.json`、`result.csv`、`result.html`、`evaluation_summary.csv`、`logs/` 与 `evalscope_out/`（原始 reports、predictions、reviews、configs）。多行输入时每组产物隔离在 `evalscope_out/g<组>/`。`chinese_simpleqa` 因判分强依赖 LLM-as-judge、旧流水线也未配置 judge，未纳入纯离线集合。
+
+role: test
+
+# 单个数据集/样本失败不该终止整个 Task：其他数据集的结果仍然有效。
+# 只有 pre_check 角色才必须 abort_task（§7.3）。
+on_failure: continue
+
+entry: ["/runner/run.sh"]
+input_format: jsonl
+
+# 镜像由 CI 构建产出（runner.yml，tag = 本文件 version）。平台与任何运行环境都不 build（§6.2）。
+image: ghcr.io/ucm-system/argus-runner-evalscope-acc:1.0.0
+
+resources:
+  cpu: "4"
+  memory: "8Gi"
+  shm: "1Gi"
+  gpu: { resource: nvidia.com/gpu, count: 0 }
+
+concurrency:
+  endpoint_exclusive: false
+
+# 数据集由平台共享挂载提供（/mnt/private/dataset/evalscope），Runner 不声明 mounts：
+# 路径是不透明字符串，可通过 dataset_base_path 覆盖；运行期只读数据集，不写入源目录。
+mounts: []
+
+exports: []
+# 被测服务地址、模型名由平台以公共参数环境变量注入（§5.4.1）。
+consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME]
+
+parameters:
+  - name: datasets
+    type: array
+    required: true
+    description: |
+      要评测的数据集名数组（每行必填、不能为空）。支持：aime24、aime25、aime26、arc、arc_agi_2、ceval、cmath、cmmlu、general_fc、gpqa_diamond、gsm8k、longbench_v2、mmlu；也接受挂载目录别名 ai2_arc、arc-agi-2、GeneralFunctionCall-Test、LongBench-v2。重复项会去重；不支持的名字会在开跑前以 VALIDATION_ERROR 拒绝。
+    example: ["gsm8k"]
+
+  - name: dataset_base_path
+    type: string
+    required: false
+    default: /mnt/private/dataset/evalscope
+    description: |
+      本地数据集根目录（容器内绝对路径）。默认跟随平台 dataset 卷内的 /mnt/private/dataset/evalscope；每个数据集对应其下的同名目录（也兼容仓库名别名）。Runner 只读该目录，并在 /tmp 构造符号链接视图避免修改源数据。
+    example: /mnt/private/dataset/evalscope
+
+  - name: batch_size
+    type: integer
+    required: false
+    default: 8
+    description: EvalScope 的并发批量大小（--eval-batch-size），必须为正整数；默认 8。
+    example: 8
+
+  - name: limit
+    type: integer
+    required: false
+    default: 0
+    description: 每个子集最多评测多少条样本（--limit）；0（默认）= 全部样本，>0 适合冒烟或快速验证。
+    example: 0
+
+  - name: ignore_errors
+    type: boolean
+    required: false
+    default: true
+    description: 是否为 EvalScope 传 --ignore-errors；true（默认）时单条请求失败继续其余样本，失败数记入 notes。
+    example: true
+
+  - name: extra_info
+    type: string
+    required: false
+    default: ""
+    description: 额外标识信息，原样记录在 result.json 的 workload / metadata 中，便于结果溯源；不参与评测。
+    example: ""
+
+# 运行期读取的环境变量（§12.4）：只声明，不绑定。凭据只走环境变量，不进参数文件、不进 argv。
+env:
+  ENDPOINT_API_KEY:
+    required: false
+    secret: true
+    description: "被测服务的 Bearer token，只经环境变量注入并以 EVALSCOPE_API_KEY 传给 EvalScope；不写进 argv、不落盘。不提供时以 EMPTY 占位（无鉴权）运行。"
+
+# placeholder 必须与 input_format 同格式（D-67）：jsonl = 单行完整 JSON 对象。
+placeholder: '{"datasets":["gsm8k"],"batch_size":8,"limit":0,"ignore_errors":true}'

@@ -1,0 +1,228 @@
+{
+  "dataset_base": "/mnt/private/dataset/evalscope",
+  "limit": 1,
+  "datasets": [
+    {
+      "dataset": "aime24",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 2.7,
+      "requested": 1,
+      "succeeded": 1,
+      "errored": 0,
+      "metrics": 1,
+      "subsets": 0,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/aime24.json"
+      ],
+      "output": "/validation/aime24",
+      "checks": []
+    },
+    {
+      "dataset": "aime25",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 3.0,
+      "requested": 1,
+      "succeeded": 1,
+      "errored": 0,
+      "metrics": 1,
+      "subsets": 0,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/aime25.json"
+      ],
+      "output": "/validation/aime25",
+      "checks": []
+    },
+    {
+      "dataset": "aime26",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 3.2,
+      "requested": 1,
+      "succeeded": 1,
+      "errored": 0,
+      "metrics": 1,
+      "subsets": 0,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/aime26.json"
+      ],
+      "output": "/validation/aime26",
+      "checks": []
+    },
+    {
+      "dataset": "arc",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 3.1,
+      "requested": 2,
+      "succeeded": 2,
+      "errored": 0,
+      "metrics": 3,
+      "subsets": 2,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/arc.json"
+      ],
+      "output": "/validation/arc",
+      "checks": []
+    },
+    {
+      "dataset": "arc_agi_2",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 2.9,
+      "requested": 1,
+      "succeeded": 1,
+      "errored": 0,
+      "metrics": 2,
+      "subsets": 0,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/arc_agi_2.json"
+      ],
+      "output": "/validation/arc_agi_2",
+      "checks": []
+    },
+    {
+      "dataset": "ceval",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 19.3,
+      "requested": 52,
+      "succeeded": 52,
+      "errored": 0,
+      "metrics": 53,
+      "subsets": 52,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/ceval.json"
+      ],
+      "output": "/validation/ceval",
+      "checks": []
+    },
+    {
+      "dataset": "cmath",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 3.4,
+      "requested": 6,
+      "succeeded": 6,
+      "errored": 0,
+      "metrics": 7,
+      "subsets": 6,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/cmath.json"
+      ],
+      "output": "/validation/cmath",
+      "checks": []
+    },
+    {
+      "dataset": "cmmlu",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 4.1,
+      "requested": 67,
+      "succeeded": 67,
+      "errored": 0,
+      "metrics": 68,
+      "subsets": 67,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/cmmlu.json"
+      ],
+      "output": "/validation/cmmlu",
+      "checks": []
+    },
+    {
+      "dataset": "general_fc",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 2.8,
+      "requested": 1,
+      "succeeded": 1,
+      "errored": 0,
+      "metrics": 4,
+      "subsets": 0,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/general_fc.json"
+      ],
+      "output": "/validation/general_fc",
+      "checks": []
+    },
+    {
+      "dataset": "gpqa_diamond",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 2.8,
+      "requested": 1,
+      "succeeded": 1,
+      "errored": 0,
+      "metrics": 1,
+      "subsets": 0,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/gpqa_diamond.json"
+      ],
+      "output": "/validation/gpqa_diamond",
+      "checks": []
+    },
+    {
+      "dataset": "gsm8k",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 3.0,
+      "requested": 1,
+      "succeeded": 1,
+      "errored": 0,
+      "metrics": 1,
+      "subsets": 0,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/gsm8k.json"
+      ],
+      "output": "/validation/gsm8k",
+      "checks": []
+    },
+    {
+      "dataset": "longbench_v2",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 8.9,
+      "requested": 3,
+      "succeeded": 3,
+      "errored": 0,
+      "metrics": 4,
+      "subsets": 3,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/longbench_v2.json"
+      ],
+      "output": "/validation/longbench_v2",
+      "checks": []
+    },
+    {
+      "dataset": "mmlu",
+      "rc": 0,
+      "status": "succeeded",
+      "elapsed_s": 5.3,
+      "requested": 57,
+      "succeeded": 57,
+      "errored": 0,
+      "metrics": 58,
+      "subsets": 57,
+      "report_files": 1,
+      "native_reports": [
+        "evalscope_out/reports/mock-model/mmlu.json"
+      ],
+      "output": "/validation/mmlu",
+      "checks": []
+    }
+  ],
+  "failed": false
+}
