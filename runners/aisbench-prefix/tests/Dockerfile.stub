@@ -26,14 +26,14 @@ RUN groupadd -g ${RUNNER_GID} runner \
  && mkdir -p /runner /workspace/output /tmp/prefix-ws /tmp/prefix-state \
  && chown -R ${RUNNER_UID}:${RUNNER_GID} /runner /workspace /tmp
 
-COPY run.sh summarize.py report.py /runner/
+COPY run.sh summarize.py report.py argus_progress.py /runner/
 COPY tool /runner/tool
 COPY tests /runner/tests
 COPY tests/fixtures /runner/fixtures
 
 RUN pip install --no-cache-dir pandas requests
 
-RUN sed -i 's/\r$//' /runner/run.sh /runner/summarize.py /runner/tests/*.sh /runner/tests/*.py \
+RUN sed -i 's/\r$//' /runner/run.sh /runner/summarize.py /runner/report.py /runner/argus_progress.py /runner/tests/*.sh /runner/tests/*.py \
  && find /runner/tool /runner/tests -name '*.py' -exec sed -i 's/\r$//' {} + \
  && chmod 0755 /runner/run.sh /runner/tests/smoke.sh \
  && chown -R ${RUNNER_UID}:${RUNNER_GID} /runner

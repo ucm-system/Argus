@@ -1081,7 +1081,9 @@ paths:
 
         分页：`offset` 是所选 `(Pod,container)` 日志流里的行偏移，`limit` 是本次返回的行数上限；
         `truncated` 为 true 时用 `next_offset` 续读（`next_offset=0` 表示没有更多）。
-        `tail_lines` 只取该流末尾 N 行（"先看最新"）。
+        `tail_lines` 只取该流末尾 N 行（"先看最新"）。增量轮询可带 `overlap=N`：返回窗口从
+        `max(0, offset-N)` 开始（entry 的 `offset` 也按这个起点），用于刷新可能被 CR 原地改写的
+        最后一两行；旧调用方不传 `overlap` 时行为与行号坐标系不变（末尾 LF 仍保留既有空行语义）。
 
         **多容器 Pod** 每个容器一条日志流（`<pod>.<container>.log`），用 `container` 选流；
         `pods[].containers[]` 列出每个 Pod 已有日志的容器。`log_dir` 是日志目录相对 Task 目录的
@@ -1140,6 +1142,18 @@ paths:
           schema:
             type: integer
             minimum: 0
+            default: 0
+        - name: overlap
+          in: query
+          required: false
+          description: |
+            增量轮询时回退重取已消费的最后 N 行（0..10，默认 0）。用于 tqdm 这类在同一行
+            用 CR 刷新的进度：客户端据旧数据截掉该行后叠加本次返回即可原地更新，而不是追加重复行。
+            与 `tail_lines` 互斥（同时给出 → 400）。
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 10
             default: 0
         - name: limit
           in: query
@@ -1376,6 +1390,44 @@ paths:
               example: |
                 [2026-11-10T01:00:00Z] dataset loaded: /data/a
                 [2026-11-10T01:12:10Z] accuracy=0.812
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/tasks/{task_id}/runners/{seq}/progress:
+    get:
+      operationId: getTaskRunnerProgress
+      summary: runner 当前进度快照（缺省最新 attempt；独立于日志的小流量侧通道）
+      description: |
+        返回 AISBench 等 runner 侧适配器写出的最后一帧进度（`<runner-output>/.argus-progress.json`）。
+        这是独立于日志字节流的 UI 遥测：不走容器 stdout.log，因此不受 containerd 换行组帧、
+        64 KiB 日志分块和前端 2 MiB 预览预算影响，也不会把每个 `\r` 刷新变成一行历史日志。
+        `progress=null` 表示尚未出现进度（非适配 runner 或第一条进度还没写出），不是错误；
+        文件损坏/超限也按 null 处理。`percent` 是 0..100 的已校验整数，`rows` 是当前进度条的
+        已渲染文本行（最多 4 行，例如进度条 + AISBench 统计行），`done=true` 表示该条已结束。
+        原始 stdout/acc.log 仍保留完整日志，读这里不需要下载原始文件。
+      tags: [tasks]
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+        - $ref: '#/components/parameters/RunnerSeq'
+        - $ref: '#/components/parameters/AttemptQuery'
+      responses:
+        '200':
+          description: 当前进度（可为 null）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunnerProgressResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1634,6 +1686,39 @@ paths:
             text/plain:
               schema:
                 type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/tasks/{task_id}/attempts/{attempt_no}/runners/{seq}/progress:
+    get:
+      operationId: getAttemptRunnerProgress
+      summary: 指定 attempt 的 runner 当前进度快照
+      description: |
+        与 Task 级进度端点同构，按 `attempt_no` 权威定位；响应语义与
+        `RunnerProgressResponse` 完全一致。
+      tags: [attempts]
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+        - $ref: '#/components/parameters/AttemptNo'
+        - $ref: '#/components/parameters/RunnerSeq'
+      responses:
+        '200':
+          description: 当前进度（可为 null）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunnerProgressResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4215,6 +4300,56 @@ components:
         job:
           type: string
           example: argus-t-0001-1-3
+
+    RunnerProgress:
+      type: object
+      description: runner 当前进度帧（由 runner 侧适配器渲染并做小流量节流）。
+      required: [version, label, percent, rows, done]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        label:
+          type: string
+          maxLength: 120
+          description: 进度条标题（例如 Progress / Monitoring tasks progress）
+        percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        rows:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items:
+            type: string
+            maxLength: 2048
+          description: 已去 ANSI 的当前进度文本行；AISBench 双行 ProgressBar 通常为 2 行
+        updated_at:
+          type: string
+          description: 适配器写快照的 UTC 时间（ISO 8601）
+        done:
+          type: boolean
+          description: true 表示这一条进度已结束，保留最后一帧供页面展示
+
+    RunnerProgressResponse:
+      type: object
+      required: [task_id, attempt_no, runner_seq, progress]
+      additionalProperties: false
+      properties:
+        task_id:
+          type: string
+        attempt_no:
+          type: integer
+          minimum: 1
+        runner_seq:
+          type: integer
+          minimum: 1
+        progress:
+          oneOf:
+            - $ref: '#/components/schemas/RunnerProgress'
+            - type: 'null'
 
     RunnerPodSnapshot:
       type: object

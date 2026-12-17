@@ -1,5 +1,5 @@
 name: aisbench-prefix
-version: 0.3.1
+version: 0.3.2
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench 压测 OpenAI 兼容推理服务，测量不同输入长度、前缀重复率与并发下的 TTFT、TPOT、端到端时延、吞吐及前缀缓存命中率（按目标服务 `/metrics` 的 `vllm:prefix_cache_*` 计数器前后差分）。
@@ -22,7 +22,7 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.1
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.2
 
 resources:
   # 内存按数据集规模给：ais_bench 进程内 tokenize（list[int] ≈36B/token + 原文 ≈4B/token，

@@ -2,6 +2,11 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.8.6（2026-12-17）
+
+- AISBench 探测点子进程统一走共享进度适配器 `argus_progress.py`：PTY 下维护 tqdm 当前进度并写 `$AG_OUTPUT_DIR/.argus-progress.json`，stdout / 点日志只保留普通日志与最终进度行，不再产生逐 revision 的行洪泛。
+- 超时仍按进程树终止；`version` / `image` tag 同步升到 0.8.6。
+
 ## 0.8.5（2026-12-17）
 
 - 多行 JSONL：**每行 = 一个独立实验组**（空行与 `#` 注释行跳过；原文件行号、组号均为 1-based）。开跑前整体预检每行的 JSON 合法性、对象类型、白名单字段、必填项、类型/范围/跨字段（`start ≤ max`、`repeat_rate` 范围等）与 SLA 语法；任一行非法写 `result.json(status=failed, error.code=VALIDATION_ERROR)` 并 `exit 2`，错误消息带原文件行号与组号。空输入保持原有必填校验行为，CLI 公共参数（`--url`/`--model_name`/`--model_path`）仍全局生效。

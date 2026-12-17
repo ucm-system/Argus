@@ -25,6 +25,7 @@
 """
 
 import argparse
+import codecs
 import csv
 import json
 import os
@@ -40,6 +41,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import result_mapping
+import argus_progress
 
 SCHEMA_VERSION = "2.0"
 RUNNER_NAME = "aisbench-perf"
@@ -837,9 +839,18 @@ def run_with_timeout(cmd: list, log_path: str, timeout: int, stream: bool,
                      env: dict = None) -> tuple:
     """跑一条命令，返回 (returncode, timed_out)。日志同时落盘（始终）与打屏（stream）。"""
     started = time.time()
+    progress_file = argus_progress.default_progress_file(
+        os.environ.get("AG_OUTPUT_DIR", "")
+        or os.path.dirname(os.path.dirname(os.path.abspath(log_path)))
+    )
+    argus_progress.clear_progress(progress_file)
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write("\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
+        handle.flush()
+    wrapped = argus_progress.wrap_command(cmd, progress_file, raw_log=log_path)
     try:
         proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            wrapped, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             bufsize=0,
             start_new_session=True,
             env=env,
@@ -854,53 +865,44 @@ def run_with_timeout(cmd: list, log_path: str, timeout: int, stream: bool,
         return 126, False
 
     timed_out = False
-    with open(log_path, "a", encoding="utf-8") as handle:
-        handle.write("\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
-        handle.flush()
-        try:
-            timed_out = _pump_until_exit(proc, handle, started, timeout, stream)
-        except KeyboardInterrupt:
-            _terminate_group(proc)
-            raise
-        finally:
-            if proc.stdout:
-                proc.stdout.close()
-            proc.wait()
-        if timed_out:
+    try:
+        timed_out = _pump_until_exit(proc, None, started, timeout, stream)
+    except KeyboardInterrupt:
+        _terminate_group(proc)
+        raise
+    finally:
+        if proc.stdout:
+            proc.stdout.close()
+        proc.wait()
+    if timed_out:
+        with open(log_path, "a", encoding="utf-8") as handle:
             handle.write("\n[aisbench-perf] 超时 %ss，已终止进程组\n" % timeout)
     return proc.returncode, timed_out
 
 
 def _pump_until_exit(proc, handle, started: float, timeout: float, stream: bool) -> bool:
-    """把子进程输出搬到日志里，直到它退出或超时。返回是否超时。
+    """把子进程输出搬走，直到它退出或超时。返回是否超时。
 
-    **不要用 ``for line in proc.stdout``** —— 这个写法会阻塞在 readline 上直到子进程
-    产出一行，期间循环体里的超时判断根本不执行。ais_bench 在长压测里可以几分钟一行都
-    不输出，于是 `run_timeout` 形同虚设（实测 run_timeout=2、桩睡 30s 时整跑 32s 才结束）。
+    现在 proc 是 Argus 进度适配器：它的 stdout 只包含普通日志与最终进度行，
+    CR/ANSI 进度由适配器写独立快照，不再落进 stdout.log。handle 可为 None
+    （原始字节已由适配器 --raw-log 直接写 log_path）；测试仍可传入 handle。
 
-    实现：后台线程按块读管道，主线程只按 deadline 等；无论子进程静默多久，到点即终止
-    整个进程组。用线程而不是 select，是因为 **Windows 的 select 不支持管道**
-    （WinError 10093），而本地冒烟就跑在 Windows 上——那种写法在 Linux 容器里没事，
-    本地却会静默走错分支。线程方案在两边一致。
+    后台线程按块读管道、主线程只按 deadline 等，避免 readline 阻塞超时判断；
+    Windows 没有管道 select，所以线程方案在本地与 Linux 容器一致。
     """
     deadline = started + timeout if timeout > 0 else None
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
 
     def _emit(text: str) -> None:
-        # 统一换行：Windows 上子进程管道给出的是 \r\n，而 handle 是文本模式
-        # （newline=None 会把 \r 也当换行）——直接写会每行多出一个空行，
-        # 日志体积翻倍、可读性也差。Linux 容器里本来是 \n，归一化对它是恒等变换。
-        if os.linesep != "\n":
-            text = text.replace("\r\n", "\n")
-        handle.write(text)
-        handle.flush()
+        if handle is not None:
+            # 老调用方（含 test_log_stream）直接传文本 handle：Windows 上子进程
+            # 给的是 CRLF，文本模式再翻译一次 LF 会造出空行；这里只对 handle 归一。
+            if os.linesep != "\n":
+                text = text.replace("\r\n", "\n")
+            handle.write(text)
+            handle.flush()
         if stream:
-            # 打屏要清理控制字符：ais_bench/tqdm 用 \r 原地刷新进度条，
-            # 平台日志框按行渲染，\r 会让 `0%|…\r…100%|…` 糊成一长串乱码。
-            # 日志文件仍保留原文（上面已写）。
-            text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)  # ANSI 颜色
-            for piece in text.split("\r"):
-                if piece.strip():
-                    sys.stdout.write(piece.rstrip() + "\n")
+            sys.stdout.write(text)
             sys.stdout.flush()
 
     fd = proc.stdout.fileno()
@@ -910,8 +912,11 @@ def _pump_until_exit(proc, handle, started: float, timeout: float, stream: bool)
             while True:
                 chunk = os.read(fd, 65536)
                 if not chunk:
+                    tail = decoder.decode(b"", final=True)
+                    if tail:
+                        _emit(tail)
                     break
-                _emit(chunk.decode("utf-8", errors="replace"))
+                _emit(decoder.decode(chunk, final=False))
         except (OSError, ValueError):
             # 管道被关闭（进程已被杀）：正常退出
             pass
@@ -1463,9 +1468,18 @@ def run_prefix_mode(cfg: dict, context: dict, output_dir: str, log_dir: str,
 def _run_prefix(cmd: list, log_path: str, timeout: int, stream: bool, env: dict) -> tuple:
     """跑 prefix_bench.py，复用 run_with_timeout 的日志/超时逻辑但注入 env。"""
     started = time.time()
+    progress_file = argus_progress.default_progress_file(
+        os.environ.get("AG_OUTPUT_DIR", "")
+        or os.path.dirname(os.path.dirname(os.path.abspath(log_path)))
+    )
+    argus_progress.clear_progress(progress_file)
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write("\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
+        handle.flush()
+    wrapped = argus_progress.wrap_command(cmd, progress_file, raw_log=log_path)
     try:
         proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            wrapped, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             bufsize=0,
             start_new_session=True, env=env,
         )
@@ -1475,16 +1489,14 @@ def _run_prefix(cmd: list, log_path: str, timeout: int, stream: bool, env: dict)
         return 126, False
 
     timed_out = False
-    with open(log_path, "a", encoding="utf-8") as handle:
-        handle.write("\n$ %s\n" % " ".join(shlex.quote(c) for c in cmd))
-        handle.flush()
-        try:
-            timed_out = _pump_until_exit(proc, handle, started, timeout, stream)
-        finally:
-            if proc.stdout:
-                proc.stdout.close()
-            proc.wait()
-        if timed_out:
+    try:
+        timed_out = _pump_until_exit(proc, None, started, timeout, stream)
+    finally:
+        if proc.stdout:
+            proc.stdout.close()
+        proc.wait()
+    if timed_out:
+        with open(log_path, "a", encoding="utf-8") as handle:
             handle.write("\n[aisbench-perf] 超时 %ss，已终止进程组\n" % timeout)
     return proc.returncode, timed_out
 

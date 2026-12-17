@@ -25,5 +25,7 @@
 # 均已在 openapi 实现，白名单保持为空。
 # 2026-12-13：#322 用户展示名目录 +1（GET /api/v1/users，07-api.md §2.4 认证表；
 # openapi 新增 UserDirectory schema 与 Me.display_name），已在 openapi 实现，白名单保持为空。
-design_endpoints=83
-sha256=72344512e872f2cc339c4331656aa7e5e8d68afa12b79d7f63a041e54a83a97c
+# 2026-12-17：tqdm 进度侧通道 +2（GET /api/v1/tasks/{task_id}/runners/{seq}/progress 与
+# attempt 级同款，07-api.md §5.2；独立于日志字节流），均已在 openapi 实现，白名单保持为空。
+design_endpoints=85
+sha256=41e3e1a9d3f10c826a0219c43f46e0a7f186880b18e0b7ee728cdde6e564fcc0

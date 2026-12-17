@@ -20,9 +20,10 @@ RUN pip install --no-cache-dir pyyaml jsonschema
 WORKDIR /workspace
 RUN mkdir -p /workspace/input /workspace/output /runner
 
-COPY run.sh agentx_runner.py runner.yaml /runner/
+COPY run.sh agentx_runner.py runner.yaml argus_progress.py /runner/
 COPY tests /runner/tests
-RUN chmod 0755 /runner/run.sh /runner/agentx_runner.py /runner/tests/smoke.sh \
+RUN sed -i 's/\r$//' /runner/run.sh /runner/agentx_runner.py /runner/argus_progress.py \
+ && chmod 0755 /runner/run.sh /runner/agentx_runner.py /runner/tests/smoke.sh \
  && chmod 0755 /runner/tests/*.py
 
 ENTRYPOINT ["bash", "/runner/tests/smoke.sh"]

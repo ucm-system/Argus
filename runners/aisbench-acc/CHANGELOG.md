@@ -2,6 +2,12 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 3.0.4（2026-12-17）
+
+- AISBench 子进程统一走共享进度适配器 `argus_progress.py`：在 PTY 中运行、维护 tqdm 当前行，并把进度快照写入 `$AG_OUTPUT_DIR/.argus-progress.json`。平台 stdout 只保留普通日志和最终进度行，不再把每个 `\r` 刷新拆成一行；`acc.log` 仍保留原始字节供排查。
+- 修复旧 `readline()` 要等换行才返回、导致 tqdm 进度一整段时间看不到的问题；超时仍可终止整个进程组。
+- 在 3.0.3 的数据集路径调整（`/mnt/private/dataset`）之上继续，`version` / `image` tag 升到 3.0.4。
+
 ## 3.0.3（2026-12-17）
 
 - 跟随平台 `argus-dataset` 卷的新挂载布局：NFS 导出根 `/private` 挂到容器内 `/mnt/private`，原先 `/data` 下的内容位于卷内 `dataset/` 子目录，即 `/mnt/private/dataset`。

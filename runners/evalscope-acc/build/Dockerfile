@@ -66,10 +66,10 @@ RUN set -eux; \
     python -m pip install --index-url "${PIP_INDEX_URL}" "evalscope==${EVALSCOPE_VERSION}"
 
 # Runner 自身代码。全部放 /runner（只读）。
-COPY run.sh run_evalscope.py /runner/
+COPY run.sh run_evalscope.py argus_progress.py /runner/
 # Windows 检出的 CRLF 会让 `#!/usr/bin/env bash` 变成 `bash\r`，启动即 "not found"。
 RUN set -eux; \
-    sed -i 's/\r$//' /runner/run.sh /runner/run_evalscope.py; \
+    sed -i 's/\r$//' /runner/run.sh /runner/run_evalscope.py /runner/argus_progress.py; \
     chmod +x /runner/run.sh /runner/run_evalscope.py
 
 # 运行期需要的可写目录（/tmp 由平台给可写卷；output/input 由平台挂载）。
@@ -83,7 +83,7 @@ RUN set -eux; \
     python -c "import evalscope; print('evalscope', evalscope.__version__)"; \
     python -c "import evalscope, sys; sys.exit(0 if evalscope.__version__ == '${EVALSCOPE_VERSION}' else 1)"; \
     evalscope --version; \
-    python -c "import ast; ast.parse(open('/runner/run_evalscope.py', encoding='utf-8').read())"; \
+    python -c "import ast; [ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_evalscope.py', '/runner/argus_progress.py')]"; \
     test -x /runner/run.sh
 
 WORKDIR /tmp

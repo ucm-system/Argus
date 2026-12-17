@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import importlib.util
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -324,7 +326,8 @@ expect_param_error("非对象行被拒", lambda: runner.load_params(str(not_obje
 
 cmd = runner.build_command(params(), "http://svc:8000/v1", "Qwen3-32B")
 check("命令含 profile 与端点类型", cmd[0] == "agentx" and "--endpoint-type" in cmd and "chat" in cmd)
-check("命令固定 --ui none", "--ui" in cmd and cmd[cmd.index("--ui") + 1] == "none")
+check("命令固定 --ui simple（tqdm 进度适配）",
+      "--ui" in cmd and cmd[cmd.index("--ui") + 1] == "simple")
 check("命令带语料与并发", "semianalysis_cc_traces_weka_062126" in cmd and "8" in cmd)
 check("命令总是带 --max-context-length",
       "--max-context-length" in cmd and cmd[cmd.index("--max-context-length") + 1] == "128000")
@@ -343,6 +346,48 @@ finally:
     os.environ.pop("ENDPOINT_API_KEY", None)
 
 check("extra_args 已移除（不再接受该字段）", "extra_args" not in runner.DEFAULTS)
+
+# agentx-harness 1.0.14 / AIperf TQDMProgressUI 的真实 bar_format：进度条在百分比之前。
+# 适配器应把 CR 重绘集中到一个进度快照，并把原始字节保留在 logs/agentx*.log。
+relay_root = tmp_params / "agentx-relay"
+(relay_root / "logs").mkdir(parents=True)
+relay_child = relay_root / "relay_child.py"
+relay_child.write_text(
+    "import sys, time\n"
+    "out = sys.stdout.buffer\n"
+    "out.write(b'before\\n'); out.flush()\n"
+    "for num, pct in ((500, 50), (1000, 100)):\n"
+    "    out.write(('\\rProfiling: %s/1,000 |###       | %3d%% [00:01<00:01]' % (format(num, ','), pct)).encode())\n"
+    "    out.flush(); time.sleep(0.03)\n"
+    "out.write(b'\\r\\n'); out.write(b'after\\n'); out.flush()\n",
+    encoding="utf-8",
+)
+relay_log = relay_root / "logs" / "agentx.log"
+old_out = os.environ.get("AG_OUTPUT_DIR")
+os.environ["AG_OUTPUT_DIR"] = str(relay_root)
+relay_captured = io.StringIO()
+try:
+    with contextlib.redirect_stdout(relay_captured):
+        relay_rc, relay_cancelled = runner.run_agentx(
+            [sys.executable, str(relay_child)], dict(os.environ), relay_log
+        )
+finally:
+    if old_out is None:
+        os.environ.pop("AG_OUTPUT_DIR", None)
+    else:
+        os.environ["AG_OUTPUT_DIR"] = old_out
+relay_text = relay_captured.getvalue()
+relay_raw = relay_log.read_bytes()
+relay_snapshot = json.loads((relay_root / ".argus-progress.json").read_text(encoding="utf-8"))
+check("run_agentx 经适配器退出码 0", relay_rc == 0 and not relay_cancelled)
+check("run_agentx stdout 无 CR 且保留普通日志",
+      "\r" not in relay_text and "before" in relay_text and "after" in relay_text
+      and "Profiling: 1,000/1,000" in relay_text)
+check("run_agentx 原始日志保留 CR 字节", b"\rProfiling:" in relay_raw
+      and b"before" in relay_raw and b"after" in relay_raw)
+check("run_agentx 写 done 进度快照",
+      relay_snapshot["done"] is True and relay_snapshot["percent"] == 100
+      and relay_snapshot["label"] == "Profiling" and len(relay_snapshot["rows"]) == 1)
 
 srv = runner.build_command(params(use_server_token_count=True), "u", "m")
 check("use_server_token_count 映射到 --use-server-token-count", "--use-server-token-count" in srv)

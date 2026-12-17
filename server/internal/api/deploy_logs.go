@@ -31,6 +31,8 @@ import (
 //     （默认容器 <pod>.log 优先，其余按容器名排序）。给了 container 但该 Pod 没有这条流 →
 //     404 NOT_FOUND detail.reason=container_not_found + available_containers[]；
 //   - offset 是所选 (Pod, container) 全文窗口的行偏移；limit 默认 200、上限 2000；
+//     overlap(0..10) 用于增量刷新 CR 原地改写的尾行：窗口起点回退 max(0, offset-overlap)，
+//     entry.offset 也按这个起点；tail_lines 与 offset/overlap 互斥；
 //     tail_lines 只取末尾 N 行（tail 不可续页），与 offset 同时给出 → 400。
 func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -94,12 +96,24 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 	if tailLines < 0 {
 		tailLines = 0
 	}
+	overlap := atoiDefault(q.Get("overlap"), 0)
+	if overlap < 0 {
+		overlap = 0
+	}
+	if overlap > 10 {
+		overlap = 10
+	}
 	if tailLines > 5000 {
 		tailLines = 5000
 	}
 	if tailLines > 0 && q.Get("offset") != "" {
 		fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
 			"offset 与 tail_lines 不可同时给出（两个窗口的行号基准不同）", nil, false)
+		return
+	}
+	if tailLines > 0 && overlap > 0 {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
+			"overlap 只用于按 offset 增量续读，不可与 tail_lines 同时给出", nil, false)
 		return
 	}
 
@@ -158,16 +172,23 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 	files := stream.files
 
 	var lines []string
+	windowStart := offset
 	if tailLines > 0 {
+		windowStart = 0
 		lines = tailLinesOf(files, tailLines)
 	} else {
-		lines = linesFromOffset(files, offset, limit)
+		// overlap>0：一块已有的末行可能在 CR 进度刷新里原地改写。增量读取时
+		// 回退 overlap 行重新取内容，前端用「截断旧尾 + 叠加新段」更新，而不是
+		// 只追加。没有 overlap 的旧调用方语义完全不变。
+		start := deployWindowStart(offset, overlap)
+		windowStart = start
+		lines = linesFromOffset(files, start, limit)
 	}
 	truncated := false
 	next := 0
 	if tailLines == 0 {
 		total := countLines(files)
-		next = offset + len(lines)
+		next = windowStart + len(lines)
 		truncated = next < total
 		if !truncated {
 			next = 0
@@ -182,7 +203,7 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 		"task_id":     taskID,
 		"attempt_no":  attemptNo,
 		"pods":        deployLogPods(pods, logsDir),
-		"entries":     deployLogEntriesFor(podParam, stream.container, offset, lines),
+		"entries":     deployLogEntriesFor(podParam, stream.container, windowStart, lines),
 		"gaps":        deployPodGaps(logsDir, podParam, snap),
 		"window":      window,
 		"truncated":   truncated,
@@ -1191,6 +1212,24 @@ func linesFromOffset(files []string, offset, limit int) []string {
 		end = len(lines)
 	}
 	return lines[offset:end]
+}
+
+// deployWindowStart 计算 full 窗口实际起点：offset 是客户端已消费到的行号，
+// overlap>0 时回退若干已消费行重取（用于 CR 原地改写的尾行刷新），限制为 0..10。
+func deployWindowStart(offset, overlap int) int {
+	if offset < 0 {
+		offset = 0
+	}
+	if overlap <= 0 {
+		return offset
+	}
+	if overlap > 10 {
+		overlap = 10
+	}
+	if overlap > offset {
+		return 0
+	}
+	return offset - overlap
 }
 
 // tailLinesOf 取末尾 N 行。

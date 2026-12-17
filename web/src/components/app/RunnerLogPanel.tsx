@@ -3,9 +3,11 @@ import { api } from '@/api'
 import type { DeployPod, RunnerExecution, TaskDetail } from '@/api/types'
 import { DeployLogsPanel } from '@/components/app/DeployLogsPanel'
 import { LogViewer, isLogNotReady } from '@/components/app/LogViewer'
+import { RunnerProgressCard } from '@/components/app/RunnerProgressCard'
 import { Segmented } from '@/components/ui/segmented'
 import { useInterval } from '@/hooks/useInterval'
 import { useLogTail } from '@/hooks/useLogTail'
+import { useRunnerProgress } from '@/hooks/useRunnerProgress'
 import { useAsync } from '@/hooks/useAsync'
 import { podPendingEvents, podPendingLines } from '@/lib/runner-pod'
 import { fileViewerUrl } from '@/lib/file-viewer'
@@ -17,6 +19,7 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
   const [source, setSource] = useState<'runner' | 'pods'>('runner')
   const isDeploy = runner.role === 'deploy'
   const runnerLive = live && (runner.status === 'running' || runner.status === 'preparing')
+  const progress = useRunnerProgress({ taskId: task.id, seq: runner.seq, live: runnerLive })
   const logs = useLogTail({
     streamKey: `${task.id}:${runner.seq}`,
     live: runnerLive && (!isDeploy || source === 'runner'),
@@ -53,6 +56,7 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
           options={[{ value: 'runner', label: 'Runner 日志' }, { value: 'pods', label: '服务 Pod 日志' }]}
         />
       ) : null}
+      {progress ? <RunnerProgressCard progress={progress} /> : null}
       {!isDeploy || source === 'runner' ? (
         <LogViewer
           text={logs.text}

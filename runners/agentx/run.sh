@@ -35,7 +35,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="1.0.24"
+VERSION="1.0.25"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 
 # 平台只把 /workspace/output 与 /tmp 开着写（execution §3.3）；产物目录建不出来就无从产出结果。

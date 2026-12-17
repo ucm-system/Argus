@@ -74,6 +74,7 @@ import type {
   Runner,
   RunnerExecution,
   RunnerPodSnapshot,
+  RunnerProgressResponse,
   SkipAccepted,
   RunnerListQuery,
   RunnerRole,
@@ -3515,6 +3516,14 @@ export const mockApi: Api = {
     return { text: chunk, offset: text.length, coverage: null }
   },
 
+  async getRunnerProgress(taskId: string, seq: number, query: { attempt?: number } = {}): Promise<RunnerProgressResponse> {
+    await delay(50)
+    const task = findTask(taskId)
+    const attemptNo = taskAttemptOf(task, query.attempt)
+    findRunner(task, seq, attemptNo)
+    return { task_id: taskId, attempt_no: attemptNo, runner_seq: seq, progress: null }
+  },
+
   /** #178：runner Pod 快照（mock）。pending → Pending Pod（按状态给 blocking 原因）；终态 → 无 Pod。 */
   async getRunnerPod(taskId: string, seq: number, opts: { attempt?: number } = {}): Promise<RunnerPodSnapshot> {
     await delay(60)
@@ -3655,16 +3664,20 @@ export const mockApi: Api = {
       lines.push(`${clock} [main] [mock] 新日志行 #${tick}（运行中，轮询追加）`)
     }
     const tail = query.tail_lines && query.tail_lines > 0 ? lines.slice(-query.tail_lines) : lines
+    const overlap = !query.tail_lines && query.overlap
+      ? Math.max(0, Math.min(10, query.overlap))
+      : 0
+    const start = query.tail_lines ? 0 : Math.max(0, offset - overlap)
     const limit = query.limit ?? 200
-    const slice = tail.slice(offset, offset + limit)
-    const next = offset + slice.length
+    const slice = tail.slice(start, start + limit)
+    const next = start + slice.length
     const entries: DeployLogEntry[] =
       slice.length > 0
         ? [
             {
               pod: target.name,
               container: '',
-              offset,
+              offset: start,
               line_count: slice.length,
               text: slice.join('\n'),
             },
