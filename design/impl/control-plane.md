@@ -588,7 +588,7 @@ var (
 | 4 | `runners[]` 数量 ∈ [0, 200]（D-77） | 超 200 → `TASK_TOO_LARGE` |
 | 5 | `runners[].runner + version` 命中白名单（`deploy`/`clean` 角色不可引用——由平台自动注入） | `RUNNER_NOT_FOUND` |
 | 6 | `execution.profile` 已登记 | `EXECUTION_PROFILE_NOT_FOUND` |
-| 7 | `input` 通过该 Runner 的 `input_format` 校验（C-8.4：jsonl 逐行 JSON.parse + 对象 + 按 `parameters` 校验类型与 required，报错带**行号 + 字段名**；yaml/text 仅语法可解析） | `VALIDATION_ERROR` |
+| 7 | `input` 通过该 Runner 的 `input_format` 校验（C-8.4：jsonl 逐行 JSON.parse + 对象 + 按 `parameters` 校验类型与 required，报错带**行号 + 字段名**；yaml/text 仅语法可解析）。同一套校验覆盖 `runners[].input`、`deploy.input` 与显式 `precheck.input`（issue `path` 分别为 `runners[i].input` / `task.deploy.input` / `task.precheck.input`）；`input_cardinality: single` 对平台注入行同样生效 | `VALIDATION_ERROR` |
 | 8 | exports/consumes 闭合：每个 runner 的 `consumes` key 必须有上游导出、静态 `service` 值或 secret 来源；任何两个 runner 的 `exports` **不允许同名 key**（§5.12、D-71） | `VALIDATION_ERROR` |
 | 9 | `on_failure` 不得弱化 `runner.yaml.on_failure`；`pre_check` 与内置 deploy/clean 必须 `abort_task` | `VALIDATION_ERROR` |
 | 10 | `required` 的 env（Runner 声明）都有来源；`secrets` 引用存在 | `VALIDATION_ERROR` |

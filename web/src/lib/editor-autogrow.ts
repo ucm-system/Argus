@@ -10,22 +10,35 @@ const PER_LINE = 1.7 * 12.5
  *
  * 区分「我们自己设的高度」与「用户拖出来的高度」靠 ResizeObserver：
  * 自己设的会在 lastApplied 里留底（差值 ≤ 边框 2px + 容差），超出容差的才是用户行为。
+ *
+ * `enabled = false` 是弹窗内的撑满态：不写内联 height、不监听拖拽，高度交给外层
+ * `flex-1` / `min-h-0` 布局决定（#391）；行内编辑器保持默认 true 的 autogrow + 50vh 上限。
  */
-export function useEditorAutoGrow(boxRef: { current: HTMLElement | null }, autoHeight: number): number {
+export function useEditorAutoGrow(
+  boxRef: { current: HTMLElement | null },
+  autoHeight: number,
+  enabled = true,
+): number {
   const [userHeight, setUserHeight] = useState<number | null>(null)
   const lastApplied = useRef(0)
-  const height = userHeight ?? autoHeight
+  const height = enabled ? (userHeight ?? autoHeight) : autoHeight
 
   useEffect(() => {
     const el = boxRef.current
     if (!el) return
+    if (!enabled) {
+      // 清掉可能已写入的内联 height，让弹窗里的 flex 布局接管；内联样式优先级高于 class。
+      el.style.removeProperty('height')
+      lastApplied.current = 0
+      return
+    }
     el.style.height = `${Math.round(height)}px`
     lastApplied.current = Math.round(height)
-  }, [boxRef, height])
+  }, [boxRef, height, enabled])
 
   useEffect(() => {
     const el = boxRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
+    if (!el || !enabled || typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver((entries) => {
       const observed = entries[0]?.contentRect.height ?? 0
       const cssMin = Number.parseFloat(getComputedStyle(el).minHeight) || 0
@@ -36,7 +49,7 @@ export function useEditorAutoGrow(boxRef: { current: HTMLElement | null }, autoH
     })
     ro.observe(el)
     return () => ro.disconnect()
-  }, [boxRef])
+  }, [boxRef, enabled])
 
   return height
 }
