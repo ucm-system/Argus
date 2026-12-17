@@ -31,10 +31,10 @@ export function DeployYamlInput({
         value={value}
         onChange={onChange}
         rows={inDialog ? 14 : 4}
+        autoGrow={!inDialog}
         aria-label="部署描述 YAML"
         title="部署描述"
         error={lintPos}
-        className={inDialog ? 'max-h-none' : undefined}
         onExpand={inDialog ? undefined : () => setExpanded(true)}
       />
       {errorMessage && value.trim() ? (

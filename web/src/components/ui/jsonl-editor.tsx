@@ -46,6 +46,8 @@ export interface JsonlEditorProps {
   error?: JsonlEditorError | null
   /** 隐藏镜像 textarea 的可访问名（默认 `${ariaLabel} 值`）；页面测试用它做 toHaveValue */
   mirrorLabel?: string
+  /** 弹窗撑满态：由 flex 布局决定高度，停用内联 autogrow（#391）；默认 true = 行内 autogrow + 50vh 上限 */
+  autoGrow?: boolean
   /** 根节点 data-testid（同页多个编辑器时定位用） */
   testId?: string
 }
@@ -71,6 +73,7 @@ export function JsonlEditor({
   hint,
   error = null,
   mirrorLabel,
+  autoGrow = true,
   testId,
 }: JsonlEditorProps) {
   const viewRef = useRef<EditorView | null>(null)
@@ -84,7 +87,7 @@ export function JsonlEditor({
     if (measured) return editorAutoHeightFromContent(rows, measured.content, measured.chrome)
     return editorAutoHeight(rows, editorContentLines(value, rows))
   }, [measured, rows, value])
-  useEditorAutoGrow(boxRef, autoHeight)
+  useEditorAutoGrow(boxRef, autoHeight, autoGrow)
   const [cursor, setCursor] = useState({ line: 1, col: 1 })
   const [copied, setCopied] = useState(false)
 
@@ -152,7 +155,7 @@ export function JsonlEditor({
     <div
       className={cn(
         'relative flex flex-col overflow-hidden rounded-lg border bg-surface',
-        'resize-y min-h-28 max-h-[70vh]',
+        autoGrow ? 'resize-y min-h-28 max-h-[70vh]' : 'min-h-0 flex-1 max-h-none resize-none',
         'transition-[border-color,box-shadow] duration-150 focus-within:shadow-[0_0_0_3px_var(--color-ring)]',
         error ? 'border-danger focus-within:border-danger' : 'border-line focus-within:border-primary',
         className,
