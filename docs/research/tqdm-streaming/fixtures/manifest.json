@@ -1,0 +1,32 @@
+{
+  "purpose": "Raw tqdm output captured before any Argus / Kubernetes processing",
+  "captured_with": {
+    "python": "3.11.9",
+    "tqdm": "4.67.3",
+    "ais_bench_benchmark": "3.1.20260630",
+    "os_emulation": "Linux container cursor semantics; no CRLF translation"
+  },
+  "fixtures": {
+    "monitor.raw": {
+      "bytes": 1014,
+      "sha256": "7ce1b26de8d8775e3e68d0a080a2822ba9c413c59fd5a9a7230d5574cf0f7c62",
+      "cr": 13,
+      "lf": 1,
+      "esc": 0,
+      "csi_cursor_up": 0
+    },
+    "two-rows.raw": {
+      "bytes": 2385,
+      "sha256": "0340371e7b65c56d4eae5741798584624b96d353d7c006d910b1b793bcf81924",
+      "cr": 53,
+      "lf": 17,
+      "esc": 15,
+      "csi_cursor_up": 15
+    }
+  },
+  "sources": {
+    "aisbench_monitor": "ais_bench/benchmark/runners/base.py::_update_tasks_progress",
+    "aisbench_two_rows": "ais_bench/benchmark/tasks/utils.py::ProgressBar._draw_progress",
+    "tqdm": "tqdm/std.py::format_meter + status_printer"
+  }
+}

@@ -45,6 +45,8 @@ import threading
 import time
 from datetime import datetime
 
+import argus_progress
+
 # ---------------------------------------------------------------- 常量
 
 SCHEMA_VERSION = "2.0"
@@ -894,67 +896,76 @@ def run_with_timeout(cmd: list, log_path: str, timeout: int, stream: bool,
     # （由 infer_datasets_root 从 datasets_dir 推导；data 与 configs 不同父时尤其别取上一级，见 #298）。
     if cfg and cfg.get("datasets_root"):
         env["AIS_BENCH_DATASETS_CACHE"] = cfg["datasets_root"]
+    # 统一走 Argus 进度适配器：子进程在 PTY 里运行，tqdm 的 CR/ANSI 由适配器
+    # 维护成“当前进度行”，写独立的 .argus-progress.json 快照；平台 stdout 只
+    # 收到普通日志与最终进度行（每行以 \n 结尾，containerd 才会及时交付）。
+    # acc.log 仍由适配器按原始字节追加，供事后排查（不受 stdout 行化影响）。
+    progress_file = argus_progress.default_progress_file(
+        os.path.dirname(os.path.dirname(os.path.abspath(log_path)))
+    )
+    argus_progress.clear_progress(progress_file)
     with open(log_path, "ab") as log_file:
         log_file.write(("\n$ " + " ".join(shlex.quote(part) for part in cmd) + "\n").encode("utf-8"))
         log_file.flush()
-        try:
-            process = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
-                start_new_session=True,
-            )
-        except FileNotFoundError as exc:
-            # ais_bench_cmd 指错、或镜像里没装 ais_bench：按 shell 惯例给 127，
-            # 让上层走 §5.8 的业务失败（退出码 1 + notes），而不是抛 traceback 崩掉
+    wrapped = argus_progress.wrap_command(cmd, progress_file, raw_log=log_path)
+    try:
+        process = subprocess.Popen(
+            wrapped, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+            bufsize=0, start_new_session=True,
+        )
+    except FileNotFoundError as exc:
+        # ais_bench_cmd 指错、或镜像里没装 ais_bench：按 shell 惯例给 127，
+        # 让上层走 §5.8 的业务失败（退出码 1 + notes），而不是抛 traceback 崩掉
+        with open(log_path, "ab") as log_file:
             log_file.write(("命令不存在：%s（%s）\n" % (cmd[0], exc)).encode("utf-8"))
-            log_file.flush()
-            return 127, False, time.time() - started
-        except OSError as exc:
-            log_file.write(("命令无法启动：%s（%s）\n" % (cmd[0], exc)).encode("utf-8"))
-            log_file.flush()
-            return 126, False, time.time() - started
+        return 127, False, time.time() - started
+    except OSError as exc:
+        with open(log_path, "ab") as log_file:
+            log_file.write(("命令无法启动：%s\n" % exc).encode("utf-8"))
+        return 126, False, time.time() - started
 
-        timed_out = False
-        deadline = started + timeout if timeout > 0 else None
+    timed_out = False
+    deadline = started + timeout if timeout > 0 else None
 
-        def _kill():
-            try:
-                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-            except OSError:
-                pass
+    def _kill():
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+        except OSError:
+            pass
 
-        def _drain():
-            for raw in iter(process.stdout.readline, b""):
-                # 日志文件保留原始字节（事后排查要原样）
-                log_file.write(raw)
-                log_file.flush()
-                if stream:
-                    # 打屏要清理控制字符：ais_bench/tqdm 用 \r 原地刷新进度条，
-                    # 平台日志框是按行渲染的，\r 会变成一长串乱码
-                    # （实测 `Monitoring tasks progress: 0%|…\r…100%` 糊成一行）。
-                    text = raw.decode("utf-8", "replace")
-                    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)  # ANSI 颜色
-                    for piece in text.replace("\r\n", "\n").split("\r"):
-                        if piece.strip():
-                            sys.stdout.write(piece.rstrip() + "\n")
+    def _forward():
+        out = getattr(sys.stdout, "buffer", None)
+        assert process.stdout is not None
+        while True:
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            if stream:
+                if out is not None:
+                    out.write(chunk)
+                    out.flush()
+                else:
+                    sys.stdout.write(chunk.decode("utf-8", "replace"))
                     sys.stdout.flush()
 
-        reader = threading.Thread(target=_drain, daemon=True)
-        reader.start()
-        while process.poll() is None:
-            if deadline is not None and time.time() > deadline:
-                timed_out = True
-                _kill()
+    reader = threading.Thread(target=_forward, daemon=True)
+    reader.start()
+    while process.poll() is None:
+        if deadline is not None and time.time() > deadline:
+            timed_out = True
+            _kill()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
                 try:
-                    process.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-                    except OSError:
-                        pass
-                break
-            time.sleep(0.2)
-        process.wait()
-        reader.join(timeout=10)
+                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                except OSError:
+                    pass
+            break
+        time.sleep(0.2)
+    process.wait()
+    reader.join(timeout=10)
+    if process.stdout is not None:
         process.stdout.close()
 
     return process.returncode, timed_out, time.time() - started

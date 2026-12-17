@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import csv
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -363,6 +365,52 @@ with tempfile.TemporaryDirectory(prefix="evalscope-acc-tests-") as tmp_text:
           and any(a["path"] == "logs/eval.log" for a in artifacts))
     check("artifacts path 是相对 POSIX 路径",
           all(not a["path"].startswith("/") and "\\" not in a["path"] for a in artifacts))
+
+    # --- 10. run_command：进度适配器把 CR 重绘与平台日志分离 ----------------
+    relay_out = tmp / "relay-out"
+    (relay_out / "logs").mkdir(parents=True)
+    (relay_out / "work").mkdir()
+    child = relay_out / "child.py"
+    child.write_text(
+        "import sys, time\n"
+        "out = sys.stdout.buffer\n"
+        "out.write(b'before\\n'); out.flush()\n"
+        "for pct in (0, 50, 100):\n"
+        "    out.write(('\\rRunning[eval]: %3d%%|##        | %d/2 [00:00<?, ?it/s]' % (pct, pct * 2 // 100)).encode())\n"
+        "    out.flush(); time.sleep(0.03)\n"
+        "out.write(b'\\r\\n')\n"
+        "out.write(b'after\\n'); out.flush()\n",
+        encoding="utf-8",
+    )
+    old_output_dir = os.environ.get("AG_OUTPUT_DIR")
+    old_cancel = runner._CANCEL_REQUESTED
+    os.environ["AG_OUTPUT_DIR"] = str(relay_out)
+    runner._CANCEL_REQUESTED = False
+    captured = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(captured):
+            relay_rc, relay_canceled = runner.run_command(
+                [sys.executable, str(child)], dict(os.environ), relay_out / "work",
+                relay_out / "logs" / "evalscope.log",
+            )
+    finally:
+        runner._CANCEL_REQUESTED = old_cancel
+        if old_output_dir is None:
+            os.environ.pop("AG_OUTPUT_DIR", None)
+        else:
+            os.environ["AG_OUTPUT_DIR"] = old_output_dir
+    relay_text = captured.getvalue()
+    relay_raw = (relay_out / "logs" / "evalscope.log").read_bytes()
+    relay_snapshot = json.loads((relay_out / ".argus-progress.json").read_text(encoding="utf-8"))
+    check("run_command 经适配器退出码 0", relay_rc == 0 and not relay_canceled)
+    check("run_command stdout 无 CR 且保留普通日志",
+          "\r" not in relay_text and "before" in relay_text and "after" in relay_text
+          and "Running[eval]: 100%" in relay_text)
+    check("run_command 原始日志保留 CR 字节", b"\rRunning[eval]:" in relay_raw
+          and b"before" in relay_raw and b"after" in relay_raw)
+    check("run_command 写 done 进度快照",
+          relay_snapshot["done"] is True and relay_snapshot["percent"] == 100
+          and relay_snapshot["label"] == "Running[eval]" and len(relay_snapshot["rows"]) == 1)
 
 print()
 if FAILS:

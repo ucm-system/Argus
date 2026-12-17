@@ -2,6 +2,11 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.3.2（2026-12-17）
+
+- `run_aisbench()` 统一走共享进度适配器 `argus_progress.py`：AISBench 的 tqdm 当前行写 `$AG_OUTPUT_DIR/.argus-progress.json`，stdout 不再被每个 `\r` revision 刷屏；`aisbench.log` / `aisbench_all.log` 仍由内层 `tee` 保留原始输出。
+- 超时仍按进程组终止（适配器与子进程同组）；`version` / `image` tag 同步升到 0.3.2。
+
 ## 0.3.1（2026-12-16）
 
 - `runner.yaml`：`description` 精简为面向使用者的用途、输入、产物与限制说明；检查并清理参数/环境变量说明中的内部编号与开发变更口吻。历史版本说明原样保留在本文件下方。

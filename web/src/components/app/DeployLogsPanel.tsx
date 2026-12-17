@@ -174,6 +174,53 @@ function appendEntries(previous: DeployLogEntry[], next: DeployLogEntry[]): Depl
   return normalizeEntries([...kept, ...fresh])
 }
 
+/**
+ * 丢掉 fromOffset 起已消费的行（entry 跨过起点时只保留前缀）。
+ * 用于 overlap 轮询：先移除旧的尾行，再叠加重拉回来的最新内容。
+ */
+function trimEntriesFrom(entries: DeployLogEntry[], fromOffset: number): DeployLogEntry[] {
+  const out: DeployLogEntry[] = []
+  for (const entry of normalizeEntries(entries)) {
+    if (entry.offset >= fromOffset) continue
+    if (entry.offset + entry.line_count <= fromOffset) {
+      out.push(entry)
+      continue
+    }
+    const keep = Math.max(0, fromOffset - entry.offset)
+    if (keep <= 0) continue
+    const lines = entry.text.split('\n')
+    out.push({
+      ...entry,
+      line_count: keep,
+      text: lines.slice(0, keep).join('\n'),
+    })
+  }
+  return out
+}
+
+/**
+ * overlap 轮询的合并：保留 fromOffset 之前的历史，丢掉旧的尾行，再叠加本次
+ * 重新读到的行（服务端从 max(0, cursor-overlap) 返回，已含更新后的尾行）。
+ */
+function overlayEntries(previous: DeployLogEntry[], next: DeployLogEntry[], fromOffset: number): DeployLogEntry[] {
+  return normalizeEntries([...trimEntriesFrom(previous, fromOffset), ...normalizeEntries(next)])
+}
+
+function sameEntries(left: DeployLogEntry[], right: DeployLogEntry[]): boolean {
+  if (left.length !== right.length) return false
+  return left.every((entry, index) => {
+    const other = right[index]
+    if (!other) return false
+    return (
+      entry.pod === other.pod &&
+      (entry.container ?? '') === (other.container ?? '') &&
+      entry.offset === other.offset &&
+      entry.line_count === other.line_count &&
+      entry.text === other.text
+    )
+  })
+}
+
 interface DeployLogView {
   task_id: string
   entries: DeployLogEntry[]
@@ -527,17 +574,28 @@ export function DeployLogsPanel({
 
     const tick = async () => {
       try {
+        const previousCursor = cursorRef.current
+        const overlap = previousCursor > 0 ? 1 : 0
         const next = await api.getTaskDeployLogs(taskId, {
-          attempt, pod: selectedPod, ...containerParam(container), offset: cursorRef.current,
+          attempt, pod: selectedPod, ...containerParam(container), offset: previousCursor,
+          ...(overlap > 0 ? { overlap } : {}),
         })
         if (!alive) return
         const realEntries = normalizeEntries(next.entries)
-        cursorRef.current = Math.max(cursorRef.current, cursorOf(realEntries))
+        const nextCursor = Math.max(previousCursor, cursorOf(realEntries))
+        cursorRef.current = nextCursor
         const previous = dataRef.current
+        const fromOffset = Math.max(0, previousCursor - overlap)
+        // 兼容不识别 overlap 的旧服务端/桩：它仍从 offset 开始返回，这时绝不能
+        // 把已消费的最后一行先裁掉（那会丢历史），退回原有的追加语义。
+        const overlapHonored =
+          overlap > 0 && realEntries.length > 0 && (realEntries[0]?.offset ?? previousCursor) <= fromOffset
         const merged = previous
           ? {
               ...previous,
-              entries: appendEntries(previous.entries, next.entries),
+              entries: overlapHonored
+                ? overlayEntries(previous.entries, next.entries, fromOffset)
+                : appendEntries(previous.entries, next.entries),
               gaps: next.gaps,
               truncated: next.truncated,
               next_offset: next.next_offset,
@@ -551,8 +609,14 @@ export function DeployLogsPanel({
             }
           : toView(next)
         putData(merged, selectedPod)
-        setAppended((count) => count + realEntries.reduce((sum, entry) => sum + entry.line_count, 0))
-        if (hasLogLines(realEntries)) setLastUpdatedAt(Date.now())
+        // overlap 会重复返回上一行，不能按响应行数累加「新增」；只计游标净增长。
+        setAppended((count) => count + Math.max(0, nextCursor - previousCursor))
+        if (
+          hasLogLines(realEntries) &&
+          (nextCursor > previousCursor || !previous || !sameEntries(normalizeEntries(previous.entries), merged.entries))
+        ) {
+          setLastUpdatedAt(Date.now())
+        }
         setError(null)
       } catch (e) {
         if (!alive) return

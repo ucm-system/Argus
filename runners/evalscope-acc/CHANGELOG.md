@@ -2,6 +2,11 @@
 
 本文件保留 Runner 的历史版本说明与验证记录。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.0.1（2026-12-17）
+
+- EvalScope 子进程统一走共享进度适配器 `argus_progress.py`：PTY 下 EvalScope 的 `TqdmLogging`（外层 `Running[eval]` + 内层数据集进度条）由终端行模型维护成 `$AG_OUTPUT_DIR/.argus-progress.json` 当前帧（选最内层进度条作为主百分比），stdout 只保留普通日志与最终进度行，不再把每次 `\r` 重绘拆成行；`logs/evalscope*.log` 仍保留原始字节供排查。
+- 取消/超时仍终止整个进程树（POSIX 进程组 / Windows `taskkill /T`）；`version` / `image` tag 同步升到 1.0.1。
+
 ## 1.0.0（2026-12-17）
 
 - 新增纯离线、依赖自包含的 `evalscope-acc` 精度评测 Runner，固定 EvalScope 1.16.0；支持 OpenAI 兼容服务（`--eval-type openai_api`），公共参数来自 `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME`，凭据走 `ENDPOINT_API_KEY` → `EVALSCOPE_API_KEY` 环境变量，不进 argv。

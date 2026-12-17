@@ -1,5 +1,5 @@
 name: evalscope-acc
-version: 1.0.0
+version: 1.0.1
 display_name: EvalScope 精度测试
 description: |
   用 EvalScope（固定 1.16.0）对已在线的 OpenAI 兼容服务做精度评测，输出各数据集与子集的分数、样本数、原始预测和报告。只报告指标，不判定是否达标；阈值由下游根据 `metrics` 中的 `accuracy` 等分数自行判断。
@@ -18,7 +18,7 @@ entry: ["/runner/run.sh"]
 input_format: jsonl
 
 # 镜像由 CI 构建产出（runner.yml，tag = 本文件 version）。平台与任何运行环境都不 build（§6.2）。
-image: ghcr.io/ucm-system/argus-runner-evalscope-acc:1.0.0
+image: ghcr.io/ucm-system/argus-runner-evalscope-acc:1.0.1
 
 resources:
   cpu: "4"

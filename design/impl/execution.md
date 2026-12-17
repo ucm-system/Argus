@@ -302,6 +302,8 @@ GC 只删 Job/Pod/NetworkPolicy/Lease，不碰 NFS；`argus-` 前缀但 label �
 ### 7.1 Runner stdout/stderr
 数据源 `pods/log?container=runner&follow=true&timestamps=true`。**游标**用服务端时间戳做 `sinceTime`，落盘前剥离前缀（Runner 看到干净日志），游标存内存并随 64KiB flush 记 checkpoint。**断线重连**：`sinceTime=lastTS`（不减容差），重连后写 `--- [log resumed at …] ---`，2s 内完全相同的行去重（窗口 200 行）。**落盘**：`runners/<runner>/logs/stdout.log`、`logs/stderr.log` 分离，`bufio` 4KiB + 1s flush，不用 `O_SYNC`（NFS 代价过高），丢失窗口 ≤1s。**结束**：EOF → 写 `--- [container exited at …, exit code N] ---` 后关闭。
 
+**Runner 进度侧通道（UI 遥测，不是日志解析）**：stdout 经过 containerd 时只按换行组帧，CR-only 的 tqdm 进度会被憋到 close 或 16 KiB partial；把每个 revision 改写成换行又会把日志预算线性烧掉。因此 AISBench / EvalScope / AgentX runner 侧统一使用 `argus_progress.py`：PTY（Linux）/ 合并管道（Windows 测试）读取子进程输出，终端行模型把当前进度行（EvalScope 的外层 + 内层嵌套条视为同一活跃块，取最内层为主百分比；AgentX 的 AIperf `--ui simple` 同时支持百分比在前/在后的 tqdm 格式）与普通日志分开，普通日志/最终进度行进 stdout，当前帧以 ≤4 Hz 原子写到 runner 输出根 `.argus-progress.json`（字段 `version/label/percent/rows/updated_at/done`，≤32 KiB）。平台只通过 `GET /tasks/{id}/runners/{seq}/progress`（及 attempt 级）做严格字段校验后透传，**不解析 runner 业务、不把该文件当日志或产物**；文件缺失/损坏返回 `progress:null`。原始字节仍写 runner 私有日志（acc/perf、evalscope、agentx）或由 prefix 的 tee 保留，日志分页与下载不变。实现细节与实验证据见 `docs/research/tqdm-streaming/`。
+
 ### 7.2 部署 Pod 日志（Genet 渲染的服务 Pod；v2 落盘位置移入 deploy runner 产物目录，D-71）
 | 项 | 默认 |
 |---|---|

@@ -2,6 +2,11 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.0.25（2026-12-17）
+
+- agentx-harness 1.0.14 的 AIperf UI 支持 `--ui simple`（tqdm 进度条）。Runner 现在通过统一进度适配器 `argus_progress.py` 在 PTY 下运行并传 `--ui simple`，将当前 `Profiling` / `Processing Records` 等进度帧写入 `$AG_OUTPUT_DIR/.argus-progress.json`；stdout 只保留普通日志与最终行，不把每次 `\r` 拆成日志行。
+- 原始 CR/ANSI 输出仍落 `logs/agentx*.log`；取消时按进程树终止适配器与 agentx（POSIX 进程组 / Windows `taskkill /T`）。`version` / `image` tag 升到 1.0.25。
+
 ## 1.0.24（2026-12-17）
 
 - 跟随平台 `argus-dataset` 卷的新挂载布局：卷由 NFS 导出根 `/private` 挂到容器内 `/mnt/private`，原先 `/data` 下的语料位于卷内 `dataset/` 子目录，即 `/mnt/private/dataset`。

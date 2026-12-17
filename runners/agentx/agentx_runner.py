@@ -28,8 +28,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+_RUNNER_DIR = Path(__file__).resolve().parent
+if str(_RUNNER_DIR) not in sys.path:
+    sys.path.insert(0, str(_RUNNER_DIR))
+import argus_progress  # noqa: E402
+
 RUNNER_NAME = "agentx"
-RUNNER_VERSION = "1.0.24"
+RUNNER_VERSION = "1.0.25"
 
 OUT = Path(os.environ.get("AG_OUTPUT_DIR") or "/workspace/output")
 LOGS = OUT / "logs"
@@ -468,9 +473,10 @@ def build_command(
         str(params["random_seed"]),
         "--output-artifact-dir",
         str(artifact_dir if artifact_dir is not None else ARTIFACTS),
-        # 平台跑在无 TTY 的容器里：dashboard 会崩，none 只写文件与控制台表。
+        # 进度适配器提供 PTY，AIperf 的 simple（tqdm）UI 可以安全使用；
+        # dashboard 仍不用（Textual 依赖交互终端且会与适配器抢终端状态）。
         "--ui",
-        "none",
+        "simple",
     ]
     if params["num_dataset_entries"]:
         cmd += ["--num-dataset-entries", str(params["num_dataset_entries"])]
@@ -551,36 +557,75 @@ def child_env(params: dict[str, Any]) -> tuple[dict[str, str], Path, Path]:
 
 
 def run_agentx(cmd: list[str], env: dict[str, str], log_path: Path) -> tuple[int, bool]:
-    """流式跑 agentx：输出同时进平台日志与 logs/agentx.log；SIGTERM 视为取消。"""
+    """流式跑 agentx：输出同时进平台日志与 logs/agentx.log；SIGTERM 视为取消。
+
+    agentx-harness 的 AIperf UI 在 ``--ui simple`` 下用 tqdm 做进度条；PTY +
+    argus_progress 把当前进度帧写独立快照，stdout 只保留普通日志与最终行。
+    原始字节（CR/ANSI）仍写入 logs/agentx*.log 供事后排查。
+    """
     state = {"cancelled": False}
-    holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
+    holder: dict[str, subprocess.Popen | None] = {"proc": None}
+
+    def _stop(proc: subprocess.Popen | None) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            if os.name != "nt":
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            else:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                )
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
 
     def _on_signal(signum: int, _frame: Any) -> None:
         state["cancelled"] = True
         log(f"收到信号 {signum}：终止 agentx 子进程（Task 取消）")
-        proc = holder["proc"]
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
+        _stop(holder["proc"])
 
-    with log_path.open("a", encoding="utf-8") as sink:
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            env=env,
-        )
-        holder["proc"] = proc
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_file = argus_progress.default_progress_file(
+        str(log_path.resolve().parent.parent)
+    )
+    argus_progress.clear_progress(progress_file)
+    wrapped = argus_progress.wrap_command(cmd, progress_file, raw_log=str(log_path))
+    proc = subprocess.Popen(
+        wrapped,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=0,
+        env=env,
+        start_new_session=(os.name != "nt"),
+    )
+    holder["proc"] = proc
+    old_handlers: dict[int, Any] = {}
+    try:
         for sig in (signal.SIGTERM, signal.SIGINT):
+            old_handlers[sig] = signal.getsignal(sig)
             signal.signal(sig, _on_signal)
         assert proc.stdout is not None
-        for line in proc.stdout:
-            sink.write(line)
-            sink.flush()
-            sys.stdout.write(line)
-            sys.stdout.flush()
+        out = getattr(sys.stdout, "buffer", None)
+        while True:
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            if out is not None:
+                out.write(chunk)
+                out.flush()
+            else:
+                sys.stdout.write(chunk.decode("utf-8", "replace"))
+                sys.stdout.flush()
         code = proc.wait()
+    finally:
+        for sig, old in old_handlers.items():
+            signal.signal(sig, old)
+        if proc.stdout is not None:
+            proc.stdout.close()
 
     return code, state["cancelled"]
 
@@ -669,7 +714,7 @@ def build_artifacts(artifact_dir: Path | None = None, group: int | None = None) 
             artifacts.append(
                 {
                     "name": stem,
-                    "path": str(path.relative_to(OUT)),
+                    "path": path.relative_to(OUT).as_posix(),
                     "size_bytes": path.stat().st_size,
                 }
             )

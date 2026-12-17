@@ -1,5 +1,5 @@
 name: agentx
-version: 1.0.24
+version: 1.0.25
 display_name: AgentX 长上下文 agentic 压测
 description: |
   用 SemiAnalysis InferenceX 的真实 agentic coding trace 语料回放压测 OpenAI 兼容服务：按录制的时间间隔重放每一轮请求，保留会话前缀以复用服务端 KV cache，输出 TTFT、ITL、端到端时延、token 吞吐与前缀缓存命中率。
@@ -12,7 +12,7 @@ role: test
 on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
-image: ghcr.io/ucm-system/argus-runner-agentx:1.0.24
+image: ghcr.io/ucm-system/argus-runner-agentx:1.0.25
 
 resources:
   cpu: "4"

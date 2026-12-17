@@ -1,0 +1,17 @@
+Progress:   0%|          | 0/20 [00:00<?, ?case/s]
+[A
+POST=0 (12.3/s)  RECV=0 (11.0/s)  FAIL=0 (0.0/s)  FIN=0[A
+POST=0 (12.3/s)  RECV=0 (11.0/s)  FAIL=0 (0.0/s)  FIN=0[AProgress:  10%|█         | 2/20 [00:00<00:01, 13.26case/s]Progress:  20%|██        | 4/20 [00:00<00:01,  8.37case/s]
+POST=30 (12.3/s)  RECV=27 (11.0/s)  FAIL=0 (0.0/s)  FIN=3[A
+POST=30 (12.3/s)  RECV=27 (11.0/s)  FAIL=0 (0.0/s)  FIN=3[AProgress:  25%|██▌       | 5/20 [00:00<00:01,  7.77case/s]Progress:  30%|███       | 6/20 [00:00<00:01,  7.40case/s]Progress:  35%|███▌      | 7/20 [00:00<00:01,  7.16case/s]
+POST=60 (12.3/s)  RECV=54 (11.0/s)  FAIL=0 (0.0/s)  FIN=6[A
+POST=60 (12.3/s)  RECV=54 (11.0/s)  FAIL=0 (0.0/s)  FIN=6[AProgress:  40%|████      | 8/20 [00:01<00:01,  6.99case/s]Progress:  45%|████▌     | 9/20 [00:01<00:01,  6.89case/s]Progress:  50%|█████     | 10/20 [00:01<00:01,  6.81case/s]
+POST=90 (12.3/s)  RECV=81 (11.0/s)  FAIL=0 (0.0/s)  FIN=9[A
+POST=90 (12.3/s)  RECV=81 (11.0/s)  FAIL=0 (0.0/s)  FIN=9[AProgress:  55%|█████▌    | 11/20 [00:01<00:01,  6.76case/s]Progress:  60%|██████    | 12/20 [00:01<00:01,  6.73case/s]Progress:  65%|██████▌   | 13/20 [00:01<00:01,  6.70case/s]
+POST=120 (12.3/s)  RECV=108 (11.0/s)  FAIL=0 (0.0/s)  FIN=12[A
+POST=120 (12.3/s)  RECV=108 (11.0/s)  FAIL=0 (0.0/s)  FIN=12[AProgress:  70%|███████   | 14/20 [00:01<00:00,  6.69case/s]Progress:  75%|███████▌  | 15/20 [00:02<00:00,  6.67case/s]Progress:  80%|████████  | 16/20 [00:02<00:00,  6.66case/s]
+POST=150 (12.3/s)  RECV=135 (11.0/s)  FAIL=0 (0.0/s)  FIN=15[A
+POST=150 (12.3/s)  RECV=135 (11.0/s)  FAIL=0 (0.0/s)  FIN=15[AProgress:  85%|████████▌ | 17/20 [00:02<00:00,  6.65case/s]Progress:  90%|█████████ | 18/20 [00:02<00:00,  6.65case/s]Progress:  95%|█████████▌| 19/20 [00:02<00:00,  6.65case/s]
+POST=180 (12.3/s)  RECV=162 (11.0/s)  FAIL=0 (0.0/s)  FIN=18[A
+POST=180 (12.3/s)  RECV=162 (11.0/s)  FAIL=0 (0.0/s)  FIN=18[AProgress: 100%|██████████| 20/20 [00:02<00:00,  6.65case/s]Progress: 100%|██████████| 20/20 [00:03<00:00,  6.64case/s]
+POST=180 (12.3/s)  RECV=162 (11.0/s)  FAIL=0 (0.0/s)  FIN=18

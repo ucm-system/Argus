@@ -22,10 +22,10 @@ name: runner
 
 on:
   pull_request:
-    paths: ['runners/**']
+    paths: ['runners/**', 'scripts/runner-progress/**', 'scripts/sync-runner-progress-helper.py']
   push:
     branches: [main]
-    paths: ['runners/**']
+    paths: ['runners/**', 'scripts/runner-progress/**', 'scripts/sync-runner-progress-helper.py']
   workflow_dispatch:
     inputs:
       runner:
@@ -69,6 +69,8 @@ jobs:
       # 的 image 行漏抬让「修复静默不生效」。这里先拦一次（release.yml discover 同）。
       - name: 一致性断言：runner.yaml image tag == version
         run: bash scripts/check-runner-image-tag.sh
+      - name: 共享进度适配器四处副本一致
+        run: python3 scripts/sync-runner-progress-helper.py --check
       - id: list
         name: 解析变更集 + runner.yaml（version / entry）→ 矩阵
         run: |

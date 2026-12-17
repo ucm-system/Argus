@@ -115,8 +115,9 @@ RUN set -eux; \
 
 # 相对于构建上下文（= Runner 根目录）。运行时逻辑：run.sh（契约面）+ agentx_runner.py（实现）。
 # runner.yaml 不进镜像（注册表/平台侧读它），所以镜像 tag 与 runner.yaml.version 靠发版流程对齐。
-COPY run.sh agentx_runner.py /runner/
-RUN chmod 0755 /runner/run.sh /runner/agentx_runner.py
+COPY run.sh agentx_runner.py argus_progress.py /runner/
+RUN sed -i 's/\r$//' /runner/run.sh /runner/agentx_runner.py /runner/argus_progress.py \
+    && chmod 0755 /runner/run.sh /runner/agentx_runner.py
 
 # 非 root 运行。挂载目录属主需由挂载方保证：
 #   平台 K8s Executor -> securityContext.fsGroup: 10001

@@ -27,6 +27,12 @@ from typing import Dict, Optional
 
 from . import console
 
+# 镜像里在 /runner/argus_progress.py；仓库里在 runners/aisbench-sla/argus_progress.py。
+_RUNNER_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _RUNNER_DIR not in sys.path:
+    sys.path.insert(0, _RUNNER_DIR)
+import argus_progress  # noqa: E402
+
 logger = logging.getLogger(__name__)
 
 MODEL_CFG_NAME = "vllm_api_chat_temp"
@@ -211,10 +217,15 @@ def run_command(command: str, log_path: str, cwd: str, timeout: float = 0.0,
     if sys.platform != "win32":
         popen_kwargs["start_new_session"] = True
     all_handle = open(all_log, "a", encoding="utf-8", errors="replace") if all_log else None
+    progress_file = argus_progress.default_progress_file(
+        os.path.dirname(os.path.abspath(all_log)) if all_log else os.environ.get("AG_OUTPUT_DIR", "")
+    )
+    argus_progress.clear_progress(progress_file)
+    wrapped = argus_progress.wrap_command(command, progress_file, shell=True)
     try:
         with open(log_path, "w", encoding="utf-8", errors="replace") as log_file:
             proc = subprocess.Popen(  # noqa: S602 - 用户可自定义 aisbench 命令
-                command, shell=True, cwd=cwd, stdout=subprocess.PIPE,
+                wrapped, shell=False, cwd=cwd, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                 errors="replace", bufsize=1, **popen_kwargs)
 

@@ -370,6 +370,11 @@ func (w *Writer) indexArtifacts(ctx context.Context, taskID, dir string, runners
 		if d.IsDir() {
 			return nil
 		}
+		// Runner 的实时进度侧通道：生命周期类似进程内遥测，不是交付产物；
+		// 不纳入产物清单 / bundle / 下载（由 runner progress API 单独读取）。
+		if d.Name() == ".argus-progress.json" {
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil {
 			return nil
