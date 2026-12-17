@@ -150,7 +150,8 @@ scripts/e2e/pool-e2e/
    ├─ 06-deploy-releases.ps1          # 通过最新 Genet OpenAPI 部署 6 个 release（可重复执行）
    ├─ 07-fake-rbg-status.ps1           # RBG readiness shim（Pod 全 Ready 才回填 Ready=True）
    ├─ 08-ui-screenshots.mjs           # Playwright 真实 UI：/clusters 截图（<main> 内滚动分段）+ 只读 DOM/网络断言 → evidence/ui-checks.json
-   └─ 09-collect-evidence.ps1         # 采集脱敏证据（kubectl/API JSON/版本）
+   ├─ 09-collect-evidence.ps1         # 采集脱敏证据（kubectl/API JSON/版本）
+   └─ 10-stop.ps1                     # 只停本 E2E 的 kind 节点 + 独立 PG + port-forward，保留数据；不碰现有 argus
 ```
 
 ## 复现步骤（Windows / pwsh；仓库根执行）
@@ -246,12 +247,33 @@ Invoke-RestMethod https://... # 示例：GET http://127.0.0.1:18083/api/open/que
    `reservedPods/reservedGPUs` 只来自 Deployment；否则 QueueService 一直 `queued`。
 7. **`kubectl replace` 受 Genet admission webhook 保护**：直接改 `genet-helm-release-*` metadata ConfigMap 或
    `sh.helm.release.v1.*` Secret 会被拒（"Helm release storage is managed exclusively by the Genet backend"）。
-8. **Argus 镜像包含未提交 worktree 改动**：`04-argus.ps1` 直接用当前 worktree 构建（`COMMIT=<sha>-dirty`）；
-   本轮因前端/兼容修复多次重建，最终镜像见 `RESULTS.md`。未提交/未推送任何东西。
+8. **Argus 镜像来自当前 worktree**：`04-argus.ps1` 直接用当前 worktree 构建（`COMMIT=<sha>-dirty`）；
+   本轮多次重建的最终镜像见 `RESULTS.md`。复跑时请重新构建以包含当前代码。
 9. **不要动现有 `argus` 集群、`argus-pg`、`ucm-mock-8090`**：本 E2E 使用独立集群 `argus-pool-e2e`、独立
    PG 容器 `argus-pg-e2e:55432`、独立库 `argus_e2e`、独立宿主存储 `.data/pool-e2e/storage`。
 
-## 清理（只清理本 E2E 资源）
+## 停止 / 暂停（保留数据，默认做法）
+
+验收后默认只停容器，不删除 kind 集群、卷、kubeconfig 或 PG 数据：
+
+```powershell
+pwsh -NoProfile -File scripts/e2e/pool-e2e/scripts/10-stop.ps1
+```
+
+脚本只处理本 E2E：按 label `io.x-k8s.kind.cluster=argus-pool-e2e` 找到 kind 节点容器、按容器名找到
+`argus-pg-e2e`，并停掉 command line 指向 `kind-argus-pool-e2e` 的 port-forward；**不会碰现有 `argus` 集群、
+`argus-pg`、`ucm-mock-8090`**。需要时按 label/名称重新 `docker start` 恢复容器；节点重启后的 IP/NotReady 问题按
+[`argus-local-dev`](../../../skills/argus-local-dev/SKILL.md) 条件化处理。
+
+其他 kind 集群（例如已有的 `argus`）也是同样思路，按各自 label 精确停：
+
+```powershell
+docker ps --filter 'label=io.x-k8s.kind.cluster=argus' -q | ForEach-Object { docker stop $_ }
+```
+
+可用方法沉淀见技能 [`argus-local-multinode`](../../../skills/argus-local-multinode/SKILL.md)。
+
+## 彻底清理（破坏性，仅在明确要重建时）
 
 ```powershell
 kind delete cluster --name argus-pool-e2e      # 只删本 E2E 集群
