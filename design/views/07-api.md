@@ -336,8 +336,8 @@ task:
 | 方法 | 路径 | 说明 | 成功 |
 |---|---|---|---|
 | `POST` | `/tasks` | 提交 Task（YAML/JSON）；`?dry_run=true` 只校验 | 202 / 200(dry) |
-| `GET` | `/tasks` | 列表：`status`、`submitter`、`runner`、`cursor`、`limit`；**UI 另有 `page`/`page_size`（offset 分页，响应带 `total`）** | 200 |
-| `GET` | `/tasks/facets` | Excel 式列筛选的候选值：`status` / `submitter` / `runner` 各值**及计数**（同一套过滤参数） | 200 |
+| `GET` | `/tasks` | 列表：`status`、`submitter`、`runner`、`cursor`、`limit`；**UI 另有 `page`/`page_size`（offset 分页，响应带 `total`）**；`q` 跨分页搜索 Task ID / name / submitted_by（不区分大小写，字面子串，与过滤/分页正交） | 200 |
+| `GET` | `/tasks/facets` | Excel 式列筛选的候选值：`status` / `submitter` / `runner` 各值**及计数**（同一套过滤参数，含 `q`；`total` 与列表同口径） | 200 |
 | `GET` | `/tasks/{id}` | 详情 + attempt 列表 + 最新 attempt 的 runner 摘要 | 200 |
 | `POST` | `/tasks/{id}/cancel` | 取消（终止当前 runner → 执行 service-clean → 落 `canceled`，§7.6） | 202 |
 | `POST` | `/tasks/{id}/runners/{seq}/skip` | **手动跳过单个 runner**（D-84）：`pending|queued|preparing|running → skipped`（`status_reason=manual_skip`），Task 继续推进 `seq+1`；`running`/`preparing` 的先 foreground 删 Job。`role: clean` 不可跳 → 409 `CONFLICT detail.reason=clean_not_skippable`；已 skipped → 200 幂等；其他终态 → 409 `CONFLICT` | 202 |

@@ -49,6 +49,8 @@ type TaskFilter struct {
 	// Runners 多值：命中任一 runner 执行记录的 runner_name 即算（`runner=aisbench-acc`）。
 	Runners    []string
 	Submitters []string
+	// Query 是名称 / Task ID / 提交者的子串匹配（不区分大小写，issue #118）。
+	Query      string
 	Cursor     string
 	Limit      int
 }
@@ -74,6 +76,15 @@ func taskFilterConds(f TaskFilter, exclude string) ([]string, []any) {
 		args = append(args, f.Runners)
 		where = append(where, fmt.Sprintf(
 			"EXISTS (SELECT 1 FROM task_runners rr WHERE rr.task_id = t.id AND rr.runner_name = ANY($%d))", len(args)))
+	}
+	// q：Task ID / name / submitted_by 的字面子串匹配（不区分大小写；用 strpos 避免
+	// % / _ 被当成通配符）。不做维度排除——关键字对列表、计数与 facets 都生效。
+	if q := strings.TrimSpace(f.Query); q != "" {
+		args = append(args, q)
+		n := len(args)
+		where = append(where, fmt.Sprintf(
+			"(strpos(lower(t.id), lower($%d)) > 0 OR strpos(lower(t.name), lower($%d)) > 0 OR strpos(lower(t.submitted_by), lower($%d)) > 0)",
+			n, n, n))
 	}
 	return where, args
 }

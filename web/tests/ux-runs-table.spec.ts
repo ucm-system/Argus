@@ -8,7 +8,7 @@ import { expect, test } from '@playwright/test'
  *  ② 表头漏斗：勾选「提交人」后请求带多值参数、行数按 mock 变、`aria-expanded` 正确、Esc 可关；
  *  ③ 改筛选回到第 1 页；`page` 超界显示空态并给「回到第 1 页」；
  *  ④ 空结果态；
- *  ⑤ `q` 只在本页内查找（文案与提示都写清，不假装是全库搜索）。
+ *  ⑤ `q` 走服务端跨分页搜索（Task ID / 名称 / 提交人），与列筛选、分页组合计数一致。
  */
 
 test.describe.configure({ mode: 'serial' })
@@ -189,10 +189,11 @@ test('④ 空结果态：筛选到没有数据时给出空态与「清除过滤�
   await expect(page.getByTestId('data-table').locator('tbody tr').first()).toBeVisible()
 })
 
-test('⑤ q 只在本页内查找：命中提示写明范围，且不改变 total', async ({ page }) => {
+test('⑤ q 跨分页搜索：请求带 q，total 与命中由服务端计算', async ({ page }) => {
   await page.goto('/?page_size=10')
   await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 15_000 })
   const totalBefore = await page.getByTestId('pagination-total').innerText()
+  await spyApi(page)
 
   const search = page.getByLabel('搜索名称 / ID')
   await expect(search).toBeVisible()
@@ -200,44 +201,34 @@ test('⑤ q 只在本页内查找：命中提示写明范围，且不改变 tota
 
   await search.fill('qwen3')
   await expect(page).toHaveURL(/q=qwen3/)
+  await expect
+    .poll(async () => String((await runsCalls(page)).at(-1)?.q ?? ''))
+    .toBe('qwen3')
+  await expect
+    .poll(async () => String((await page.evaluate(() => (window as unknown as { __facets: Array<Record<string, unknown>> }).__facets)).at(-1)?.q ?? ''))
+    .toBe('qwen3')
   // 范围说明在表格下方的命中提示行（#113：不能只靠 title 属性事后解释）
   await expect(page.getByTestId('search-scope-note')).toBeVisible()
-  await expect(page.getByTestId('search-scope-note')).toContainText('本页 10 条里命中')
-  await expect(page.getByTestId('search-scope-note')).toContainText('页内查找，不跨页')
-  await expect(page.getByTestId('pagination-total')).toHaveText(totalBefore)
+  await expect(page.getByTestId('search-scope-note')).toContainText('跨全部分页共命中')
+  await expect(page.getByTestId('pagination-total')).not.toHaveText(totalBefore)
 })
 
-test('⑤b 搜其它页才存在的完整 Task ID：空态说明范围，不谎称 Task 不存在（#113）', async ({ page }) => {
+test('⑤b 搜其它页才存在的完整 Task ID：第 1 页即可命中并进入详情（#118）', async ({ page }) => {
   // mock 第 11 条 t-20261104-0011 在第 2 页（page_size=10）；第 1 页搜它的完整 ID
   await page.goto('/?page_size=10')
   await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 15_000 })
-  const totalBefore = await page.getByTestId('pagination-total').innerText()
 
   const search = page.getByLabel('搜索名称 / ID')
   await search.fill('t-20261104-0011')
   await expect(page).toHaveURL(/q=t-20261104-0011/)
+  await expect(page).not.toHaveURL(/page=/)
 
-  const empty = page.getByTestId('tasks-empty')
-  await expect(empty).toBeVisible()
-  // 空态只说"当前页没有匹配"，绝不把范围外的 ID 说成"没有 Task / 放宽列筛选"
-  await expect(empty).toContainText('当前页没有匹配「t-20261104-0011」的 Task')
-  await expect(empty).toContainText('查找只在当前页 10 条内进行，不跨页')
-  await expect(empty).toContainText('找不到可翻页或清除查找')
-  await expect(empty).not.toContainText('放宽列筛选')
-  await expect(empty).not.toContainText('当前筛选条件下没有 Task')
-
-  // 未设置列筛选时,"清除页内查找"按钮直接恢复本页列表
-  await page.getByTestId('empty-clear-filters').click()
-  await expect(page).not.toHaveURL(/q=/)
-  await expect(page.getByTestId('data-table').locator('tbody tr').first()).toBeVisible()
-  await expect(page.getByTestId('pagination-total')).toHaveText(totalBefore)
-
-  // 同一个 ID 在它自己的那页能搜到（证明是分页范围问题，不是 ID 不存在）
-  await page.goto('/?page_size=10&page=2')
-  await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 15_000 })
-  await search.fill('t-20261104-0011')
-  await expect(page.getByTestId('data-table').locator('tbody tr')).toHaveCount(1)
-  await expect(page.getByTestId('data-table').locator('tbody tr').first()).toContainText('t-20261104-0011')
+  const rows = page.getByTestId('data-table').locator('tbody tr')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('t-20261104-0011')
+  await expect(page.getByTestId('pagination-total')).toHaveText('共 1 条')
+  await rows.first().getByRole('link').click()
+  await expect(page).toHaveURL(/\/tasks\/t-20261104-0011/)
 })
 
 test('⑤c 关键字 + 列筛选同时存在：空态两种条件都提到（#113）', async ({ page }) => {
@@ -247,8 +238,8 @@ test('⑤c 关键字 + 列筛选同时存在：空态两种条件都提到（#11
   const search = page.getByLabel('搜索名称 / ID')
   await search.fill('qwen3')
   const empty = page.getByTestId('tasks-empty')
-  await expect(empty).toContainText('当前页没有匹配「qwen3」的 Task')
-  await expect(empty).toContainText('放宽列筛选')
+  await expect(empty).toContainText('没有匹配「qwen3」的 Task')
+  await expect(empty).toContainText('也可放宽列筛选')
 })
 
 test('⑥ 列筛选候选值随其它列变化（facets 每次筛选都重拉）', async ({ page }) => {

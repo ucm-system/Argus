@@ -30,7 +30,7 @@ func parseTaskFilter(r *http.Request) (store.TaskFilter, int, int, error) {
 		return store.TaskFilter{}, 0, 0, err
 	}
 	allowed := map[string]bool{
-		"status": true, "submitter": true, "runner": true,
+		"status": true, "submitter": true, "runner": true, "q": true,
 		"cursor": true, "limit": true, "page": true, "page_size": true,
 	}
 	for key := range q {
@@ -73,10 +73,16 @@ func parseTaskFilter(r *http.Request) (store.TaskFilter, int, int, error) {
 	for i := range submitters {
 		submitters[i] = normalizeSubmitterFilter(submitters[i])
 	}
+	search := strings.TrimSpace(q.Get("q"))
+	if len([]rune(search)) > 200 {
+		return store.TaskFilter{}, 0, 0, validationErr("q 最多 200 个字符",
+			map[string]any{"param": "q", "max": 200})
+	}
 	f := store.TaskFilter{
 		Statuses:   statuses,
 		Runners:    splitCSV(q.Get("runner")),
 		Submitters: submitters,
+		Query:      search,
 		Cursor:     q.Get("cursor"),
 	}
 	offsetMode := q.Has("page") || q.Has("page_size")

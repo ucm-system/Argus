@@ -68,8 +68,8 @@ test('⑤ 当前 Runner 工作视图：role=tabpanel 且 id 与页签互相指�
   expect(await logTab.getAttribute('aria-controls')).toBeNull()
 })
 
-test('⑥ /runs?q= 只在本页内查找，改关键字会写回 URL', async ({ page }) => {
-  // 列表已经是真分页（D-61）：q 不跨页、不改 total，只在当前页的条目里找
+test('⑥ /?q= 跨分页搜索，改关键字会写回 URL', async ({ page }) => {
+  // #118：q 由服务端跨全部 Task 搜索（Task ID / 名称 / 提交人）
   await page.goto('/?page_size=50&q=qwen3-8b-nightly')
   await expect(page.getByText('全部 Task')).toBeVisible()
 
@@ -79,8 +79,7 @@ test('⑥ /runs?q= 只在本页内查找，改关键字会写回 URL', async ({ 
   const rows = page.getByTestId('data-table').locator('tbody tr')
   await expect(rows).toHaveCount(1)
   await expect(rows.first()).toContainText('qwen3-8b-nightly')
-  // 明确标注"页内查找，不跨页"
-  await expect(page.getByText(/页内查找，不跨页/)).toBeVisible()
+  await expect(page.getByText(/跨全部分页共命中/)).toBeVisible()
 
   // 改关键字 → URL 跟着变，结果也跟着变
   await search.fill('daily')

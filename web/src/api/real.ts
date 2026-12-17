@@ -149,6 +149,7 @@ export const realApi: Api = {
         status: query.status,
         runner: query.runner,
         submitter: query.submitter,
+        q: query.q,
         // offset 分页（UI）与游标分页（agent / CLI）互斥：给了 page 就不带 cursor
         page: query.page,
         page_size: query.page_size,
@@ -165,6 +166,7 @@ export const realApi: Api = {
         status: query.status,
         runner: query.runner,
         submitter: query.submitter,
+        q: query.q,
       })}`,
     )
   },
