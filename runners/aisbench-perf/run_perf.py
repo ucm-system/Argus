@@ -44,7 +44,7 @@ import result_mapping
 SCHEMA_VERSION = "2.0"
 RUNNER_NAME = "aisbench-perf"
 # 与 runner.yaml.version / run.sh 的 AG_RUNNER_VERSION 缺省值保持一致（patch 版本）。
-RUNNER_VERSION = "3.0.2"
+RUNNER_VERSION = "3.0.3"
 
 # ais_bench 的 API 模型类型：与旧平台一致，走 vLLM OpenAI 兼容流式接口
 API_MODEL_TYPE = "vllm_api_stream_chat"
@@ -248,12 +248,19 @@ def resolve_params_file(cli_value: str) -> str:
     return ""
 
 
+# 平台共享挂载的 dataset 卷：argus-dataset 对应 NFS 导出根 /private，挂到容器内
+# /mnt/private；原先 /data 下的内容位于卷内 dataset/ 子目录，即 /mnt/private/dataset。
+# 旧挂载（dataset 卷直接挂 /data）与 /benchmark 只作显式路径的兼容兜底，不再作为默认值。
+DEFAULT_DATASET_ROOT = "/mnt/private/dataset"
+LEGACY_DATASET_ROOTS = ("/data", "/benchmark")
+
 DEFAULTS = {
     "mode": "perf",
     # ---- perf ----
     "datasets": [],
-    # 默认跟随 chart 的统一共享挂载（dataset 卷 → /data）；#298：/benchmark 是镜像内空目录。
-    "datasets_dir": "/data/aisbench_configs/datasets",
+    # 默认跟随 chart 的统一共享挂载（argus-dataset 卷 → /mnt/private，原 /data 内容位于
+    # 卷内 dataset/ 子目录）；#298：/benchmark 是镜像内空目录。
+    "datasets_dir": DEFAULT_DATASET_ROOT + "/aisbench_configs/datasets",
     # 空表示按 datasets_dir 推导（见 infer_datasets_root）
     "datasets_root": "",
     "max_out_len": 1024,
@@ -444,8 +451,10 @@ def check_datasets_dir(datasets_dir: str, datasets: list) -> None:
     """预检数据集配置目录：缺了要在烧掉一次权重加载之前报错。"""
     if not os.path.isdir(datasets_dir):
         raise ParamError(
-            "数据集配置目录不存在：%s（chart 默认把 dataset 卷挂到 /data，配置通常在 "
-            "/data/aisbench_configs/datasets；/benchmark 是镜像内空目录，仅旧平台布局才用。"
+            "数据集配置目录不存在：%s（chart 默认把 argus-dataset 卷挂到 /mnt/private，"
+            "原先 /data 下的内容位于 /mnt/private/dataset，配置通常在 "
+            "/mnt/private/dataset/aisbench_configs/datasets；/benchmark 是镜像内空目录，"
+            "仅旧平台布局才用。"
             "挂载点不同时在输入里指定 datasets_dir，见 runner.yaml）" % datasets_dir)
     available = set()
     for root, _dirs, files in os.walk(datasets_dir):
@@ -483,7 +492,11 @@ def check_datasets_root(datasets_root: str) -> None:
     if os.path.isdir(os.path.join(datasets_root, "ais_bench", "datasets")):
         return
     candidates = []
-    for cand in ("/data", "/benchmark", os.path.dirname(datasets_root.rstrip("/"))):
+    for cand in (
+        DEFAULT_DATASET_ROOT,
+        *LEGACY_DATASET_ROOTS,
+        os.path.dirname(datasets_root.rstrip("/")),
+    ):
         if cand and cand not in candidates and os.path.isdir(os.path.join(cand, "ais_bench", "datasets")):
             candidates.append(cand)
     suffix = "；可用的候选：%s" % ", ".join(candidates) if candidates else ""
@@ -616,10 +629,13 @@ def infer_datasets_root(datasets_dir: str) -> str:
     ais_bench 的 ``get_data_path`` 把配置里的相对路径 ``ais_bench/datasets/<名字>``
     直接拼在这个根后面，所以根里**不能**再含这两段：
 
-    * ``/benchmark/ais_bench/datasets``         -> ``/benchmark``
-    * ``/data/ais_bench/datasets``              -> ``/data``
-    * ``/data/aisbench_configs/datasets``       -> ``/data``（#298：配置与数据不同父）
-    * 其它布局                                  -> 上一级
+    * ``/mnt/private/dataset/ais_bench/datasets``     -> ``/mnt/private/dataset``
+    * ``/mnt/private/dataset/aisbench_configs/datasets`` -> ``/mnt/private/dataset``
+      （#298：配置与数据不同父）
+    * 旧挂载 ``/data/ais_bench/datasets`` / ``/data/aisbench_configs/datasets``
+      同样按上述规则推导（兼容显式传入的旧路径）
+    * ``/benchmark/ais_bench/datasets``               -> ``/benchmark``（旧平台）
+    * 其它布局                                        -> 上一级
 
     漏设的后果是 ``FileExistsError: Dataset path: .../site-packages/.../ais_bench/
     datasets/gsm8k is not exist``——perf 路径原先只有 prefix 分支设了这个变量，
@@ -630,7 +646,7 @@ def infer_datasets_root(datasets_dir: str) -> str:
         if norm.endswith(suffix):
             root = norm[: -len(suffix)]
             return root or "/"
-    # chart 默认布局：配置在 <PVC>/aisbench_configs/datasets，数据在 <PVC>/ais_bench/datasets。
+    # chart 默认布局：配置在 <数据根>/aisbench_configs/datasets，数据在 <数据根>/ais_bench/datasets。
     if norm.endswith("/aisbench_configs/datasets"):
         root = norm[: -len("/aisbench_configs/datasets")]
         return root or "/"
@@ -730,7 +746,11 @@ def resolve_datasets_root(datasets_dir: str, datasets: list, explicit: str = "")
         return inferred
 
     candidates = []
-    for cand in (os.path.dirname(inferred.rstrip("/")) or "/", "/data", "/benchmark"):
+    for cand in (
+        os.path.dirname(inferred.rstrip("/")) or "/",
+        DEFAULT_DATASET_ROOT,
+        *LEGACY_DATASET_ROOTS,
+    ):
         if cand and cand not in candidates and cand != inferred:
             candidates.append(cand)
     for cand in candidates:

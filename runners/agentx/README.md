@@ -71,7 +71,7 @@ API key 以 `--api-key '${ENDPOINT_API_KEY}'` 的**引用**形式进 argv，明�
 |---|---|---|
 | `concurrency` | **必填**（1.0.20 起无缺省） | 并发 session tree 数；subagent 并行时在飞请求可超过它。生产压测推荐 8~64 |
 | `benchmark_duration_seconds` | **必填**（1.0.20 起无缺省） | 测量时长（秒）；**< 900 必须配 `allow_short_run=true`**（见下），正式对比推荐 1800 |
-| `dataset_dir` | `""` | **本地语料目录**（数据集名相对 `/data`，或绝对路径）；设了就走本地语料，见下节 |
+| `dataset_dir` | `""` | **本地语料目录**（数据集名相对 `/mnt/private/dataset`，或绝对路径）；设了就走本地语料，见下节 |
 | `max_context_length` | **必填**（1.0.21 起无缺省） | 客户端上下文过滤：丢掉超过该 token 数的 trace；**最小可用值 44048**（低于会把语料全部丢掉，`0 = 不过滤` 已不再支持），填服务真实上限，如 128000 |
 | `random_seed` | `42` | 起始 turn / 回绕顺序 / 重建缓存 key；固定才能复现与复用缓存 |
 
@@ -130,7 +130,7 @@ runner.yaml 不声明这些字段（少占提交页位置），但**写进输入
 
 ```bash
 docker run --rm \
-  -v ~/code/cc-traces-weka-062126:/data/cc-traces \
+  -v ~/code/cc-traces-weka-062126:/mnt/private/dataset/cc-traces \
   -v /host/weights/Qwen3-32B:/models/Qwen3-32B:ro \
   -e AG_MODEL_PATH=/models/Qwen3-32B \
   -e AG_SERVED_URL=http://10.0.0.10:8000/v1 \
@@ -142,7 +142,7 @@ docker run --rm \
 ```
 
 ```json
-{"concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"dataset_dir":"/data/cc-traces","offline":true}
+{"concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"dataset_dir":"/mnt/private/dataset/cc-traces","offline":true}
 ```
 
 Runner 在 `dataset_dir` 下按顺序找语料：
@@ -164,7 +164,8 @@ Runner 在 `dataset_dir` 下按顺序找语料：
   `HF_HUB_OFFLINE` 兼容（旧版 1.0.7 的离线分支会把路径当 repo id，已在新版修掉）。
 - 镜像里那份 tiktoken 词表只服务 `AG_MODEL_PATH=builtin`：构建时下载不到只会打警告，不影响传本地路径；
   确定不用 builtin 就 `--build-arg TIKTOKEN_CACHE=0` 跳过下载。
-- 平台内：Execution Profile 把语料 PVC 挂到 `/data/cc-traces`（可写）；`/tmp` 只有 256 MiB，别放那儿。
+- 平台内：chart 把 `argus-dataset` 卷挂到 `/mnt/private`，原先 `/data` 下的语料位于卷内 `dataset/`
+  子目录，即 `/mnt/private/dataset/cc-traces`（可写）；`/tmp` 只有 256 MiB，别放那儿。
   要跨 attempt 复用缓存，把 `hf_cache_dir` / `mmap_cache_dir` 指到可写 PVC。
 - 要「可对比 / 可提交」的结果必须走 `public_dataset`，它读 HuggingFace datasets 缓存
   （`<HF_HOME>/hub` + `<HF_HOME>/datasets`）；只挂 `hub/` 时离线会报
@@ -240,9 +241,9 @@ JSONL 的每一行是一条**独立实验记录**：各自套默认值、各自�
 
 ```bash
 export IMAGE=ghcr.io/ucm-system/argus-runner-agentx@sha256:<digest>
-echo '{"concurrency":8,"benchmark_duration_seconds":60,"max_context_length":128000,"allow_short_run":true,"dataset_dir":"/data/cc-traces","offline":true}' > /tmp/params.jsonl
+echo '{"concurrency":8,"benchmark_duration_seconds":60,"max_context_length":128000,"allow_short_run":true,"dataset_dir":"/mnt/private/dataset/cc-traces","offline":true}' > /tmp/params.jsonl
 docker run --rm \
-  -v ~/code/cc-traces-weka-062126:/data/cc-traces \
+  -v ~/code/cc-traces-weka-062126:/mnt/private/dataset/cc-traces \
   -v /host/weights/Qwen3-32B:/models/Qwen3-32B:ro \
   -e AG_MODEL_PATH=/models/Qwen3-32B \
   -v /tmp/out:/workspace/output \
@@ -253,13 +254,13 @@ jq . /tmp/out/result.json
 ```
 
 或 `run-local.sh`：`.local/params.jsonl` 自动挂成输入文件；设 `DATASET_DIR=~/code/cc-traces-weka-062126`
-自动挂到 `/data/cc-traces`（可写）（参数里仍要写 `dataset_dir`，缺了会提醒）；设
+自动挂到 `/mnt/private/dataset/cc-traces`（可写）（参数里仍要写 `dataset_dir`，缺了会提醒）；设
 `MODEL_PATH=/host/weights/Qwen3-32B` 自动挂到 `/models/Qwen3-32B` 并注入 `AG_MODEL_PATH`；
 `~/.cache/agentx/mmap` 自动挂成重建缓存（`MMAP_CACHE_DIR` 可换）。
 
 ```bash
 cd runners/agentx && mkdir -p .local
-echo '{"dataset_dir":"/data/cc-traces","concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"offline":true}' > .local/params.jsonl
+echo '{"dataset_dir":"/mnt/private/dataset/cc-traces","concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"offline":true}' > .local/params.jsonl
 IMAGE=ghcr.io/ucm-system/argus-runner-agentx:<version> \
 MODEL_PATH=/host/weights/Qwen3-32B DATASET_DIR=~/code/cc-traces-weka-062126 \
   ./run-local.sh --url=http://10.0.0.10:8000/v1 --model_name=Qwen3-32B
@@ -306,7 +307,8 @@ docker run --rm agentx-runner:stub                        # 容器内冒烟（st
   避免「本地语料 + 没给分词器」时静默去 HuggingFace 下载几百 MB。
 - **新增 `mmap_cache_dir`**：数据集重建缓存目录可配（参数 > `AIPERF_DATASET_MMAP_CACHE_DIR` > 缺省），
   配合 `hf_cache_dir` 把两个缓存指到可写 PVC 上，跨 attempt 复用。
-- `dataset_dir` 支持**数据集名**（相对平台挂载的 `/data`），不必再写死绝对路径；
+- `dataset_dir` 支持**数据集名**（当时相对平台挂载的 `/data`；1.0.24 起改为
+  `/mnt/private/dataset`），不必再写死绝对路径；
   绝对路径（以 `/` 开头）仍然按原样使用。
 - `workload` / `metadata` 增补本次生效的缓存目录、`dataset_source`、`dataset_cache_kept` 与最终命令。
 
@@ -316,4 +318,11 @@ docker run --rm agentx-runner:stub                        # 容器内冒烟（st
   跑不出可用负载；`0 = 不过滤` 不再支持，缺省值 0 也去掉了（与 concurrency /
   benchmark_duration_seconds 同样的理由：缺省会掩盖口径错误）。不填或填小于 44048 的值都在参数
   预检阶段失败（exit 2 + VALIDATION_ERROR）；`--max-context-length` 与 `workload.max_context_length`
-  现在总是带上。
+现在总是带上。
+
+## 变更说明（1.0.23 → 1.0.24）
+
+- **dataset 卷挂载点调整**：`argus-dataset` 由 NFS 导出根 `/private` 挂到容器内 `/mnt/private`，
+  原先 `/data` 下的语料位于卷内 `dataset/` 子目录，即 `/mnt/private/dataset`。
+  `dataset_dir` 的相对数据集名（如 `"cc-traces"`）现在解析到 `/mnt/private/dataset/cc-traces`；
+  以 `/` 开头的绝对路径仍原样使用，旧的 `/data/...` 绝对路径需改成新路径。

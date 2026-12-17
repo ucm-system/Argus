@@ -49,8 +49,8 @@ helm upgrade --install argus deploy/charts/argus -n argus -f values-prod.yaml --
 **需要预置的 PVC**（统一共享挂载只引用 `claimName`，缺了不会 fail-fast：preflight 只打 warning，Runner Job 会一直 `Pending`）：
 
 - `argus-models` → 只读挂到 `/models` 与 `/mnt/model`（模型权重 / 分词器目录）；
-- `argus-dataset` → **可写**挂到 `/data`（语料根；agentx 要在语料目录里生成 `.agentx-split/`，所以不能只读）。
-  共享挂载是整卷、无 `subPath`：语料放 PVC 子目录，Task 里用 `dataset_dir` 选（`"cc-traces"` → `/data/cc-traces`）。
+- `argus-dataset` → **可写**挂到 `/mnt/private`（NFS 导出根 `/private`；原先挂在 `/data` 的内容位于卷内 `dataset/` 子目录，即容器内 `/mnt/private/dataset`。agentx 要在语料目录里生成 `.agentx-split/`，所以不能只读）。
+  共享挂载是整卷、无 `subPath`：语料放 PVC 子目录，Task 里用 `dataset_dir` 选（`"cc-traces"` → `/mnt/private/dataset/cc-traces`）。
   权限：目录 `0770`、属主 `10001`；NFS 上 `fsGroup` 无效。
 
 **刻意不授予**（`06 §4.4`，别"顺手补上"）：`secrets get/list/watch`（唯一例外是 rotate 的窄授权，见 `deploy/k8s/gen-secret-rotate-role.ps1`）、`pods/exec|attach|portforward`、`deployments/services/ingresses` 写、`nodes` 写、Volcano 写。

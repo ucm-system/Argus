@@ -59,9 +59,11 @@ env:
 > **配置名**（如 `gsm8k_gen_0_shot_cot_str`），不是数据集目录名。写裸名 `gsm8k` 会报
 > `UTILS-MATCH-001 match config file failed`。
 >
-> **默认路径跟随 chart。** dataset 卷默认挂在 `/data`，配置目录默认
-> `/data/aisbench_configs/datasets`。`/benchmark/ais_bench/datasets` 是镜像内空目录，
-> 只有集群仍按旧平台布局挂载时才需要显式指定。
+> **默认路径跟随 chart。** `argus-dataset` 卷默认挂在 `/mnt/private`（NFS 导出根 `/private`），
+> 原先 `/data` 下的内容位于卷内 `dataset/` 子目录，因此配置目录默认
+> `/mnt/private/dataset/aisbench_configs/datasets`，数据根默认为 `/mnt/private/dataset`。
+> 旧的 `/data/aisbench_configs/datasets` 与 `/benchmark/ais_bench/datasets` 仍兼容，但只在集群
+> 按旧布局挂载时才需要显式指定。
 
 ### `ignore_eos` 的警告
 
@@ -75,7 +77,7 @@ env:
 | 参数 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `datasets` | array | **必填** | ais_bench 数据集**配置名**列表（如 `gsm8k_gen_0_shot_cot_str`；裸名 `gsm8k` 会 `UTILS-MATCH-001`），逐个评测 |
-| `datasets_dir` | string | `/data/aisbench_configs/datasets` | 数据集配置目录（chart 的 dataset 卷挂在 `/data`；`/benchmark/...` 是旧平台兼容路径） |
+| `datasets_dir` | string | `/mnt/private/dataset/aisbench_configs/datasets` | 数据集配置目录（chart 的 `argus-dataset` 卷挂在 `/mnt/private`，原 `/data` 内容位于卷内 `dataset/` 子目录；`/data/...`、`/benchmark/...` 是旧挂载兼容路径） |
 | `max_out_len` | int | `1024` | 每题最大输出 tokens |
 | `batch_size` | int | `64` | 并发批大小 |
 | `num_prompts` | int | `0` | 限制抽样题数；0 = 跑完整数据集 |
@@ -221,10 +223,10 @@ Dockerfile 用官方多架构基础镜像 `python:3.10-slim-bookworm` + pip 装 
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| `VALIDATION_ERROR: 数据集配置目录不存在` | 共享挂载没到 `/data`，或 `datasets_dir` 不对。chart 默认配置在 `/data/aisbench_configs/datasets`；`/benchmark` 是镜像内空目录，不是默认值 |
+| `VALIDATION_ERROR: 数据集配置目录不存在` | 共享挂载没到 `/mnt/private`，或 `datasets_dir` 不对。chart 默认配置在 `/mnt/private/dataset/aisbench_configs/datasets`；`/benchmark` 是镜像内空目录，不是默认值 |
 | `UTILS-MATCH-001 match config file failed` | `datasets` 里写的是数据集目录名（如 `gsm8k`），必须写配置名（如 `gsm8k_gen_0_shot_cot_str`） |
 | 警告「没有同名 *.py」 | 数据集名与文件名不 1:1（有的配置一个 py 注册多个 dataset），或写成了裸名；不拦截，日志会提示可能的完整配置名 |
-| 警告「datasets_root=... 下没有 ais_bench/datasets」 | 配置目录与数据目录不同父，自动推导的根不对；显式给 `datasets_root`（默认布局是 `/data`） |
+| 警告「datasets_root=... 下没有 ais_bench/datasets」 | 配置目录与数据目录不同父，自动推导的根不对；显式给 `datasets_root`（默认布局是 `/mnt/private/dataset`） |
 | `RUNNER_NONZERO_EXIT` + 零分数 | 看 `logs/acc.log` 里该数据集的完整输出 |
 | 分数明显偏低 | 检查是否误设 `ignore_eos: true` |
 | `UTILS-CFG-002` / `UTILS-FILE-003` | `AG_MODEL_PATH` 下没有可用 tokenizer（本 Runner 已提前拦） |
