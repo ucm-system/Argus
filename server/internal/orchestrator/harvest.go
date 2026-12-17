@@ -108,7 +108,10 @@ func (s *Scheduler) rejectCredentialLines(ctx context.Context, k domain.RunnerKe
 				continue
 			}
 			// 值与某个 Task 级 env 明文完全一致：按凭据处理（除非它本来就是公开参数值）。
-			if isPublicParamEnv(envKey) {
+			// issue #171：判据以该 Runner 自己的 runner.yaml env 声明为准——secret:false 的
+			// 变量（如 mock-deploy 的 AG_ENDPOINT_URL / AG_ENDPOINT_MODEL）导出到 AG_SERVED_*
+			// 是主路径，不能被误判成凭据泄漏；平台保留名单只作为旧 Runner 的兜底。
+			if isPublicParamEnv(envKey) || runnerEnvIsPublic(s.runnerEnvDecl(ctx, k), envKey) {
 				continue
 			}
 			return &domain.Failure{
@@ -120,6 +123,34 @@ func (s *Scheduler) rejectCredentialLines(ctx context.Context, k domain.RunnerKe
 		}
 	}
 	return nil
+}
+
+// runnerEnvDecl 读取该执行记录对应 Runner 版本冻结的 env 声明（key → EnvVar）。
+// 读不到（旧数据 / 无 registry 行 / 坏 JSON）返回 nil，调用方回落平台保留名单。
+func (s *Scheduler) runnerEnvDecl(ctx context.Context, k domain.RunnerKey) map[string]domain.EnvVar {
+	if s.st == nil {
+		return nil
+	}
+	rr, err := s.st.RunnerRuns.Get(ctx, nil, k)
+	if err != nil || rr == nil {
+		return nil
+	}
+	rn, err := s.st.Runners.Get(ctx, nil, rr.RunnerName, rr.RunnerVersion)
+	if err != nil || rn == nil || len(rn.EnvDecl) == 0 {
+		return nil
+	}
+	var decl map[string]domain.EnvVar
+	if err := json.Unmarshal(rn.EnvDecl, &decl); err != nil {
+		return nil
+	}
+	return decl
+}
+
+// runnerEnvIsPublic 报告 env 变量是否由该 Runner 显式声明为 secret:false（公开参数）。
+// 未声明的变量不豁免——Task env 里的未知明文仍按原启发式视为凭据风险。
+func runnerEnvIsPublic(decl map[string]domain.EnvVar, key string) bool {
+	d, ok := decl[key]
+	return ok && !d.Secret
 }
 
 func isPublicParamEnv(key string) bool {
