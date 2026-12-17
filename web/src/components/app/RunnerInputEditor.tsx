@@ -100,12 +100,13 @@ export function RunnerInputEditor({
           onChange(next)
         }}
         rows={inDialog ? 14 : 4}
+        autoGrow={!inDialog}
         aria-label={`${ariaPrefix}runner ${index} 输入`}
         testId={`${prefix}jsonl-editor-${index}`}
         placeholder={runner.placeholder?.split('\n')[0] ?? '{"dataset":"/data/gsm8k.jsonl","limit":200}'}
         title={`${draftName.trim() || `runner ${index}`} 的输入`}
         error={issues[0] ? { line: issues[0].line } : null}
-        className={inDialog ? 'max-h-none' : maxHeightClass}
+        className={inDialog ? undefined : maxHeightClass}
       />
     )
 
