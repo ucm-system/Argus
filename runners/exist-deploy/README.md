@@ -8,11 +8,15 @@
 - 可用性仍由 pre_check runner 判定（`endpoint-probe`）；
 - 服务鉴权走 Task 级 secret `ENDPOINT_API_KEY`，**不进参数文件**（§12.4）。
 
-## 输入（jsonl 单行）
+当前版本：`1.0.9`（`runner.yaml.version` 与镜像 tag 同步；变更见 [CHANGELOG.md](CHANGELOG.md)）。
+
+## 输入（JSONL，仅单条记录）
 
 ```json
 {"url":"http://10.0.0.10:8000/v1","model_name":"Qwen3-32B","model_path":"/models/Qwen3-32B","ready_timeout_seconds":120}
 ```
+
+输入声明为 `input_cardinality: single`：只接受**一条有效记录**（一个 JSON 对象）。空白行与 `#` 开头的注释行会被跳过（注释行前允许空白），行号按原文件 1-based；因此单条记录前后可以有空行或注释行。出现第二条有效记录时，平台在提交期拒绝；独立运行时 Runner 会写入 `deploy-state.json`（`phase=blocked`、`failure.code=VALIDATION_ERROR`、`failure.reason=input_cardinality_single`，`failure.message` 带第二条记录的行号与「仅接受单条记录（input_cardinality: single）」），以退出码 2 结束，不发起任何 `/models` 探测、不写 `exports.env`。空输入时沿用原有的 env 缺省与必填校验（`url` 仍为必填）。
 
 `url` 必填（`mock-deploy` 预设由 `AG_ENDPOINT_URL` 兜底）；`model_name` **给了直接用，
 不校验 /models**（1.0.2：不是所有服务都实现 /models，可用性归 pre_check）——没填才取
@@ -47,7 +51,7 @@
 |---|---|
 | 0 | 已接入（`phase=ready`） |
 | 1 | 超窗未就绪 → `DEPLOY_BLOCKED(reason=timeout)` |
-| 2 | 参数错误 / 鉴权失败（401/403）/ 未填 model_name 且服务未实现 `/models` → `DEPLOY_FAILED` |
+| 2 | 参数错误 / 鉴权失败（401/403）/ 未填 model_name 且服务未实现 `/models` → `DEPLOY_FAILED`；多条有效记录（`input_cardinality: single` 被违反）→ `deploy-state.json` 的 `failure.code=VALIDATION_ERROR`，不发起探测 |
 
 ## 构建
 

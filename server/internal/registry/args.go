@@ -20,7 +20,7 @@ import (
 func ValidateInput(spec domain.RunnerSpec, raw string) []domain.ValidationIssue {
 	params := make([]domain.Param, 0, len(spec.Parameters))
 	params = append(params, spec.Parameters...)
-	return domain.ValidateInput(spec.InputFormat, raw, params)
+	return domain.ValidateInputCardinality(spec.InputFormat, raw, params, spec.InputCardinality)
 }
 
 // RequiredConsumes 返回该 Runner 声明消费的上游 key（§5.12）。

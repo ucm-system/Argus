@@ -1,0 +1,1816 @@
+{
+  "generated_at": "2026-12-17T01:18:20Z",
+  "base_commit": "e6c4bb65b35de7a13f3ba93b05b6d640650fb4fb",
+  "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+  "worktree": "dsh-43a6026d-09e6",
+  "total": 30,
+  "passed": 30,
+  "failed": 0,
+  "cases": [
+    {
+      "runner": "agentx",
+      "case": "single",
+      "description": "单条 JSONL 记录：原单组路径与 labels.group=1",
+      "input": "{\"concurrency\": 4, \"benchmark_duration_seconds\": 1800, \"max_context_length\": 128000, \"num_dataset_entries\": 8, \"agentx_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/agentx/tests/stub_agentx.py\"}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0",
+          "ok": true,
+          "detail": "0"
+        },
+        {
+          "name": "status=succeeded",
+          "ok": true,
+          "detail": "succeeded"
+        },
+        {
+          "name": "metrics 带 labels.group=1 与 concurrency=4",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "单记录产物仍在 agentx/",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "单记录日志仍是 logs/agentx.log",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 带 group 列且只有第 1 组",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 1.007
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 23,
+        "metric_groups": [
+          1
+        ],
+        "metric_names": [
+          "benchmark_duration",
+          "input_sequence_length",
+          "inter_token_latency",
+          "output_sequence_length",
+          "output_token_throughput",
+          "output_token_throughput_per_user",
+          "prefix_cache_hit",
+          "request_count",
+          "request_latency",
+          "request_throughput",
+          "time_to_second_token",
+          "total_token_throughput",
+          "ttft"
+        ],
+        "notes": "AgentX 提交有效性：false（unsafe_override）；只回放了前 8 条 trace（num_dataset_entries），改变被回放的工作负载，结论不可与全量语料的运行比较",
+        "workload_keys": [
+          "base_url",
+          "benchmark_duration_seconds",
+          "concurrency",
+          "dataset_source",
+          "max_context_length",
+          "model_name",
+          "num_dataset_entries",
+          "public_dataset",
+          "random_seed",
+          "scenario"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "agentx",
+      "case": "multi",
+      "description": "两条独立记录：按组隔离产物并汇总 metrics（group 1/2）",
+      "input": "# 组 1\n{\"concurrency\": 4, \"benchmark_duration_seconds\": 1800, \"max_context_length\": 128000, \"num_dataset_entries\": 8, \"agentx_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/agentx/tests/stub_agentx.py\"}\n\n{\"concurrency\": 2, \"benchmark_duration_seconds\": 1800, \"max_context_length\": 64000, \"num_dataset_entries\": 4, \"agentx_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/agentx/tests/stub_agentx.py\"}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "metrics 覆盖两组且各自 concurrency 正确",
+          "ok": true,
+          "detail": "{1: 4, 2: 2}"
+        },
+        {
+          "name": "指标键 (name,statistic,labels) 唯一",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "产物按组隔离 agentx/g1、g2",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "日志按组隔离 logs/agentx-g1.log、g2.log",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 首列 group 且有 1/2 两组",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "workload.groups 保留两组各自参数",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.442
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 46,
+        "metric_groups": [
+          1,
+          2
+        ],
+        "metric_names": [
+          "benchmark_duration",
+          "input_sequence_length",
+          "inter_token_latency",
+          "output_sequence_length",
+          "output_token_throughput",
+          "output_token_throughput_per_user",
+          "prefix_cache_hit",
+          "request_count",
+          "request_latency",
+          "request_throughput",
+          "time_to_second_token",
+          "total_token_throughput",
+          "ttft"
+        ],
+        "notes": "[组 1] AgentX 提交有效性：false（unsafe_override）；只回放了前 8 条 trace（num_dataset_entries），改变被回放的工作负载，结论不可与全量语料的运行比较；[组 2] AgentX 提交有效性：false（unsafe_override）；只回放了前 4 条 trace（num_dataset_entries），改变被回放的工作负载，结论不可与全量语料的运行比较",
+        "workload_keys": [
+          "base_url",
+          "group_count",
+          "groups",
+          "model_name"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "agentx",
+      "case": "multi-partial-fail",
+      "description": "两组中第 2 组失败：继续完成第 1 组，失败进 notes/CSV",
+      "input": "{\"concurrency\": 4, \"benchmark_duration_seconds\": 1800, \"max_context_length\": 128000, \"num_dataset_entries\": 8, \"agentx_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/agentx/tests/stub_agentx.py\"}\n{\"concurrency\": 2, \"benchmark_duration_seconds\": 1800, \"max_context_length\": 64000, \"num_dataset_entries\": 4, \"agentx_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/agentx/tests/stub_agentx.py\"}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded / error=null",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "只保留成功组 1 的 metrics",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "notes 写明第 2 组失败",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 保留失败组 2 的 failed 行",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.384
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 23,
+        "metric_groups": [
+          1
+        ],
+        "metric_names": [
+          "benchmark_duration",
+          "input_sequence_length",
+          "inter_token_latency",
+          "output_sequence_length",
+          "output_token_throughput",
+          "output_token_throughput_per_user",
+          "prefix_cache_hit",
+          "request_count",
+          "request_latency",
+          "request_throughput",
+          "time_to_second_token",
+          "total_token_throughput",
+          "ttft"
+        ],
+        "notes": "1/2 组未出数；[组 1] AgentX 提交有效性：false（unsafe_override）；只回放了前 8 条 trace（num_dataset_entries），改变被回放的工作负载，结论不可与全量语料的运行比较；[组 2]（第 2 行）失败：RUNNER_NONZERO_EXIT agentx 退出码 1：[stub] agentx profile url=http://127.0.0.1:18099/v1 endpoint=chat model=mock-llm scenario=agentx concurrency=2 duration=1800 seed=42 ui=none override=False / [stub] dataset public=semianalysis_cc_traces_weka_062126 custom=None input_file=None entries=4 max_ctx=64000 tokenizer=None warmup_req=None warmup_dur=None api_key=no / [stub] exiting with 1 for concurrency=2 as requested",
+        "workload_keys": [
+          "base_url",
+          "group_count",
+          "groups",
+          "model_name"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "agentx",
+      "case": "multi-invalid-precheck",
+      "description": "第二行缺必填：开跑前 exit 2，第 1 组也不执行",
+      "input": "{\"concurrency\": 4, \"benchmark_duration_seconds\": 1800, \"max_context_length\": 128000, \"num_dataset_entries\": 8, \"agentx_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/agentx/tests/stub_agentx.py\"}\n{\"concurrency\": 2}\n",
+      "exit_code": 2,
+      "expected_exit": 2,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 2 / VALIDATION_ERROR",
+          "ok": true,
+          "detail": "输入第 2 行（第 2 组）缺少必填参数：benchmark_duration_seconds, max_context_length（1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 max_context_length 必填且最小 44048；均无缺省值，其余参数仍有缺省，见 runner.yaml）"
+        },
+        {
+          "name": "错误带第 2 行/第 2 组/缺少必填参数",
+          "ok": true,
+          "detail": "输入第 2 行（第 2 组）缺少必填参数：benchmark_duration_seconds, max_context_length（1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 max_context_length 必填且最小 44048；均无缺省值，其余参数仍有缺省，见 runner.yaml）"
+        },
+        {
+          "name": "未产生任何组的 agentx 产物",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.11
+      },
+      "result_summary": {
+        "status": "failed",
+        "error_code": "VALIDATION_ERROR",
+        "error_message": "输入第 2 行（第 2 组）缺少必填参数：benchmark_duration_seconds, max_context_length（1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 max_context_length 必填且最小 44048；均无缺省值，其余参数仍有缺省，见 runner.yaml）",
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "参数校验未通过，未执行任何压测",
+        "workload_keys": []
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-acc",
+      "case": "single",
+      "description": "单条输入：acc_out/ds1_* 旧布局 + labels.group=1",
+      "input": "{\"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/datasets\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/ws\", \"no_stream\": true, \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-acc/tests/stub_aisbench.py\"}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "metrics 全带 dataset 与 group=1",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "单组旧目录 acc_out/ds1_gsm8k.../model_config.py 存在",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 与 accuracy_result.csv 一致且带 group",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.752
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 2,
+        "metric_groups": [
+          1
+        ],
+        "metric_names": [
+          "accuracy",
+          "num"
+        ],
+        "notes": "",
+        "workload_keys": [
+          "batch_size",
+          "datasets",
+          "max_out_len",
+          "model_name",
+          "request_rate",
+          "summarizer",
+          "target"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-acc",
+      "case": "multi",
+      "description": "两条同数据集不同参数记录：按组隔离配置，分数 group=1 0.1111 / group=2 0.2222",
+      "input": "{\"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/datasets\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/ws\", \"no_stream\": true, \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-acc/tests/stub_aisbench.py\", \"max_out_len\": 128, \"batch_size\": 8}\n# 第二组：同一数据集，不同 max_out_len/batch_size/分数\n{\"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/datasets\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/ws\", \"no_stream\": true, \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-acc/tests/stub_aisbench.py\", \"max_out_len\": 256, \"batch_size\": 32}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "两组 accuracy 各自生效且未覆盖",
+          "ok": true,
+          "detail": "{1: 0.1111, 2: 0.2222}"
+        },
+        {
+          "name": "metrics 两组都在且键唯一",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "模型配置按组隔离且参数各自生效",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 首列 group 且有 1/2 两组 accuracy 行",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "workload.groups 记录两组参数",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 1.351
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 4,
+        "metric_groups": [
+          1,
+          2
+        ],
+        "metric_names": [
+          "accuracy",
+          "num"
+        ],
+        "notes": "",
+        "workload_keys": [
+          "batch_size",
+          "datasets",
+          "group_count",
+          "groups",
+          "max_out_len",
+          "model_name",
+          "request_rate",
+          "summarizer",
+          "target"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-acc",
+      "case": "multi-partial-fail",
+      "description": "第 1 组数据集失败：继续跑第 2 组，失败进 notes/CSV",
+      "input": "{\"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/datasets\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/ws\", \"no_stream\": true, \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-acc/tests/stub_aisbench.py\"}\n{\"datasets\": [\"aime2024_gen_0_shot\"], \"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/datasets\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/ws\", \"no_stream\": true, \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-acc/tests/stub_aisbench.py\"}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded / error=null",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "只保留第 2 组 metrics 且 accuracy=0.3333",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "notes 记录失败组",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 含第 1 组失败行与第 2 组成绩行",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "两组隔离目录都存在（第 2 组未被中止）",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 1.046
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 2,
+        "metric_groups": [
+          2
+        ],
+        "metric_names": [
+          "accuracy",
+          "num"
+        ],
+        "notes": "1/2 个数据集未出数；失败组：第 1 组（1/1 个数据集未出数）；第 1 组数据集 gsm8k_gen_0_shot_cot_str 未出数：ais_bench 退出码 3",
+        "workload_keys": [
+          "batch_size",
+          "datasets",
+          "group_count",
+          "groups",
+          "max_out_len",
+          "model_name",
+          "request_rate",
+          "summarizer",
+          "target"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-acc",
+      "case": "multi-invalid-precheck",
+      "description": "第 4 行/第 2 组 max_out_len=0：开跑前 exit 2，第 1 组不执行",
+      "input": "{\"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/datasets\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/ws\", \"no_stream\": true, \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-acc/tests/stub_aisbench.py\"}\n\n# 第二组非法 max_out_len\n{\"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/datasets\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/acc/ws\", \"no_stream\": true, \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-acc/tests/stub_aisbench.py\", \"max_out_len\": 0}\n",
+      "exit_code": 2,
+      "expected_exit": 2,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 2 / VALIDATION_ERROR",
+          "ok": true,
+          "detail": "输入第 4 行（第 2 组）：max_out_len 必须 > 0，实际 0"
+        },
+        {
+          "name": "错误带原文件行号 4 / 组号 2 / 字段 max_out_len",
+          "ok": true,
+          "detail": "输入第 4 行（第 2 组）：max_out_len 必须 > 0，实际 0"
+        },
+        {
+          "name": "未创建任何 acc_out/g1 目录",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.288
+      },
+      "result_summary": {
+        "status": "failed",
+        "error_code": "VALIDATION_ERROR",
+        "error_message": "输入第 4 行（第 2 组）：max_out_len 必须 > 0，实际 0",
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "",
+        "workload_keys": [
+          "batch_size",
+          "datasets",
+          "max_out_len",
+          "model_name",
+          "request_rate",
+          "summarizer",
+          "target"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-perf",
+      "case": "single-perf",
+      "description": "单条 perf 输入：单组旧布局 + labels.group=1",
+      "input": "{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 16, \"max_out_len\": 192}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "metrics 全带 dataset 与 group=1",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "单组旧目录 perf_out/ds01_*/aisbench_args 存在",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 首列 group 且只有第 1 组 perf 行",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.435
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 37,
+        "metric_groups": [
+          1
+        ],
+        "metric_names": [
+          "benchmark_duration",
+          "e2e_latency",
+          "input_throughput",
+          "input_tokens",
+          "inter_token_latency",
+          "output_throughput",
+          "output_tokens",
+          "prefill_throughput",
+          "request_count",
+          "request_throughput",
+          "total_throughput",
+          "tpot",
+          "ttft"
+        ],
+        "notes": "",
+        "workload_keys": [
+          "batch_size",
+          "datasets",
+          "max_out_len",
+          "mode",
+          "model_name",
+          "num_prompts",
+          "num_warmups",
+          "request_rate",
+          "summarizer",
+          "target"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-perf",
+      "case": "multi-perf",
+      "description": "两条 perf 记录：按组隔离模型配置与日志，group 1/2 指标均保留",
+      "input": "{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 8, \"max_out_len\": 128}\n# 注释行不产生组\n{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 32, \"max_out_len\": 256}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "metrics group={1,2}、同组 dataset 正确且无撞键",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "两组模型配置各自生效（batch_size 8/32、max_out_len 128/256）",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "日志分目录 logs/g1、g2",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 首列 group 且有 1/2 两组",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "aisbench_result.csv 首列 group 且有 1/2",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "workload.groups 保留两组参数",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.516
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 74,
+        "metric_groups": [
+          1,
+          2
+        ],
+        "metric_names": [
+          "benchmark_duration",
+          "e2e_latency",
+          "input_throughput",
+          "input_tokens",
+          "inter_token_latency",
+          "output_throughput",
+          "output_tokens",
+          "prefill_throughput",
+          "request_count",
+          "request_throughput",
+          "total_throughput",
+          "tpot",
+          "ttft"
+        ],
+        "notes": "",
+        "workload_keys": [
+          "group_count",
+          "groups",
+          "mode",
+          "model_name",
+          "target"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-perf",
+      "case": "multi-prefix",
+      "description": "两条 prefix 记录：独立数据集/产物，labels.group=记录组、labels.round=轮次",
+      "input": "{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"prefix\", \"rounds\": [{\"input_len\": 256, \"output_len\": 32, \"data_num\": 4, \"concurrency\": 2, \"repeat_rate\": 0.5, \"seed\": 7}]}\n{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"prefix\", \"rounds\": [{\"input_len\": 320, \"output_len\": 32, \"data_num\": 4, \"concurrency\": 2, \"repeat_rate\": 0.5, \"seed\": 11}]}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "prefix 指标 group={1,2}，round 维度存在且键唯一",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "命中率指标有非 0 值",
+          "ok": true,
+          "detail": "[0.85, 0.85, 0.85, 0.85]"
+        },
+        {
+          "name": "两组各自数据集与原始 JSONL 隔离",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "prefix 日志分目录 logs/g1、g2",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 与 prefix_bench_result.csv 均带 group 列且含 1/2 两组",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 1.095
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 64,
+        "metric_groups": [
+          1,
+          2
+        ],
+        "metric_names": [
+          "benchmark_duration",
+          "concurrency",
+          "external_prefix_cache_hit_rate",
+          "input_throughput",
+          "input_tokens",
+          "output_throughput",
+          "output_tokens",
+          "prefill_throughput",
+          "prefix_cache_hit_rate",
+          "request_count",
+          "request_throughput",
+          "total_throughput",
+          "tpot",
+          "ttft"
+        ],
+        "notes": "",
+        "workload_keys": [
+          "group_count",
+          "groups",
+          "mode",
+          "model_name",
+          "target"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-perf",
+      "case": "mixed-perf-prefix",
+      "description": "同一 Task 混合 perf + prefix 两种模式：分别执行并聚合",
+      "input": "{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 16, \"max_out_len\": 192}\n{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"prefix\", \"rounds\": [{\"input_len\": 256, \"output_len\": 32, \"data_num\": 4, \"concurrency\": 2, \"repeat_rate\": 0.5, \"seed\": 7}]}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "metrics group={1,2}，组 1 perf 有 ttft、组 2 prefix 有 prefix_cache_hit_rate",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "目录隔离：perf_out/g1 且 prefix_out/g2",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv mode 列为 perf/prefix 且组号 1/2",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "workload.mode=mixed、group_count=2、两组 mode 正确",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.864
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 69,
+        "metric_groups": [
+          1,
+          2
+        ],
+        "metric_names": [
+          "benchmark_duration",
+          "concurrency",
+          "e2e_latency",
+          "external_prefix_cache_hit_rate",
+          "input_throughput",
+          "input_tokens",
+          "inter_token_latency",
+          "output_throughput",
+          "output_tokens",
+          "prefill_throughput",
+          "prefix_cache_hit_rate",
+          "request_count",
+          "request_throughput",
+          "total_throughput",
+          "tpot",
+          "ttft"
+        ],
+        "notes": "",
+        "workload_keys": [
+          "group_count",
+          "groups",
+          "mode",
+          "model_name",
+          "target"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-perf",
+      "case": "multi-invalid-precheck",
+      "description": "第二行 batch_size=0：开跑前 exit 2，第一组不执行",
+      "input": "{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 16}\n{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 0}\n",
+      "exit_code": 2,
+      "expected_exit": 2,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 2 / VALIDATION_ERROR",
+          "ok": true,
+          "detail": "输入第 2 行（第 2 组）：batch_size 必须为正整数"
+        },
+        {
+          "name": "错误带第 2 行/第 2 组/batch_size",
+          "ok": true,
+          "detail": "输入第 2 行（第 2 组）：batch_size 必须为正整数"
+        },
+        {
+          "name": "未创建 perf_out",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.343
+      },
+      "result_summary": {
+        "status": "failed",
+        "error_code": "VALIDATION_ERROR",
+        "error_message": "输入第 2 行（第 2 组）：batch_size 必须为正整数",
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "输入第 2 行（第 2 组）：batch_size 必须为正整数",
+        "workload_keys": [
+          "mode",
+          "model_name",
+          "npu_num",
+          "phases",
+          "rounds",
+          "rounds_detail",
+          "summarizer",
+          "target"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-sla",
+      "case": "single",
+      "description": "单条 SLA 输入：sla_out/g1、result.html/csv、labels.group=1",
+      "input": "{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"max\": 2, \"max_probes\": 2}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "metrics 全带 labels.group=1",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "产物 result.json/result.html/result.csv 与 sla_out/g1/sla_summary.json 齐全",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 首列 group 且只有第 1 组",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.873
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 8,
+        "metric_groups": [
+          1
+        ],
+        "metric_names": [
+          "hit_rate",
+          "output_throughput",
+          "probes_total",
+          "sla_max_concurrency",
+          "tpot",
+          "ttft"
+        ],
+        "notes": "工具退出码 0：已得到 SLA 搜索结论；SLA 口径：TTFT AVG <= 100000ms；并发达上限 2 仍满足 SLA，可提高 --max 继续探测",
+        "workload_keys": [
+          "aisbench_cmd",
+          "base_url",
+          "concurrency",
+          "data_num",
+          "dataset",
+          "input_len",
+          "max_concurrency",
+          "max_probes",
+          "model_name",
+          "model_path",
+          "output_len",
+          "request_rate",
+          "sla",
+          "start",
+          "work_path"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-sla",
+      "case": "multi",
+      "description": "两条独立 SLA 实验组：分别搜索、按组聚合 json/csv/html",
+      "input": "{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"max\": 2, \"max_probes\": 2, \"dataset_type\": \"normal\", \"repeat_rate\": \"0%\"}\n\n# 第二组不继承第一组的 max / dataset_type / repeat_rate\n{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:300\", \"tpot.avg:1000\"], \"max_probes\": 3}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "两组各自生成摘要且不继承参数",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "各自独立 work_path（argus-g1/g2）与 group.json",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "metrics group={1,2}、sla_max_concurrency 为 2/4 且键唯一",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv 首列 group 且有 1/2 两组",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.html 包含两组与各自 SLA、无外链脚本",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 1.792
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 16,
+        "metric_groups": [
+          1,
+          2
+        ],
+        "metric_names": [
+          "hit_rate",
+          "output_throughput",
+          "probes_total",
+          "sla_max_concurrency",
+          "tpot",
+          "ttft"
+        ],
+        "notes": "共 2 个实验组：成功 2 组，失败 0 组；g=1：SLA 口径：TTFT AVG <= 100000ms；g=1：并发达上限 2 仍满足 SLA，可提高 --max 继续探测；g=2：SLA 口径：TTFT AVG <= 300ms；TPOT AVG <= 1000ms；g=2：SLA 内最大并发 = 4（TTFT AVG 116ms，TPOT AVG 9.6ms，HBM 命中率 90.04%）",
+        "workload_keys": [
+          "base_url",
+          "group_count",
+          "groups",
+          "model_name",
+          "model_path"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-sla",
+      "case": "multi-partial-fail",
+      "description": "第 2 组无可行并发：整体仍成功，失败组写进 notes/CSV/HTML",
+      "input": "{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"max\": 2, \"max_probes\": 2}\n{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:1\"], \"max\": 2, \"max_probes\": 2}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded / error=null",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "只保留成功组 1 metrics",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "notes 写明 g=2 与 SLA_NO_FEASIBLE_CONCURRENCY",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "失败组元数据 group.json 记录了 rc=3/code",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "result.csv/html 仍呈现两组",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 1.494
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 8,
+        "metric_groups": [
+          1
+        ],
+        "metric_names": [
+          "hit_rate",
+          "output_throughput",
+          "probes_total",
+          "sla_max_concurrency",
+          "tpot",
+          "ttft"
+        ],
+        "notes": "共 2 个实验组：成功 1 组，失败 1 组；g=1：SLA 口径：TTFT AVG <= 100000ms；g=1：并发达上限 2 仍满足 SLA，可提高 --max 继续探测；g=2：失败（exit=3，code=SLA_NO_FEASIBLE_CONCURRENCY）：工具退出码 3：没有任何并发点满足 SLA；g=2：SLA 口径：TTFT AVG <= 1ms；g=2：没有任何并发点满足 SLA；g=2：未写入的指标：sla_max_concurrency（sla_summary.json 里没有 max_ok_concurrency）；ttft/tpot/hit_rate（没有实测并发达标、且在 sla_max_concurrency 上的探测点）",
+        "workload_keys": [
+          "base_url",
+          "group_count",
+          "groups",
+          "model_name",
+          "model_path"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "aisbench-sla",
+      "case": "multi-invalid-precheck",
+      "description": "第二行 repeat_rate 超界：开跑前 exit 2，无 g1 产物",
+      "input": "{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"max\": 2, \"max_probes\": 2}\n{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"repeat_rate\": \"150%\"}\n",
+      "exit_code": 2,
+      "expected_exit": 2,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 2 / VALIDATION_ERROR",
+          "ok": true,
+          "detail": "输入文件校验失败：输入第 2 行（组 2）：repeat_rate 超出 [0%,100%]，收到：'150%'"
+        },
+        {
+          "name": "错误带第 2 行/组 2/repeat_rate",
+          "ok": true,
+          "detail": "输入文件校验失败：输入第 2 行（组 2）：repeat_rate 超出 [0%,100%]，收到：'150%'"
+        },
+        {
+          "name": "预检失败未运行任何组（无 sla_out/g1）",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.106
+      },
+      "result_summary": {
+        "status": "failed",
+        "error_code": "VALIDATION_ERROR",
+        "error_message": "输入文件校验失败：输入第 2 行（组 2）：repeat_rate 超出 [0%,100%]，收到：'150%'",
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "输入文件校验失败：输入第 2 行（组 2）：repeat_rate 超出 [0%,100%]，收到：'150%'；本脚本参数校验未通过，未执行任何压测",
+        "workload_keys": [
+          "base_url",
+          "model_name",
+          "model_path"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "endpoint-probe",
+      "case": "single",
+      "description": "单条输入：真实请求 mock OpenAI，labels.group=1",
+      "input": "{\"wait_timeout_seconds\":5}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "3 条 metrics 全带数字 group=1，唯一性 OK",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "workload 单组无 groups/group_count",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "实际发送 1 次 chat、无 /models；最后 HTTP=200",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.071
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 3,
+        "metric_groups": [
+          1
+        ],
+        "metric_names": [
+          "precheck_attempts",
+          "precheck_last_http_status",
+          "precheck_wait_seconds"
+        ],
+        "notes": "全部 1 组探活就绪。",
+        "workload_keys": [
+          "base_url",
+          "max_tokens",
+          "model_name",
+          "model_source",
+          "stream"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "endpoint-probe",
+      "case": "multi",
+      "description": "两条独立记录：各自 max_tokens/stream，全部就绪；模型名只推断一次",
+      "input": "{\"wait_timeout_seconds\":5,\"retry_interval_seconds\":1,\"max_tokens\":2,\"stream\":false}\n\n# 第二组空对象：全部走自己的缺省 600/15/1/true\n{}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded / error=null",
+          "ok": true,
+          "detail": "(0, 'succeeded', None)"
+        },
+        {
+          "name": "6 条 metrics 覆盖 group 1/2 且键唯一",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "workload.groups 记录两组各自参数（组 2 为缺省 600/15/1/true）",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "实际 /models 只 1 次、chat 2 次，且请求参数按组生效（stream=false 可省略）",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "raw 响应按组隔离",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.129
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 6,
+        "metric_groups": [
+          1,
+          2
+        ],
+        "metric_names": [
+          "precheck_attempts",
+          "precheck_last_http_status",
+          "precheck_wait_seconds"
+        ],
+        "notes": "全部 2 组探活就绪。",
+        "workload_keys": [
+          "base_url",
+          "group_count",
+          "groups",
+          "max_tokens",
+          "model_name",
+          "model_source",
+          "stream"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "endpoint-probe",
+      "case": "multi-invalid-precheck",
+      "description": "第二行 max_tokens=0：exit 2，完全不发请求（含 /models）",
+      "input": "{\"wait_timeout_seconds\":5}\n{\"max_tokens\":0}\n",
+      "exit_code": 2,
+      "expected_exit": 2,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 2 / VALIDATION_ERROR",
+          "ok": true,
+          "detail": "输入第 2 行（第 2 组）：max_tokens 必须是 >= 1 的整数（得到 0）"
+        },
+        {
+          "name": "错误带第 2 行/第 2 组/max_tokens",
+          "ok": true,
+          "detail": "输入第 2 行（第 2 组）：max_tokens 必须是 >= 1 的整数（得到 0）"
+        },
+        {
+          "name": "零 HTTP 请求（包括 /models）",
+          "ok": true,
+          "detail": "[]"
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.038
+      },
+      "result_summary": {
+        "status": "failed",
+        "error_code": "VALIDATION_ERROR",
+        "error_message": "输入第 2 行（第 2 组）：max_tokens 必须是 >= 1 的整数（得到 0）",
+        "metrics_count": 3,
+        "metric_groups": [
+          1
+        ],
+        "metric_names": [
+          "precheck_attempts",
+          "precheck_last_http_status",
+          "precheck_wait_seconds"
+        ],
+        "notes": "输入校验失败，未执行任何探活探测。",
+        "workload_keys": [
+          "base_url",
+          "max_tokens",
+          "model_name",
+          "model_source",
+          "stream"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "endpoint-probe",
+      "case": "multi-partial-retryable",
+      "description": "第 2 组可重试失败（500 超时）：继续第 3 组，整体 failed/retryable=true",
+      "input": "{\"wait_timeout_seconds\":5}\n{\"wait_timeout_seconds\":1,\"retry_interval_seconds\":1,\"max_tokens\":2}\n{\"wait_timeout_seconds\":5}\n",
+      "exit_code": 1,
+      "expected_exit": 1,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 1 / status=failed / error.code=PRECHECK_FAILED / retryable=true",
+          "ok": true,
+          "detail": "(1, 'failed', {'code': 'PRECHECK_FAILED', 'message': '第 2 组（输入第 2 行）失败：1s 内未就绪：HTTP 500：{\"error\": {\"message\": \"mock failure\"}}', 'detail': {'last_http_status': 500, 'group': 2, 'line': 2, 'failed_groups': [2]}, 'retryable': True})"
+        },
+        {
+          "name": "error 指明第 2 组（group=2）",
+          "ok": true,
+          "detail": "{'last_http_status': 500, 'group': 2, 'line': 2, 'failed_groups': [2]}"
+        },
+        {
+          "name": "三组都执行并各有 3 条 metrics（group 1/2/3）",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "workload.groups 记录成功/失败/成功三组",
+          "ok": true,
+          "detail": "['succeeded', 'failed', 'succeeded']"
+        },
+        {
+          "name": "可重试失败后仍访问第 3 组（chat 请求 >=3 次且最后一次属于第 3 组）",
+          "ok": true,
+          "detail": "[1, 2, 2, 1]"
+        },
+        {
+          "name": "notes 标注成功/失败组",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 1.181
+      },
+      "result_summary": {
+        "status": "failed",
+        "error_code": "PRECHECK_FAILED",
+        "error_message": "第 2 组（输入第 2 行）失败：1s 内未就绪：HTTP 500：{\"error\": {\"message\": \"mock failure\"}}",
+        "metrics_count": 9,
+        "metric_groups": [
+          1,
+          2,
+          3
+        ],
+        "metric_names": [
+          "precheck_attempts",
+          "precheck_last_http_status",
+          "precheck_wait_seconds"
+        ],
+        "notes": "成功组：[1,3]；失败组：[2]；跳过组：[]。",
+        "workload_keys": [
+          "base_url",
+          "group_count",
+          "groups",
+          "max_tokens",
+          "model_name",
+          "model_source",
+          "stream"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "sleep",
+      "case": "single",
+      "description": "单条 duration_seconds=1：真实等待 1s，workload 单组摘要",
+      "input": "{\"duration_seconds\":1}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "实际等待约 1s",
+          "ok": true,
+          "detail": "1.041"
+        },
+        {
+          "name": "workload duration_seconds=1、group_count=1、groups 正确",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 1.041
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "sleep-only runner：无业务指标（D-74 最小 result.json）",
+        "workload_keys": [
+          "duration_seconds",
+          "group_count",
+          "groups"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "sleep",
+      "case": "multi",
+      "description": "三条独立记录累计等待 1+0+1=2s，workload.groups 保留三组",
+      "input": "{\"duration_seconds\":1}\n\n# 注释行跳过\n{\"duration_seconds\":0}\n{\"duration_seconds\":1}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / status=succeeded",
+          "ok": true,
+          "detail": "(0, 'succeeded')"
+        },
+        {
+          "name": "实际等待约 2s（1+0+1）",
+          "ok": true,
+          "detail": "2.072"
+        },
+        {
+          "name": "workload total=2 / group_count=3 / 各组时长 [1,0,1]",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "notes 说明多组累计",
+          "ok": true,
+          "detail": "sleep-only runner：无业务指标（D-74 最小 result.json）；共 3 组，按输入顺序累计等待 2s"
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 2.072
+      },
+      "result_summary": {
+        "status": "succeeded",
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "sleep-only runner：无业务指标（D-74 最小 result.json）；共 3 组，按输入顺序累计等待 2s",
+        "workload_keys": [
+          "duration_seconds",
+          "group_count",
+          "groups"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "sleep",
+      "case": "multi-invalid-precheck",
+      "description": "第二行 duration_seconds=-1：立即 exit 2，不等待第一组",
+      "input": "{\"duration_seconds\":1}\n{\"duration_seconds\":-1}\n",
+      "exit_code": 2,
+      "expected_exit": 2,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 2 / VALIDATION_ERROR",
+          "ok": true,
+          "detail": "输入第 2 行（第 2 组）：duration_seconds 必须是非负整数（秒）"
+        },
+        {
+          "name": "错误带第 2 行/第 2 组",
+          "ok": true,
+          "detail": "输入第 2 行（第 2 组）：duration_seconds 必须是非负整数（秒）"
+        },
+        {
+          "name": "未先等待第一组（耗时 < 1s）",
+          "ok": true,
+          "detail": "0.033"
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.033
+      },
+      "result_summary": {
+        "status": "failed",
+        "error_code": "VALIDATION_ERROR",
+        "error_message": "输入第 2 行（第 2 组）：duration_seconds 必须是非负整数（秒）",
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "sleep-only runner：无业务指标（D-74 最小 result.json）",
+        "workload_keys": [
+          "duration_seconds",
+          "group_count",
+          "groups"
+        ]
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "exist-deploy",
+      "case": "single",
+      "description": "单条 url 记录（未给 model_name）：访问 mock /models 取首项，写出 ready 状态与 exports",
+      "input": null,
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / phase=ready",
+          "ok": true,
+          "detail": "(0, 'ready', None)"
+        },
+        {
+          "name": "从 /models 取首项 stub-first-model 并导出",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "实际请求 mock /models 1 次",
+          "ok": true,
+          "detail": "1"
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.08,
+        "models_requests": 1
+      },
+      "result_summary": {
+        "status": null,
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "",
+        "workload_keys": []
+      },
+      "deploy_state": {
+        "phase": "ready",
+        "failure": null,
+        "exports": {
+          "AG_SERVED_URL": "http://127.0.0.1:43500/v1",
+          "AG_SERVED_MODEL_NAME": "stub-first-model",
+          "AG_MODEL_PATH": "",
+          "AG_DEPLOY_REF": "service:127.0.0.1:43500"
+        }
+      }
+    },
+    {
+      "runner": "exist-deploy",
+      "case": "multi-rejected",
+      "description": "两条有效记录：exit 2 + blocked/VALIDATION_ERROR，不请求 /models、不写 exports",
+      "input": "{\"url\":\"http://127.0.0.1:1/v1\"}\n{\"url\":\"http://127.0.0.1:2/v1\"}\n",
+      "exit_code": 2,
+      "expected_exit": 2,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 2 / phase=blocked / failure.code=VALIDATION_ERROR",
+          "ok": true,
+          "detail": "(2, 'blocked', {'code': 'VALIDATION_ERROR', 'reason': 'input_cardinality_single', 'message': '输入第 2 行是第二条有效记录：本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行'})"
+        },
+        {
+          "name": "failure.reason / message 指明第 2 行与单条限制",
+          "ok": true,
+          "detail": "输入第 2 行是第二条有效记录：本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行"
+        },
+        {
+          "name": "未写 exports.env、未请求 /models",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.023,
+        "models_requests": 0
+      },
+      "result_summary": {
+        "status": null,
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "",
+        "workload_keys": []
+      },
+      "deploy_state": {
+        "phase": "blocked",
+        "failure": {
+          "code": "VALIDATION_ERROR",
+          "reason": "input_cardinality_single",
+          "message": "输入第 2 行是第二条有效记录：本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行"
+        },
+        "exports": {
+          "AG_SERVED_URL": "",
+          "AG_SERVED_MODEL_NAME": "",
+          "AG_MODEL_PATH": "",
+          "AG_DEPLOY_REF": ""
+        }
+      }
+    },
+    {
+      "runner": "mock-deploy",
+      "case": "single",
+      "description": "单条空对象记录（url 来自 env）：mock /models 首项 ready",
+      "input": "{}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0 / phase=ready",
+          "ok": true,
+          "detail": "(0, 'ready', None)"
+        },
+        {
+          "name": "/models 首项导出 stub-first-model",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "实际请求 mock /models 1 次",
+          "ok": true,
+          "detail": "1"
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.074,
+        "models_requests": 1
+      },
+      "result_summary": {
+        "status": null,
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "",
+        "workload_keys": []
+      },
+      "deploy_state": {
+        "phase": "ready",
+        "failure": null,
+        "exports": {
+          "AG_SERVED_URL": "http://127.0.0.1:43742/v1",
+          "AG_SERVED_MODEL_NAME": "stub-first-model",
+          "AG_MODEL_PATH": "",
+          "AG_DEPLOY_REF": "service:127.0.0.1:43742"
+        }
+      }
+    },
+    {
+      "runner": "mock-deploy",
+      "case": "multi-rejected",
+      "description": "两条有效记录：exit 2 + blocked/VALIDATION_ERROR，不请求 /models、不写 exports",
+      "input": "{}\n# 注释行\n{}\n",
+      "exit_code": 2,
+      "expected_exit": 2,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 2 / phase=blocked / failure.code=VALIDATION_ERROR",
+          "ok": true,
+          "detail": "(2, 'blocked', {'code': 'VALIDATION_ERROR', 'reason': 'input_cardinality_single', 'message': '输入第 3 行是第二条有效记录：本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行'})"
+        },
+        {
+          "name": "failure.reason / message 指明第 3 行与单条限制",
+          "ok": true,
+          "detail": "输入第 3 行是第二条有效记录：本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行"
+        },
+        {
+          "name": "未写 exports.env、未请求 /models",
+          "ok": true,
+          "detail": ""
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.023,
+        "models_requests": 0
+      },
+      "result_summary": {
+        "status": null,
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "",
+        "workload_keys": []
+      },
+      "deploy_state": {
+        "phase": "blocked",
+        "failure": {
+          "code": "VALIDATION_ERROR",
+          "reason": "input_cardinality_single",
+          "message": "输入第 3 行是第二条有效记录：本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行"
+        },
+        "exports": {
+          "AG_SERVED_URL": "",
+          "AG_SERVED_MODEL_NAME": "",
+          "AG_MODEL_PATH": "",
+          "AG_DEPLOY_REF": ""
+        }
+      }
+    },
+    {
+      "runner": "genet-clean",
+      "case": "single",
+      "description": "单条 {} 记录（带注释/空行）：stub Genet 清理幂等成功",
+      "input": "\n# 前导注释\n{}\n",
+      "exit_code": 0,
+      "expected_exit": 0,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 0",
+          "ok": true,
+          "detail": "0"
+        },
+        {
+          "name": "日志注明 releaseName 与结论",
+          "ok": true,
+          "detail": ""
+        },
+        {
+          "name": "实际访问 stub Genet（delete + get_release/get_pods 有计数）",
+          "ok": true,
+          "detail": "{'get_release': 1, 'post_install': 0, 'delete': 1, 'get_pods': 1, 'get_queue': 0}"
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.051,
+        "genet_counters": {
+          "get_release": 1,
+          "post_install": 0,
+          "delete": 1,
+          "get_pods": 1,
+          "get_queue": 0
+        }
+      },
+      "result_summary": {
+        "status": null,
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "",
+        "workload_keys": []
+      },
+      "deploy_state": null
+    },
+    {
+      "runner": "genet-clean",
+      "case": "multi-rejected",
+      "description": "两条 {} 记录：exit 2 + VALIDATION_ERROR，零 Genet 请求",
+      "input": "{}\n\n# 注释\n{}\n",
+      "exit_code": 2,
+      "expected_exit": 2,
+      "ok": true,
+      "checks": [
+        {
+          "name": "exit 2",
+          "ok": true,
+          "detail": "2"
+        },
+        {
+          "name": "日志带第 4 行、仅接受单条记录、VALIDATION_ERROR",
+          "ok": true,
+          "detail": "[2026-12-17T01:18:20Z] 结论：exit=2 参数错误（VALIDATION_ERROR）：输入第 4 行是第二条有效记录；本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行，未发起任何清理请求\n"
+        },
+        {
+          "name": "零 Genet 请求（delete/get_release/get_pods 全 0）",
+          "ok": true,
+          "detail": "{'get_release': 0, 'post_install': 0, 'delete': 0, 'get_pods': 0, 'get_queue': 0}"
+        }
+      ],
+      "extra": {
+        "elapsed_seconds": 0.015,
+        "genet_counters": {
+          "get_release": 0,
+          "post_install": 0,
+          "delete": 0,
+          "get_pods": 0,
+          "get_queue": 0
+        }
+      },
+      "result_summary": {
+        "status": null,
+        "error_code": null,
+        "error_message": null,
+        "metrics_count": 0,
+        "metric_groups": [],
+        "metric_names": [],
+        "notes": "",
+        "workload_keys": []
+      },
+      "deploy_state": null
+    }
+  ]
+}

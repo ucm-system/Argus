@@ -1,0 +1,4 @@
+group,dataset,status,metric,value,unit,sample_size,reason,duration_s
+1,gsm8k_gen_0_shot_cot_str,failed,,,,,ais_bench 退出码 3,0.2
+2,aime2024_gen_0_shot,succeeded,accuracy,0.3333,score,0,,0.2
+2,aime2024_gen_0_shot,succeeded,num,1319.0,score,0,,0.2

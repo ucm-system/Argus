@@ -493,6 +493,33 @@ func TestAssembleJSONLInputIssueCodes(t *testing.T) {
 	}
 }
 
+// input_cardinality: single → Assemble 的输入校验必须在第二条记录所在行返回 TOO_MANY_RECORDS。
+func TestAssembleJSONLInputCardinalitySingle(t *testing.T) {
+	c := catalogWithBuiltin()
+	spec := testSpec("single-runner", "1.0.0", "test")
+	spec.InputCardinality = domain.InputCardinalitySingle
+	spec.Parameters = []domain.Param{{Name: "dataset", Type: "string", Required: true}}
+	c.specs["single-runner@1.0.0"] = spec
+
+	m := baseManifest()
+	m.Task.Runners = []RunnerInput{{
+		Name:      "single",
+		Runner:    "single-runner",
+		Version:   "1.0.0",
+		Execution: ExecutionSpec{Profile: "k8s-npu"},
+		Input:     "{\"dataset\":\"/a\"}\n{\"dataset\":\"/b\"}\n",
+	}}
+	_, err := testAssembler(c).Assemble(context.Background(), m, "t-20261110-HHHH", "dev", "", nil)
+	var ve *domain.ValidationError
+	if !errAs(err, &ve) {
+		t.Fatalf("期望 ValidationError，实际 %T %v", err, err)
+	}
+	if len(ve.Issues) != 1 || ve.Issues[0].Code != domain.IssueCodeTooManyRecords ||
+		ve.Issues[0].Path != "runners[0].input" || ve.Issues[0].Line != 2 {
+		t.Fatalf("issues = %+v, want one TOO_MANY_RECORDS at runners[0].input line 2", ve.Issues)
+	}
+}
+
 func TestAssembleExportKeyDup(t *testing.T) {
 	c := catalogWithBuiltin()
 	c.specs["dup-a@1.0.0"] = func() domain.RunnerSpec {

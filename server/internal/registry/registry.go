@@ -639,26 +639,27 @@ func (r *Registry) RunRescan(ctx context.Context, dir string, interval time.Dura
 // runnerYAML 是 runner.yaml 的解析 DTO。容忍未知字段（yaml.v3 默认忽略），
 // 与附录 C 的字段差异不会导致注册失败。
 type runnerYAML struct {
-	Name        string             `yaml:"name"`
-	Version     string             `yaml:"version"`
-	DisplayName string             `yaml:"display_name"`
-	Description string             `yaml:"description"`
-	Role        string             `yaml:"role"`
-	CleanRunner string             `yaml:"clean_runner"`
-	OnFailure   string             `yaml:"on_failure"`
-	Entry       []string           `yaml:"entry"`
-	InputFormat string             `yaml:"input_format"`
-	InputView   string             `yaml:"input_view"`
-	Image       string             `yaml:"image"`
-	Resources   resourcesYAML      `yaml:"resources"`
-	Concurrency concurrencyYAML    `yaml:"concurrency"`
-	Mounts      []mountYAML        `yaml:"mounts"`
-	Parameters  []paramYAML        `yaml:"parameters"`
-	Exports     []string           `yaml:"exports"`
-	Consumes    []string           `yaml:"consumes"`
-	Placeholder string             `yaml:"placeholder"`
-	Env         map[string]envYAML `yaml:"env"`
-	K8s         *K8sSection        `yaml:"k8s"`
+	Name             string             `yaml:"name"`
+	Version          string             `yaml:"version"`
+	DisplayName      string             `yaml:"display_name"`
+	Description      string             `yaml:"description"`
+	Role             string             `yaml:"role"`
+	CleanRunner      string             `yaml:"clean_runner"`
+	OnFailure        string             `yaml:"on_failure"`
+	Entry            []string           `yaml:"entry"`
+	InputFormat      string             `yaml:"input_format"`
+	InputView        string             `yaml:"input_view"`
+	InputCardinality string             `yaml:"input_cardinality"`
+	Image            string             `yaml:"image"`
+	Resources        resourcesYAML      `yaml:"resources"`
+	Concurrency      concurrencyYAML    `yaml:"concurrency"`
+	Mounts           []mountYAML        `yaml:"mounts"`
+	Parameters       []paramYAML        `yaml:"parameters"`
+	Exports          []string           `yaml:"exports"`
+	Consumes         []string           `yaml:"consumes"`
+	Placeholder      string             `yaml:"placeholder"`
+	Env              map[string]envYAML `yaml:"env"`
+	K8s              *K8sSection        `yaml:"k8s"`
 }
 
 type resourcesYAML struct {
@@ -750,18 +751,19 @@ func parseWithBuiltin(raw []byte, builtin bool) (domain.RunnerSpec, error) {
 	}
 
 	spec := domain.RunnerSpec{
-		Name:        strings.TrimSpace(doc.Name),
-		Version:     strings.TrimSpace(doc.Version),
-		DisplayName: strings.TrimSpace(doc.DisplayName),
-		Description: doc.Description,
-		Role:        strings.TrimSpace(doc.Role),
-		CleanRunner: strings.TrimSpace(doc.CleanRunner),
-		OnFailure:   strings.TrimSpace(doc.OnFailure),
-		Entry:       doc.Entry,
-		InputFormat: strings.TrimSpace(doc.InputFormat),
-		InputView:   strings.TrimSpace(doc.InputView),
-		Image:       strings.TrimSpace(doc.Image),
-		Placeholder: doc.Placeholder,
+		Name:             strings.TrimSpace(doc.Name),
+		Version:          strings.TrimSpace(doc.Version),
+		DisplayName:      strings.TrimSpace(doc.DisplayName),
+		Description:      doc.Description,
+		Role:             strings.TrimSpace(doc.Role),
+		CleanRunner:      strings.TrimSpace(doc.CleanRunner),
+		OnFailure:        strings.TrimSpace(doc.OnFailure),
+		Entry:            doc.Entry,
+		InputFormat:      strings.TrimSpace(doc.InputFormat),
+		InputView:        strings.TrimSpace(doc.InputView),
+		InputCardinality: strings.TrimSpace(doc.InputCardinality),
+		Image:            strings.TrimSpace(doc.Image),
+		Placeholder:      doc.Placeholder,
 		Resources: domain.ResourceRequest{
 			CPU:    strings.TrimSpace(doc.Resources.CPU),
 			Memory: strings.TrimSpace(doc.Resources.Memory),
@@ -778,6 +780,10 @@ func parseWithBuiltin(raw []byte, builtin bool) (domain.RunnerSpec, error) {
 	}
 	if spec.InputFormat == "" {
 		spec.InputFormat = domain.InputFormatJSONL // 附录 C：jsonl（默认）
+	}
+	// input_cardinality：仅 jsonl 有意义；缺省 multi（保持既有“每行一条独立记录”语义）。
+	if spec.InputFormat == domain.InputFormatJSONL && spec.InputCardinality == "" {
+		spec.InputCardinality = domain.InputCardinalityMulti
 	}
 	if len(spec.Entry) == 0 {
 		if s, ok := generic["entry"]; ok && s == nil {
@@ -859,6 +865,15 @@ func ValidateSpec(spec domain.RunnerSpec, raw runnerYAML, builtin bool) []FieldE
 	}
 	if !domain.ValidInputFormat(spec.InputFormat) {
 		add("input_format", "must be jsonl|yaml|text")
+	}
+	// input_cardinality：白名单 single|multi，且只对 jsonl 输入有意义（yaml/text 声明即拒，避免误读）。
+	if spec.InputCardinality != "" {
+		if !domain.ValidInputCardinality(spec.InputCardinality) {
+			add("input_cardinality", fmt.Sprintf("must be one of %s",
+				strings.Join(domain.InputCardinalities, "|")))
+		} else if spec.InputFormat != domain.InputFormatJSONL {
+			add("input_cardinality", "is only valid with input_format: jsonl")
+		}
 	}
 	// input_view 只是 Web 编辑方式声明（D-90）：白名单取值，且只对 yaml 输入有意义
 	//（结构化视图按 YAML 文档编辑；jsonl / text 声明了也不生效，直接拒绝避免误读）。

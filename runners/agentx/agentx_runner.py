@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import csv
 import json
 import os
 import shlex
@@ -28,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 RUNNER_NAME = "agentx"
-RUNNER_VERSION = "1.0.22"
+RUNNER_VERSION = "1.0.23"
 
 OUT = Path(os.environ.get("AG_OUTPUT_DIR") or "/workspace/output")
 LOGS = OUT / "logs"
@@ -133,10 +134,17 @@ def as_str(value: Any, key: str) -> str:
     return value.strip()
 
 
-def load_params(path: str | None) -> dict[str, Any]:
-    """按 §5.3 逐行解析 JSONL：每行必须是对象；未声明的字段从严拒绝；必填项缺了也在这里拒绝。"""
-    params = dict(DEFAULTS)
-    provided: set[str] = set()
+def load_param_records(path: str | None) -> list[tuple[int, dict[str, Any]]]:
+    """按 §5.3 逐行解析 JSONL，返回 ``[(原始行号, 带缺省值的参数), ...]``。
+
+    每一行都是**一条独立实验记录**：先各自套 DEFAULTS、各自检查必填项，后面的行不会
+    覆盖前面的行，也不会把上一行的字段留给下一行。空白行与 ``#`` 注释行跳过（与平台
+    输入校验一致），组序号按有效记录从 1 开始。
+
+    空输入（没有文件 / 文件里没有有效记录）按「一条空记录」处理，让必填项校验照旧给出
+    可读错误（1.0.20 起必填项无缺省）。
+    """
+    rows: list[tuple[int, dict[str, Any]]] = []
     if path:
         try:
             text = Path(path).read_text(encoding="utf-8")
@@ -144,10 +152,11 @@ def load_params(path: str | None) -> dict[str, Any]:
             raise ParamError(f"输入文件不可读：{path}（{exc}）") from exc
 
         for lineno, line in enumerate(text.splitlines(), start=1):
-            if not line.strip():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
                 continue
             try:
-                row = json.loads(line)
+                row = json.loads(stripped)
             except json.JSONDecodeError as exc:
                 raise ParamError(f"输入第 {lineno} 行不是合法 JSON：{exc.msg}") from exc
             if not isinstance(row, dict):
@@ -158,20 +167,36 @@ def load_params(path: str | None) -> dict[str, Any]:
                     f"输入第 {lineno} 行含未声明字段：{', '.join(unknown)}"
                     f"（本 Runner 只接受 {', '.join(sorted(DECLARED))}）"
                 )
-            params.update(row)
-            provided |= set(row)
+            rows.append((lineno, row))
 
-    # 必填项（1.0.20 起 concurrency / benchmark_duration_seconds，1.0.21 起 max_context_length）：
-    # 必须来自输入文件。一次把缺的列全，省得逐行补跑；缺省值兜底会掩盖口径错误，不再提供。
-    missing = [key for key in REQUIRED if key not in provided]
-    if missing:
-        raise ParamError(
-            f"缺少必填参数：{', '.join(missing)}"
-            f"（1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 "
-            f"max_context_length 必填且最小 {MIN_CONTEXT_LENGTH}；均无缺省值，"
-            f"其余参数仍有缺省，见 runner.yaml）"
-        )
-    return params
+    if not rows:
+        rows = [(1, {})]
+
+    records: list[tuple[int, dict[str, Any]]] = []
+    for index, (lineno, row) in enumerate(rows, start=1):
+        params = dict(DEFAULTS)
+        params.update(row)
+        # 必填项（1.0.20 起 concurrency / benchmark_duration_seconds，1.0.21 起 max_context_length）：
+        # 每条记录都必须自己给全，不能靠前一行带过来；一次把缺的列全。
+        missing = [key for key in REQUIRED if key not in row]
+        if missing:
+            where = f"输入第 {lineno} 行（第 {index} 组）" if len(rows) > 1 else "输入"
+            raise ParamError(
+                f"{where}缺少必填参数：{', '.join(missing)}"
+                f"（1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 "
+                f"max_context_length 必填且最小 {MIN_CONTEXT_LENGTH}；均无缺省值，"
+                f"其余参数仍有缺省，见 runner.yaml）"
+            )
+        records.append((lineno, params))
+    return records
+
+
+def load_params(path: str | None) -> dict[str, Any]:
+    """单记录兼容入口：返回第一条记录（带缺省值）。
+
+    多记录请用 :func:`load_param_records`；一次运行的所有记录由 ``run()`` 逐条校验与执行。
+    """
+    return load_param_records(path)[0][1]
 
 
 def validate(params: dict[str, Any]) -> dict[str, Any]:
@@ -413,6 +438,7 @@ def build_command(
     model: str,
     local_dataset: Path | None = None,
     tokenizer: str = "",
+    artifact_dir: Path | None = None,
 ) -> list[str]:
     """把参数映射成 agentx 命令。工具的内部 CLI 规则只活在这里（平台不解析，§5.2）。"""
     cmd = shlex.split(params["agentx_cmd"]) + [
@@ -439,7 +465,7 @@ def build_command(
         "--random-seed",
         str(params["random_seed"]),
         "--output-artifact-dir",
-        str(ARTIFACTS),
+        str(artifact_dir if artifact_dir is not None else ARTIFACTS),
         # 平台跑在无 TTY 的容器里：dashboard 会崩，none 只写文件与控制台表。
         "--ui",
         "none",
@@ -598,8 +624,11 @@ METRIC_MAP: tuple[tuple[str, str, str, str, str], ...] = (
 )
 
 
-def build_metrics(export: dict[str, Any], params: dict[str, Any]) -> list[dict[str, Any]]:
-    labels = {"concurrency": params["concurrency"]}
+def build_metrics(export: dict[str, Any], params: dict[str, Any],
+                  group: int = 1) -> list[dict[str, Any]]:
+    # group = JSONL 输入里的记录序号（1-based）；labels 是平台分组展示的唯一维度，
+    # 多组输入不能只靠 concurrency 区分（两组并发可能相同）。
+    labels = {"concurrency": params["concurrency"], "group": group}
     metrics: list[dict[str, Any]] = []
     for name, unit, statistic, key, stat_key in METRIC_MAP:
         value, sample = metric_value(export, key, stat_key)
@@ -618,7 +647,7 @@ def build_metrics(export: dict[str, Any], params: dict[str, Any]) -> list[dict[s
     return metrics
 
 
-def build_artifacts() -> list[dict[str, Any]]:
+def build_artifacts(artifact_dir: Path | None = None, group: int | None = None) -> list[dict[str, Any]]:
     wanted = (
         "profile_export_aiperf.json",
         "profile_export_aiperf.csv",
@@ -629,13 +658,15 @@ def build_artifacts() -> list[dict[str, Any]]:
         "server_metrics_export.json",
         "server_metrics_export.csv",
     )
+    base = artifact_dir if artifact_dir is not None else ARTIFACTS
     artifacts: list[dict[str, Any]] = []
     for name in wanted:
-        path = ARTIFACTS / name
+        path = base / name
         if path.is_file():
+            stem = path.stem if group is None else f"g{group}/{path.stem}"
             artifacts.append(
                 {
-                    "name": path.stem,
+                    "name": stem,
                     "path": str(path.relative_to(OUT)),
                     "size_bytes": path.stat().st_size,
                 }
@@ -748,40 +779,109 @@ def _tail(path: Path, lines: int) -> list[str]:
         return []
 
 
+def _group_artifact_dir(group: int, total: int) -> Path:
+    """每组隔离产物目录；单记录保持旧路径 agentx/，多记录用 agentx/g<N>/。"""
+    return ARTIFACTS if total == 1 else ARTIFACTS / f"g{group}"
+
+
+def _group_log_path(group: int, total: int) -> Path:
+    """每组一份 agentx 原始日志；单记录保持旧文件名 logs/agentx.log。"""
+    return AGENTX_LOG if total == 1 else LOGS / f"agentx-g{group}.log"
+
+
+def _workload_for(params: dict[str, Any], url: str, model: str, tokenizer: str) -> dict[str, Any]:
+    workload: dict[str, Any] = {
+        "base_url": url,
+        "model_name": model,
+        "scenario": params["scenario"],
+        "dataset_source": "local" if params["dataset_dir"] else "public",
+        "concurrency": params["concurrency"],
+        "benchmark_duration_seconds": params["benchmark_duration_seconds"],
+        "random_seed": params["random_seed"],
+    }
+    if params["dataset_dir"]:
+        workload["dataset_dir"] = params["dataset_dir"]
+        workload["dataset_path"] = str(resolve_dataset_dir(params["dataset_dir"]))
+    else:
+        workload["public_dataset"] = params["public_dataset"]
+    if params["num_dataset_entries"]:
+        workload["num_dataset_entries"] = params["num_dataset_entries"]
+    workload["max_context_length"] = params["max_context_length"]
+    if tokenizer:
+        workload["tokenizer"] = tokenizer
+    return workload
+
+
+def write_metrics_csv(output_dir: Path, outcomes: list[dict[str, Any]]) -> Path:
+    """平台结果页直读的汇总 CSV：一行 = 组 × 指标（失败组保留一行说明）。"""
+    path = Path(output_dir) / "result.csv"
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow([
+            "group", "status", "concurrency", "metric", "statistic",
+            "value", "unit", "sample_size", "reason",
+        ])
+        for outcome in outcomes:
+            params = outcome["params"]
+            metrics = outcome.get("metrics") or []
+            reason = outcome.get("reason", "")
+            if not metrics:
+                writer.writerow([
+                    outcome["group"], outcome["status"], params["concurrency"],
+                    "", "", "", "", "", reason,
+                ])
+                continue
+            for metric in metrics:
+                labels = metric.get("labels") or {}
+                writer.writerow([
+                    outcome["group"], outcome["status"],
+                    labels.get("concurrency", params["concurrency"]),
+                    metric["name"], metric["statistic"], metric["value"], metric["unit"],
+                    metric.get("sample_size", ""), reason,
+                ])
+    tmp.replace(path)
+    return path
+
+
 def run(argv: list[str]) -> int:
     started = utc_now()
     # run.sh 负责建目录，但独立调用（测试 / 直接 python 执行）时也要能跑。
     for path in (OUT, LOGS, RAW):
         path.mkdir(parents=True, exist_ok=True)
 
-    # 1) 参数（§5.3 输入文件 + §5.4 语义校验）
+    # 1) 参数（§5.3 输入文件 + §5.4 语义校验）：每行一条独立记录，全部先校验再执行。
     try:
         params_file, url, model = parse_argv(argv)
         if not url:
             raise ParamError("缺少被测服务地址（--url 或环境变量 AG_SERVED_URL，§5.4.1）")
         if not model:
             raise ParamError("缺少模型名（--model_name 或 AG_SERVED_MODEL_NAME，§5.4.1）")
-        params = validate(load_params(params_file))
+        raw_records = load_param_records(params_file)
+        records: list[tuple[int, int, dict[str, Any]]] = []
+        for index, (lineno, params) in enumerate(raw_records, start=1):
+            try:
+                clean = validate(params)
+            except ParamError as exc:
+                where = f"输入第 {lineno} 行（第 {index} 组）" if len(raw_records) > 1 else "输入"
+                raise ParamError(f"{where}参数无效：{exc}") from exc
+            records.append((index, lineno, clean))
     except ParamError as exc:
         emit_failure("VALIDATION_ERROR", str(exc), started, notes="参数校验未通过，未执行任何压测")
         return 2
 
-    log(
-        "开始：scenario={scenario} concurrency={concurrency} duration={duration}s "
-        "dataset={dataset} seed={seed}".format(
-            scenario=params["scenario"],
-            concurrency=params["concurrency"],
-            duration=params["benchmark_duration_seconds"],
-            dataset=params["public_dataset"],
-            seed=params["random_seed"],
-        )
-    )
+    total = len(records)
+    if total > 1:
+        log(f"输入包含 {total} 条 JSONL 记录：每行一组，顺序独立执行")
 
     # 2) 本地语料（可选）：把 traces.jsonl 拆成 --input-file 需要的「一 trace 一 .json」
-    local_dataset: Path | None = None
-    if params["dataset_dir"]:
+    local_datasets: list[Path | None] = []
+    for group, _lineno, params in records:
         try:
-            local_dataset = prepare_local_dataset(resolve_dataset_dir(params["dataset_dir"]))
+            local_datasets.append(
+                prepare_local_dataset(resolve_dataset_dir(params["dataset_dir"]))
+                if params["dataset_dir"] else None
+            )
         except ParamError as exc:
             emit_failure("VALIDATION_ERROR", str(exc), started, notes="本地语料不可用")
             return 2
@@ -792,96 +892,255 @@ def run(argv: list[str]) -> int:
             "离线请由平台注入 AG_MODEL_PATH（如 /models/Qwen3-32B），或设 AG_MODEL_PATH=builtin。"
         )
 
-    # 3) 调用 agentx（tokenizer 来自平台注入的 AG_MODEL_PATH）
+    # 3) 调用 agentx（tokenizer 来自平台注入的 AG_MODEL_PATH，所有组共用）
     try:
         tokenizer = resolve_tokenizer()
     except ParamError as exc:
         emit_failure("VALIDATION_ERROR", str(exc), started, notes="模型路径不可用")
         return 2
-    env, hf_dir, mmap_dir = child_env(params)
-    cmd = build_command(params, url, model, local_dataset, tokenizer)
-    # 命令里只有 ${ENDPOINT_API_KEY} 引用形态的密钥，可以安全落日志。
-    log("命令：" + " ".join(shlex.quote(part) for part in cmd))
-    log(f"实际使用：HF_HOME={env['HF_HOME']}，AIPERF_DATASET_MMAP_CACHE_DIR={env['AIPERF_DATASET_MMAP_CACHE_DIR']}")
 
-    ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    try:
-        code, cancelled = run_agentx(cmd, env, AGENTX_LOG)
-    finally:
-        if not params["keep_cache"]:
-            shutil.rmtree(OUT / ".cache", ignore_errors=True)
+    outcomes: list[dict[str, Any]] = []
+    any_keep_cache = False
+    cancelled: tuple[int, int] | None = None
+    for group, lineno, params in records:
+        any_keep_cache = any_keep_cache or bool(params["keep_cache"])
+        artifact_dir = _group_artifact_dir(group, total)
+        agentx_log = _group_log_path(group, total)
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        if total > 1:
+            log(f"[组 {group}/{total}] 第 {lineno} 行")
+        log(
+            "开始：scenario={scenario} concurrency={concurrency} duration={duration}s "
+            "dataset={dataset} seed={seed}".format(
+                scenario=params["scenario"],
+                concurrency=params["concurrency"],
+                duration=params["benchmark_duration_seconds"],
+                dataset=params["public_dataset"],
+                seed=params["random_seed"],
+            )
+        )
+        env, hf_dir, mmap_dir = child_env(params)
+        cmd = build_command(params, url, model, local_datasets[group - 1], tokenizer,
+                            artifact_dir=artifact_dir)
+        # 命令里只有 ${ENDPOINT_API_KEY} 引用形态的密钥，可以安全落日志。
+        log("命令：" + " ".join(shlex.quote(part) for part in cmd))
+        log(f"实际使用：HF_HOME={env['HF_HOME']}，AIPERF_DATASET_MMAP_CACHE_DIR={env['AIPERF_DATASET_MMAP_CACHE_DIR']}")
 
-    if cancelled:
-        emit_failure("CANCELED", f"执行被取消（agentx exit={code}）", started,
-                     notes="Task 取消，结果不完整")
-        return 1
+        code, was_cancelled = run_agentx(cmd, env, agentx_log)
+        if was_cancelled:
+            cancelled = (group, code)
+            break
 
-    # 3) 结果归一化
-    export_path = ARTIFACTS / "profile_export_aiperf.json"
-    export: dict[str, Any] | None = None
-    transcript: list[str] = []
-    if export_path.is_file():
-        try:
-            loaded = json.loads(export_path.read_text(encoding="utf-8"))
-            export = loaded if isinstance(loaded, dict) else None
-        except (OSError, json.JSONDecodeError) as exc:
-            transcript.append(f"profile_export_aiperf.json 解析失败：{exc}")
+        outcome: dict[str, Any] = {
+            "group": group, "line": lineno, "params": params,
+            "status": "succeeded", "error": None, "metrics": [],
+            "artifacts": build_artifacts(artifact_dir, group if total > 1 else None),
+            "export": None, "transcript": [], "cmd": cmd,
+            "hf_dir": hf_dir, "mmap_dir": mmap_dir, "log": agentx_log, "reason": "",
+        }
+        outcomes.append(outcome)
 
-    if code != 0:
-        tail = _tail(AGENTX_LOG, 40)
+        export_path = artifact_dir / "profile_export_aiperf.json"
+        export: dict[str, Any] | None = None
+        transcript: list[str] = []
+        if export_path.is_file():
+            try:
+                loaded = json.loads(export_path.read_text(encoding="utf-8"))
+                export = loaded if isinstance(loaded, dict) else None
+            except (OSError, json.JSONDecodeError) as exc:
+                transcript.append(f"profile_export_aiperf.json 解析失败：{exc}")
+
+        if code != 0:
+            tail = _tail(agentx_log, 40)
+            shown_log = str(agentx_log.relative_to(OUT)) if agentx_log.is_relative_to(OUT) else str(agentx_log)
+            outcome.update(
+                status="failed",
+                reason=f"agentx 退出码 {code}",
+                error={
+                    "code": "RUNNER_NONZERO_EXIT",
+                    "message": f"agentx 退出码 {code}：" + (
+                        " / ".join(tail[-6:]) if tail else f"见 {shown_log}"
+                    ),
+                    "detail": {"agentx_exit_code": code, "artifact_dir": str(artifact_dir.relative_to(OUT)),
+                               "group": group},
+                    "retryable": False,
+                },
+            )
+            continue
+
+        if export is None:
+            outcome.update(
+                status="failed",
+                reason="agentx 没有可解析的导出",
+                error={
+                    "code": "RESULT_INVALID",
+                    "message": "agentx 退出码 0 但没有可解析的 profile_export_aiperf.json",
+                    "detail": {"artifact_dir": str(artifact_dir.relative_to(OUT)), "group": group},
+                    "retryable": False,
+                },
+                transcript=transcript,
+            )
+            continue
+
+        outcome["export"] = export
+        outcome["transcript"] = transcript
+        outcome["metrics"] = build_metrics(export, params, group=group)
+
+    # 缓存跨组复用；全部组跑完后按 keep_cache 决定是否清理默认缓存目录。
+    if not any_keep_cache:
+        shutil.rmtree(OUT / ".cache", ignore_errors=True)
+
+    if cancelled is not None:
+        group, code = cancelled
         emit_failure(
-            "RUNNER_NONZERO_EXIT",
-            f"agentx 退出码 {code}：" + (" / ".join(tail[-6:]) if tail else "见 logs/agentx.log"),
-            started,
-            detail={"agentx_exit_code": code, "artifact_dir": "agentx"},
+            "CANCELED", f"执行被取消（第 {group} 组 agentx exit={code}）" if total > 1
+            else f"执行被取消（agentx exit={code}）",
+            started, notes="Task 取消，结果不完整",
         )
         return 1
 
-    if export is None:
+    successes = [item for item in outcomes if item["status"] == "succeeded"]
+    failures = [item for item in outcomes if item["status"] != "succeeded"]
+
+    if not successes:
+        first = failures[0]
+        error = dict(first["error"] or {})
+        message = error.get("message", "agentx 未产出结果")
+        detail = dict(error.get("detail") or {})
+        notes: list[str] = []
+        if total > 1:
+            message = f"第 {first['group']} 组：{message}"
+            detail["failed_groups"] = [
+                {"group": item["group"], "line": item["line"],
+                 "code": (item.get("error") or {}).get("code"),
+                 "message": (item.get("error") or {}).get("message")}
+                for item in failures
+            ]
+            notes.extend(
+                f"第 {item['group']} 组（第 {item['line']} 行）失败："
+                f"{(item.get('error') or {}).get('code')} {(item.get('error') or {}).get('message')}"
+                for item in failures
+            )
         emit_failure(
-            "RESULT_INVALID",
-            "agentx 退出码 0 但没有可解析的 agentx/profile_export_aiperf.json",
-            started,
-            detail={"artifact_dir": "agentx"},
+            error.get("code", "RUNNER_NONZERO_EXIT"), message, started,
+            retryable=bool(error.get("retryable", False)), detail=detail,
+            notes="；".join(notes)[:4000],
         )
         return 1
 
     payload = base_payload("succeeded", started)
     payload["duration_ms"] = _elapsed_ms(started)
-    payload["metrics"] = build_metrics(export, params)
-    payload["artifacts"] = build_artifacts()
-    payload["workload"] = {
-        "base_url": url,
-        "model_name": model,
-        "scenario": params["scenario"],
-        "dataset_source": "local" if params["dataset_dir"] else "public",
-        "concurrency": params["concurrency"],
-        "benchmark_duration_seconds": params["benchmark_duration_seconds"],
-        "random_seed": params["random_seed"],
-    }
-    if params["dataset_dir"]:
-        payload["workload"]["dataset_dir"] = params["dataset_dir"]
-        payload["workload"]["dataset_path"] = str(resolve_dataset_dir(params["dataset_dir"]))
+
+    seen: set[tuple[Any, ...]] = set()
+    metrics: list[dict[str, Any]] = []
+    dropped = 0
+    for outcome in outcomes:
+        for metric in outcome.get("metrics") or []:
+            key = (metric["name"], metric["statistic"],
+                   json.dumps(metric.get("labels") or {}, sort_keys=True, ensure_ascii=False))
+            if key in seen:
+                dropped += 1
+                continue
+            seen.add(key)
+            metrics.append(metric)
+    payload["metrics"] = metrics
+
+    artifacts: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    for outcome in outcomes:
+        for artifact in outcome["artifacts"]:
+            if artifact["path"] in seen_paths:
+                continue
+            seen_paths.add(artifact["path"])
+            artifacts.append(artifact)
+    payload["artifacts"] = artifacts
+
+    if total == 1:
+        only = outcomes[0]
+        params = only["params"]
+        payload["workload"] = _workload_for(params, url, model, tokenizer)
+        export = only["export"] or {}
+        meta = export.get("metadata") if isinstance(export.get("metadata"), dict) else {}
+        payload["metadata"] = {
+            "tool": "agentx-harness",
+            "tool_version": str(export.get("aiperf_version") or "unknown"),
+            "scenario": meta.get("scenario") or params["scenario"],
+            "submission_valid": meta.get("submission_valid"),
+            "submission_invalid_reasons": meta.get("submission_invalid_reasons") or [],
+            "hf_cache_dir": str(only["hf_dir"]),
+            "mmap_cache_dir": str(only["mmap_dir"]),
+            "dataset_cache_kept": bool(params["keep_cache"]),
+            "command": " ".join(shlex.quote(part) for part in only["cmd"]),
+        }
     else:
-        payload["workload"]["public_dataset"] = params["public_dataset"]
-    if params["num_dataset_entries"]:
-        payload["workload"]["num_dataset_entries"] = params["num_dataset_entries"]
-    payload["workload"]["max_context_length"] = params["max_context_length"]
-    if tokenizer:
-        payload["workload"]["tokenizer"] = tokenizer
-    meta = export.get("metadata") if isinstance(export.get("metadata"), dict) else {}
-    payload["metadata"] = {
-        "tool": "agentx-harness",
-        "tool_version": str(export.get("aiperf_version") or "unknown"),
-        "scenario": meta.get("scenario") or params["scenario"],
-        "submission_valid": meta.get("submission_valid"),
-        "submission_invalid_reasons": meta.get("submission_invalid_reasons") or [],
-        "hf_cache_dir": str(hf_dir),
-        "mmap_cache_dir": str(mmap_dir),
-        "dataset_cache_kept": bool(params["keep_cache"]),
-        "command": " ".join(shlex.quote(part) for part in cmd),
-    }
-    payload["notes"] = build_notes(export, params, transcript)
+        payload["workload"] = {
+            "base_url": url,
+            "model_name": model,
+            "group_count": total,
+            "groups": [
+                {
+                    "group": item["group"],
+                    "line": item["line"],
+                    "status": item["status"],
+                    "error_code": (item.get("error") or {}).get("code"),
+                    **_workload_for(item["params"], url, model, tokenizer),
+                }
+                for item in outcomes
+            ],
+        }
+        first = successes[0]
+        export = first["export"] or {}
+        meta = export.get("metadata") if isinstance(export.get("metadata"), dict) else {}
+        payload["metadata"] = {
+            "tool": "agentx-harness",
+            "tool_version": str(export.get("aiperf_version") or "unknown"),
+            "scenario": meta.get("scenario") or first["params"]["scenario"],
+            "submission_valid": meta.get("submission_valid"),
+            "submission_invalid_reasons": meta.get("submission_invalid_reasons") or [],
+            "hf_cache_dir": str(first["hf_dir"]),
+            "mmap_cache_dir": str(first["mmap_dir"]),
+            "dataset_cache_kept": any_keep_cache,
+            "group_count": total,
+            "groups": [
+                {
+                    "group": item["group"],
+                    "line": item["line"],
+                    "status": item["status"],
+                    "error_code": (item.get("error") or {}).get("code"),
+                    "submission_valid": (
+                        (item.get("export") or {}).get("metadata") or {}
+                    ).get("submission_valid") if item.get("export") else None,
+                    "command": " ".join(shlex.quote(part) for part in item["cmd"]),
+                }
+                for item in outcomes
+            ],
+            "command": " ".join(shlex.quote(part) for part in first["cmd"]),
+        }
+
+    note_parts: list[str] = []
+    if dropped:
+        note_parts.append(f"{dropped} 条指标因 (name,statistic,labels) 重复被丢弃")
+    if failures:
+        note_parts.append(f"{len(failures)}/{total} 组未出数")
+    for outcome in outcomes:
+        if outcome["status"] == "succeeded":
+            text = build_notes(outcome["export"], outcome["params"], outcome["transcript"])
+            if text:
+                note_parts.append(f"[组 {outcome['group']}] {text}" if total > 1 else text)
+        else:
+            error = outcome.get("error") or {}
+            note_parts.append(
+                f"[组 {outcome['group']}]（第 {outcome['line']} 行）失败："
+                f"{error.get('code')} {error.get('message')}"
+            )
+    payload["notes"] = "；".join(part for part in note_parts if part)[:4000]
+
+    csv_path = write_metrics_csv(OUT, outcomes)
+    payload["artifacts"].append({
+        "name": "result_csv",
+        "path": "result.csv",
+        "size_bytes": csv_path.stat().st_size,
+    })
     write_result(payload)
 
     log(

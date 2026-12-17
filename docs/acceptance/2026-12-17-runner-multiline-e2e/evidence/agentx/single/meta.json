@@ -1,0 +1,82 @@
+{
+  "runner": "agentx",
+  "case": "single",
+  "description": "单条 JSONL 记录：原单组路径与 labels.group=1",
+  "input": "{\"concurrency\": 4, \"benchmark_duration_seconds\": 1800, \"max_context_length\": 128000, \"num_dataset_entries\": 8, \"agentx_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/agentx/tests/stub_agentx.py\"}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "status=succeeded",
+      "ok": true,
+      "detail": "succeeded"
+    },
+    {
+      "name": "metrics 带 labels.group=1 与 concurrency=4",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "单记录产物仍在 agentx/",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "单记录日志仍是 logs/agentx.log",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "result.csv 带 group 列且只有第 1 组",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 1.007
+  },
+  "result_summary": {
+    "status": "succeeded",
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 23,
+    "metric_groups": [
+      1
+    ],
+    "metric_names": [
+      "benchmark_duration",
+      "input_sequence_length",
+      "inter_token_latency",
+      "output_sequence_length",
+      "output_token_throughput",
+      "output_token_throughput_per_user",
+      "prefix_cache_hit",
+      "request_count",
+      "request_latency",
+      "request_throughput",
+      "time_to_second_token",
+      "total_token_throughput",
+      "ttft"
+    ],
+    "notes": "AgentX 提交有效性：false（unsafe_override）；只回放了前 8 条 trace（num_dataset_entries），改变被回放的工作负载，结论不可与全量语料的运行比较",
+    "workload_keys": [
+      "base_url",
+      "benchmark_duration_seconds",
+      "concurrency",
+      "dataset_source",
+      "max_context_length",
+      "model_name",
+      "num_dataset_entries",
+      "public_dataset",
+      "random_seed",
+      "scenario"
+    ]
+  },
+  "deploy_state": null
+}

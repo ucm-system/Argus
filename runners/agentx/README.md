@@ -51,11 +51,11 @@ AG_MODEL_PATH=/models/Qwen3-32B \
 
 | 通道 | 内容 |
 |---|---|
-| 输入文件 | 全部业务参数；Runner 只拒绝**它也不认识的**字段（报行号），多行时后者覆盖前者 |
+| 输入文件 | 全部业务参数；Runner 只拒绝**它也不认识的**字段（报行号）。**每行是一条独立实验记录**（组号从 1 开始）：每条记录独立套默认值并校验必填，逐组顺序执行，后行不再覆盖/合并前行；空白行与 `#` 注释行跳过 |
 | 公共参数 | `AG_SERVED_URL` / `AG_SERVED_MODEL_NAME`（独立运行可用 `--url` / `--model_name` 覆盖）、`AG_MODEL_PATH`（分词器，见下节） |
 | 元信息 | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ`（缺省 `local` / `1` / `1`） |
 | 凭据 | `ENDPOINT_API_KEY`、`HF_TOKEN`（Task 级 secrets 注入，§12.4） |
-| 输出目录 | `/workspace/output`（`AG_OUTPUT_DIR` 可覆盖）：`result.json`、`agentx/`、`logs/`、`raw/` |
+| 输出目录 | `/workspace/output`（`AG_OUTPUT_DIR` 可覆盖）：`result.json`、`result.csv`（按组汇总）、`agentx/`（多记录按组放 `agentx/g<N>/`）、`logs/`（多记录每组一份 `agentx-g<N>.log`）、`raw/` |
 
 API key 以 `--api-key '${ENDPOINT_API_KEY}'` 的**引用**形式进 argv，明文不出现在 `ps`、日志或
 `result.json.metadata.command` 里。`AG_SERVED_URL` 原样交给 agentx，写 `http://host:8000/v1` 即可
@@ -170,9 +170,27 @@ Runner 在 `dataset_dir` 下按顺序找语料：
   （`<HF_HOME>/hub` + `<HF_HOME>/datasets`）；只挂 `hub/` 时离线会报
   `Couldn't reach ... (OfflineModeIsEnabled)`。
 
+## 多记录输入（1.0.23 起）
+
+JSONL 的每一行是一条**独立实验记录**：各自套默认值、各自校验必填项（`concurrency` /
+`benchmark_duration_seconds` / `max_context_length` 每行都必须给全，不能借用前一行），
+按输入顺序逐组执行。多记录时：
+
+- 产物按组隔离：`agentx/g1/`、`agentx/g2/`…；原始日志 `logs/agentx-g1.log`、`logs/agentx-g2.log`…
+  （单记录仍保持 `agentx/` 与 `logs/agentx.log` 不变）。
+- `result.json` 的 `metrics` 汇总所有成功组，每条指标的 `labels` 带 `group`（组号，1-based）与
+  `concurrency`，不同组的同名指标不会互相覆盖；`workload.groups` 记录每组参数摘要。
+- 根目录 `result.csv` 按组展开（`group,status,concurrency,metric,statistic,value,unit,sample_size,reason`），
+  失败组也会保留一行说明。
+- 某一组运行失败不中止其余组：至少一组成功则整体 `succeeded`（失败组写入 notes 与 CSV）；
+  全部失败才整体 `failed`。参数错误会在任何一组开跑前以 exit 2 拒绝。
+
+> 1.0.22 及更早的行为是「多行合并成一组」（后行标量覆盖前行），多组输入只会得到最后一组的
+> 结论；1.0.23 修正为每行一组。
+
 ## 指标
 
-`name` 只放指标，`statistic` / `unit` 走字段，维度进 `labels`（当前只有 `concurrency`）。取不到的
+`name` 只放指标，`statistic` / `unit` 走字段，维度进 `labels`（`concurrency` 与 `group`）。取不到的
 指标不写（不编数）。
 
 | 指标 | 单位 | statistic |

@@ -3783,7 +3783,8 @@ components:
             issue 级错误码，与顶层 `Error.code` 不是同一套命名空间（顶层统一 `VALIDATION_ERROR`，
             具体原因在这里定位）。jsonl 输入校验的稳定取值：`INPUT_SYNTAX`（逐行解析失败，或该行不是
             JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、`REQUIRED`（缺少必填字段）、
-            `INPUT_TOO_LARGE`（行数或单行字节数超限）；两个 runner 导出同名 key 时为 `EXPORT_KEY_DUP`。
+            `INPUT_TOO_LARGE`（行数或单行字节数超限）、`TOO_MANY_RECORDS`（Runner 声明
+            `input_cardinality: single` 时出现第二条有效记录，`line` 指向该行）；两个 runner 导出同名 key 时为 `EXPORT_KEY_DUP`。
             该字段是自由字符串，不收紧成 `ErrorCode`。
           example: TYPE_MISMATCH
         line:
@@ -5847,6 +5848,17 @@ components:
           example: ["/runner/run.sh"]
         input_format:
           $ref: '#/components/schemas/InputFormat'
+        input_cardinality:
+          type: string
+          enum: [single, multi]
+          default: multi
+          description: |
+            `input_format: jsonl` 时允许的记录条数声明（可选；缺省 `multi`）。`multi` 表示每个非空行都是
+            一条独立记录（全部交给 Runner）；`single` 表示最多接受一条非空、非 `#` 注释的 JSON 对象记录
+            （0 条仍合法，是否允许空输入由 `required` 决定），出现第二条记录时提交校验返回
+            `TOO_MANY_RECORDS`（`line` 为第二条记录所在行）。只对 `input_format: jsonl` 有意义，
+            其他格式声明会被注册期拒绝；不改变 `params.jsonl` 文件协议。
+          example: single
         input_view:
           type: string
           enum: [uc-stack-v3]

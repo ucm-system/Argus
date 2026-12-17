@@ -1,0 +1,1 @@
+{"id": "mock", "object": "chat.completion", "choices": [{"message": {"role": "assistant", "content": "ok"}}]}

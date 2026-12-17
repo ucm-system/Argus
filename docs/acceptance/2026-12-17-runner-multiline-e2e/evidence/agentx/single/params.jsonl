@@ -1,0 +1,1 @@
+{"concurrency": 4, "benchmark_duration_seconds": 1800, "max_context_length": 128000, "num_dataset_entries": 8, "agentx_cmd": "/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/agentx/tests/stub_agentx.py"}

@@ -1,0 +1,23 @@
+{
+  "release_name": "",
+  "namespace": "",
+  "genet_status": "",
+  "endpoint_status": "",
+  "phase": "blocked",
+  "reason": "input_cardinality_single",
+  "waited_seconds": 0,
+  "label_selector": "",
+  "pods": [],
+  "queue": null,
+  "exports": {
+    "AG_SERVED_URL": "",
+    "AG_SERVED_MODEL_NAME": "",
+    "AG_MODEL_PATH": "",
+    "AG_DEPLOY_REF": ""
+  },
+  "failure": {
+    "code": "VALIDATION_ERROR",
+    "reason": "input_cardinality_single",
+    "message": "输入第 3 行是第二条有效记录：本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行"
+  }
+}

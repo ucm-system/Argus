@@ -10,6 +10,8 @@
 - 契约：[ARCHITECTURE.md](../../design/ARCHITECTURE.md) §5.8、§7.6、§9.1、§5.12；
   [execution.md §9](../../design/impl/execution.md)（§9.2 Genet 事实基线、§9.4 行为契约）
 
+当前版本：`1.0.8`（`runner.yaml.version` 与镜像 tag 同步；变更见 [CHANGELOG.md](CHANGELOG.md)）。
+
 ## 目录结构
 
 ```text
@@ -34,6 +36,12 @@ genet-clean/
 | env（可选） | `AG_CLEAN_VERIFY_TIMEOUT`（判干净总窗口秒，缺省 600）、`AG_CLEAN_POLL_INITIAL_INTERVAL=2`、`AG_CLEAN_POLL_MAX_INTERVAL=15`、`AG_DEPLOY_STATE_FILE`（deploy-state 副本路径） |
 | env（元信息） | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` |
 | 输出目录 | `$AG_OUTPUT_DIR`：`logs/clean.log`、`raw/`（本 Runner 无 result/exports 义务，也不写 deploy-state.json） |
+
+## 输入（JSONL，仅单条记录）
+
+输入声明为 `input_cardinality: single`。本 Runner 没有业务参数，通常为空输入或空对象 `{}`；空输入合法。独立运行时按 `--params-file <path>` > `$AG_PARAMS_FILE` > `/workspace/input/params.jsonl` 读取输入文件：跳过空白行与 `#` 开头的注释行（注释行前允许空白），行号按原文件 1-based；只接受**一条有效记录**（一个 JSON 对象），记录前后可以有空行或注释行。
+
+出现第二条有效记录时，平台在提交期拒绝；独立运行时 Runner 在任何 Genet 调用前以退出码 2 结束，并在 `logs/clean.log` 写入带 `VALIDATION_ERROR`、第二条记录的行号与「仅接受单条记录（input_cardinality: single）」的错误信息，不发起任何 DELETE/GET 请求。本 Runner 的 clean 契约不写 `result.json` / `deploy-state.json`，失败产物为日志。
 
 ## releaseName 的三个来源（§9.4 第 1 条）
 
@@ -103,7 +111,8 @@ bash runners/genet-clean/tests/run_tests.sh
 覆盖任务验收三条路径 + 幂等补充：已干净（fallback + DELETE 404 → exit 0）/ 需删除
 （DELETE 200 → 验证 → exit 0）/ 删除后验证（延迟消失 → 循环重试 → exit 0）/ 判不干净
 （窗口用尽 → exit 1）/ 查询失败 ≠ 为空（pods 500 → exit 1，R9）/ AG_DEPLOY_REF 不合法
-（exit 2，未发请求）。指向真 genet-local 的联调用 `run-local.sh`。
+（exit 2，未发请求）/ 多条有效记录（exit 2，日志带行号与 `input_cardinality: single`，未发请求）/
+空白与注释行混合的单条记录正常清理。指向真 genet-local 的联调用 `run-local.sh`。
 
 ## 部署注意
 

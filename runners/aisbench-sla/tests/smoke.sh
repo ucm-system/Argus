@@ -29,6 +29,8 @@ PORT="${MOCK_PORT:-18080}"
 MOCK2_PORT="${SMOKE_MOCK2_PORT:-$(( PORT + 1 ))}"
 MAX_CONCURRENCY="${SMOKE_MAX_CONCURRENCY:-4}"
 MAX_PROBES="${SMOKE_MAX_PROBES:-2}"
+RUNNER_SH="${SMOKE_RUNNER_SH:-/runner/run.sh}"
+MODEL_PATH="${SMOKE_MODEL_PATH:-/models/Qwen3-0.6B}"
 TOOL="${RUNNER_TOOL_DIR:-/runner/tool}"
 DATASET="${SMOKE_DATASET:-/runner/fixtures/smoke_dataset.jsonl}"
 MOCK_LOG="/tmp/mock-vllm.log"
@@ -76,7 +78,7 @@ BASE_ARGS=(
   --params-file="${PARAMS_FILE}"
   --url="http://127.0.0.1:${PORT}/v1"
   --model_name=mock-llm
-  --model_path="/models/Qwen3-0.6B"
+  --model_path="${MODEL_PATH}"
 )
 
 # run_case <输出目录> <说明> <start> <request_rate> <额外 env...>
@@ -108,9 +110,9 @@ EOF
            AG_RUNNER_IMAGE="${AG_RUNNER_IMAGE:-local-smoke}" \
            ENDPOINT_API_KEY="${CANARY}"
     if [ "$#" -gt 0 ]; then
-      env "$@" /runner/run.sh "${BASE_ARGS[@]}" --params-file="${case_params}"
+      env "$@" "${RUNNER_SH}" "${BASE_ARGS[@]}" --params-file="${case_params}"
     else
-      /runner/run.sh "${BASE_ARGS[@]}" --params-file="${case_params}"
+      "${RUNNER_SH}" "${BASE_ARGS[@]}" --params-file="${case_params}"
     fi
   )
 }
@@ -140,6 +142,27 @@ run_case "${CASES}/exit3" "无可行并发（STUB_FAIL_AT=1、start=1）" 1 0 ST
 rc_exit3=$?
 echo "==> Runner 退出码 = ${rc_exit3}（期望 1 → error.code=SLA_NO_FEASIBLE_CONCURRENCY）"
 
+# 多行 JSONL：每行 = 一个独立实验组（0.8.5 起）。两组不同 SLA/并发上限，
+# 断言各自 sla_out/g<组>/ 摘要、metrics 的 labels.group、CSV 的 group 列与 HTML 两组。
+MULTI_PARAMS="${CASES}/multi/params.jsonl"
+mkdir -p "${CASES}/multi" || { echo "无法创建 ${CASES}/multi" >&2; exit 2; }
+cat > "${MULTI_PARAMS}" <<EOF
+{"sla":["ttft.avg:100000"],"input_len":128,"output_len":8,"data_num":8,"start":1,"request_rate":0,"max":${MAX_CONCURRENCY},"max_probes":${MAX_PROBES},"dataset":"${DATASET}","aisbench_cmd":"${TOOL}/tests/stub_aisbench.py","work_path":"/tmp/aisbench-ws"}
+{"sla":["ttft.avg:300","tpot.avg:1000"],"input_len":128,"output_len":8,"data_num":8,"start":1,"request_rate":0,"max":2,"max_probes":2,"dataset":"${DATASET}","aisbench_cmd":"${TOOL}/tests/stub_aisbench.py","work_path":"/tmp/aisbench-ws"}
+EOF
+echo "==> [多行 JSONL] 两组不同 SLA/并发上限 → ${CASES}/multi"
+(
+  export AG_OUTPUT_DIR="${CASES}/multi" \
+         AG_TASK_ID="${AG_TASK_ID:-smoke-task}" \
+         AG_ATTEMPT="${AG_ATTEMPT:-1}" \
+         AG_RUNNER_SEQ="${AG_RUNNER_SEQ:-1}" \
+         AG_RUNNER_IMAGE="${AG_RUNNER_IMAGE:-local-smoke}" \
+         ENDPOINT_API_KEY="${CANARY}"
+  "${RUNNER_SH}" "${BASE_ARGS[@]}" --params-file="${MULTI_PARAMS}"
+)
+rc_multi=$?
+echo "==> Runner 退出码 = ${rc_multi}（期望 0；两组各自成功）"
+
 command -v grep >/dev/null 2>&1 || { echo "镜像里没有 grep（断言凭据泄漏需要它）" >&2; exit 2; }
 LEAK_HITS_SEEN=0
 for scope in "${OUT}" "${TOOL}"; do
@@ -159,7 +182,8 @@ fi
 
 python3 - "${OUT}" "${rc_ok}" "${CASES}/degraded" "${rc_degraded}" \
          "${CASES}/exit2" "${rc_exit2}" "${CASES}/exit3" "${rc_exit3}" \
-         "${CASES}/metrics-info" "${rc_metrics}" "${LEAK_HITS_SEEN}" <<'PY'
+         "${CASES}/metrics-info" "${rc_metrics}" "${LEAK_HITS_SEEN}" \
+         "${CASES}/multi" "${rc_multi}" <<'PY'
 import csv
 import json
 import os
@@ -171,6 +195,7 @@ exit2_dir, exit2_rc = sys.argv[5], int(sys.argv[6])
 exit3_dir, exit3_rc = sys.argv[7], int(sys.argv[8])
 metrics_dir, metrics_rc = sys.argv[9], int(sys.argv[10])
 leaks = int(sys.argv[11])
+multi_dir, multi_rc = sys.argv[12], int(sys.argv[13])
 problems = []
 
 
@@ -227,11 +252,11 @@ if not isinstance(workload.get("concurrency"), (int, float)):
     problems.append("workload 缺 concurrency（附录 A 要求带并发）")
 
 for required in ("sla_summary.json", "sla_points.csv", "run.log", "aisbench_all.log"):
-    path = os.path.join(out, "sla_out", required)
+    path = os.path.join(out, "sla_out", "g1", required)
     if not os.path.isfile(path):
         problems.append("缺少产物 %s" % path)
 paths = [a.get("path") for a in result.get("artifacts") or []]
-for required in ("sla_out/sla_summary.json", "sla_out/sla_points.csv"):
+for required in ("sla_out/g1/sla_summary.json", "sla_out/g1/sla_points.csv"):
     if required not in paths:
         problems.append("artifacts 未列出 %s（实际 %r）" % (required, paths))
 
@@ -253,7 +278,7 @@ else:
         problems.append("artifacts 未列出 result.html")
     print("==> result.html: %d 字节，%d 张趋势图" % (len(doc), n_svg))
 
-summary_path = os.path.join(out, "sla_out", "sla_summary.json")
+summary_path = os.path.join(out, "sla_out", "g1", "sla_summary.json")
 if os.path.isfile(summary_path):
     summary = load(summary_path)
     if summary.get("status") not in ("ok", "max_unbounded", "none_passed"):
@@ -277,7 +302,7 @@ if not os.path.isfile(deg_path):
 else:
     deg = load(deg_path)
     deg_metrics = {m.get("name"): m for m in deg.get("metrics") or []}
-    deg_summary_path = os.path.join(degraded_dir, "sla_out", "sla_summary.json")
+    deg_summary_path = os.path.join(degraded_dir, "sla_out", "g1", "sla_summary.json")
     deg_summary = load(deg_summary_path) if os.path.isfile(deg_summary_path) else {}
     deg_max_ok = deg_summary.get("max_ok_concurrency")
     reported = (deg_metrics.get("sla_max_concurrency") or {}).get("value")
@@ -295,7 +320,7 @@ else:
                         "压不满的点被当成结论了" % (reported, deg_max_ok))
     if "并发点降级" not in (deg.get("notes") or ""):
         problems.append("降级用例：notes 没写降级说明：%s" % (deg.get("notes") or "")[:200])
-    csv_path = os.path.join(degraded_dir, "sla_out", "sla_points.csv")
+    csv_path = os.path.join(degraded_dir, "sla_out", "g1", "sla_points.csv")
     if os.path.isfile(csv_path):
         with open(csv_path, encoding="utf-8", newline="") as handle:
             rows = list(csv.DictReader(handle))
@@ -337,7 +362,7 @@ else:
     mi = load(mi_path)
     if metrics_rc != 0:
         problems.append("metrics_info 用例：Runner 退出码 %d（期望 0）" % metrics_rc)
-    mi_summary_path = os.path.join(metrics_dir, "sla_out", "sla_summary.json")
+    mi_summary_path = os.path.join(metrics_dir, "sla_out", "g1", "sla_summary.json")
     mi_summary = load(mi_summary_path) if os.path.isfile(mi_summary_path) else {}
     endpoints = set()
     per_endpoint_metrics = [m for m in mi.get("metrics") or []
@@ -368,6 +393,67 @@ else:
                         % (mi_workload.get("metrics_info"),))
     print("==> metrics_info 用例：%d 个端点（%s），逐端点指标 %d 条"
           % (len(endpoints), ", ".join(sorted(endpoints)), len(per_endpoint_metrics)))
+
+# ---------------------------------------------------------------- 多行 JSONL（两组）
+multi_path = os.path.join(multi_dir, "result.json")
+if not os.path.isfile(multi_path):
+    problems.append("多行 JSONL 用例：没有 result.json：%s" % multi_path)
+else:
+    multi = load(multi_path)
+    if multi_rc != 0:
+        problems.append("多行 JSONL 用例：Runner 退出码 %d（期望 0）" % multi_rc)
+    if multi.get("status") != "succeeded" or multi.get("error") is not None:
+        problems.append("多行 JSONL 用例：status/error=%r/%r（期望 succeeded/null）"
+                        % (multi.get("status"), multi.get("error")))
+    multi_metrics = multi.get("metrics") or []
+    groups_seen = {(m.get("labels") or {}).get("group") for m in multi_metrics}
+    if groups_seen != {1, 2}:
+        problems.append("多行 JSONL 用例：metrics 的 labels.group=%r（期望 {1,2}）"
+                        % (groups_seen,))
+    keys = [(m.get("name"), json.dumps(m.get("labels") or {}, sort_keys=True))
+            for m in multi_metrics]
+    if len(keys) != len(set(keys)):
+        problems.append("多行 JSONL 用例：存在同名同标签的 metric（跨组撞键）")
+    for number in (1, 2):
+        for name in ("sla_summary.json", "group.json", "sla_points.csv"):
+            if not os.path.isfile(os.path.join(multi_dir, "sla_out", "g%d" % number, name)):
+                problems.append("多行 JSONL 用例：缺少 sla_out/g%d/%s" % (number, name))
+    multi_meta = load(os.path.join(multi_dir, "sla_out", "g2", "group.json"))
+    if not str(multi_meta.get("effective_work_path") or "").endswith("argus-g2"):
+        problems.append("多行 JSONL 用例：g2 未使用独立的 work_path：%r"
+                        % multi_meta.get("effective_work_path"))
+    multi_csv = os.path.join(multi_dir, "result.csv")
+    if not os.path.isfile(multi_csv):
+        problems.append("多行 JSONL 用例：缺少 result.csv")
+    else:
+        with open(multi_csv, encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            header = reader.fieldnames or []
+            multi_rows = list(reader)
+        if not header or header[0] != "group":
+            problems.append("多行 JSONL 用例：result.csv 第一列不是 group：%r" % header[:3])
+        if {row.get("group") for row in multi_rows} != {"1", "2"}:
+            problems.append("多行 JSONL 用例：result.csv 的 group 列没有两组：%r"
+                            % sorted({row.get("group") for row in multi_rows}))
+    multi_html = os.path.join(multi_dir, "result.html")
+    if not os.path.isfile(multi_html):
+        problems.append("多行 JSONL 用例：缺少 result.html")
+    else:
+        multi_doc = open(multi_html, encoding="utf-8").read()
+        for marker in ("结论速览", "实验组 1", "实验组 2",
+                       "TTFT AVG <= 100000ms", "TTFT AVG <= 300ms"):
+            if marker not in multi_doc:
+                problems.append("多行 JSONL 用例：result.html 缺少 %s" % marker)
+        if "<script" in multi_doc or 'src="http' in multi_doc or 'href="http' in multi_doc:
+            problems.append("多行 JSONL 用例：result.html 不是自包含的")
+    multi_artifacts = {item.get("path") for item in multi.get("artifacts") or []}
+    for required in ("result.html", "result.csv",
+                     "sla_out/g1/sla_summary.json", "sla_out/g2/sla_summary.json",
+                     "sla_out/g1/group.json", "sla_out/g2/group.json"):
+        if required not in multi_artifacts:
+            problems.append("多行 JSONL 用例：artifacts 未列出 %s" % required)
+    print("==> 多行 JSONL 用例：2 组，metrics 组别=%r，result.csv 带 group 列"
+          % (sorted(groups_seen),))
 
 # ---------------------------------------------------------------- 凭据不泄漏
 if leaks != 0:

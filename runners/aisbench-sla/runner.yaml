@@ -1,12 +1,12 @@
 name: aisbench-sla
-version: 0.8.4
+version: 0.8.5
 display_name: AISBench 前缀缓存 SLA 搜索
 description: |
   用 AISBench 做 SLA 搜索，找出「满足延迟约束的最大并发」与「最高输出吞吐」。流程为预检（并发 1）→ 指数阶梯（×2）→ 二分收敛；每条 SLA 约束写作 `<指标>.<统计量>:<阈值>`，多条按 AND 生效。逐点调用 ais_bench 压测，命中率按目标 `/metrics` 快照差分给出，仅作证据、不参与判定。
 
-  输入为 JSONL。必填 `sla`（如 `["ttft.avg:1200","tpot.avg:30"]`；指标 `ttft`/`tpot`/`e2e`/`output_throughput`，统计量 `avg`/`min`/`max`/`median`/`p50`/`p75`/`p90`/`p99`，延迟单位 ms、吞吐单位 tok/s）与 `work_path`（可写目录，推荐 `/tmp/aisbench-ws`，不要写 `/benchmark`）。常用参数：`input_len`（2048）、`output_len`（32）、`data_num`（64）、`start`（1）、`max`（256）、`max_probes`（20）、`request_rate`（默认 3；要测最大并发请设 0）、`repeat_rate`（默认 `90%`）。推荐 `request_rate: 0` 且 `data_num >= 4 × max`，否则并发可能压不满。完整示例见输入占位。
+  输入为 JSONL：每行是一个独立实验组（空行与以 `#` 开头的注释行跳过），各组独立执行、不跨行继承参数；任一行非法会在开跑前整体拒绝，并给出行号与组号。必填 `sla`（如 `["ttft.avg:1200","tpot.avg:30"]`；指标 `ttft`/`tpot`/`e2e`/`output_throughput`，统计量 `avg`/`min`/`max`/`median`/`p50`/`p75`/`p90`/`p99`，延迟单位 ms、吞吐单位 tok/s）与 `work_path`（可写目录，推荐 `/tmp/aisbench-ws`，不要写 `/benchmark`；每组实际使用 `<work_path>/argus-g<组>` 隔离临时文件）。常用参数：`input_len`（2048）、`output_len`（32）、`data_num`（64）、`start`（1）、`max`（256）、`max_probes`（20）、`request_rate`（默认 3；要测最大并发请设 0）、`repeat_rate`（默认 `90%`）。推荐 `request_rate: 0` 且 `data_num >= 4 × max`，否则并发可能压不满。完整示例见输入占位。
 
-  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`，其中 `AG_MODEL_PATH` 用于加载 tokenizer；鉴权用 `ENDPOINT_API_KEY`。数据集配置需由共享存储挂载提供。产物包含 `result.json`、`result.html`、`result.csv`、`logs/` 与 `sla_out/`（`sla_summary.json`、`sla_points.csv`、各探测点日志）。只报告指标、不判定达标；实测并发低于目标 80% 的点会标记为 `degraded` 且不参与 `sla_max_concurrency`。
+  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`，其中 `AG_MODEL_PATH` 用于加载 tokenizer；鉴权用 `ENDPOINT_API_KEY`。数据集配置需由共享存储挂载提供。产物包含 `result.json`（指标按 `labels.group` 区分实验组，单组也为 1）、`result.html`（多组对比报告）、`result.csv`（开头有 `group` 列）、`logs/` 与 `sla_out/g<组>/`（每组 `sla_summary.json`、`sla_points.csv`、`run.log`、各探测点日志）；至少一组得到可行结论即整体成功，失败组写入 `notes`。只报告指标、不判定达标；实测并发低于目标 80% 的点会标记为 `degraded` 且不参与 `sla_max_concurrency`。
 
 role: test
 
@@ -21,7 +21,7 @@ input_format: jsonl
 # 只有一种发布镜像：build/Dockerfile（FROM 官方 ais_bench 基础镜像，自带 ais_bench 3.1.20260330）。
 # stub 只用于离线冒烟（tests/Dockerfile.stub，不进发布矩阵），构建上下文都是 **Runner 目录**。
 # 0.4.0：密钥只走 env、sla_max_concurrency 需实测并发达标、指标名不再编码统计量/单位。
-image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.4
+image: ghcr.io/ucm-system/argus-runner-aisbench-sla:0.8.5
 
 resources:
   # 内存按数据集规模给：ais_bench 进程内 tokenize（list[int] ≈36B/token + 原文 ≈4B/token，
@@ -71,7 +71,8 @@ parameters:
     type: array
     required: true
     description: |
-      SLA 约束，多条 AND 生效；JSONL 里可给字符串数组（推荐）或单个字符串（Runner 兼容）。
+      SLA 约束，多条 AND 生效；每个实验组（JSONL 的每一行）都要自带自己的 sla，不跨行继承；
+      JSONL 里可给字符串数组（推荐）或单个字符串（Runner 兼容）。
       语法 `<指标>.<统计量>:<阈值>`，分隔符 . _ - 均可，阈值可用 : 或 =。
       指标：ttft / tpot / e2e / output_throughput；统计量：avg/min/max/median/p50/p75/p90/p99（吞吐为下限语义）。
       延迟单位 ms，吞吐单位 tok/s。至少一条：没有约束时工具会以参数错误退出。
@@ -81,7 +82,7 @@ parameters:
     type: string
     required: true
     description: |
-      给 ais_bench 写配置和数据集的可写目录（必填）。推荐 /tmp/aisbench-ws（目录不存在时会自动创建）；不要指向 /benchmark，因为平台容器根文件系统只读。目录不可创建或不可写时 Runner 会失败并给出错误信息。run.sh 会通过 AIS_BENCH_DATASETS_CACHE 与 --config-dir 把该目录接给 ais_bench。
+      给 ais_bench 写配置和数据集的可写目录（必填，每个实验组都要自带）。推荐 /tmp/aisbench-ws（目录不存在时会自动创建）；不要指向 /benchmark，因为平台容器根文件系统只读。目录不可创建或不可写时该实验组失败并给出错误信息，其他组继续。run.sh 会先校验该目录可写，再为每组派生独立子目录 <work_path>/argus-g<组>，通过 AIS_BENCH_DATASETS_CACHE 与 --config-dir 接给 ais_bench，避免多组临时文件互相覆盖。
     example: "/tmp/aisbench-ws"
 
   - name: input_len

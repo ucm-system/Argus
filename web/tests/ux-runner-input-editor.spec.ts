@@ -47,6 +47,28 @@ async function openRichSchemaSubmit(page: Page): Promise<void> {
   await expect(page.getByTestId('runner-structured-input-1')).toBeVisible({ timeout: 15_000 })
 }
 
+/** 把默认测试 Runner 标成 input_cardinality: single（mock 的测试类 Runner 缺省为 multi）。 */
+async function openSingleRunnerSubmit(page: Page): Promise<void> {
+  await openSubmit(page)
+  await page.evaluate(async () => {
+    const mock = (await import('/src/api/mock.ts')) as {
+      mockApi: {
+        listRunners: (query?: unknown) => Promise<Array<{ name: string; input_cardinality?: string }>>
+      }
+    }
+    const original = mock.mockApi.listRunners.bind(mock.mockApi)
+    mock.mockApi.listRunners = async (query) => {
+      const items = await original(query)
+      return items.map((runner) => runner.name === 'aisbench-acc'
+        ? { ...runner, input_cardinality: 'single' }
+        : runner)
+    }
+  })
+  await page.getByRole('link', { name: 'Task 列表' }).click()
+  await page.getByRole('link', { name: '提交 Task' }).click()
+  await expect(page.getByLabel('runner 1 Runner')).toContainText('aisbench', { timeout: 15_000 })
+}
+
 test('默认原始 JSONL；切到结构化后只展开必填，可选参数、抽屉添加和 dry-run 原文保持一致', async ({ page }) => {
   await openSubmit(page)
   // 默认视图是原始 JSONL（2026-12-05 决策）：提交原文是唯一事实，结构化是可选视图。
@@ -323,4 +345,60 @@ test('展开表格列宽受控且可横向滚动；添加可选列并逐行编�
   await page.getByRole('button', { name: '关闭' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByTestId('runner-structured-input-1-value')).toHaveValue('{"note":"first"}\n{"note":"second"}')
+})
+
+test('单条 Runner：文案不再称 JSONL；结构化不提供新增记录，已有多条仍保留且可删多余记录', async ({ page }) => {
+  await openSingleRunnerSubmit(page)
+  // 单条模式用「原始 JSON」而不是「原始 JSONL」。
+  await expect(page.getByTestId('input-mode-1').getByRole('button', { name: '原始 JSON', exact: true })).toBeVisible()
+  await expect(page.getByText('Runner 输入（单条 JSON）')).toBeVisible()
+
+  await page.getByTestId('input-expand-1').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('单条 JSON 对象')
+  await page.getByRole('button', { name: '收起 runner 1 编辑器' }).click()
+
+  const source = '# keep\n{"dataset":"/data/a"}\n{"dataset":"/data/b"}\n'
+  await page.getByLabel('runner 1 输入').fill(source)
+  const issues = page.getByTestId('input-issues-1')
+  await expect(issues).toContainText('第 3 行')
+  await expect(issues).toContainText('仅接受单条记录')
+
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '结构化' }).click()
+  const form = page.getByTestId('runner-structured-input-1')
+  const raw = form.getByTestId('runner-structured-input-1-value')
+  await expect(form).toBeVisible()
+  await expect(form.getByTestId('runner-structured-input-1-add-record')).toHaveCount(0)
+  await expect(form.getByTestId('runner-structured-input-1-cardinality-hint')).toBeVisible()
+  await expect(form.getByTestId('runner-structured-input-1-record')).toContainText('记录 2 · 第 3 行')
+  // 未编辑前逐字节保留两条记录与注释，绝不静默删除数据。
+  await expect(raw).toHaveValue(source)
+
+  await form.getByTestId('runner-structured-input-1-record').selectOption({ label: '记录 2 · 第 3 行' })
+  await form.getByTestId('runner-structured-input-1-remove-record').click()
+  await expect(raw).toHaveValue('# keep\n{"dataset":"/data/a"}\n')
+  await expect(page.getByTestId('input-issues-1')).toHaveCount(0)
+
+  await form.getByTestId('runner-structured-input-1-field-dataset').fill('/data/changed')
+  await expect(raw).toHaveValue('# keep\n{"dataset":"/data/changed"}\n')
+})
+
+test('单条 Runner：展开后的表格布局同样不出现添加记录按钮，并提示删除多余记录', async ({ page }) => {
+  await openSingleRunnerSubmit(page)
+  const source = '{"dataset":"/data/a"}\n{"dataset":"/data/b"}'
+  await page.getByLabel('runner 1 输入').fill(source)
+  await page.getByTestId('input-mode-1').getByRole('button', { name: '结构化' }).click()
+  const form = page.getByTestId('runner-structured-input-1')
+  await expect(form.getByTestId('runner-structured-input-1-add-record')).toHaveCount(0)
+
+  await page.getByTestId('input-expand-1').click()
+  const table = page.getByTestId('expanded-runner-structured-input-1')
+  await expect(table).toBeVisible()
+  await expect(table.locator('tbody tr')).toHaveCount(2)
+  await expect(table.getByTestId('expanded-runner-structured-input-1-add-record')).toHaveCount(0)
+  await expect(table.getByTestId('expanded-runner-structured-input-1-cardinality-hint')).toContainText('当前 2 条')
+  await expect(table.getByTestId('expanded-runner-structured-input-1-row-2-field-dataset')).toHaveValue('/data/b')
+  // 表格里保留删除入口，便于修正历史/回填的多余记录。
+  await expect(table.getByTestId('expanded-runner-structured-input-1-delete-row-2')).toBeVisible()
+  await expect(table.getByTestId('expanded-runner-structured-input-1-value')).toHaveValue(source)
 })

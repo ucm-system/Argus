@@ -87,6 +87,8 @@ export function normalizeRunner(raw: unknown): Runner {
     on_failure: rec['on_failure'] === 'abort_task' ? 'abort_task' : 'continue',
     entry,
     input_format: rec['input_format'] === 'yaml' || rec['input_format'] === 'text' ? rec['input_format'] : 'jsonl',
+    // 缺省 / 旧数据按 multi；未知值同理，只有显式 single 才收窄。
+    input_cardinality: rec['input_cardinality'] === 'single' ? 'single' : 'multi',
     // D-90：白名单取值；未知值一律当"未声明"（不挂载结构化视图），避免前端按脏数据分支。
     input_view: rec['input_view'] === 'uc-stack-v3' ? 'uc-stack-v3' : undefined,
     image: String(rec['image'] ?? ''),

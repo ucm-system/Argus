@@ -2,6 +2,14 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.2.11（2026-12-17）
+
+- `runner.yaml` 新增顶层 `input_cardinality: single`：仅接受单条 JSON 对象（一条非空记录）；出现多条有效记录时，平台在提交期拒绝，独立运行时报参数错误。
+- 修正独立运行的输入解析：逐行扫描输入文件，跳过空白行与 `#` 开头的注释行（注释行前允许空白，行号按原文件 1-based），取第一条有效记录按原有 `jq` 字段解析、默认值与必填校验处理；不再只看文件首行。
+- 出现第二条有效记录时，在发起任何 `/models` 探测前写入 `deploy-state.json`（`phase=blocked`、`failure.code=VALIDATION_ERROR`、`failure.reason=input_cardinality_single`，`failure.message` 带第二条记录的行号与「仅接受单条记录（input_cardinality: single）」），以退出码 2 结束，不写 `exports.env`。
+- `tests/run_tests.sh` 新增多行拒绝与注释/空行混合单条记录通过用例；`tests/stub_models.py` 增加 `/__requests` 计数端点，断言拒绝时零 `/models` 请求。空输入合法行为不变，继续全部走 env 缺省。
+- 内容发生变化，`version` 与 `image` tag 同步从 1.2.10 升到 1.2.11；新镜像需由下一次 Runner 发布流水线构建。
+
 ## 1.2.10（2026-12-16）
 
 - 修复未填 `model_name` 且 `/models` 返回多个模型时，取首项管道因 SIGPIPE(141) 在 `set -euo pipefail` 下静默终止、未写 `deploy-state.json` / `exports.env` 的问题（#369）：`sed -n '1p'` 读完输入后只输出首行；读取失败时写入 `DEPLOY_FAILED` 失败状态并以可读原因退出。

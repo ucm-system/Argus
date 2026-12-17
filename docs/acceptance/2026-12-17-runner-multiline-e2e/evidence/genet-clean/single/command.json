@@ -1,0 +1,17 @@
+{
+  "argv": [
+    "bash",
+    "/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/genet-clean/run.sh",
+    "--params-file",
+    "/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/docs/acceptance/2026-12-17-runner-multiline-e2e/evidence/genet-clean/single/params.jsonl"
+  ],
+  "env": {
+    "AG_OUTPUT_DIR": "/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/docs/acceptance/2026-12-17-runner-multiline-e2e/evidence/genet-clean/single/out",
+    "AG_TASK_ID": "acceptance-genet-clean-single",
+    "AG_ATTEMPT": "1",
+    "AG_RUNNER_SEQ": "1",
+    "AG_GENET_BASE_URL": "http://127.0.0.1:44268",
+    "AG_DEPLOY_REF": "argus-svc/arg-demo",
+    "AG_CLEAN_VERIFY_TIMEOUT": "10"
+  }
+}
