@@ -488,6 +488,81 @@ func TestTagsClassifiesPermissionDenied(t *testing.T) {
 	}
 }
 
+// #348 评审：项目可确认（详情 200 或 403 但命中可见项目列表）时，artifacts 与仓库元数据
+// 仍可能同时被 Harbor RBAC 掩码为 401/403（公开项目的匿名策略通常没有 Repository Read）。
+// 此时既不能确定仓库存在（不能报 auth_failed 让用户查凭据），也不能编造仓库不存在；
+// 归为 ErrRepositoryNotAccessible（not_found 的不确定文案），且元数据只探测一次。
+func TestTagsRepositoryMetadataMaskedAs401Or403(t *testing.T) {
+	for _, projectReadable := range []bool{true, false} {
+		for _, artifactsStatus := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+			for _, metaStatus := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+				name := fmt.Sprintf("projectReadable=%v artifacts=%d metadata=%d", projectReadable, artifactsStatus, metaStatus)
+				t.Run(name, func(t *testing.T) {
+					metaCalls := 0
+					c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+						switch r.URL.Path {
+						case "/api/v2.0/projects/private/repositories/repo/artifacts":
+							w.WriteHeader(artifactsStatus)
+						case "/api/v2.0/projects/private/repositories/repo":
+							metaCalls++
+							w.WriteHeader(metaStatus)
+						case "/api/v2.0/projects/private":
+							if projectReadable {
+								_ = json.NewEncoder(w).Encode(map[string]any{"name": "private"})
+							} else {
+								w.WriteHeader(http.StatusForbidden)
+							}
+						case "/api/v2.0/projects":
+							_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "private"}})
+						default:
+							t.Errorf("意外路径 %s", r.URL.Path)
+							w.WriteHeader(http.StatusInternalServerError)
+						}
+					})
+					defer closeFn()
+
+					_, _, err := c.Tags(context.Background(), "private/repo", 1)
+					if !errors.Is(err, ErrRepositoryNotAccessible) || !errors.Is(err, ErrNotFound) {
+						t.Fatalf("掩码的仓库元数据应归为 ErrRepositoryNotAccessible（并兼容 ErrNotFound）: %v", err)
+					}
+					if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrProjectNotFound) {
+						t.Fatalf("不得归为认证/权限/项目不存在错误: %v", err)
+					}
+					if metaCalls != 1 {
+						t.Fatalf("仓库元数据应只探测一次，实际 %d 次", metaCalls)
+					}
+				})
+			}
+		}
+	}
+
+	t.Run("empty artifacts + metadata 403 reuses probe", func(t *testing.T) {
+		metaCalls := 0
+		c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2.0/projects/private/repositories/repo/artifacts":
+				_ = json.NewEncoder(w).Encode([]map[string]any{})
+			case "/api/v2.0/projects/private/repositories/repo":
+				metaCalls++
+				w.WriteHeader(http.StatusForbidden)
+			case "/api/v2.0/projects/private":
+				_ = json.NewEncoder(w).Encode(map[string]any{"name": "private"})
+			default:
+				t.Errorf("意外路径 %s", r.URL.Path)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		})
+		defer closeFn()
+		_, _, err := c.Tags(context.Background(), "private/repo", 1)
+		if !errors.Is(err, ErrRepositoryNotAccessible) || errors.Is(err, ErrForbidden) {
+			t.Fatalf("空 artifacts 但仓库元数据无权读取应归为不确定的仓库不可访问: %v", err)
+		}
+		if metaCalls != 1 {
+			t.Fatalf("仓库元数据应复用 requireRepository 的探测，实际 %d 次", metaCalls)
+		}
+	})
+}
+
 // 未配置凭据（匿名）时，Harbor 对缺失项目/私有项目都回 401；不能把它说成“配置的凭据无效”。
 func TestTagsAnonymousUnauthorizedIsNotAccessible(t *testing.T) {
 	c, closeFn := newTestClientWithOptions(t, Options{}, func(w http.ResponseWriter, r *http.Request) {

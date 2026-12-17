@@ -46,11 +46,15 @@ var (
 
 // 更细的 not_found 分类：Harbor 对“项目不存在 / 项目无权限 / 仓库不存在”给的
 // 状态码会随凭据权限与 Harbor 版本变化，调用方用这些哨兵给用户更准确的说明。
-// 三者都包装 ErrNotFound，保持 errors.Is(err, ErrNotFound) 的兼容性。
+// 这些哨兵都包装 ErrNotFound，保持 errors.Is(err, ErrNotFound) 的兼容性。
 var (
 	ErrProjectNotFound      = fmt.Errorf("%w: project not found", ErrNotFound)
 	ErrProjectNotAccessible = fmt.Errorf("%w: project not found or not accessible", ErrNotFound)
 	ErrRepositoryNotFound   = fmt.Errorf("%w: repository not found", ErrNotFound)
+	// ErrRepositoryNotAccessible：项目可确认，但 artifacts 与仓库元数据都被 Harbor 掩码为
+	// 401/403，无法判定“仓库不存在”还是“当前账号无权限读取仓库元数据”（#348 评审）。
+	// 归 not_found 的不确定文案，不能继续报“凭据无效”误导排查。
+	ErrRepositoryNotAccessible = fmt.Errorf("%w: repository not found or not accessible", ErrNotFound)
 )
 
 // imageNameRe 约束 image 参数为 Harbor 仓库名（project/repository，可含多级路径；
@@ -506,14 +510,11 @@ func (c *Client) Tags(ctx context.Context, image string, page int) ([]string, in
 	return tags, next, nil
 }
 
-// requireRepository 确认仓库存在；用于 artifacts 返回 200 + [] 时区分“合法仓库暂无
-// 标签”与“仓库不存在”。仓库元数据返回 401/403 时与列表失败走同一套归因。
-func (c *Client) requireRepository(ctx context.Context, project, repo string) error {
+// repositoryDetail 探测仓库元数据，返回原始错误（不在这里做二次归因）。
+// 多级仓库名需双重编码（同 Tags 注释）。
+func (c *Client) repositoryDetail(ctx context.Context, project, repo string) error {
 	_, _, err := c.get(ctx, repositoryDetailPath(project, repo))
-	if err == nil {
-		return nil
-	}
-	return c.classifyTagsError(ctx, project, repo, err)
+	return err
 }
 
 // repositoryDetailPath 是 Harbor 仓库元数据路径；多级仓库名需双重编码（同 Tags 注释）。
@@ -522,28 +523,50 @@ func repositoryDetailPath(project, repo string) string {
 		url.PathEscape(project), url.PathEscape(url.PathEscape(repo)))
 }
 
-// repositoryMissing 探测仓库元数据是否为 404。Harbor 的 RBAC 会先于资源查找执行：
-// 项目存在/可见时，缺失仓库也可能被掩码成 401/403（#348）；仅当仓库详情明确 404
-// 才归为仓库不存在，探测失败/无权限仍保留原始错误，不能凭失败探测编造结论。
-func (c *Client) repositoryMissing(ctx context.Context, project, repo string) bool {
-	_, _, err := c.get(ctx, repositoryDetailPath(project, repo))
-	return errors.Is(err, ErrNotFound)
+// requireRepository 确认仓库存在；用于 artifacts 返回 200 + [] 时区分“合法仓库暂无
+// 标签”与“仓库不存在”。仓库元数据返回 401/403 时与列表失败走同一套归因，
+// 并复用这次探测结果，避免重复请求元数据端点。
+func (c *Client) requireRepository(ctx context.Context, project, repo string) error {
+	err := c.repositoryDetail(ctx, project, repo)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
+	}
+	if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
+		return c.classifyTagsErrorWithRepo(ctx, project, repo, err, err, true)
+	}
+	return err
 }
 
-// classifyTagsError 把 artifacts / 仓库元数据探测的错误归到准确类别。
+// classifyTagsError 把 artifacts 的错误归到准确类别（需要时探测仓库元数据一次）。
+func (c *Client) classifyTagsError(ctx context.Context, project, repo string, original error) error {
+	return c.classifyTagsErrorWithRepo(ctx, project, repo, original, nil, false)
+}
+
+// classifyTagsErrorWithRepo 把 artifacts / 仓库元数据探测的错误归到准确类别。
 //
 // Harbor API v2 的 RBAC 会先于资源查找执行：项目不存在时，已认证调用方拿到 403、
 // 匿名调用方拿到 401；项目存在但当前账号无权限时同样是 401/403。管理员或覆盖所有
 // 项目的凭证才可能拿到项目 404。因此：
-//   - 项目详情 200：项目存在且可读；原来的 404 归为仓库不存在，403 归为无权限；
+//   - 项目详情 200：项目存在且可读；原来的 404 归为仓库不存在；401/403 再看仓库元数据；
 //   - 项目详情 404：项目不存在；
 //   - 项目详情 401/403：再查“当前账号可见的项目列表”。列表里精确命中项目说明项目
-//     存在（原错误是无权限）；列表里没有则可能是项目不存在，也可能是不可见的私有项目，
-//     Harbor 对非管理员账号有意不区分这两者。此时归为 ErrProjectNotAccessible
-//     （reason=not_found，文案说明两种可能），不要把不存在的事说成“凭据无效”。
+//     存在；列表里没有则可能是项目不存在，也可能是不可见的私有项目，Harbor 对非管理员
+//     账号有意不区分这两者。此时归为 ErrProjectNotAccessible（reason=not_found，
+//     文案说明两种可能），不要把不存在的事说成“凭据无效”。
 //
-// 探测本身失败时保留原始错误，不能凭失败的项目探测编造结论。
-func (c *Client) classifyTagsError(ctx context.Context, project, repo string, original error) error {
+// 对可见项目（项目详情 200 或命中可见列表）的 artifacts 401/403，再探测仓库元数据：
+//   - 200：仓库存在 → 403 是无权限（ErrForbidden）；401 保留原错误；
+//   - 404：仓库不存在 → ErrRepositoryNotFound；
+//   - 401/403：Harbor 的 Repository Read 权限也会把缺失仓库掩码成 401/403，无法
+//     区分“不存在”与“无权读仓库元数据” → ErrRepositoryNotAccessible（not_found 的
+//     不确定文案），不能继续落到“凭据无效”；
+//   - 其它失败：保留原始错误，不能凭失败探测编造结论。
+//
+// probed/repoErr 允许 requireRepository 复用已经拿到的元数据结果，避免重复请求。
+func (c *Client) classifyTagsErrorWithRepo(ctx context.Context, project, repo string, original, repoErr error, probed bool) error {
 	if original == nil {
 		return nil
 	}
@@ -553,20 +576,7 @@ func (c *Client) classifyTagsError(ctx context.Context, project, repo string, or
 	_, _, projectErr := c.get(ctx, "/api/v2.0/projects/"+url.PathEscape(project))
 	switch {
 	case projectErr == nil:
-		if errors.Is(original, ErrNotFound) {
-			return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
-		}
-		// Harbor 也可能把“项目存在、仓库不存在”掩码成 401/403；仓库元数据 404 才能
-		// 确定仓库不存在（#348：项目存在但仓库不存在曾报成凭据无效）。
-		if errors.Is(original, ErrUnauthorized) || errors.Is(original, ErrForbidden) {
-			if c.repositoryMissing(ctx, project, repo) {
-				return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
-			}
-		}
-		if errors.Is(original, ErrForbidden) {
-			return fmt.Errorf("%w: project %q exists but current account cannot read its artifacts", ErrForbidden, project)
-		}
-		return original
+		return c.classifyVisibleProjectRepository(ctx, project, repo, original, repoErr, probed)
 	case errors.Is(projectErr, ErrNotFound):
 		return fmt.Errorf("%w: project %q not found", ErrProjectNotFound, project)
 	case errors.Is(projectErr, ErrUnauthorized), errors.Is(projectErr, ErrForbidden):
@@ -575,20 +585,7 @@ func (c *Client) classifyTagsError(ctx context.Context, project, repo string, or
 			return original
 		}
 		if listed {
-			if errors.Is(original, ErrUnauthorized) || errors.Is(original, ErrForbidden) {
-				if c.repositoryMissing(ctx, project, repo) {
-					return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
-				}
-			}
-			if errors.Is(original, ErrForbidden) {
-				return fmt.Errorf("%w: project %q exists but current account lacks permission", ErrForbidden, project)
-			}
-			if errors.Is(original, ErrNotFound) {
-				return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
-			}
-			// 项目在匿名可见列表里、但 artifacts 返回 401：有配置凭据时仍是认证失败，
-			// 未配置凭据时保留原错误，由 API 提示需要认证。
-			return original
+			return c.classifyVisibleProjectRepository(ctx, project, repo, original, repoErr, probed)
 		}
 		// 配置了凭据且项目列表（匿名可见范围）里没有：有效凭据访问缺失项目会得到 403，
 		// 401 说明注册表没有接受这组凭据，仍归为认证失败。
@@ -596,6 +593,32 @@ func (c *Client) classifyTagsError(ctx context.Context, project, repo string, or
 			return original
 		}
 		return fmt.Errorf("%w: project %q not found or not accessible to current account", ErrProjectNotAccessible, project)
+	default:
+		return original
+	}
+}
+
+// classifyVisibleProjectRepository 处理已经确认项目存在/可见的 artifacts 失败。
+func (c *Client) classifyVisibleProjectRepository(ctx context.Context, project, repo string, original, repoErr error, probed bool) error {
+	if errors.Is(original, ErrNotFound) {
+		return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
+	}
+	if !errors.Is(original, ErrUnauthorized) && !errors.Is(original, ErrForbidden) {
+		return original
+	}
+	if !probed {
+		repoErr = c.repositoryDetail(ctx, project, repo)
+	}
+	switch {
+	case repoErr == nil:
+		if errors.Is(original, ErrForbidden) {
+			return fmt.Errorf("%w: project %q exists but current account cannot read its artifacts", ErrForbidden, project)
+		}
+		return original
+	case errors.Is(repoErr, ErrNotFound):
+		return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
+	case errors.Is(repoErr, ErrUnauthorized), errors.Is(repoErr, ErrForbidden):
+		return fmt.Errorf("%w: repository %q not found or not accessible to current account", ErrRepositoryNotAccessible, repo)
 	default:
 		return original
 	}

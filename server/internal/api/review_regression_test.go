@@ -206,6 +206,46 @@ func TestReview348ImageTagsHarborClassification(t *testing.T) {
 			forbidMsg:       []string{"凭据", "AG_HARBOR_PASSWORD"},
 		},
 		{
+			name:  "project detail forbidden + listed + metadata forbidden masks missing repo",
+			image: "private/missing",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2.0/projects/private/repositories/missing/artifacts",
+					"/api/v2.0/projects/private/repositories/missing",
+					"/api/v2.0/projects/private":
+					w.WriteHeader(http.StatusForbidden)
+				case "/api/v2.0/projects":
+					_, _ = w.Write([]byte(`[{"name":"private"}]`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			},
+			wantAvailable:   false,
+			wantReason:      "not_found",
+			wantMsgContains: []string{"仓库不存在或当前账号无权访问"},
+			forbidMsg:       []string{"凭据", "AG_HARBOR_USERNAME", "AG_HARBOR_PASSWORD"},
+		},
+		{
+			name:  "project detail unauthorized + listed + metadata unauthorized masks missing repo",
+			image: "private/missing",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2.0/projects/private/repositories/missing/artifacts",
+					"/api/v2.0/projects/private/repositories/missing",
+					"/api/v2.0/projects/private":
+					w.WriteHeader(http.StatusUnauthorized)
+				case "/api/v2.0/projects":
+					_, _ = w.Write([]byte(`[{"name":"private"}]`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			},
+			wantAvailable:   false,
+			wantReason:      "not_found",
+			wantMsgContains: []string{"仓库不存在或当前账号无权访问"},
+			forbidMsg:       []string{"凭据", "AG_HARBOR_USERNAME", "AG_HARBOR_PASSWORD"},
+		},
+		{
 			name:  "invalid credentials",
 			image: "existing/repo",
 			handler: func(w http.ResponseWriter, r *http.Request) {
@@ -317,6 +357,7 @@ func TestReview348ClassifyImageErrorMessages(t *testing.T) {
 		{"project not found", imagereg.ErrProjectNotFound, "not_found", "镜像项目不存在"},
 		{"project missing or inaccessible", imagereg.ErrProjectNotAccessible, "not_found", "不存在或当前账号无权访问"},
 		{"repository not found", imagereg.ErrRepositoryNotFound, "not_found", "镜像仓库不存在"},
+		{"repository missing or inaccessible", imagereg.ErrRepositoryNotAccessible, "not_found", "仓库不存在或当前账号无权访问"},
 		{"generic not found", imagereg.ErrNotFound, "not_found", "镜像项目或仓库不存在"},
 		{"forbidden", imagereg.ErrForbidden, "auth_failed", "无权访问"},
 		{"unauthorized", imagereg.ErrUnauthorized, "auth_failed", "认证失败"},
