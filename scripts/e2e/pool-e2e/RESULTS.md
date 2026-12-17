@@ -1,8 +1,9 @@
 # pool-e2e · 实测结果与证据（2026-12-17）
 
-> 环境仍在运行，供检查：kind context `kind-argus-pool-e2e`；独立 PG 容器 `argus-pg-e2e`（宿主 55432）；
-> port-forward：`argus` → 127.0.0.1:18080，`genet-backend` → 127.0.0.1:18083。
-> 本文所有结论来自实际运行的集群/API/浏览器，不含 API key 等任何密钥；原始脱敏证据在 [`evidence/`](evidence/)。
+> **环境状态（2026-12-17 验收后）**：kind 集群 `argus-pool-e2e` 与既有 `argus` 的节点容器、独立/现有 PG 与
+> mock 容器、port-forward 均已 `docker stop`（保留容器/卷/数据，未删除集群）。需要复查时按
+> [`README.md`](README.md) 重建/恢复并重新 port-forward；本文记录的是停止前实际运行时的集群/API/浏览器结果，
+> 不含 API key 等任何密钥；原始脱敏证据在 [`evidence/`](evidence/)。
 
 ## 结论
 
