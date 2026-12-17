@@ -67,15 +67,29 @@ type SkillRef struct {
 // SkillVersion 是 skill_versions 的一行。
 // ListVersions 只回元数据（Content 为空，SizeBytes 由 octet_length 现算）；GetVersion 回全文。
 type SkillVersion struct {
-	SkillID   string
-	Version   int
-	Content   string
-	Refs      []SkillRef
+	SkillID string
+	Version int
+	Content string
+	Refs    []SkillRef
+	// Files 是附加文本文件（scripts/ / references/ / assets/ …，不含 SKILL.md——SKILL.md 始终是 Content）。
+	// ListVersions / GetVersion 的 Files 列表按 path 升序，只含元数据（Content 为空）；
+	// Content 由 GetFile 按需取（progressive disclosure）。
+	Files     []SkillFile
 	Note      *string
 	SHA256    string
 	SizeBytes int
 	CreatedBy string
 	CreatedAt time.Time
+}
+
+// SkillFile 是 skill_version_files 的一行（附加文本文件）。
+type SkillFile struct {
+	SkillID   string
+	Version   int
+	Path      string
+	Content   string
+	SHA256    string
+	SizeBytes int
 }
 
 // SkillFilter 是 List 的过滤条件（全部为 AND）。
@@ -372,6 +386,25 @@ func (r *SkillRepo) AppendVersion(ctx context.Context, tx pgx.Tx, v *SkillVersio
 	v.CreatedAt = now
 	v.CreatedBy = actorOf(v.CreatedBy)
 	v.SizeBytes = len(v.Content)
+	if v.Files == nil {
+		v.Files = []SkillFile{}
+	}
+	for i := range v.Files {
+		f := &v.Files[i]
+		sum := sha256.Sum256([]byte(f.Content))
+		f.SHA256 = hex.EncodeToString(sum[:])
+		f.SizeBytes = len(f.Content)
+		f.SkillID, f.Version = v.SkillID, v.Version
+		if _, err := r.s.db(tx).Exec(ctx, `
+			INSERT INTO skill_version_files (skill_id, version, path, content, sha256)
+			VALUES ($1, $2, $3, $4, $5)`,
+			v.SkillID, v.Version, f.Path, f.Content, f.SHA256); err != nil {
+			if isUniqueViolation(err) {
+				return fmt.Errorf("store: skill file %s@%d:%s: %w", v.SkillID, v.Version, f.Path, domain.ErrConflict)
+			}
+			return fmt.Errorf("store: append skill file %s@%d:%s: %w", v.SkillID, v.Version, f.Path, err)
+		}
+	}
 	return nil
 }
 
@@ -391,7 +424,22 @@ func (r *SkillRepo) ListVersions(ctx context.Context, tx pgx.Tx, skillID string)
 		}
 		out = append(out, *v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 先关掉版本游标：同一个 tx 连接上还要查附加文件元数据。
+	rows.Close()
+	byVersion, err := r.listFilesMeta(ctx, tx, skillID, nil)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Files = byVersion[out[i].Version]
+		if out[i].Files == nil {
+			out[i].Files = []SkillFile{}
+		}
+	}
+	return out, nil
 }
 
 // GetVersion 读一个版本的全文；不存在返回 domain.ErrNotFound。
@@ -406,7 +454,59 @@ func (r *SkillRepo) GetVersion(ctx context.Context, tx pgx.Tx, skillID string, v
 	if err != nil {
 		return nil, fmt.Errorf("store: get skill version %s@%d: %w", skillID, version, err)
 	}
+	byVersion, err := r.listFilesMeta(ctx, tx, skillID, &version)
+	if err != nil {
+		return nil, err
+	}
+	v.Files = byVersion[version]
+	if v.Files == nil {
+		v.Files = []SkillFile{}
+	}
 	return v, nil
+}
+
+// listFilesMeta 返回某 Skill（可选某个版本）的附加文件元数据（不含 content），按 version/path 升序。
+func (r *SkillRepo) listFilesMeta(ctx context.Context, tx pgx.Tx, skillID string, version *int) (map[int][]SkillFile, error) {
+	q := `SELECT skill_id, version, path, sha256, octet_length(content)
+	        FROM skill_version_files WHERE skill_id = $1`
+	args := []any{skillID}
+	if version != nil {
+		q += ` AND version = $2`
+		args = append(args, *version)
+	}
+	q += ` ORDER BY version, path`
+	rows, err := r.s.db(tx).Query(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list skill files %s: %w", skillID, err)
+	}
+	defer rows.Close()
+	out := map[int][]SkillFile{}
+	for rows.Next() {
+		var f SkillFile
+		if err := rows.Scan(&f.SkillID, &f.Version, &f.Path, &f.SHA256, &f.SizeBytes); err != nil {
+			return nil, fmt.Errorf("store: scan skill file: %w", err)
+		}
+		out[f.Version] = append(out[f.Version], f)
+	}
+	return out, rows.Err()
+}
+
+// GetFile 按需读取某版本的一个附加文件全文（不含 SKILL.md——SKILL.md 走 GetVersion 的 Content）。
+// 不存在返回 domain.ErrNotFound。
+func (r *SkillRepo) GetFile(ctx context.Context, tx pgx.Tx, skillID string, version int, path string) (*SkillFile, error) {
+	row := r.s.db(tx).QueryRow(ctx, `
+		SELECT skill_id, version, path, content, sha256, octet_length(content)
+		  FROM skill_version_files WHERE skill_id = $1 AND version = $2 AND path = $3`,
+		skillID, version, path)
+	var f SkillFile
+	err := row.Scan(&f.SkillID, &f.Version, &f.Path, &f.Content, &f.SHA256, &f.SizeBytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("store: skill file %s@%d:%s: %w", skillID, version, path, domain.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: get skill file %s@%d:%s: %w", skillID, version, path, err)
+	}
+	return &f, nil
 }
 
 // Publish 把 published_version 钉到一个已存在的版本（draft / published / deprecated 都可以）。

@@ -59,11 +59,15 @@ func ValidSkillRefKind(k string) bool {
 	return false
 }
 
-// skillSlugPattern：小写字母 / 数字 / 连字符，≤64 字符（与迁移里的 CHECK 同口径）。
-var skillSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+// skillNamePattern 是 Agent Skills 规范（agentskills.io/specification）的 name 约束：
+// 1–64 个字符，只允许小写字母、数字、连字符；不能以连字符开头或结尾，不能有连续连字符。
+// 本平台的 slug 同时是 Skill 包目录名，因此必须满足同一约束，且 SKILL.md 的 name 必须等于 slug。
+var skillNamePattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-// ValidSkillSlug 报告 slug 是否合法（稳定检索键，创建后不可改）。
-func ValidSkillSlug(s string) bool { return skillSlugPattern.MatchString(s) }
+// ValidSkillSlug 报告 slug 是否合法（稳定检索键 + 包目录名，创建后不可改）。
+func ValidSkillSlug(s string) bool {
+	return len(s) >= 1 && len(s) <= 64 && skillNamePattern.MatchString(s)
+}
 
 // runnerVersionPattern 与 registry 的版本口径一致：三段语义化版本 + 可选预发布后缀。
 var runnerVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)

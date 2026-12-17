@@ -61,6 +61,7 @@ import type {
   SkillCreateRequest,
   SkillDeprecateRequest,
   SkillDetail,
+  SkillFileContent,
   SkillListQuery,
   SkillPublishedDetail,
   SkillPublishRequest,
@@ -516,6 +517,12 @@ export const realApi: Api = {
     return request<SkillVersion>(`/skills/${encodeURIComponent(skillId)}/versions/${version}`)
   },
 
+  getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent> {
+    return request<SkillFileContent>(
+      `/skills/${encodeURIComponent(skillId)}/versions/${version}/files${qs({ path })}`,
+    )
+  },
+
   createSkill(body: SkillCreateRequest): Promise<Skill> {
     return request<Skill>('/skills', { method: 'POST', body: JSON.stringify(body) })
   },
@@ -558,6 +565,12 @@ export const realApi: Api = {
   /** `GET /skills/published/{slug}`：published_version 正文 + 来源/owner/sha256 */
   getPublishedSkill(slug: string): Promise<SkillPublishedDetail> {
     return request<SkillPublishedDetail>(`/skills/published/${encodeURIComponent(slug)}`)
+  },
+
+  getPublishedSkillFile(slug: string, path: string): Promise<SkillFileContent> {
+    return request<SkillFileContent>(
+      `/skills/published/${encodeURIComponent(slug)}/files${qs({ path })}`,
+    )
   },
 
   /* 管理（仅 admin） */

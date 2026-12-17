@@ -274,6 +274,7 @@ func TestToolsList(t *testing.T) {
 		"argus_list_profiles",
 		"argus_list_skills",
 		"argus_get_skill",
+		"argus_get_skill_file",
 	}
 	if len(result.Tools) != len(want) {
 		t.Fatalf("工具数 = %d，期望 %d", len(result.Tools), len(want))
@@ -629,7 +630,12 @@ func TestToolsCallSkills(t *testing.T) {
 			if r.Method != http.MethodGet {
 				t.Errorf("method = %s", r.Method)
 			}
-			_, _ = io.WriteString(w, `{"source":"skill:genet-deploy@1","skill":{"id":"sk_1","slug":"genet-deploy","status":"published","published_version":1,"latest_version":2,"title":"部署指南","summary":"s","kind":"deploy","owner":"o","runners":["genet-deploy"],"tags":[]},"version":{"skill_id":"sk_1","version":1,"note":null,"refs":[],"sha256":"abc","size_bytes":3,"created_by":"user:x","created_at":"2026-12-17T00:00:00Z","content":"# hi"}}`)
+			_, _ = io.WriteString(w, `{"source":"skill:genet-deploy@1","skill":{"id":"sk_1","slug":"genet-deploy","status":"published","published_version":1,"latest_version":2,"title":"部署指南","summary":"s","kind":"deploy","owner":"o","runners":["genet-deploy"],"tags":[]},"version":{"skill_id":"sk_1","version":1,"note":null,"refs":[],"files":[{"path":"scripts/run.sh","size_bytes":8,"sha256":"def"}],"sha256":"abc","size_bytes":3,"created_by":"user:x","created_at":"2026-12-17T00:00:00Z","content":"# hi"}}`)
+		case "/api/v1/skills/published/genet-deploy/files":
+			if got := r.URL.Query().Get("path"); got != "scripts/run.sh" {
+				t.Errorf("path 查询参数 = %q", got)
+			}
+			_, _ = io.WriteString(w, `{"skill_id":"sk_1","version":1,"path":"scripts/run.sh","content":"echo hi\n","size_bytes":8,"sha256":"def"}`)
 		default:
 			t.Errorf("意外路径: %s", r.URL.Path)
 		}
@@ -672,6 +678,23 @@ func TestToolsCallSkills(t *testing.T) {
 	if skill["owner"] != "o" || skill["published_version"] != float64(1) {
 		t.Errorf("skill 元数据 = %v", skill)
 	}
+	if files, _ := version["files"].([]any); len(files) != 1 {
+		t.Errorf("version.files 清单 = %v", version["files"])
+	}
+
+	// 按需读取附加文件（scripts/ / references/ / assets/ …）。
+	resp = h.call(t, 34, "tools/call", map[string]any{
+		"name":      "argus_get_skill_file",
+		"arguments": map[string]any{"slug": "genet-deploy", "path": "scripts/run.sh"},
+	})
+	res = decodeToolResult(t, resp)
+	if res.IsError {
+		t.Fatalf("get_skill_file 不应 isError: %s", res.Content[0].Text)
+	}
+	fileBody := decodeToolJSON(t, res.Content[0].Text)
+	if fileBody["content"] != "echo hi\n" || fileBody["path"] != "scripts/run.sh" {
+		t.Errorf("fileBody = %v", fileBody)
+	}
 
 	// 缺 slug → -32602（协议错误，不访问控制面）。
 	resp = h.call(t, 32, "tools/call", map[string]any{
@@ -688,6 +711,13 @@ func TestToolsCallSkills(t *testing.T) {
 	})
 	if resp.Error == nil || resp.Error.Code != codeInvalidParams {
 		t.Errorf("runner_version 缺 runner 应 -32602，得到 %+v", resp.Error)
+	}
+	resp = h.call(t, 35, "tools/call", map[string]any{
+		"name":      "argus_get_skill_file",
+		"arguments": map[string]any{"slug": "genet-deploy"},
+	})
+	if resp.Error == nil || resp.Error.Code != codeInvalidParams {
+		t.Errorf("get_skill_file 缺 path 应 -32602，得到 %+v", resp.Error)
 	}
 }
 

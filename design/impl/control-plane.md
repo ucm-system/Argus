@@ -52,7 +52,7 @@ executor/ deploystate/ registry/ report/ events/ logcollect/  adapter，不写 t
 | `secret_refs` | Secret 引用（无明文） | 权威 |
 | `api_tokens` | 个人访问令牌（PAT，D-83）：Agent / CLI / MCP 的机器凭据，只存哈希、可吊销 | 权威 |
 | `deploy_yaml_entries` / `deploy_yaml_versions` | 部署 YAML 库（D-89；D-92 发布态）：条目元数据（含 `published_version` / `published_by` / `published_at`、最后操作人 `updated_by` / `updated_at`）+ 追加式不可变的多版本 yaml；新建 / 追加版本是未发布候选，publish 才把 `published_version` 钉到已存在版本；条目只归档、版本只增不改 | 权威 |
-| `skills` / `skill_versions` | Skill 库（D-91）：条目元数据（slug/kind/owner/runners/tags/状态）+ 追加式不可变的多版本 Markdown（content/refs/note/sha256）；发布把 `published_version` 钉到已存在版本，废弃保留全部版本；`store.SkillRepo`，API `internal/api/skills.go` | 权威 |
+| `skills` / `skill_versions` / `skill_version_files` | Skill 库（D-91；D-93 Agent Skills 多文件包）：条目元数据（slug/kind/owner/runners/tags/状态）+ 追加式不可变的多版本包（`skill_versions.content` = SKILL.md 全文含规范 frontmatter、`refs`/`note`/`sha256`；`skill_version_files` 存 scripts/ / references/ / assets/ 等附加文本文件）；发布把 `published_version` 钉到已存在版本，废弃保留全部版本；`store.SkillRepo`（含 `GetFile`），API `internal/api/skills.go`；平台不执行 Skill 内脚本 | 权威 |
 | `artifacts` | 产物索引（下载用） | 派生，可重建 |
 | `audit_log` | 操作审计 | 权威 |
 

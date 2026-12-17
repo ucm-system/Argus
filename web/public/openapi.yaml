@@ -111,7 +111,10 @@ tags:
       版本追加式不可变，条目删除是归档（软删）。Agent 可用 PAT 读原文直接当 `deploy.input`。
   - name: skills
     description: |
-      Skill 库（D-91）：**建议性、可版本化**的操作知识（Markdown 正文 + 约束 / 检查清单 / 示例 / 排障 + 关联对象引用）。
+      Skill 库（D-91；D-93 起按 Agent Skills 规范）：**建议性、可版本化**的操作知识包——根文件 `SKILL.md`
+      （YAML frontmatter 的 `name` 必须等于 slug、`description` 必填 ≤1024 字符；后接 Markdown 正文）
+      + 可选附加文本文件（`scripts/` 可执行脚本、`references/` 引用文档、`assets/` 模板/数据）。
+      版本追加式不可变；Agent 按 progressive disclosure 读取：先元数据，再 SKILL.md，再按需 `files?path=` 取单个文件。
       Skill 不是运行时配置，也不替代 `runner.yaml` / OpenAPI / 提交校验 / 后端逻辑里的强制约束。
       读 viewer+、写 operator+；版本追加式不可变；生命周期 draft → published → deprecated，无物理删除。
       `GET /skills*` 是管理面（可读全部状态）；`GET /skills/published*` 是 Agent 只读面，
@@ -3100,11 +3103,17 @@ paths:
       operationId: createSkill
       summary: 新建 Skill 并写入首版正文（operator+，状态 draft）
       description: |
-        建 Skill 并写入不可变的 v1 正文，初始 `status=draft`（不会出现在 Agent 只读面）。
+        建 Skill 并写入不可变的 v1 包（Agent Skills 规范）。`content` 是 SKILL.md 全文：符合规范时以
+        YAML frontmatter 开头（name 必填且必须等于 slug、description 必填 1–1024 字符；可选 license /
+        compatibility / metadata / allowed-tools），后接 Markdown 正文；只写 Markdown 正文时服务端按
+        slug / 摘要 / owner / kind 自动补齐规范 frontmatter。`files` 是可选附加文本文件
+        （scripts/ / references/ / assets/ …；不含 SKILL.md；≤50 个、单文件 ≤200 KiB、整包 ≤512 KiB）。
+        初始 `status=draft`（不会出现在 Agent 只读面）。
         校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`slug`, `title`, `summary`, `kind`,
-        `owner`, `runners[i]`, `runner_version_range`, `tags[i]`, `content`, `refs[i].kind`, `refs[i].ref`,
-        `refs[i].label`, `note`}。slug 全局唯一（冲突 → 409 `CONFLICT`）；创建后 slug 不可改。
-        `content` 非空、≤200 KiB（100 KiB 内更易读，但上限是 200 KiB），原样落库并计算 `sha256`。
+        `owner`, `runners[i]`, `runner_version_range`, `tags[i]`, `content`, `content.name`,
+        `content.description`, `content.compatibility`, `content.metadata.<key>`, `files[i].path`,
+        `files[i].content`, `refs[i].kind`, `refs[i].ref`, `refs[i].label`, `note`}。
+        slug 全局唯一（冲突 → 409 `CONFLICT`）；创建后 slug 不可改。`content` 非空、≤200 KiB，计算 `sha256`。
         `runner_version_range` 语法：空 / `*` = 任意；否则 `[>=|<=|>|<|=]x.y.z` 条件用空格或逗号分隔（AND），
         不支持 `||` / `^` / `~`；版本比较与 Runner 目录排序同口径（只看三段数字）。
         写审计 `skill_created`（`object_type=skill`）。
@@ -3210,9 +3219,12 @@ paths:
   /api/v1/skills/published/{slug}:
     get:
       operationId: getPublishedSkill
-      summary: Agent 只读面：取已发布 Skill 的 published_version 正文（viewer+）
+      summary: Agent 只读面：取已发布 Skill 的 published_version（SKILL.md + files 清单；viewer+）
       description: |
-        返回已发布 Skill 的元数据 + **`published_version`** 的完整正文（`version.content`）与 `refs`，
+        返回已发布 Skill 的元数据 + **`published_version`** 的 Agent Skills 包快照：
+        `version.content` = SKILL.md 全文（YAML frontmatter + Markdown 正文），`version.files` = 附加文件清单
+        （不含 content：scripts/ / references/ / assets/ … 的路径、大小、sha256，按需用
+        `/skills/published/{slug}/files?path=` 取单个文件），以及 `refs`；
         并带 `source`（`skill:<slug>@<published_version>`）；Agent 引用时应连同 `skill.slug`、
         `version.version`、`skill.owner`、`version.sha256` 一起标注。
         草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND`（不泄露未发布内容）；未发布的新版本不会返回。
@@ -3226,7 +3238,7 @@ paths:
           description: Skill 的稳定 slug（如 `genet-deploy`）
       responses:
         '200':
-          description: 已发布 Skill 详情（含 published_version 正文）
+          description: 已发布 Skill 详情（SKILL.md 全文 + files 清单，不含附加文件正文）
           headers:
             X-Request-Id:
               $ref: '#/components/headers/X-Request-Id'
@@ -3234,6 +3246,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillPublishedDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/skills/published/{slug}/files:
+    get:
+      operationId: getPublishedSkillFile
+      summary: Agent 只读面：按需读取已发布 Skill 包里的一个附加文件（viewer+，D-93）
+      description: |
+        Agent Skills 规范包的 progressive disclosure：先 GET `/skills/published/{slug}` 拿 SKILL.md 与
+        `version.files` 清单，再按需用本端点取单个附加文件的全文（scripts/ / references/ / assets/ …）。
+        只读 `published_version` 的文件；草稿 / 已废弃 / 不存在的 Skill 统一 404 `NOT_FOUND`；
+        文件不存在 → 404 `NOT_FOUND`；`path` 缺失 / 非法 / 指向 SKILL.md → 400 `VALIDATION_ERROR`
+        （SKILL.md 请读详情响应的 `version.content`）。
+      tags: [skills]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Skill 的稳定 slug
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+          description: 附加文件相对路径（来自 `version.files[].path`，如 `scripts/run.sh`）；不能是 SKILL.md
+      responses:
+        '200':
+          description: 单文件全文（含 skill_id / version / path / content / size_bytes / sha256）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillFileContent'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -3278,7 +3331,7 @@ paths:
       description: |
         只改元数据：`title` / `summary` / `kind` / `owner` / `runners` / `runner_version_range` / `tags`；
         省略的字段保留旧值；`runners: []` / `tags: []` 清空；`runner_version_range: ""` 清空为任意版本。
-        请求体出现 `slug` / `status` / `content` / `refs` / `version` / `published_version` /
+        请求体出现 `slug` / `status` / `content` / `refs` / `files` / `version` / `published_version` /
         `latest_version` / `note` 一律 400 `VALIDATION_ERROR`（`detail.issues[].code = UNSUPPORTED`），
         绝不静默忽略。要改正文/refs 请 `POST /skills/{skill_id}/versions` 追加新版本；
         状态变更走 publish / deprecate。写审计 `skill_updated`。
@@ -3326,8 +3379,10 @@ paths:
       description: |
         版本号 = Skill `latest_version` + 1（同事务回写）；已存在的版本**没有任何**改写或删除端点。
         新版追加后**不会自动上线**：`published_version` 保持不变，新版是未发布候选；
-        需要 `POST /skills/{skill_id}/publish` 才切换。校验：`content` 非空、≤200 KiB；
-        `refs` ≤50 条；`note` ≤500 字节。写审计 `skill_version_added`（带真实 version / sha256）。
+        需要 `POST /skills/{skill_id}/publish` 才切换。校验：`content` 是 SKILL.md 全文（规则同建 Skill：
+        frontmatter name 必须等于该 Skill 的 slug、description 必填；缺 frontmatter 时按当前元数据补齐，
+        已有 frontmatter 不合法 → 400）；`files` 是附加文本文件（≤50 个、不含 SKILL.md、整包 ≤512 KiB）；
+        `refs` ≤50 条；`note` ≤500 字节。写审计 `skill_version_added`（带真实 version / sha256 / file_count）。
       tags: [skills]
       parameters:
         - name: skill_id
@@ -3370,9 +3425,10 @@ paths:
   /api/v1/skills/{skill_id}/versions/{version}:
     get:
       operationId: getSkillVersion
-      summary: 读取单个版本全文（viewer+，管理面；可含未发布草稿版本）
+      summary: 读取单个版本（SKILL.md + 附加文件全文；viewer+，管理面；可含未发布草稿版本）
       description: |
-        返回该版本的 `content` Markdown 正文与 `refs`（管理面可见草稿版本）。
+        返回该版本的 `content`（SKILL.md 全文）与 `refs`，并带 `files`（附加文件**含 content**，供编辑器复制修改；
+        最多 50 个，单文件 ≤200 KiB、整包 ≤512 KiB）。管理面可见草稿版本。
         Agent 应走 `/skills/published/{slug}`，不要用本端点读未发布内容。
         Skill 或版本不存在 → 404 `NOT_FOUND`；`version` 非 ≥1 的整数 → 400。
       tags: [skills]
@@ -3391,7 +3447,7 @@ paths:
           description: Skill 内版本号（从 1 起）
       responses:
         '200':
-          description: 单版本（含 content 原文与 refs）
+          description: 单版本（SKILL.md 全文 + 附加文件含 content + refs）
           headers:
             X-Request-Id:
               $ref: '#/components/headers/X-Request-Id'
@@ -3399,6 +3455,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/skills/{skill_id}/versions/{version}/files:
+    get:
+      operationId: getSkillFile
+      summary: 管理面按需读取某版本的一个附加文件（viewer+，D-93）
+      description: |
+        管理面按需读取某个版本（可含未发布草稿）的附加文件全文（scripts/ / references/ / assets/ …；
+        SKILL.md 走版本详情的 `content`）。文件不存在 / Skill 或版本不存在 → 404 `NOT_FOUND`；
+        `path` 缺失 / 非法 / 指向 SKILL.md → 400 `VALIDATION_ERROR`。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+          description: 附加文件相对路径（如 `scripts/run.sh`）；不能是 SKILL.md
+      responses:
+        '200':
+          description: 单文件全文
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillFileContent'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -6519,14 +6619,15 @@ components:
           example:
             llms_txt: /llms.txt
             openapi: /openapi.yaml
-            mcp: {transport: stdio, tools: 15}
+            mcp: {transport: stdio, tools: 16}
             cli: argus
             skills:
               published_only: true
               list: /api/v1/skills/published
               detail: /api/v1/skills/published/{slug}
-              mcp_tools: [argus_list_skills, argus_get_skill]
-              cli: [argus skills, "argus skill <slug>"]
+              file: "/api/v1/skills/published/{slug}/files?path="
+              mcp_tools: [argus_list_skills, argus_get_skill, argus_get_skill_file]
+              cli: [argus skills, "argus skill <slug>", "argus skill <slug> --file <path>"]
 
     # ------------------------------------------------------------------
     # Runner 目录（runner.yaml，ARCHITECTURE 附录 C v2）
@@ -7271,8 +7372,8 @@ components:
           description: 稳定序号（列表按它升序；不重排、不复用）
         slug:
           type: string
-          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
-          description: 稳定检索键（创建后不可改；Agent 按它取已发布正文）
+          pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
+          description: 稳定检索键 + Agent Skills 包目录名（1–64 位小写字母/数字，单个连字符分隔；创建后不可改；等于 SKILL.md frontmatter 的 name）
         title:
           type: string
           description: 标题（非空，≤200 字节）
@@ -7350,12 +7451,72 @@ components:
         has_more:
           type: boolean
 
+    SkillFileInput:
+      type: object
+      description: 写入请求里的一个附加文本文件（Agent Skills 包：scripts/ / references/ / assets/ …）
+      required: [path, content]
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+          description: 相对 Skill 根目录的 POSIX 路径（如 scripts/run.sh、references/REFERENCE.md、assets/template.yaml）；不能是 SKILL.md，不能有 .. / 绝对路径 / 反斜杠
+        content:
+          type: string
+          description: UTF-8 文本内容（≤200 KiB/文件；NUL 字节 / 二进制资源暂不支持）
+
+    SkillFile:
+      type: object
+      description: |
+        Skill 包里的一个附加文件（不含 SKILL.md——SKILL.md 是 `content`）。
+        版本详情 / files 清单里只回元数据（path / size_bytes / sha256）；
+        管理面单版本编辑（withContent=true 的端点）、写入响应与单文件端点带 `content`。
+      required: [path, size_bytes, sha256]
+      additionalProperties: true
+      properties:
+        path:
+          type: string
+          description: 相对 Skill 根目录的 POSIX 路径（如 scripts/run.sh）
+        size_bytes:
+          type: integer
+          minimum: 0
+        sha256:
+          type: string
+          description: content 原文的 SHA-256 hex
+        content:
+          type: string
+          description: 文件原文（只在单版本管理读取 / 写入响应 / 单文件端点里出现；清单与已发布详情不含）
+
+    SkillFileContent:
+      type: object
+      description: 按需读取单个附加文件的响应（GET .../files?path=…；D-93 progressive disclosure）
+      required: [skill_id, version, path, content, size_bytes, sha256]
+      additionalProperties: true
+      properties:
+        skill_id:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        path:
+          type: string
+        content:
+          type: string
+        size_bytes:
+          type: integer
+          minimum: 0
+        sha256:
+          type: string
+
     SkillVersion:
       type: object
       description: |
-        Skill 的一个版本。**追加式不可变**：没有任何端点能改写或删除已存在的版本；`sha256` 是 `content`
-        原文的 SHA-256 hex。`content` 只在单版本端点、已发布面详情与写入响应里出现；条目详情里的版本列表只回元数据。
-      required: [skill_id, version, refs, sha256, size_bytes, created_by, created_at]
+        Skill 的一个版本（Agent Skills 规范包快照，D-93）。**追加式不可变**：没有任何端点能改写或删除已存在的版本；
+        `sha256` 是 `content` 的 SHA-256 hex。`content` 是 **SKILL.md 全文**（YAML frontmatter + Markdown 正文；
+        frontmatter 的 name 必填且等于 slug、description 必填 ≤1024 字符）；`files` 是附加文件清单
+        （scripts/ / references/ / assets/ …，不含 SKILL.md；清单里不含 content，按需走单文件端点）。
+        `content` 只在单版本端点、已发布面详情与写入响应里出现；条目详情里的版本列表只回元数据。
+        管理面单版本端点（`/skills/{skill_id}/versions/{version}`）里的 `files[].content` 也带上，供编辑器复制修改。
+      required: [skill_id, version, refs, files, sha256, size_bytes, created_by, created_at]
       additionalProperties: true
       properties:
         skill_id:
@@ -7372,6 +7533,13 @@ components:
           items:
             $ref: '#/components/schemas/SkillRef'
           description: 关联对象引用（≤50 条）
+        files:
+          type: array
+          description: |
+            附加文件清单（不含 SKILL.md；按 path 升序；最多 50 个；单文件 ≤200 KiB、整包 ≤512 KiB）。
+            已发布详情 / 版本列表里只回元数据（无 content）；管理面单版本与写入响应带 content。
+          items:
+            $ref: '#/components/schemas/SkillFile'
         sha256:
           type: string
           description: content 原文的 SHA-256 hex（可复现性核对）
@@ -7386,7 +7554,7 @@ components:
           format: date-time
         content:
           type: string
-          description: Markdown 正文原文（只出现在单版本 / 已发布详情 / 写入响应）
+          description: SKILL.md 全文（YAML frontmatter + Markdown 正文；只出现在单版本 / 已发布详情 / 写入响应）
 
     SkillDetail:
       type: object
@@ -7419,14 +7587,14 @@ components:
 
     SkillCreateRequest:
       type: object
-      description: 建 Skill 的请求体；必须带首版 `content`（成为不可变的 v1）
+      description: 建 Skill 的请求体；必须带首版 `content`（SKILL.md 全文，成为不可变的 v1）与可选附加文件 `files`
       required: [slug, title, summary, kind, owner, content]
       additionalProperties: false
       properties:
         slug:
           type: string
-          pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
-          description: 稳定检索键（全局唯一，创建后不可改）
+          pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
+          description: 稳定检索键 + Agent Skills 包目录名（全局唯一，创建后不可改；1–64 位小写字母/数字，用单个连字符分隔，无首尾连字符、无连续连字符；必须等于 SKILL.md frontmatter 的 name）
         title:
           type: string
           description: 标题（非空，≤200 字节）
@@ -7454,7 +7622,15 @@ components:
           description: 标签（每项 ≤50 字节；最多 20 项）
         content:
           type: string
-          description: 首版 Markdown 正文（非空、≤200 KiB；原样落库）
+          description: |
+            首版 SKILL.md 全文（≤200 KiB）。符合 Agent Skills 规范时以 YAML frontmatter 开头
+            （name 必填且等于 slug、description 必填 1–1024 字符；可选 license / compatibility / metadata / allowed-tools），
+            后接 Markdown 正文；只写 Markdown 正文时服务端按 slug / 摘要 / owner / kind 自动补齐规范 frontmatter。
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillFileInput'
+          description: 附加文本文件（≤50 个；scripts/ / references/ / assets/ …；不含 SKILL.md）
         refs:
           type: array
           items:
@@ -7467,7 +7643,7 @@ components:
     SkillUpdateRequest:
       type: object
       description: |
-        PATCH 的请求体：只改元数据，省略的字段保留旧值；slug / 状态 / 正文 / refs / 版本不可改
+        PATCH 的请求体：只改元数据，省略的字段保留旧值；slug / 状态 / 正文 / refs / files / 版本不可改
         （请求体带这些字段一律 400 UNSUPPORTED）。`runners: []` / `tags: []` 清空；
         `runner_version_range: ""` 清空为任意版本。
       additionalProperties: false
@@ -7501,7 +7677,14 @@ components:
       properties:
         content:
           type: string
-          description: 新版 Markdown 正文（非空、≤200 KiB；原样落库）
+          description: |
+            新版 SKILL.md 全文（≤200 KiB）；规范与建 Skill 相同（frontmatter name = slug、description 必填；
+            缺 frontmatter 时按当前 Skill 元数据自动补齐；已有 frontmatter 则严格校验，不合法 → 400）。
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillFileInput'
+          description: 新版附加文本文件（≤50 个；不含 SKILL.md；整包 ≤512 KiB）
         refs:
           type: array
           items:

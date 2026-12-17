@@ -125,8 +125,17 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 	}
 	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer")
 	v1 := requireStatus(t, rec, http.StatusOK)
-	if v1["content"] != "# 标题\n\n正文第一版\n" {
+	v1Content, _ := v1["content"].(string)
+	if !strings.Contains(v1Content, "# 标题\n\n正文第一版\n") {
 		t.Fatalf("v1 正文不对: %v", v1["content"])
+	}
+	// D-93：只写 Markdown 正文时按元数据自动补齐 Agent Skills 规范 frontmatter。
+	if !strings.HasPrefix(v1Content, "---\n") || !strings.Contains(v1Content, "name: "+slug+"\n") ||
+		!strings.Contains(v1Content, "description:") {
+		t.Fatalf("v1 SKILL.md 应自动补齐规范 frontmatter: %q", v1Content)
+	}
+	if files, _ := v1["files"].([]any); len(files) != 0 {
+		t.Fatalf("没有附加文件时 files 应为空数组: %v", v1["files"])
 	}
 	if refs, _ := v1["refs"].([]any); len(refs) != 1 {
 		t.Fatalf("v1 refs 应回 1 条: %v", v1)
@@ -136,11 +145,12 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/versions",
 		skillVersionBody("# v2\n\n第二版\n", []map[string]any{{"kind": "deploy_yaml", "ref": "dye_x"}}, "第二版"), "ops")
 	v2 := requireStatus(t, rec, http.StatusCreated)
-	if v2["version"] != float64(2) || v2["content"] != "# v2\n\n第二版\n" {
+	v2Content, _ := v2["content"].(string)
+	if v2["version"] != float64(2) || !strings.Contains(v2Content, "# v2\n\n第二版\n") {
 		t.Fatalf("v2 不对: %v", v2)
 	}
 	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer")
-	if again := requireStatus(t, rec, http.StatusOK); again["content"] != v1["content"] {
+	if again := requireStatus(t, rec, http.StatusOK); again["content"] != v1Content {
 		t.Fatal("追加版本后 v1 正文被改写（版本必须不可变）")
 	}
 	requireError(t, e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer"),
@@ -162,7 +172,7 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 		t.Fatalf("source 应为 skill:<slug>@<version>: %v", pubDetail["source"])
 	}
 	pv := pubDetail["version"].(map[string]any)
-	if pv["content"] != "# v2\n\n第二版\n" || pv["version"] != float64(2) {
+	if pv["content"] != v2Content || pv["version"] != float64(2) {
 		t.Fatalf("已发布详情应回 published_version 的正文: %v", pv)
 	}
 	sk := pubDetail["skill"].(map[string]any)
@@ -173,7 +183,8 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 	// 已发布状态下追加 v3：不自动上线，Agent 仍拿到 v2。
 	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/versions",
 		skillVersionBody("# v3 draft candidate\n", nil, "未发布候选"), "ops")
-	requireStatus(t, rec, http.StatusCreated)
+	v3 := requireStatus(t, rec, http.StatusCreated)
+	v3Content, _ := v3["content"].(string)
 	rec = e.do(http.MethodGet, "/api/v1/skills/"+id, "", "viewer")
 	afterAppend := requireStatus(t, rec, http.StatusOK)["skill"].(map[string]any)
 	if afterAppend["status"] != "published" || afterAppend["latest_version"] != float64(3) ||
@@ -181,7 +192,7 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 		t.Fatalf("追加版本不应改 published_version: %v", afterAppend)
 	}
 	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer")
-	if got := requireStatus(t, rec, http.StatusOK)["version"].(map[string]any)["content"]; got != "# v2\n\n第二版\n" {
+	if got := requireStatus(t, rec, http.StatusOK)["version"].(map[string]any)["content"]; got != v2Content {
 		t.Fatalf("未发布的新版本不得对 Agent 可见，实际是 %v", got)
 	}
 
@@ -191,7 +202,7 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 		t.Fatalf("publish v1 应把 published_version 钉到 1: %v", got)
 	}
 	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer")
-	if got := requireStatus(t, rec, http.StatusOK)["version"].(map[string]any)["content"]; got != v1["content"] {
+	if got := requireStatus(t, rec, http.StatusOK)["version"].(map[string]any)["content"]; got != v1Content {
 		t.Fatalf("发布 v1 后 Agent 应拿到 v1 正文: %v", got)
 	}
 
@@ -255,7 +266,7 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 		t.Fatalf("管理面仍应读到已废弃 Skill: %v", got)
 	}
 	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/2", "", "viewer")
-	if got := requireStatus(t, rec, http.StatusOK)["content"]; got != "# v2\n\n第二版\n" {
+	if got := requireStatus(t, rec, http.StatusOK)["content"]; got != v2Content {
 		t.Fatalf("废弃后历史版本正文必须仍可读: %v", got)
 	}
 
@@ -267,7 +278,7 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 		t.Fatalf("重新发布应重新启用并清掉废弃标记: %v", republished)
 	}
 	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer")
-	if got := requireStatus(t, rec, http.StatusOK)["version"].(map[string]any)["content"]; got != "# v3 draft candidate\n" {
+	if got := requireStatus(t, rec, http.StatusOK)["version"].(map[string]any)["content"]; got != v3Content {
 		t.Fatalf("重新发布后 Agent 应拿到 v3 正文: %v", got)
 	}
 
@@ -335,6 +346,37 @@ func TestSkills_ValidationAndErrors(t *testing.T) {
 		{"refs label 超长", func(m map[string]any) {
 			m["refs"] = []map[string]any{{"kind": "runner", "ref": "x", "label": strings.Repeat("l", 201)}}
 		}, "refs[0].label", "TOO_LONG"},
+		{"SKILL.md name 与 slug 不一致", func(m map[string]any) {
+			m["content"] = "---\nname: other-skill\ndescription: 说明\n---\n\n# x\n"
+		}, "content.name", "INPUT_SYNTAX"},
+		{"SKILL.md 缺 description", func(m map[string]any) {
+			m["content"] = fmt.Sprintf("---\nname: %s\n---\n\n# x\n", slug)
+		}, "content.description", "REQUIRED"},
+		{"SKILL.md frontmatter 未闭合", func(m map[string]any) {
+			m["content"] = "---\nname: " + slug + "\ndescription: d\n\n# x\n"
+		}, "content", "INPUT_SYNTAX"},
+		{"附加文件路径越界", func(m map[string]any) {
+			m["files"] = []map[string]any{{"path": "../evil.sh", "content": "x"}}
+		}, "files[0].path", "INPUT_SYNTAX"},
+		{"附加文件不能是 SKILL.md", func(m map[string]any) {
+			m["files"] = []map[string]any{{"path": "SKILL.md", "content": "x"}}
+		}, "files[0].path", "INPUT_SYNTAX"},
+		{"附加文件路径重复", func(m map[string]any) {
+			m["files"] = []map[string]any{{"path": "scripts/run.sh", "content": "a"}, {"path": "scripts/run.sh", "content": "b"}}
+		}, "files[1].path", "INPUT_SYNTAX"},
+		{"附加文件超过 50 个", func(m map[string]any) {
+			files := make([]map[string]any, 0, 51)
+			for i := 0; i < 51; i++ {
+				files = append(files, map[string]any{"path": fmt.Sprintf("scripts/f%d.sh", i), "content": "x"})
+			}
+			m["files"] = files
+		}, "files", "INPUT_TOO_LARGE"},
+		{"附加文件含 NUL（二进制）", func(m map[string]any) {
+			m["files"] = []map[string]any{{"path": "assets/logo.png", "content": "a\u0000b"}}
+		}, "files[0].content", "INPUT_SYNTAX"},
+		{"附加文件超过 200 KiB", func(m map[string]any) {
+			m["files"] = []map[string]any{{"path": "scripts/big.sh", "content": strings.Repeat("x", 200*1024+1)}}
+		}, "files[0].content", "INPUT_TOO_LARGE"},
 	}
 	for _, c := range cases {
 		m := map[string]any{}
@@ -358,7 +400,7 @@ func TestSkills_ValidationAndErrors(t *testing.T) {
 		http.StatusConflict, "CONFLICT")
 
 	// PATCH 禁改字段：一律 400 UNSUPPORTED（不静默忽略）。
-	for _, body := range []string{`{"content":"x"}`, `{"slug":"other"}`, `{"status":"published"}`, `{"refs":[]}`, `{"version":2}`, `{"note":"x"}`} {
+	for _, body := range []string{`{"content":"x"}`, `{"slug":"other"}`, `{"status":"published"}`, `{"refs":[]}`, `{"files":[]}`, `{"version":2}`, `{"note":"x"}`} {
 		rec := e.do(http.MethodPatch, "/api/v1/skills/"+id, body, "ops")
 		resp := requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
 		issues, _ := detailOf(t, resp)["issues"].([]any)
@@ -526,6 +568,15 @@ func TestSkills_PilotSeeds(t *testing.T) {
 	if refs, _ := v["refs"].([]any); len(refs) == 0 {
 		t.Fatal("试点 Skill 应带有关联对象引用")
 	}
+	// D-93：试点 genet-deploy 是 Agent Skills 多文件包，带一个随附脚本（清单，不含 content）。
+	if files, _ := v["files"].([]any); len(files) != 1 || files[0].(map[string]any)["path"] != "scripts/check-placeholders.sh" {
+		t.Fatalf("试点 genet-deploy 应带 scripts/check-placeholders.sh 附加文件: %v", v["files"])
+	}
+	if files, _ := v["files"].([]any); len(files) > 0 {
+		if _, has := files[0].(map[string]any)["content"]; has {
+			t.Fatal("已发布面 files 清单不应带 content")
+		}
+	}
 }
 
 // TestSkills_DiscoverabilityHints 覆盖 D-91 可发现性增强：
@@ -545,8 +596,11 @@ func TestSkills_DiscoverabilityHints(t *testing.T) {
 	if skillCap["published_only"] != true || skillCap["list"] != "/api/v1/skills/published" {
 		t.Fatalf("meta.agent_caps.skills 不对: %v", caps["skills"])
 	}
-	if tools, _ := skillCap["mcp_tools"].([]any); len(tools) != 2 {
-		t.Fatalf("meta.agent_caps.skills.mcp_tools 应含 2 个工具: %v", skillCap["mcp_tools"])
+	if tools, _ := skillCap["mcp_tools"].([]any); len(tools) != 3 {
+		t.Fatalf("meta.agent_caps.skills.mcp_tools 应含 3 个工具: %v", skillCap["mcp_tools"])
+	}
+	if f, _ := skillCap["file"].(string); f != "/api/v1/skills/published/{slug}/files?path=" {
+		t.Fatalf("meta.agent_caps.skills.file = %v", skillCap["file"])
 	}
 
 	// 注册 Runner 目录行（真实目录端点读 runners 表，不走 fake catalog）。
@@ -644,5 +698,110 @@ func TestSkills_DiscoverabilityHints(t *testing.T) {
 	errHints, _ := detailMap["related_skills"].([]any)
 	if findHint(errHints, "aisbench-acc-perf-sla") == nil {
 		t.Fatalf("提交校验失败应附带 related_skills 提示: %v", detailMap)
+	}
+}
+
+// TestSkills_AgentSkillsPackageFiles 覆盖 D-93（Agent Skills 规范包）：
+// SKILL.md frontmatter 严格校验、附加文件（scripts/ / references/ / assets/）不可变快照、
+// progressive disclosure（清单不含 content，按需单文件端点）、草稿文件对 Agent 不可见、按发布版本切换。
+func TestSkills_AgentSkillsPackageFiles(t *testing.T) {
+	e := newAdminTestEnv(t)
+	slug := uniqueSkillSlug("pkg-guide")
+	skillMd := "---\nname: " + slug + "\ndescription: 带脚本的 Skill 包测试\nmetadata:\n  author: it\n---\n\n# 包正文\n"
+	files := []map[string]any{
+		{"path": "scripts/run.sh", "content": "#!/usr/bin/env bash\necho hi\n"},
+		{"path": "references/REFERENCE.md", "content": "# 参考\n"},
+		{"path": "assets/template.yaml", "content": "a: 1\n"},
+	}
+	rec := e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, map[string]any{
+		"content": skillMd, "files": files,
+	}), "ops")
+	created := requireStatus(t, rec, http.StatusCreated)
+	id := created["id"].(string)
+
+	// 管理面单版本读取：SKILL.md 原文 + files 按 path 升序，且带 content 供编辑器复制修改。
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer")
+	v1 := requireStatus(t, rec, http.StatusOK)
+	if v1["content"] != skillMd {
+		t.Fatalf("带 frontmatter 的 SKILL.md 应原样保存: %v", v1["content"])
+	}
+	gotFiles, _ := v1["files"].([]any)
+	if len(gotFiles) != 3 {
+		t.Fatalf("v1 files 应有 3 个: %v", v1["files"])
+	}
+	wantPaths := []string{"assets/template.yaml", "references/REFERENCE.md", "scripts/run.sh"}
+	for i, want := range wantPaths {
+		f := gotFiles[i].(map[string]any)
+		if f["path"] != want {
+			t.Fatalf("files[%d].path = %v，期望 %s（应按 path 升序）", i, f["path"], want)
+		}
+		if f["content"] == nil || f["content"] == "" || len(f["sha256"].(string)) != 64 || f["size_bytes"].(float64) <= 0 {
+			t.Fatalf("管理面单版本 files[%d] 应带 content/size/sha256: %v", i, f)
+		}
+	}
+
+	// 发布 v1：Agent 详情只回 SKILL.md 全文 + files 清单（不含附加文件 content）。
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	pub := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer"), http.StatusOK)
+	pv := pub["version"].(map[string]any)
+	if pv["content"] != skillMd {
+		t.Fatalf("已发布详情应带 SKILL.md 全文")
+	}
+	pubFiles, _ := pv["files"].([]any)
+	if len(pubFiles) != 3 {
+		t.Fatalf("已发布详情 files 清单应有 3 个: %v", pv["files"])
+	}
+	for _, it := range pubFiles {
+		f := it.(map[string]any)
+		if _, has := f["content"]; has {
+			t.Fatalf("已发布详情 files 清单不应带 content（按需读取）: %v", f)
+		}
+	}
+
+	// 单文件端点：按 path 取原文。
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/files?path=scripts/run.sh", "", "viewer")
+	fileResp := requireStatus(t, rec, http.StatusOK)
+	if fileResp["content"] != "#!/usr/bin/env bash\necho hi\n" || fileResp["path"] != "scripts/run.sh" ||
+		fileResp["version"] != float64(1) || fileResp["skill_id"] != id || len(fileResp["sha256"].(string)) != 64 {
+		t.Fatalf("单文件响应不对: %v", fileResp)
+	}
+	// SKILL.md 不能走 files 端点；缺失 / 越界 path → 400；不存在的文件 → 404。
+	for _, q := range []string{"path=SKILL.md", "path=../secret", "", "path=%2e%2e%2fsecret"} {
+		rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/files?"+q, "", "viewer")
+		requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	}
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/files?path=scripts/nope.sh", "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
+
+	// 追加 v2（新的 files）不自动上线：Agent 仍只读 v1 的文件；管理面可按版本读 v2 文件。
+	mdV2 := "---\nname: " + slug + "\ndescription: v2\n---\n\n# v2\n"
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/versions",
+		func() string {
+			b, _ := json.Marshal(map[string]any{
+				"content": mdV2,
+				"files":   []map[string]any{{"path": "scripts/new.sh", "content": "echo new\n"}},
+				"note":    "换脚本",
+			})
+			return string(b)
+		}(), "ops")
+	requireStatus(t, rec, http.StatusCreated)
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/files?path=scripts/new.sh", "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/2/files?path=scripts/new.sh", "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK); got["content"] != "echo new\n" || got["version"] != float64(2) {
+		t.Fatalf("管理面应能读取草稿版本 v2 的附加文件: %v", got)
+	}
+
+	// 发布 v2：Agent 拿到的文件随 published_version 切换；v1 的管理面文件仍可读（版本不可变）。
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":2}`, "ops"), http.StatusOK)
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/files?path=scripts/new.sh", "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK); got["content"] != "echo new\n" {
+		t.Fatalf("发布 v2 后应读到新文件: %v", got)
+	}
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/files?path=scripts/run.sh", "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1/files?path=scripts/run.sh", "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK); got["content"] != "#!/usr/bin/env bash\necho hi\n" {
+		t.Fatalf("v1 文件应不可变可读: %v", got)
 	}
 }

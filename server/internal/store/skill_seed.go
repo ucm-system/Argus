@@ -17,7 +17,7 @@ import (
 	"github.com/ucm-system/testplane/server/internal/domain"
 )
 
-//go:embed seeds/skills/*.md seeds/deploy-yamls/*.yaml
+//go:embed seeds/skills/*.md seeds/skills/*.sh seeds/deploy-yamls/*.yaml
 var skillSeedFS embed.FS
 
 const (
@@ -37,8 +37,14 @@ type skillSeedSpec struct {
 	rangeText   string
 	tags        []string
 	file        string
+	files       []seedSkillFile
 	refs        []SkillRef
 	useSeedYAML bool
+}
+
+type seedSkillFile struct {
+	Path string
+	File string
 }
 
 func strPtr(v string) *string { return &v }
@@ -55,6 +61,9 @@ func skillSeedSpecs() []skillSeedSpec {
 			rangeText: ">=1.0.22 <1.1.0",
 			tags:      []string{"genet-deploy", "deploy", "values", "queue", "troubleshooting"},
 			file:      "seeds/skills/genet-deploy.md",
+			files: []seedSkillFile{
+				{Path: "scripts/check-placeholders.sh", File: "seeds/skills/genet-deploy-check-placeholders.sh"},
+			},
 			refs: []SkillRef{
 				{Kind: domain.SkillRefRunner, Ref: "genet-deploy@1.0.22", Label: strPtr("genet-deploy Runner 规格（强制校验与默认值）")},
 				{Kind: domain.SkillRefIssue, Ref: "ucm-system/Argus#404", Label: strPtr("可版本化 Skill 管理能力")},
@@ -142,6 +151,11 @@ func (s *Store) seedSkillLibrary(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return fmt.Errorf("store: seed: read skill content %s: %w", spec.file, err)
 		}
+		content := string(contentBytes)
+		if !domain.HasSkillFrontmatter(content) {
+			// D-93：种子正文是 Markdown；播种时按平台元数据补齐规范 frontmatter（name=slug / description=summary）。
+			content = domain.BuildSkillMarkdown(content, spec.slug, spec.summary, spec.owner, spec.kind)
+		}
 		refs := append([]SkillRef(nil), spec.refs...)
 		if spec.useSeedYAML && hasSeedYAML {
 			refs = append([]SkillRef{{Kind: domain.SkillRefDeployYaml, Ref: seedDeployYamlID,
@@ -161,8 +175,15 @@ func (s *Store) seedSkillLibrary(ctx context.Context, tx pgx.Tx) error {
 			return fmt.Errorf("store: seed: create skill %s: %w", spec.slug, err)
 		}
 		version := &SkillVersion{
-			SkillID: skill.ID, Content: string(contentBytes), Refs: refs,
+			SkillID: skill.ID, Content: content, Refs: refs,
 			Note: strPtr(seedSkillVersionNote), CreatedBy: seedActor,
+		}
+		for _, sf := range spec.files {
+			fileBytes, err := skillSeedFS.ReadFile(sf.File)
+			if err != nil {
+				return fmt.Errorf("store: seed: read skill file %s: %w", sf.File, err)
+			}
+			version.Files = append(version.Files, SkillFile{Path: sf.Path, Content: string(fileBytes)})
 		}
 		if err := s.Skills.AppendVersion(ctx, tx, version); err != nil {
 			return fmt.Errorf("store: seed: append skill version %s: %w", spec.slug, err)

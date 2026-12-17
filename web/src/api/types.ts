@@ -877,12 +877,39 @@ export interface Skill {
   updated_at: Timestamp
 }
 
+/** `SkillFile` schema：Agent Skills 包里的一个附加文件（不含 SKILL.md）。 */
+export interface SkillFile {
+  path: string
+  size_bytes: number
+  sha256: string
+  /** 只在管理面单版本 / 写入响应 / 单文件端点出现；版本清单与已发布详情不含 */
+  content?: string
+}
+
+/** 写入请求里的一个附加文本文件（`SkillFileInput`）。 */
+export interface SkillFileInput {
+  path: string
+  content: string
+}
+
+/** `SkillFileContent` schema：按需读取单个附加文件的响应。 */
+export interface SkillFileContent {
+  skill_id: string
+  version: number
+  path: string
+  content: string
+  size_bytes: number
+  sha256: string
+}
+
 /** `SkillVersion` schema：Skill 的一个不可变版本（`content` 只在单版本/已发布详情/写入响应里出现）。 */
 export interface SkillVersion {
   skill_id: string
   version: number
   note?: string | null
   refs: SkillRef[]
+  /** 附加文件（scripts/ / references/ / assets/ …）；`content` 是 SKILL.md 全文（frontmatter + Markdown） */
+  files: SkillFile[]
   sha256: string
   size_bytes: number
   created_by: string
@@ -915,6 +942,7 @@ export interface SkillCreateRequest {
   tags?: string[]
   content: string
   refs?: SkillRef[]
+  files?: SkillFileInput[]
   note?: string | null
 }
 
@@ -933,6 +961,7 @@ export interface SkillUpdateRequest {
 export interface SkillVersionCreateRequest {
   content: string
   refs?: SkillRef[]
+  files?: SkillFileInput[]
   note?: string | null
 }
 

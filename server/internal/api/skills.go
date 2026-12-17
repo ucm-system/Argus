@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +56,11 @@ const (
 	skillLabelMaxLen     = 200
 	skillSlugMaxLen      = 64
 	skillQueryMaxLen     = 200
+	// Agent Skills 规范包（D-93）：SKILL.md 是 content；其余文件放 files（scripts/ / references/ / assets/ …）。
+	skillFilesMaxCount   = 50
+	skillFilePathMaxLen  = 255
+	skillFileMaxBytes    = 200 * 1024
+	skillPackageMaxBytes = 512 * 1024
 
 	// runnerRelatedSkillsLimit 是 Runner 目录 / 详情里 related_skills 摘要的条数上限
 	// （只回元数据摘要，不把正文塞进目录；Agent 需要正文时再调 argus_get_skill）。
@@ -92,6 +99,7 @@ type skillVersionDTO struct {
 	Version   int              `json:"version"`
 	Note      *string          `json:"note"`
 	Refs      []store.SkillRef `json:"refs"`
+	Files     []skillFileDTO   `json:"files"`
 	SHA256    string           `json:"sha256"`
 	SizeBytes int              `json:"size_bytes"`
 	CreatedBy string           `json:"created_by"`
@@ -99,6 +107,25 @@ type skillVersionDTO struct {
 	// Content 只在单版本端点（GET .../versions/{version}）、已发布面详情与写入响应里出现；
 	// 条目详情里的版本列表只回元数据。
 	Content *string `json:"content,omitempty"`
+}
+
+// skillFileDTO 是 Skill 包里的一个附加文件（不含 SKILL.md）。
+// 版本/列表里只回元数据（path/size_bytes/sha256）；管理面单版本编辑、写入响应与单文件端点带 content。
+type skillFileDTO struct {
+	Path      string  `json:"path"`
+	SizeBytes int     `json:"size_bytes"`
+	SHA256    string  `json:"sha256"`
+	Content   *string `json:"content,omitempty"`
+}
+
+// skillFileContentDTO 是“按需读取单个文件”的响应（GET .../files?path=…）。
+type skillFileContentDTO struct {
+	SkillID   string `json:"skill_id"`
+	Version   int    `json:"version"`
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	SizeBytes int    `json:"size_bytes"`
+	SHA256    string `json:"sha256"`
 }
 
 type skillDetailDTO struct {
@@ -136,17 +163,31 @@ func toSkillDTO(sk *store.Skill) skillDTO {
 	}
 }
 
-func toSkillVersionDTO(v *store.SkillVersion, withContent bool) skillVersionDTO {
+func toSkillVersionDTO(v *store.SkillVersion, withContent, withFileContent bool) skillVersionDTO {
 	refs := v.Refs
 	if refs == nil {
 		refs = []store.SkillRef{}
 	}
+	files := make([]skillFileDTO, 0, len(v.Files))
+	for i := range v.Files {
+		files = append(files, toSkillFileDTO(&v.Files[i], withFileContent))
+	}
 	dto := skillVersionDTO{
 		SkillID: v.SkillID, Version: v.Version, Note: v.Note, Refs: refs,
+		Files:  files,
 		SHA256: v.SHA256, SizeBytes: v.SizeBytes, CreatedBy: v.CreatedBy, CreatedAt: v.CreatedAt,
 	}
 	if withContent {
 		content := v.Content
+		dto.Content = &content
+	}
+	return dto
+}
+
+func toSkillFileDTO(f *store.SkillFile, withContent bool) skillFileDTO {
+	dto := skillFileDTO{Path: f.Path, SizeBytes: f.SizeBytes, SHA256: f.SHA256}
+	if withContent {
+		content := f.Content
 		dto.Content = &content
 	}
 	return dto
@@ -309,6 +350,7 @@ type skillCreateRequest struct {
 	Tags               []string         `json:"tags"`
 	Content            string           `json:"content"`
 	Refs               []store.SkillRef `json:"refs"`
+	Files              []skillFileInput `json:"files"`
 	Note               *string          `json:"note"`
 }
 
@@ -327,7 +369,14 @@ type skillUpdateRequest struct {
 type skillVersionCreateRequest struct {
 	Content string           `json:"content"`
 	Refs    []store.SkillRef `json:"refs"`
+	Files   []skillFileInput `json:"files"`
 	Note    *string          `json:"note"`
+}
+
+// skillFileInput 是写入请求里的一个附加文本文件。
+type skillFileInput struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
 }
 
 type skillPublishRequest struct {
@@ -507,7 +556,100 @@ func validateSkillContent(raw string) []map[string]any {
 	}
 	if len(raw) > skillContentMaxLen {
 		return []map[string]any{skillIssue("content", domain.IssueCodeInputTooLarge,
-			"content 超过 200 KiB 上限")}
+			"SKILL.md（content）超过 200 KiB 上限")}
+	}
+	return nil
+}
+
+var skillFilePathPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$`)
+
+// validSkillFilePath 校验 Skill 包内相对路径：POSIX 分隔符、不允许绝对路径 / .. / 空段 / 反斜杠 / 控制字符。
+func validSkillFilePath(p string) bool {
+	if p == "" || len(p) > skillFilePathMaxLen || !skillFilePathPattern.MatchString(p) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// validateSkillFiles 校验附加文件（SKILL.md 走 content，不放在 files 里）：
+// 最多 50 个；path 为安全相对路径且不重复；仅 UTF-8 文本（拒绝 NUL）；单文件 ≤200 KiB；按 path 排序返回。
+func validateSkillFiles(inputs []skillFileInput) ([]store.SkillFile, []map[string]any) {
+	var issues []map[string]any
+	out := make([]store.SkillFile, 0, len(inputs))
+	if len(inputs) > skillFilesMaxCount {
+		issues = append(issues, skillIssue("files", domain.IssueCodeInputTooLarge,
+			fmt.Sprintf("files 最多 %d 个", skillFilesMaxCount)))
+	}
+	seen := map[string]bool{}
+	for i, in := range inputs {
+		base := fmt.Sprintf("files[%d]", i)
+		path := strings.TrimSpace(in.Path)
+		switch {
+		case path == "":
+			issues = append(issues, skillIssue(base+".path", domain.IssueCodeRequired, base+".path 不能为空"))
+		case path == domain.SkillMarkdownFileName:
+			issues = append(issues, skillIssue(base+".path", domain.IssueCodeInputSyntax,
+				"SKILL.md 是必需的根文件，请写在 content 字段里（不要放进 files）"))
+		case !validSkillFilePath(path):
+			issues = append(issues, skillIssue(base+".path", domain.IssueCodeInputSyntax,
+				base+".path 必须是相对路径（如 scripts/run.sh、references/REFERENCE.md），只含字母数字 . _ - /，不能有 .. 或绝对路径"))
+		case seen[path]:
+			issues = append(issues, skillIssue(base+".path", domain.IssueCodeInputSyntax,
+				base+".path 重复："+path))
+		default:
+			seen[path] = true
+		}
+		if strings.ContainsRune(in.Content, '\x00') {
+			issues = append(issues, skillIssue(base+".content", domain.IssueCodeInputSyntax,
+				base+".content 必须是文本文件（发现 NUL 字节；二进制资源暂不支持）"))
+		} else if len(in.Content) > skillFileMaxBytes {
+			issues = append(issues, skillIssue(base+".content", domain.IssueCodeInputTooLarge,
+				fmt.Sprintf("%s.content 超过 200 KiB 上限", base)))
+		}
+		out = append(out, store.SkillFile{Path: path, Content: in.Content, SizeBytes: len(in.Content)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, issues
+}
+
+// normalizeSkillMarkdown 按 Agent Skills 规范处理 SKILL.md（content 字段）：
+//   - 已经以 --- 开头：按规范严格解析 / 校验（name 必须等于 slug、description 必填 ≤1024 字符…）；
+//   - 只写了 Markdown 正文：按平台元数据（slug / 摘要 / owner / kind）补齐规范 frontmatter。
+//
+// 返回规范化后的 SKILL.md 原文与校验 issues（path 形如 content.name / content.description）。
+func normalizeSkillMarkdown(raw, slug, summary, owner, kind string) (string, []map[string]any) {
+	content := raw
+	if !domain.HasSkillFrontmatter(raw) {
+		content = domain.BuildSkillMarkdown(raw, slug, summary, owner, kind)
+	}
+	if len(content) > skillContentMaxLen {
+		return "", []map[string]any{skillIssue("content", domain.IssueCodeInputTooLarge,
+			"SKILL.md（content）超过 200 KiB 上限")}
+	}
+	if _, _, issue := domain.ParseSkillMarkdown(content, slug); issue != nil {
+		path := "content"
+		if issue.Field != "" {
+			path = "content." + issue.Field
+		}
+		return "", []map[string]any{skillIssue(path, issue.Code, issue.Message)}
+	}
+	return content, nil
+}
+
+// skillPackageSizeIssues 校验整个 Skill 包（SKILL.md + 附加文件）不超过 512 KiB。
+func skillPackageSizeIssues(content string, files []store.SkillFile) []map[string]any {
+	total := len(content)
+	for i := range files {
+		total += len(files[i].Content)
+	}
+	if total > skillPackageMaxBytes {
+		return []map[string]any{skillIssue("files", domain.IssueCodeInputTooLarge,
+			fmt.Sprintf("Skill 包总大小超过 %d KiB 上限（SKILL.md + files）", skillPackageMaxBytes/1024))}
 	}
 	return nil
 }
@@ -690,7 +832,7 @@ func (s *Server) handleGetSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]skillVersionDTO, 0, len(versions))
 	for i := range versions {
-		items = append(items, toSkillVersionDTO(&versions[i], false))
+		items = append(items, toSkillVersionDTO(&versions[i], false, false))
 	}
 	writeJSON(w, http.StatusOK, skillDetailDTO{Skill: toSkillDTO(sk), Versions: items})
 }
@@ -726,7 +868,66 @@ func (s *Server) handleGetSkillVersion(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toSkillVersionDTO(v, true))
+	// 管理面单版本编辑需要附加文件正文（Agent 已发布面详情只回清单，见 handleGetPublishedSkill）。
+	for i := range v.Files {
+		f, ferr := s.st.Skills.GetFile(ctx, nil, id, version, v.Files[i].Path)
+		if ferr != nil {
+			s.failErr(w, r, ferr)
+			return
+		}
+		v.Files[i].Content = f.Content
+	}
+	writeJSON(w, http.StatusOK, toSkillVersionDTO(v, true, true))
+}
+
+// skillFileQueryPath 解析并校验附加文件查询参数 path（相对 Skill 根目录，不允许 SKILL.md）。
+// 不合法时返回 (path, false, reason)。
+func skillFileQueryPath(r *http.Request) (string, bool) {
+	p := strings.TrimSpace(r.URL.Query().Get("path"))
+	if p == "" {
+		return "", false
+	}
+	if p == domain.SkillMarkdownFileName {
+		return p, false
+	}
+	return p, validSkillFilePath(p)
+}
+
+// handleGetSkillFile 是 GET /api/v1/skills/{skill_id}/versions/{version}/files?path=（viewer+）：
+// 管理面按需读取某版本的附加文件原文（scripts/ / references/ / assets/ …；SKILL.md 走版本 content）。
+func (s *Server) handleGetSkillFile(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 skill_id 非法",
+			map[string]any{"param": "skill_id"}, false)
+		return
+	}
+	version, ok := parseSkillVersionPath(r, "version")
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 version 必须是 ≥1 的整数",
+			map[string]any{"param": "version"}, false)
+		return
+	}
+	path, ok := skillFileQueryPath(r)
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "查询参数 path 非法",
+			map[string]any{"field": "path", "reason": "path 必须是附加文件的相对路径（如 scripts/run.sh）；SKILL.md 请读版本 content"}, false)
+		return
+	}
+	if _, err := s.st.Skills.Get(ctx, nil, id); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	f, err := s.st.Skills.GetFile(ctx, nil, id, version, path)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, skillFileContentDTO{
+		SkillID: f.SkillID, Version: f.Version, Path: f.Path, Content: f.Content,
+		SizeBytes: f.SizeBytes, SHA256: f.SHA256,
+	})
 }
 
 // handleListPublishedSkills 是 GET /api/v1/skills/published（viewer+）：
@@ -786,7 +987,55 @@ func (s *Server) handleGetPublishedSkill(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, skillPublishedDetailDTO{
 		Source:  fmt.Sprintf("skill:%s@%d", sk.Slug, *sk.PublishedVersion),
 		Skill:   toSkillDTO(sk),
-		Version: toSkillVersionDTO(v, true),
+		Version: toSkillVersionDTO(v, true, false),
+	})
+}
+
+// handleGetPublishedSkillFile 是 GET /api/v1/skills/published/{slug}/files?path=（viewer+）：
+// Agent 只读面的按需文件读取（progressive disclosure：先拿 SKILL.md + files manifest，再按需取单个文件）。
+// 只读 published_version 的文件；草稿 / 已废弃 / 不存在统一 404。
+func (s *Server) handleGetPublishedSkillFile(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
+	if slug == "" {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 slug 非法",
+			map[string]any{"param": "slug"}, false)
+		return
+	}
+	path, ok := skillFileQueryPath(r)
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "查询参数 path 非法",
+			map[string]any{"field": "path", "reason": "path 必须是附加文件的相对路径（如 scripts/run.sh）；SKILL.md 请读 /skills/published/{slug} 的 version.content"}, false)
+		return
+	}
+	sk, err := s.st.Skills.GetBySlug(ctx, nil, slug)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			fail(w, r, http.StatusNotFound, domain.CodeNotFound, "已发布的 Skill 不存在",
+				map[string]any{"slug": slug}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if sk.Status != domain.SkillStatusPublished || sk.PublishedVersion == nil {
+		fail(w, r, http.StatusNotFound, domain.CodeNotFound, "已发布的 Skill 不存在",
+			map[string]any{"slug": slug}, false)
+		return
+	}
+	f, err := s.st.Skills.GetFile(ctx, nil, sk.ID, *sk.PublishedVersion, path)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			fail(w, r, http.StatusNotFound, domain.CodeNotFound, "Skill 文件不存在",
+				map[string]any{"slug": slug, "path": path}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, skillFileContentDTO{
+		SkillID: f.SkillID, Version: f.Version, Path: f.Path, Content: f.Content,
+		SizeBytes: f.SizeBytes, SHA256: f.SHA256,
 	})
 }
 
@@ -803,11 +1052,22 @@ func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		Slug: req.Slug, Title: req.Title, Summary: req.Summary, Kind: req.Kind, Owner: req.Owner,
 		Runners: req.Runners, RunnerVersionRange: req.RunnerVersionRange, Tags: req.Tags,
 	}, true)
-	contentIssues := validateSkillContent(req.Content)
 	refs, refIssues := validateSkillRefs(req.Refs)
-	issues = append(issues, contentIssues...)
+	files, fileIssues := validateSkillFiles(req.Files)
+	issues = append(issues, validateSkillContent(req.Content)...)
 	issues = append(issues, refIssues...)
+	issues = append(issues, fileIssues...)
 	issues = append(issues, validateSkillNote(req.Note)...)
+	content := req.Content
+	if len(issues) == 0 {
+		normalized, mdIssues := normalizeSkillMarkdown(req.Content, meta.Slug, meta.Summary, meta.Owner, meta.Kind)
+		if len(mdIssues) > 0 {
+			issues = append(issues, mdIssues...)
+		} else {
+			content = normalized
+			issues = append(issues, skillPackageSizeIssues(content, files)...)
+		}
+	}
 	if len(issues) > 0 {
 		s.rejectValidation(w, r, actionSkillCreated, objectTypeSkill, "",
 			"Skill 校验失败", map[string]any{"issues": issues})
@@ -830,10 +1090,10 @@ func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		Runners: meta.Runners, RunnerVersionRange: meta.RunnerVersionRange, Tags: meta.Tags,
 		CreatedBy: Actor(ctx), UpdatedBy: Actor(ctx),
 	}
-	version := &store.SkillVersion{Content: req.Content, Refs: refs, Note: req.Note, CreatedBy: Actor(ctx)}
+	version := &store.SkillVersion{Content: content, Files: files, Refs: refs, Note: req.Note, CreatedBy: Actor(ctx)}
 	err := s.st.InAuditedTx(ctx, s.auditEntry(r, actionSkillCreated, objectTypeSkill, sk.ID,
 		map[string]any{"slug": meta.Slug, "kind": meta.Kind, "version": 1,
-			"size_bytes": len(req.Content), "runners": meta.Runners}), func(tx pgx.Tx) error {
+			"size_bytes": len(content), "file_count": len(files), "runners": meta.Runners}), func(tx pgx.Tx) error {
 		if err := s.st.Skills.Create(ctx, tx, sk); err != nil {
 			return err
 		}
@@ -864,7 +1124,7 @@ func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if key := jsonHasAnyKey(raw, "slug", "status", "content", "refs", "version", "published_version",
+	if key := jsonHasAnyKey(raw, "slug", "status", "content", "refs", "files", "version", "published_version",
 		"latest_version", "note"); key != "" {
 		s.rejectValidation(w, r, actionSkillUpdated, objectTypeSkill, id,
 			"Skill 只允许改元数据", map[string]any{"issues": []map[string]any{skillIssue(key,
@@ -954,23 +1214,46 @@ func (s *Server) handleCreateSkillVersion(w http.ResponseWriter, r *http.Request
 		return
 	}
 	refs, issues := validateSkillRefs(req.Refs)
+	files, fileIssues := validateSkillFiles(req.Files)
 	issues = append(validateSkillContent(req.Content), issues...)
+	issues = append(issues, fileIssues...)
 	issues = append(issues, validateSkillNote(req.Note)...)
+	cur, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionSkillVersionAdded, objectTypeSkill, id,
+				http.StatusNotFound, domain.CodeNotFound, "Skill 不存在",
+				map[string]any{"skill_id": id}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	content := req.Content
+	if len(issues) == 0 {
+		normalized, mdIssues := normalizeSkillMarkdown(req.Content, cur.Slug, cur.Summary, cur.Owner, cur.Kind)
+		if len(mdIssues) > 0 {
+			issues = append(issues, mdIssues...)
+		} else {
+			content = normalized
+			issues = append(issues, skillPackageSizeIssues(content, files)...)
+		}
+	}
 	if len(issues) > 0 {
 		s.rejectValidation(w, r, actionSkillVersionAdded, objectTypeSkill, id,
 			"Skill 版本校验失败", map[string]any{"issues": issues})
 		return
 	}
-	version := &store.SkillVersion{SkillID: id, Content: req.Content, Refs: refs, Note: req.Note,
+	version := &store.SkillVersion{SkillID: id, Content: content, Files: files, Refs: refs, Note: req.Note,
 		CreatedBy: Actor(ctx)}
 	// 版本号在事务里才确定（latest_version + 1），审计条目也放进同一事务：业务写成功带真实版本号。
-	err := s.st.InTx(ctx, func(tx pgx.Tx) error {
+	err = s.st.InTx(ctx, func(tx pgx.Tx) error {
 		if err := s.st.Skills.AppendVersion(ctx, tx, version); err != nil {
 			return err
 		}
 		if err := s.st.AppendAuditTx(ctx, tx, s.auditEntry(r, actionSkillVersionAdded, objectTypeSkill, id,
 			map[string]any{"version": version.Version, "sha256": version.SHA256,
-				"size_bytes": len(req.Content)})); err != nil {
+				"size_bytes": len(content), "file_count": len(files)})); err != nil {
 			return fmt.Errorf("api: 审计写入失败，业务变更已回滚: %w: %w", domain.ErrTx, err)
 		}
 		return nil
@@ -980,7 +1263,7 @@ func (s *Server) handleCreateSkillVersion(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.logger.Info("skill version appended", "id", id, "version", version.Version, "sha256", version.SHA256)
-	writeJSON(w, http.StatusCreated, toSkillVersionDTO(version, true))
+	writeJSON(w, http.StatusCreated, toSkillVersionDTO(version, true, true))
 }
 
 // handlePublishSkill 是 POST /api/v1/skills/{skill_id}/publish（operator+，200）：

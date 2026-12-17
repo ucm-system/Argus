@@ -1416,6 +1416,7 @@ func (a *app) cmdSkills(args []string) int {
 // --json 输出完整信封（source、skill 元数据、version.content/refs/sha256），供 Agent 程序化引用。
 func (a *app) cmdSkill(args []string) int {
 	fs := flag.NewFlagSet("skill", flag.ContinueOnError)
+	filePath := fs.String("file", "", "只读取附加文件（如 scripts/run.sh、references/REFERENCE.md）；缺省读 SKILL.md")
 	jsonOut := &a.jsonOut
 	fs.BoolVar(jsonOut, "json", a.jsonOut, "机器可读输出（含来源/版本/owner/sha256）")
 	pos, err := parseArgs(fs, args)
@@ -1426,6 +1427,38 @@ func (a *app) cmdSkill(args []string) int {
 		return a.usageError("skill 需要且只接受一个 <slug> 参数")
 	}
 	slug := strings.TrimSpace(pos[0])
+	if *filePath != "" {
+		q := url.Values{}
+		q.Set("path", strings.TrimSpace(*filePath))
+		res, err := a.api.get(context.Background(),
+			"/api/v1/skills/published/"+url.PathEscape(slug)+"/files", q)
+		if err != nil {
+			return a.fail(err)
+		}
+		if *jsonOut {
+			writeCompactJSON(a.stdout, res.Body)
+			return exitOK
+		}
+		var file struct {
+			Version   int    `json:"version"`
+			Path      string `json:"path"`
+			Content   string `json:"content"`
+			SizeBytes int    `json:"size_bytes"`
+			SHA256    string `json:"sha256"`
+		}
+		if err := json.Unmarshal(res.Body, &file); err != nil {
+			return a.fail(fmt.Errorf("控制面返回了无法解析的 Skill 文件: %w", err))
+		}
+		fmt.Fprintf(a.stderr, "argus skill: source=skill:%s@v%d path=%s bytes=%d sha256=%s\n",
+			slug, file.Version, file.Path, file.SizeBytes, file.SHA256)
+		if _, err := io.WriteString(a.stdout, file.Content); err != nil {
+			return a.fail(err)
+		}
+		if !strings.HasSuffix(file.Content, "\n") {
+			fmt.Fprintln(a.stdout)
+		}
+		return exitOK
+	}
 	res, err := a.api.get(context.Background(),
 		"/api/v1/skills/published/"+url.PathEscape(slug), nil)
 	if err != nil {
@@ -1449,6 +1482,11 @@ func (a *app) cmdSkill(args []string) int {
 			Content string  `json:"content"`
 			SHA256  string  `json:"sha256"`
 			Note    *string `json:"note"`
+			Files   []struct {
+				Path      string `json:"path"`
+				SizeBytes int    `json:"size_bytes"`
+				SHA256    string `json:"sha256"`
+			} `json:"files"`
 		} `json:"version"`
 	}
 	if err := json.Unmarshal(res.Body, &detail); err != nil {
@@ -1458,8 +1496,15 @@ func (a *app) cmdSkill(args []string) int {
 	if source == "" {
 		source = fmt.Sprintf("skill:%s@%d", slug, detail.Version.Version)
 	}
-	fmt.Fprintf(a.stderr, "argus skill: source=%s version=v%d owner=%s sha256=%s\n",
-		source, detail.Version.Version, detail.Skill.Owner, detail.Version.SHA256)
+	fmt.Fprintf(a.stderr, "argus skill: source=%s version=v%d owner=%s sha256=%s files=%d\n",
+		source, detail.Version.Version, detail.Skill.Owner, detail.Version.SHA256, len(detail.Version.Files))
+	if len(detail.Version.Files) > 0 {
+		parts := make([]string, 0, len(detail.Version.Files))
+		for _, f := range detail.Version.Files {
+			parts = append(parts, fmt.Sprintf("%s（%d B）", f.Path, f.SizeBytes))
+		}
+		fmt.Fprintf(a.stderr, "argus skill: attached files: %s\n", strings.Join(parts, ", "))
+	}
 	if _, err := io.WriteString(a.stdout, detail.Version.Content); err != nil {
 		return a.fail(err)
 	}

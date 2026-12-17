@@ -185,3 +185,13 @@ service:
 ## 维护提示
 
 本 Skill 按 `genet-deploy@1.0.22` 编写。Runner 的 `runner.yaml` 内容（包括注释）改动会改变内容哈希，发布时必须同步抬高 `version` 与镜像 tag；新版发布后请复核本文的字段、默认值、失败归类与示例。Skill 是建议性知识，不是新的拦截点；发现必须强制的规则，应上移到 `runner.yaml`、提交校验或后端逻辑并补回归测试。
+
+## 随附脚本
+
+`scripts/check-placeholders.sh` 扫描 values 文件里残留的 `<...>` 占位符：
+
+```bash
+bash scripts/check-placeholders.sh values.yaml
+```
+
+退出码 0 = 未发现占位符；1 = 仍有 `<...>` 需要按当前机型替换；2 = 用法错误或文件不存在。脚本只做占位符提示，不替代 Runner 的 values 预检，也不要把它当作部署成功判据。

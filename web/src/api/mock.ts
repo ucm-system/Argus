@@ -93,6 +93,9 @@ import type {
   SkillCreateRequest,
   SkillDeprecateRequest,
   SkillDetail,
+  SkillFile,
+  SkillFileContent,
+  SkillFileInput,
   SkillKind,
   SkillListQuery,
   SkillPublishedDetail,
@@ -323,7 +326,7 @@ interface MockSkill {
 
 const SKILL_KINDS: SkillKind[] = ['runner', 'deploy', 'test-design', 'troubleshooting']
 const SKILL_REF_KINDS: SkillRefKind[] = ['deploy_yaml', 'runner', 'issue', 'profile', 'dataset', 'url']
-const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+const SKILL_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const SKILL_RUNNER_VERSION_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
 const SKILL_RANGE_TERM_RE = /^(>=|<=|>|<|=)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
 
@@ -460,8 +463,8 @@ function validateSkillMeta(
   if (checkSlug) {
     const v = (meta.slug ?? '').trim()
     if (!v) issues.push({ path: 'slug', code: 'REQUIRED', message: 'slug 不能为空' })
-    else if (!SKILL_SLUG_RE.test(v)) {
-      issues.push({ path: 'slug', code: 'INPUT_SYNTAX', message: 'slug 必须是 1–64 位小写字母/数字/连字符，且以字母或数字开头' })
+    else if (v.length > 64 || !SKILL_SLUG_RE.test(v)) {
+      issues.push({ path: 'slug', code: 'INPUT_SYNTAX', message: 'slug 必须是 1–64 位小写字母/数字，单个连字符分隔，不能以连字符开头/结尾或连续连字符' })
     } else slug = v
   }
   const title = checkText('title', meta.title, 200)
@@ -502,6 +505,138 @@ function validateSkillMeta(
   }
 }
 
+/** Agent Skills 规范的 mock 侧轻量实现（D-93）：SKILL.md frontmatter + 附加文本文件。 */
+function hasSkillFrontmatter(raw: string): boolean {
+  const normalized = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  const first = normalized.split('\n')[0] ?? ''
+  return first.trimEnd() === '---'
+}
+
+function buildSkillMarkdown(body: string, slug: string, description: string, owner: string, kind: string): string {
+  return [
+    '---',
+    `name: ${slug}`,
+    `description: ${JSON.stringify(description)}`,
+    'metadata:',
+    `  argus_owner: ${JSON.stringify(owner)}`,
+    `  argus_kind: ${JSON.stringify(kind)}`,
+    '---',
+    '',
+    body,
+  ].join('\n')
+}
+
+function normalizeSkillMarkdown(
+  raw: string,
+  slug: string,
+  summary: string,
+  owner: string,
+  kind: string,
+  issues: ValidationIssue[],
+): string {
+  let content = raw
+  if (!hasSkillFrontmatter(raw)) {
+    content = buildSkillMarkdown(raw, slug, summary, owner, kind)
+  }
+  if (byteLength(content) > 200 * 1024) {
+    issues.push({ path: 'content', code: 'INPUT_TOO_LARGE', message: 'SKILL.md（content）超过 200 KiB 上限' })
+    return content
+  }
+  const normalized = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  const lines = normalized.split('\n')
+  let end = -1
+  for (let i = 1; i < lines.length; i += 1) {
+    if ((lines[i] ?? '').trimEnd() === '---') {
+      end = i
+      break
+    }
+  }
+  if (lines[0]?.trimEnd() !== '---' || end < 0) {
+    issues.push({ path: 'content', code: 'INPUT_SYNTAX', message: 'SKILL.md 必须以 YAML frontmatter 开头并以 --- 结束' })
+    return content
+  }
+  let fm: Record<string, unknown>
+  try {
+    const parsed = parseYaml(lines.slice(1, end).join('\n')) as unknown
+    fm = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>
+  } catch (e) {
+    issues.push({ path: 'content', code: 'INPUT_SYNTAX', message: `SKILL.md frontmatter 不是合法 YAML：${(e as Error).message}` })
+    return content
+  }
+  const name = typeof fm['name'] === 'string' ? fm['name'].trim() : ''
+  if (!name) {
+    issues.push({ path: 'content.name', code: 'REQUIRED', message: 'SKILL.md frontmatter 缺少必填字段 name' })
+  } else if (name.length > 64 || !SKILL_SLUG_RE.test(name)) {
+    issues.push({
+      path: 'content.name',
+      code: 'INPUT_SYNTAX',
+      message: 'name 必须为 1–64 位小写字母/数字，用单个连字符分隔，不能以连字符开头或结尾、不能有连续连字符',
+    })
+  } else if (name !== slug) {
+    issues.push({ path: 'content.name', code: 'INPUT_SYNTAX', message: `name 必须等于 Skill 的 slug（${slug}）` })
+  }
+  const description = typeof fm['description'] === 'string' ? fm['description'].trim() : ''
+  if (!description) {
+    issues.push({ path: 'content.description', code: 'REQUIRED', message: 'SKILL.md frontmatter 缺少必填字段 description' })
+  } else if ([...description].length > 1024) {
+    issues.push({ path: 'content.description', code: 'TOO_LONG', message: 'description 不得超过 1024 个字符' })
+  }
+  const compatibility = fm['compatibility']
+  if (typeof compatibility === 'string' && [...compatibility].length > 500) {
+    issues.push({ path: 'content.compatibility', code: 'TOO_LONG', message: 'compatibility 不得超过 500 个字符' })
+  }
+  return content
+}
+
+const SKILL_FILE_PATH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
+
+function validSkillFilePath(path: string): boolean {
+  if (!path || path.length > 255 || !SKILL_FILE_PATH_RE.test(path)) return false
+  return path.split('/').every((seg) => seg !== '.' && seg !== '..')
+}
+
+/** 校验附加文件（不含 SKILL.md）：最多 50 个、路径安全且不重复、仅 UTF-8 文本、单文件 ≤200 KiB。 */
+function validateSkillFiles(inputs: SkillFileInput[] | undefined, issues: ValidationIssue[]): SkillFile[] {
+  const list = inputs ?? []
+  if (list.length > 50) issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'files 最多 50 个' })
+  const seen = new Set<string>()
+  const out: SkillFile[] = []
+  list.forEach((file, i) => {
+    const base = `files[${i}]`
+    const path = file.path.trim()
+    if (!path) issues.push({ path: `${base}.path`, code: 'REQUIRED', message: `${base}.path 不能为空` })
+    else if (path === 'SKILL.md') {
+      issues.push({ path: `${base}.path`, code: 'INPUT_SYNTAX', message: 'SKILL.md 是必需的根文件，请写在 content 字段里（不要放进 files）' })
+    } else if (!validSkillFilePath(path)) {
+      issues.push({
+        path: `${base}.path`,
+        code: 'INPUT_SYNTAX',
+        message: `${base}.path 必须是相对路径（如 scripts/run.sh、references/REFERENCE.md），只含字母数字 . _ - /，不能有 .. 或绝对路径`,
+      })
+    } else if (seen.has(path)) {
+      issues.push({ path: `${base}.path`, code: 'INPUT_SYNTAX', message: `${base}.path 重复：${path}` })
+    } else {
+      seen.add(path)
+    }
+    if (file.content.includes('\u0000')) {
+      issues.push({ path: `${base}.content`, code: 'INPUT_SYNTAX', message: `${base}.content 必须是文本文件（二进制资源暂不支持）` })
+    } else if (byteLength(file.content) > 200 * 1024) {
+      issues.push({ path: `${base}.content`, code: 'INPUT_TOO_LARGE', message: `${base}.content 超过 200 KiB 上限` })
+    }
+    out.push({
+      path,
+      size_bytes: byteLength(file.content),
+      sha256: mockSha256(file.content),
+      content: file.content,
+    })
+  })
+  return out.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+function skillFileMeta(f: SkillFile): SkillFile {
+  return { path: f.path, size_bytes: f.size_bytes, sha256: f.sha256 }
+}
+
 /** mock 初始 Skill 库：两份「已发布」试点 + 一份草稿（演示草稿不会出现在已发布面）。 */
 function seedSkills(): MockSkill[] {
   const now = nowIso()
@@ -516,18 +651,28 @@ function seedSkills(): MockSkill[] {
     tags: string[],
     content: string,
     refs: SkillRef[],
+    extraFiles: Array<{ path: string; content: string }> = [],
   ): MockSkill => {
     const id = `sk_mock_${String(seq).padStart(4, '0')}`
+    const owner = 'Argus 维护组'
+    const skillMd = buildSkillMarkdown(content, slug, summary, owner, kind)
+    const files: SkillFile[] = extraFiles.map((f) => ({
+      path: f.path,
+      size_bytes: byteLength(f.content),
+      sha256: mockSha256(f.content),
+      content: f.content,
+    }))
     const version: SkillVersion = {
       skill_id: id,
       version: 1,
       note: '示例（mock）',
       refs,
-      sha256: mockSha256(content),
-      size_bytes: byteLength(content),
+      files,
+      sha256: mockSha256(skillMd),
+      size_bytes: byteLength(skillMd),
       created_by: 'user:mock',
       created_at: now,
-      content,
+      content: skillMd,
     }
     const skill: Skill = {
       id,
@@ -537,7 +682,7 @@ function seedSkills(): MockSkill[] {
       summary,
       kind,
       status,
-      owner: 'Argus 维护组',
+      owner,
       runners,
       runner_version_range: null,
       tags,
@@ -609,13 +754,21 @@ function seedSkills(): MockSkill[] {
     '',
   ].join('\n')
   const draftContent = '# evalscope-acc（草稿）\n\n整理中，尚未发布。\n'
+  const placeholderScript = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'if [[ $# -ne 1 ]]; then echo "usage: $0 <values.yaml>" >&2; exit 2; fi',
+    'if grep -nE "<[^>]+>" "$1"; then echo "ERROR: 仍存在占位符，请替换为当前机型的真实值" >&2; exit 1; fi',
+    'echo "ok: 未发现占位符"',
+    '',
+  ].join('\n')
   return [
     mk(1, 'genet-deploy', 'genet-deploy 部署指南', 'genet-deploy 的提交前检查、排队语义与常见失败排查。', 'deploy', 'published',
       ['genet-deploy'], ['deploy', 'genet', 'troubleshooting'], genetContent,
       [
         { kind: 'runner', ref: 'genet-deploy', label: 'Runner 目录' },
         { kind: 'deploy_yaml', ref: 'dye_mock_0001', label: '最小 Genet values 示例' },
-      ]),
+      ], [{ path: 'scripts/check-placeholders.sh', content: placeholderScript }]),
     mk(2, 'aisbench-acc-perf-sla', 'AISBench 测试设计指南', 'aisbench-acc / perf / sla 的数据集、预算与结果解读。', 'test-design', 'published',
       ['aisbench-acc', 'aisbench-perf', 'aisbench-sla'], ['aisbench', 'accuracy', 'performance', 'sla'], aisContent,
       [
@@ -629,9 +782,14 @@ function seedSkills(): MockSkill[] {
 }
 
 function skillVersionMeta(v: SkillVersion): SkillVersion {
-  const copy = { ...v }
+  const copy = { ...v, files: (v.files ?? []).map(skillFileMeta) }
   delete copy.content
   return copy
+}
+
+/** 已发布详情：带 SKILL.md 全文，但不带附加文件正文（progressive disclosure；按需 getPublishedSkillFile）。 */
+function skillVersionPublished(v: SkillVersion): SkillVersion {
+  return { ...v, files: (v.files ?? []).map(skillFileMeta) }
 }
 
 function mockValidateSkillContent(content: string, issues: ValidationIssue[]): void {
@@ -4788,8 +4946,17 @@ export const mockApi: Api = {
       issues,
     )
     const refs = validateSkillRefs(body.refs, issues)
+    const files = validateSkillFiles(body.files, issues)
     mockValidateSkillContent(body.content, issues)
     mockValidateSkillNote(body.note, issues)
+    let content = body.content
+    if (issues.length === 0) {
+      content = normalizeSkillMarkdown(body.content, meta.slug ?? '', meta.summary, meta.owner, meta.kind, issues)
+      const total = byteLength(content) + files.reduce((n, f) => n + byteLength(f.content ?? ''), 0)
+      if (total > 512 * 1024) {
+        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 512 KiB 上限（SKILL.md + files）' })
+      }
+    }
     if (issues.length > 0) throw skillValidation(issues)
     if (state.skills.some((row) => row.skill.slug === meta.slug)) {
       throw skillConflict('slug 已存在')
@@ -4803,11 +4970,12 @@ export const mockApi: Api = {
       version: 1,
       note: body.note ?? null,
       refs,
-      sha256: mockSha256(body.content),
-      size_bytes: byteLength(body.content),
+      files,
+      sha256: mockSha256(content),
+      size_bytes: byteLength(content),
       created_by: actor,
       created_at: now,
-      content: body.content,
+      content,
     }
     const skill: Skill = {
       id,
@@ -4877,8 +5045,24 @@ export const mockApi: Api = {
     if (!item) notFound(`Skill ${skillId}`)
     const issues: ValidationIssue[] = []
     const refs = validateSkillRefs(body.refs, issues)
+    const files = validateSkillFiles(body.files, issues)
     mockValidateSkillContent(body.content, issues)
     mockValidateSkillNote(body.note, issues)
+    let content = body.content
+    if (issues.length === 0) {
+      content = normalizeSkillMarkdown(
+        body.content,
+        item.skill.slug,
+        item.skill.summary,
+        item.skill.owner,
+        item.skill.kind,
+        issues,
+      )
+      const total = byteLength(content) + files.reduce((n, f) => n + byteLength(f.content ?? ''), 0)
+      if (total > 512 * 1024) {
+        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 512 KiB 上限（SKILL.md + files）' })
+      }
+    }
     if (issues.length > 0) throw skillValidation(issues)
     const now = nowIso()
     const actor = getCurrentUser()
@@ -4887,11 +5071,12 @@ export const mockApi: Api = {
       version: item.skill.latest_version + 1,
       note: body.note ?? null,
       refs,
-      sha256: mockSha256(body.content),
-      size_bytes: byteLength(body.content),
+      files,
+      sha256: mockSha256(content),
+      size_bytes: byteLength(content),
       created_by: actor,
       created_at: now,
-      content: body.content,
+      content,
     }
     item.versions.push(version)
     item.skill.latest_version = version.version
@@ -4963,7 +5148,60 @@ export const mockApi: Api = {
     return clone({
       source: `skill:${slug}@${version.version}`,
       skill: item.skill,
+      version: skillVersionPublished(version),
+    })
+  },
+
+  /** D-93：管理面按需读取某版本的一个附加文件全文。 */
+  async getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent> {
+    await delay(80)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    const file = (found.files ?? []).find((f) => f.path === path)
+    if (!file) notFound(`Skill 文件 ${path}`)
+    if (path === 'SKILL.md') notFound(`Skill 文件 ${path}`)
+    return clone({
+      skill_id: skillId,
       version,
+      path: file.path,
+      content: file.content ?? '',
+      size_bytes: file.size_bytes,
+      sha256: file.sha256,
+    })
+  },
+
+  /** D-93：Agent 只读面按需读取 published_version 的一个附加文件全文。 */
+  async getPublishedSkillFile(slug: string, path: string): Promise<SkillFileContent> {
+    await delay(80)
+    const item = state.skills.find((row) => row.skill.slug === slug)
+    if (!item || item.skill.status !== 'published' || item.skill.published_version == null) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: '已发布的 Skill 不存在',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const version = item.versions.find((v) => v.version === item.skill.published_version)
+    if (!version) notFound(`Skill 版本 ${slug}@${item.skill.published_version}`)
+    const file = (version.files ?? []).find((f) => f.path === path)
+    if (!file) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: 'Skill 文件不存在',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    return clone({
+      skill_id: item.skill.id,
+      version: version.version,
+      path: file.path,
+      content: file.content ?? '',
+      size_bytes: file.size_bytes,
+      sha256: file.sha256,
     })
   },
 

@@ -203,3 +203,59 @@ test('④ 提交页 / Runner 详情 / 部署 YAML 详情展示关联已发布 Sk
   await yamlSkill.click()
   await expect(page.getByTestId('skill-drawer')).toContainText('genet-deploy 部署指南')
 })
+
+test('⑤ Agent Skills 规范包：SKILL.md frontmatter + scripts / references 等附加文件', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/skills')
+  await expect(page.getByTestId('skill-row').first()).toBeVisible({ timeout: 20_000 })
+
+  // 种子里的 genet-deploy 已带 scripts/ 脚本：抽屉展示 frontmatter 与附加文件，按需展开。
+  await page.getByTestId('skill-row').filter({ hasText: 'genet-deploy 部署指南' }).getByTestId('skill-title').click()
+  const seedDrawer = page.getByTestId('skill-drawer')
+  await expect(seedDrawer.getByTestId('skill-frontmatter')).toContainText('name')
+  await expect(seedDrawer.getByTestId('skill-frontmatter')).toContainText('genet-deploy')
+  await expect(seedDrawer.getByTestId('skill-files')).toContainText('scripts/check-placeholders.sh')
+  await seedDrawer.getByTestId('skill-file-item-0').locator('summary').click()
+  await expect(seedDrawer.getByTestId('skill-file-item-0')).toContainText('grep -nE')
+  await page.keyboard.press('Escape')
+
+  // 新建：标准 SKILL.md（带 frontmatter）+ 两个附加文件（脚本 / 引用）。
+  await page.getByTestId('skill-create').click()
+  await page.getByTestId('skill-create-slug').fill('pkg-skill-demo')
+  await page.getByTestId('skill-title-input').fill('带脚本的规范 Skill')
+  await page.getByTestId('skill-summary').fill('演示 Agent Skills 规范包：SKILL.md + scripts + references')
+  await page.getByTestId('skill-owner').fill('平台组')
+  await page.getByTestId('skill-create-content').fill(
+    '---\nname: pkg-skill-demo\ndescription: 带脚本的演示 Skill；需要检查环境时使用\nmetadata:\n  author: 平台组\n---\n\n# 规范包正文\n',
+  )
+  await page.getByTestId('skill-add-file').click()
+  await page.getByTestId('skill-file-path-0').fill('scripts/check.sh')
+  await page.getByTestId('skill-file-content-0').fill('#!/usr/bin/env bash\nset -euo pipefail\necho ok\n')
+  await page.getByTestId('skill-add-file').click()
+  await page.getByTestId('skill-file-path-1').fill('references/REFERENCE.md')
+  await page.getByTestId('skill-file-content-1').fill('# 引用文档\n\n详细说明。\n')
+  await page.getByTestId('skill-create-save').click()
+  await expect(page.getByTestId('skill-create-save')).toHaveCount(0)
+
+  const row = page.getByTestId('skill-row').filter({ hasText: 'pkg-skill-demo' })
+  await expect(row).toHaveCount(1)
+  await row.getByTestId('skill-title').click()
+  const drawer = page.getByTestId('skill-drawer')
+  await expect(drawer.getByTestId('skill-frontmatter')).toContainText('pkg-skill-demo')
+  await expect(drawer.getByTestId('skill-frontmatter')).toContainText('metadata.author')
+  await expect(drawer.getByTestId('skill-version-view')).toContainText('规范包正文')
+  await expect(drawer.getByTestId('skill-files')).toContainText('scripts/check.sh')
+  await expect(drawer.getByTestId('skill-files')).toContainText('references/REFERENCE.md')
+  await expect(drawer.getByTestId('skill-file-item-0')).toContainText('references/REFERENCE.md')
+  await expect(drawer.getByTestId('skill-file-item-1')).toContainText('scripts/check.sh')
+  await drawer.getByTestId('skill-file-item-1').locator('summary').click()
+  await expect(drawer.getByTestId('skill-file-item-1')).toContainText('echo ok')
+
+  // 追加版本时会把当前版本的文件（含正文）预填进编辑器，可继续修改后作为新版本保存。
+  await drawer.getByTestId('skill-add-version').click()
+  await expect(page.getByTestId('skill-file-path-0')).toHaveValue('references/REFERENCE.md')
+  await expect(page.getByTestId('skill-file-content-0')).toHaveValue(/# 引用文档/)
+  await page.getByTestId('skill-version-save').click()
+  await expect(page.getByTestId('skill-version-save')).toHaveCount(0)
+  await expect(drawer.getByTestId('skill-version-picker').locator('option')).toHaveCount(2)
+})

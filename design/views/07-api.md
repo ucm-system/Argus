@@ -657,14 +657,25 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 保留原始错误分类，不凭失败的探测编造结论。
 Harbor 未配置（`AG_HARBOR_URL` 为空）时两个端点都直接回 `available:false`，不做任何外呼。
 
-### 5.10 Skill 库（D-91）
+### 5.10 Skill 库（D-91；D-93 按 Agent Skills 规范升级为多文件包）
 
-Skill 是**建议性、可版本化**的操作知识：一条 Skill = 元数据（`slug` / 标题 / 摘要 / `kind` ∈
-`runner`·`deploy`·`test-design`·`troubleshooting` / `owner` / 适用 `runners[]` / 可选
-`runner_version_range` / `tags[]`）+ **追加式不可变**的 Markdown 版本（正文 ≤200 KiB、`refs[]`
-关联对象、变更说明、`sha256`）。**不是运行时配置，也不替代校验器**：强制约束仍在
-`runner.yaml`、OpenAPI、提交校验与后端逻辑里；Skill 内容不参与 Task 提交校验，不执行任意脚本，
-不保存密钥 / 真实任务数据 / 内网地址。不提供物理删除；`slug` / `seq` 稳定，`slug` 创建后不可改。
+Skill 是**建议性、可版本化**的操作知识。D-93 起按 [Agent Skills 规范](https://agentskills.io/specification)
+组织为**多文件包快照**：一条 Skill 版本 = 根文件 **`SKILL.md`**（YAML frontmatter 的 `name` 必填且
+必须等于 `slug`、`description` 必填 1–1024 字符；可选 `license` / `compatibility`（≤500 字符）/
+`metadata`（字符串到字符串）/ `allowed-tools`；后接 Markdown 正文）+ 可选的**附加文本文件**
+（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/数据等；≤50 个、单文件 ≤200 KiB、
+整包 ≤512 KiB；MVP 仅 UTF-8 文本，二进制资源暂不支持）。另有平台元数据（`slug` / 标题 / 摘要 /
+`kind` ∈ `runner`·`deploy`·`test-design`·`troubleshooting` / `owner` / 适用 `runners[]` / 可选
+`runner_version_range` / `tags[]`）与版本的 `refs[]` 关联对象、变更说明、`sha256`（SKILL.md 原文摘要）。
+**不是运行时配置，也不替代校验器**：强制约束仍在 `runner.yaml`、OpenAPI、提交校验与后端逻辑里；
+Skill 内容不参与 Task 提交校验，平台**不执行** Skill 内的脚本（脚本只是随包文件），
+不保存密钥 / 真实任务数据 / 内网地址。不提供物理删除；`slug` / `seq` 稳定，`slug` 创建后不可改，
+且必须满足规范 name（1–64 位小写字母/数字，用单个连字符分隔，无首尾连字符 / 连续连字符）。
+
+`content` 字段即 **SKILL.md 全文**（frontmatter + Markdown）；只写 Markdown 正文（不以 `---` 开头）
+时服务端按元数据自动补齐规范 frontmatter（name=slug、description=summary、metadata.argus_owner /
+argus_kind），已有 frontmatter 则严格校验。`files[]` 是附加文件：版本详情 / 列表只回清单
+（`path` / `size_bytes` / `sha256`，不含正文）；管理面单版本（编辑用）与写入响应带 `files[].content`。
 
 生命周期 **draft → published → deprecated**：新建为 `draft`；追加版本不会自动上线
 （`published_version` 不变，`latest_version > published_version` 表示有未发布候选）；
@@ -678,26 +689,32 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 - **管理面**（`/skills*`，viewer+）：可读全部状态（含草稿与未发布版本），供 Web 管理页使用。
 - **Agent 只读面**（`/skills/published*`，viewer+）：**只返回 `status=published` 的
   `published_version`**；草稿、已废弃与未发布的新版本一律不可见（草稿 / 已废弃的详情统一 404）。
-  CLI `argus skills` / `argus skill <slug>` 与 MCP `argus_list_skills` / `argus_get_skill`
-  只走这一套只读面。
+  CLI `argus skills` / `argus skill <slug> [--file <path>]` 与 MCP `argus_list_skills` /
+  `argus_get_skill` / `argus_get_skill_file` 只走这一套只读面；按 **progressive disclosure**
+  读取：列表元数据 → `SKILL.md` + files 清单 → 按需 `GET .../files?path=` 取单个文件。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/skills` | 管理面列表（默认全部状态，按 `seq` 升序；只回元数据）。过滤：`status`（可逗号分隔多个）、`kind`、`runner`、`runner_version`（需同时给 `runner`）、`tag`、`q`（slug/title/summary/owner 子串）、`ref_kind`+`ref` |
 | `GET` | `/skills/{skill_id}` | 管理面详情：元数据 + 全部版本元数据（不含 `content`） |
-| `GET` | `/skills/{skill_id}/versions/{version}` | 单版本全文（含 `content` / `refs`；可含草稿版本） |
+| `GET` | `/skills/{skill_id}/versions/{version}` | 单版本（`content` = SKILL.md 全文、`files` **含 content**、`refs`；管理面可含草稿版本，供编辑器复制修改） |
+| `GET` | `/skills/{skill_id}/versions/{version}/files?path=` | 管理面按需读取某版本的一个附加文件全文（返回 skill_id/version/path/content/size_bytes/sha256） |
 | `GET` | `/skills/published` | Agent 只读面列表：只回 `status=published` 的 Skill 元数据；过滤 `runner` / `runner_version` / `kind` / `tag` / `q` / `ref_kind`+`ref`（匹配 published_version 的 refs） |
-| `GET` | `/skills/published/{slug}` | Agent 只读面详情：`source`（`skill:<slug>@<published_version>`）+ `skill` 元数据 + **published_version** 的完整正文与 refs；草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND` |
-| `POST` | `/skills` | 建 Skill 并写入首版正文（v1），状态 `draft`；`slug` 冲突 → 409 `CONFLICT` |
-| `PATCH` | `/skills/{skill_id}` | 只改元数据（`title`/`summary`/`kind`/`owner`/`runners`/`runner_version_range`/`tags`）；请求体带 `slug`/`status`/`content`/`refs`/`version`/`published_version`/`latest_version`/`note` 一律 400 `UNSUPPORTED` |
-| `POST` | `/skills/{skill_id}/versions` | 追加一个不可变的新版本（不自动上线） |
+| `GET` | `/skills/published/{slug}` | Agent 只读面详情：`source`（`skill:<slug>@<published_version>`）+ `skill` 元数据 + **published_version** 的 `content`（SKILL.md 全文）、`files` 清单（**不含 content**）、`refs`；草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND` |
+| `GET` | `/skills/published/{slug}/files?path=` | Agent 只读面按需读取 published_version 的一个附加文件全文（草稿版本的文件 404；SKILL.md 走详情 `version.content`，不能走本端点） |
+| `POST` | `/skills` | 建 Skill 并写入首版包（v1：`content` = SKILL.md 全文 + `files` 可选附加文件），状态 `draft`；`slug` 冲突 → 409 `CONFLICT` |
+| `PATCH` | `/skills/{skill_id}` | 只改元数据（`title`/`summary`/`kind`/`owner`/`runners`/`runner_version_range`/`tags`）；请求体带 `slug`/`status`/`content`/`refs`/`files`/`version`/`published_version`/`latest_version`/`note` 一律 400 `UNSUPPORTED` |
+| `POST` | `/skills/{skill_id}/versions` | 追加一个不可变的新版本包（`content` + `files` + `refs` + `note`；不自动上线） |
 | `POST` | `/skills/{skill_id}/publish` | `{version}` 必须已存在，把 `published_version` 钉到它并置 `status=published`（清废弃标记） |
 | `POST` | `/skills/{skill_id}/deprecate` | 已发布 → 已废弃（`{note?}` ≤500 字节）；非 published → 409 `CONFLICT` |
 
 校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`slug`, `title`, `summary`, `kind`,
-`owner`, `runners[i]`, `runner_version_range`, `tags[i]`, `content`, `refs[i].kind`, `refs[i].ref`,
-`refs[i].label`, `note`}，`code` ∈ {`REQUIRED`, `TOO_LONG`, `INPUT_TOO_LARGE`, `INPUT_SYNTAX`,
-`ENUM`, `UNSUPPORTED`}。`content` ≤200 KiB（请求体总上限仍为 1 MiB → 413）；
+`owner`, `runners[i]`, `runner_version_range`, `tags[i]`, `content`, `content.name`,
+`content.description`, `content.compatibility`, `content.metadata.<key>`, `files[i].path`,
+`files[i].content`, `refs[i].kind`, `refs[i].ref`, `refs[i].label`, `note`}，`code` ∈
+{`REQUIRED`, `TOO_LONG`, `INPUT_TOO_LARGE`, `INPUT_SYNTAX`, `ENUM`, `UNSUPPORTED`}。
+`content` ≤200 KiB；`files` ≤50 个、路径为安全相对路径（不含 `SKILL.md`、`..`、绝对路径）、仅 UTF-8
+文本（NUL 拒绝）、单文件 ≤200 KiB、整包 ≤512 KiB（请求体总上限仍为 1 MiB → 413）；
 `runner_version_range` 语法为 `[>=|<=|>|<|=]x.y.z` 条件用空格或逗号分隔（AND），空 / `*` = 任意，
 不支持 `||`/`^`/`~`，版本比较只看三段数字（与 Runner 目录排序同口径）。
 `refs[].kind` ∈ `deploy_yaml` / `runner` / `issue` / `profile` / `dataset` / `url`，平台不校验被引用
@@ -709,7 +726,7 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 `POST /tasks` 校验失败（400 `VALIDATION_ERROR`）的 `detail.related_skills[]` 给出从 Manifest
 引用的 Runner 推导出的同样摘要——只是发现性提示，不改变错误码 / `retryable` / `issues`，
 也不让 Skill 参与校验判定。MCP `initialize` 的 `instructions` 明确提示先看 Runner 的
-`related_skills` 再调 `argus_list_skills` / `argus_get_skill`。`related_skills` 是查询期派生
+`related_skills` 再调 `argus_list_skills` / `argus_get_skill` / `argus_get_skill_file`。`related_skills` 是查询期派生
 （不落库、无版本快照），草稿 / 已废弃 / 未发布候选永不出现；空数组表示没有相关已发布指南。
 
 ---

@@ -5,6 +5,7 @@ import { api, toApiError, writeBlockedReason } from '@/api'
 import type {
   ApiErrorBody,
   Skill,
+  SkillFileInput,
   SkillKind,
   SkillRef,
   SkillRefKind,
@@ -25,13 +26,15 @@ import { TableSkeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { useToast } from '@/components/ui/toast'
-import { SKILL_KIND_LABEL, SKILL_REF_KIND_LABEL, SKILL_STATUS_LABEL } from '@/lib/skills'
+import { SKILL_KIND_LABEL, SKILL_REF_KIND_LABEL, SKILL_STATUS_LABEL, splitSkillMarkdown } from '@/lib/skills'
 import { formatDateTime, formatNumber } from '@/lib/utils'
 
 /**
  * Skill 库（D-91 / 07 §5.10）。
  *
- * Skill 是建议性、可版本化的操作知识（Markdown 正文 + 约束/检查清单/示例/排障 + 关联对象引用），
+ * Skill 是 Agent Skills 规范（agentskills.io/specification）的多文件包：
+ * SKILL.md（YAML frontmatter 的 name / description + Markdown 正文，含清单 / 示例 / 排障）
+ * + 可选的 scripts/（脚本）、references/（引用文档）、assets/（模板/数据）等附加文本文件。
  * 不是运行时配置，也不替代 runner.yaml / 提交校验里的强制约束。
  *  - 版本追加式不可变：只能「新增版本」，历史版本永远可按版本号取回；
  *  - 生命周期 draft → published → deprecated：追加新版本不会自动上线，发布时才把
@@ -54,10 +57,17 @@ interface MetaDraft {
   tagsText: string
 }
 
+interface SkillFileDraft {
+  key: number
+  path: string
+  content: string
+}
+
 interface VersionDraft {
   content: string
   refsText: string
   note: string
+  files: SkillFileDraft[]
 }
 
 const EMPTY_META: MetaDraft = {
@@ -70,7 +80,12 @@ const EMPTY_META: MetaDraft = {
   range: '',
   tagsText: '',
 }
-const EMPTY_VERSION: VersionDraft = { content: '', refsText: '', note: '' }
+const EMPTY_VERSION: VersionDraft = { content: '', refsText: '', note: '', files: [] }
+let fileDraftSeq = 0
+function newFileDraft(path = '', content = ''): SkillFileDraft {
+  fileDraftSeq += 1
+  return { key: fileDraftSeq, path, content }
+}
 const SKILL_KINDS: SkillKind[] = ['runner', 'deploy', 'test-design', 'troubleshooting']
 const SKILL_REF_KINDS: SkillRefKind[] = ['deploy_yaml', 'runner', 'issue', 'profile', 'dataset', 'url']
 const STATUS_TONE: Record<SkillStatus, 'info' | 'ok' | 'muted'> = {
@@ -126,8 +141,8 @@ function metaIssues(draft: MetaDraft, includeSlug: boolean): Record<string, stri
   const out: Record<string, string> = {}
   if (includeSlug) {
     if (!draft.slug.trim()) out.slug = '必填'
-    else if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(draft.slug.trim())) {
-      out.slug = '1–64 位小写字母、数字或连字符，以字母或数字开头'
+    else if (draft.slug.trim().length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(draft.slug.trim())) {
+      out.slug = '1–64 位小写字母/数字，用单个连字符分隔，不能以连字符开头/结尾或连续连字符'
     }
   }
   if (!draft.title.trim()) out.title = '必填'
@@ -136,12 +151,46 @@ function metaIssues(draft: MetaDraft, includeSlug: boolean): Record<string, stri
   return out
 }
 
-function versionIssues(draft: VersionDraft): { errors: Record<string, string>; refs: SkillRef[] } {
+const SKILL_FILE_PATH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
+
+/** 提取版本草稿里的附加文件（忽略整行空白；路径 / 格式做前端预检，权威校验在服务端）。 */
+function filesFromDraft(draft: VersionDraft): { files: SkillFileInput[]; errors: Record<string, string> } {
+  const files: SkillFileInput[] = []
+  const errors: Record<string, string> = {}
+  const seen = new Set<string>()
+  draft.files.forEach((f, i) => {
+    const path = f.path.trim()
+    if (!path && !f.content.trim()) return
+    if (!path) {
+      errors[`file-path-${i}`] = '必填'
+      return
+    }
+    if (path === 'SKILL.md') {
+      errors[`file-path-${i}`] = 'SKILL.md 请写在正文（content）里，不要作为附加文件'
+      return
+    }
+    if (!SKILL_FILE_PATH_RE.test(path) || path.length > 255 || path.split('/').some((s) => s === '.' || s === '..')) {
+      errors[`file-path-${i}`] = '相对路径，如 scripts/run.sh、references/REFERENCE.md'
+      return
+    }
+    if (seen.has(path)) {
+      errors[`file-path-${i}`] = '路径重复'
+      return
+    }
+    seen.add(path)
+    files.push({ path, content: f.content })
+  })
+  return { files, errors }
+}
+
+function versionIssues(draft: VersionDraft): { errors: Record<string, string>; refs: SkillRef[]; files: SkillFileInput[] } {
   const errors: Record<string, string> = {}
   if (!draft.content.trim()) errors.content = '必填'
   const parsed = parseRefsText(draft.refsText)
   if (parsed.error) errors.refs = parsed.error
-  return { errors, refs: parsed.refs }
+  const fileCheck = filesFromDraft(draft)
+  Object.assign(errors, fileCheck.errors)
+  return { errors, refs: parsed.refs, files: fileCheck.files }
 }
 
 /** 把后端 VALIDATION_ERROR 的 detail.issues 压成一行可读文本（对话框里放在 ErrorState 上方）。 */
@@ -238,6 +287,7 @@ export function SkillLibraryPage() {
         tags: splitList(createMeta.tagsText),
         content: createVersion.content,
         refs: versionCheck.refs,
+        files: versionCheck.files,
         note: createVersion.note.trim() ? createVersion.note : null,
       })
       toast({ title: `已新建 Skill「${created.title}」`, description: '草稿 · 发布后 Agent 才能读到', tone: 'ok' })
@@ -290,6 +340,7 @@ export function SkillLibraryPage() {
       const created = await api.createSkillVersion(appendTarget.id, {
         content: appendVersion.content,
         refs: check.refs,
+        files: check.files,
         note: appendVersion.note.trim() ? appendVersion.note : null,
       })
       toast({
@@ -356,6 +407,7 @@ export function SkillLibraryPage() {
       content: base?.content ?? '',
       refsText: refsToText(base?.refs ?? []),
       note: '',
+      files: (base?.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '')),
     })
     setAppendTarget(skill)
   }
@@ -882,16 +934,99 @@ function VersionFields({
 }) {
   return (
     <div className="flex flex-col gap-4">
-      <Field label="正文（Markdown）" required error={errors.content} hint="原样保存；平台不解析正文语义，也不作为校验器">
+      <Field
+        label="SKILL.md（YAML frontmatter + Markdown 正文）"
+        required
+        error={errors.content}
+        hint="规范要求 frontmatter 里 name 等于 slug、description 必填（≤1024 字符）；只写 Markdown 正文时服务端会按 slug / 摘要自动补齐 frontmatter。正文原样保存，平台不把它当校验器。"
+      >
         <AutoGrowTextarea
           rows={14}
           value={draft.content}
           onChange={(e) => onChange({ ...draft, content: e.target.value })}
           className="max-h-[60vh] font-mono text-xs leading-5"
-          placeholder={'# 标题\n\n## 检查清单\n- …'}
+          placeholder={'---\nname: <slug>\ndescription: <这份 Skill 做什么、何时用>\n---\n\n# 标题\n\n## 检查清单\n- …'}
           data-testid={contentTestId}
         />
       </Field>
+
+      {/* Agent Skills 规范包（D-93）：scripts/ / references/ / assets/ 等附加文本文件。 */}
+      <div className="flex flex-col gap-2" data-testid="skill-files-editor">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <p className="text-xs font-medium text-fg-2">附加文件（scripts/ / references/ / assets/ …）</p>
+            <p className="text-2xs leading-[16px] text-fg-3">
+              Agent Skills 规范包的可选资源：脚本、引用文档、模板等 UTF-8 文本文件；每个 ≤200 KiB、整包 ≤512 KiB，按需加载。
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            data-testid="skill-add-file"
+            onClick={() => onChange({ ...draft, files: [...draft.files, newFileDraft()] })}
+          >
+            添加文件
+          </Button>
+        </div>
+        {draft.files.length === 0 ? (
+          <p className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-2xs leading-[16px] text-fg-3">
+            只有 SKILL.md。可添加脚本（如 scripts/run.sh）、引用文档（references/REFERENCE.md）或模板（assets/…）。
+          </p>
+        ) : null}
+        {draft.files.map((file, index) => (
+          <div
+            key={file.key}
+            className="flex flex-col gap-2 rounded-lg border border-line-soft bg-surface-2/40 p-3"
+            data-testid={`skill-file-${index}`}
+          >
+            <div className="flex items-end gap-2">
+              <Field
+                className="min-w-0 flex-1"
+                label="文件路径"
+                error={errors[`file-path-${index}`]}
+                hint="相对 Skill 根目录：scripts/run.sh、references/REFERENCE.md、assets/template.yaml（不能是 SKILL.md）"
+              >
+                <Input
+                  value={file.path}
+                  placeholder="scripts/run.sh"
+                  onChange={(e) =>
+                    onChange({
+                      ...draft,
+                      files: draft.files.map((f, i) => (i === index ? { ...f, path: e.target.value } : f)),
+                    })
+                  }
+                  data-testid={`skill-file-path-${index}`}
+                />
+              </Field>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={`移除文件 ${index + 1}`}
+                data-testid={`skill-file-remove-${index}`}
+                onClick={() => onChange({ ...draft, files: draft.files.filter((_, i) => i !== index) })}
+              >
+                移除
+              </Button>
+            </div>
+            <Field label="文件内容" hint="UTF-8 文本；脚本请写清用法 / 参数 / 失败退出方式">
+              <AutoGrowTextarea
+                rows={4}
+                value={file.content}
+                onChange={(e) =>
+                  onChange({
+                    ...draft,
+                    files: draft.files.map((f, i) => (i === index ? { ...f, content: e.target.value } : f)),
+                  })
+                }
+                className="max-h-[40vh] font-mono text-xs leading-5"
+                placeholder={'#!/usr/bin/env bash\nset -euo pipefail\n…'}
+                data-testid={`skill-file-content-${index}`}
+              />
+            </Field>
+          </div>
+        ))}
+      </div>
+
       <Field
         label="关联对象"
         error={errors.refs}
@@ -1198,6 +1333,31 @@ function SkillDrawer({
             </div>
           ) : null}
 
+          {current && (current.files?.length ?? 0) > 0 ? (
+            <div className="flex flex-col gap-1.5" data-testid="skill-files">
+              <h3 className="text-xs font-medium text-fg-2">附加文件（{current.files.length}）</h3>
+              {current.files.map((file, index) => (
+                <details
+                  key={file.path}
+                  className="rounded-lg border border-line-soft bg-surface-2/40 px-3 py-2"
+                  data-testid={`skill-file-item-${index}`}
+                >
+                  <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono text-fg-2">{file.path}</span>
+                    <span className="text-2xs text-fg-3">
+                      {formatNumber(file.size_bytes)} B · sha256 {file.sha256.slice(0, 12)}…
+                    </span>
+                  </summary>
+                  {typeof file.content === 'string' ? (
+                    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line-soft bg-surface p-2 font-mono text-2xs leading-[18px] text-fg-2">
+                      {file.content}
+                    </pre>
+                  ) : null}
+                </details>
+              ))}
+            </div>
+          ) : null}
+
           {versionError ? <ErrorState error={versionError} compact /> : null}
           {loadingVersion && !current ? <TableSkeleton rows={6} cols={1} /> : null}
           {current && typeof current.content === 'string' ? (
@@ -1206,11 +1366,58 @@ function SkillDrawer({
               data-testid="skill-version-view"
               data-version={current.version}
             >
-              <MarkdownView source={current.content} />
+              <SkillDocument source={current.content} />
             </div>
           ) : null}
         </div>
       ) : null}
     </Drawer>
+  )
+}
+
+/** SKILL.md 的规范展示：先渲染 frontmatter（name / description / 可选字段），再渲染 Markdown 正文。 */
+function SkillDocument({ source }: { source: string }) {
+  const { frontmatter, body } = splitSkillMarkdown(source)
+  const optional = frontmatter
+    ? [
+        ['license', frontmatter['license']],
+        ['compatibility', frontmatter['compatibility']],
+        ['allowed-tools', frontmatter['allowed-tools']],
+      ].filter(([, v]) => typeof v === 'string' && v !== '')
+    : []
+  const metadata =
+    frontmatter && frontmatter['metadata'] && typeof frontmatter['metadata'] === 'object'
+      ? Object.entries(frontmatter['metadata'] as Record<string, unknown>)
+      : []
+  return (
+    <>
+      {frontmatter ? (
+        <div
+          data-testid="skill-frontmatter"
+          className="mb-3 rounded-lg border border-line-soft bg-surface-2 px-3 py-2 text-2xs"
+        >
+          <p className="mb-1 font-medium text-fg-2">SKILL.md frontmatter</p>
+          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
+            <dt className="text-fg-3">name</dt>
+            <dd className="break-all font-mono text-fg-2">{String(frontmatter['name'] ?? '—')}</dd>
+            <dt className="text-fg-3">description</dt>
+            <dd className="whitespace-pre-wrap text-fg-2">{String(frontmatter['description'] ?? '—')}</dd>
+            {optional.map(([key, value]) => (
+              <div key={String(key)} className="contents">
+                <dt className="text-fg-3">{String(key)}</dt>
+                <dd className="break-all font-mono text-fg-2">{String(value)}</dd>
+              </div>
+            ))}
+            {metadata.map(([key, value]) => (
+              <div key={`meta-${key}`} className="contents">
+                <dt className="text-fg-3">metadata.{key}</dt>
+                <dd className="break-all font-mono text-fg-2">{String(value)}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ) : null}
+      <MarkdownView source={body} />
+    </>
   )
 }

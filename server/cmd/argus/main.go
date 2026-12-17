@@ -372,8 +372,8 @@ func usage(w io.Writer) {
   profiles                                     Execution Profile 与挂载能力
   skills [--runner <name>] [--runner-version <x.y.z>] [--kind <k>] [--tag <t>] [--q <text>]
                                                已发布的 Skill 目录（草稿/已废弃不可见）
-  skill <slug> [--json]                        已发布 Skill 的 published_version 正文
-                                               （文本模式 stdout 只写正文，来源/版本/owner 标注到 stderr）
+  skill <slug> [--file <path>] [--json]        已发布 Skill 的 SKILL.md（默认）或附加文件
+                                               （文本模式 stdout 只写原文，来源/版本/owner 标注到 stderr）
   mcp                                          在 stdio 上启动 MCP server
   help                                         本帮助
 

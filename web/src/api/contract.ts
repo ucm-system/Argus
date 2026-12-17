@@ -55,6 +55,7 @@ import type {
   SkillCreateRequest,
   SkillDeprecateRequest,
   SkillDetail,
+  SkillFileContent,
   SkillListQuery,
   SkillPublishedDetail,
   SkillPublishRequest,
@@ -257,6 +258,8 @@ export interface Api {
   getSkill(skillId: string): Promise<SkillDetail>
   /** `GET /skills/{skill_id}/versions/{version}`：单版本全文（含 content 与 refs；可含草稿版本） */
   getSkillVersion(skillId: string, version: number): Promise<SkillVersion>
+  /** `GET /skills/{skill_id}/versions/{version}/files?path=`：管理面按需读取附加文件全文 */
+  getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent>
   /** `POST /skills`：创建 Skill 并写入不可变的 v1（状态 draft） */
   createSkill(body: SkillCreateRequest): Promise<Skill>
   /** `PATCH /skills/{skill_id}`：只改元数据 */
@@ -271,6 +274,8 @@ export interface Api {
   listPublishedSkills(query?: SkillListQuery): Promise<Skill[]>
   /** `GET /skills/published/{slug}`：Agent 只读面——published_version 正文 + 来源/owner/sha256 */
   getPublishedSkill(slug: string): Promise<SkillPublishedDetail>
+  /** `GET /skills/published/{slug}/files?path=`：Agent 只读面按需读取一个附加文件（scripts/ / references/ / assets/ …） */
+  getPublishedSkillFile(slug: string, path: string): Promise<SkillFileContent>
 
   /* 管理（P1，仅 admin） */
   listAdminClusters(): Promise<AdminCluster[]>

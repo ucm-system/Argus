@@ -945,3 +945,35 @@ func TestSkillPublishedDraftIs404ExitOne(t *testing.T) {
 		t.Errorf("stderr 应带控制面错误：%s", stderr)
 	}
 }
+
+func TestSkillFileRead(t *testing.T) {
+	var gotPath, gotQuery string
+	srv := newFakeControlPlane(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		_, _ = io.WriteString(w, `{"skill_id":"sk_1","version":2,"path":"scripts/run.sh","content":"#!/usr/bin/env bash\necho hi\n","size_bytes":27,"sha256":"abc123"}`)
+	})
+	code, stdout, stderr := runCLI(t, srv.URL, "skill", "genet-deploy", "--file", "scripts/run.sh")
+	if code != exitOK {
+		t.Fatalf("退出码 = %d，stderr=%s", code, stderr)
+	}
+	if gotPath != "/api/v1/skills/published/genet-deploy/files" || gotQuery != "path=scripts%2Frun.sh" {
+		t.Errorf("只应走已发布面的单文件端点，得到 path=%q query=%q", gotPath, gotQuery)
+	}
+	if stdout != "#!/usr/bin/env bash\necho hi\n" {
+		t.Errorf("stdout 应只含文件原文: %q", stdout)
+	}
+	for _, want := range []string{"source=skill:genet-deploy@v2", "path=scripts/run.sh", "sha256=abc123"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr 标注缺少 %q: %s", want, stderr)
+		}
+	}
+	code, stdout, _ = runCLI(t, srv.URL, "skill", "genet-deploy", "--file", "scripts/run.sh", "--json")
+	if code != exitOK {
+		t.Fatalf("--json 退出码 = %d", code)
+	}
+	out := decodeJSON(t, stdout)
+	if out["content"] != "#!/usr/bin/env bash\necho hi\n" {
+		t.Errorf("--json content = %v", out["content"])
+	}
+}

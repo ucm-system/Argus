@@ -182,7 +182,7 @@ erDiagram
 |---|---|---|---|---|
 | `skills.id` | text | 否 | 创建 | `sk_<unixNano>_<12hex>`（不透明；端点路径参数） |
 | `skills.seq` | int | 否 | 创建 | 稳定序号：`MAX(seq)+1`（事务级 advisory lock 串行化），不重排、不复用；UNIQUE |
-| `skills.slug` | text | 否 | 创建 | 稳定检索键 `^[a-z0-9][a-z0-9-]{0,63}$`，全局 UNIQUE；创建后**不可改**（Agent 按它取已发布正文） |
+| `skills.slug` | text | 否 | 创建 | 稳定检索键 + Agent Skills 包目录名；规范 name 约束 `^[a-z0-9]+(-[a-z0-9]+)*$` 且 ≤64 字符（无首尾连字符 / 连续连字符），全局 UNIQUE；创建后**不可改**（Agent 按它取已发布正文，SKILL.md frontmatter 的 name 必须等于它） |
 | `title` / `summary` / `owner` | text | 否 | 创建 / PATCH | 标题 ≤200 字节；摘要 ≤500 字节（可含换行）；责任人自由文本 ≤200 字节；不做字典 |
 | `skills.kind` | text | 否 | 创建 / PATCH | `runner` / `deploy` / `test-design` / `troubleshooting` |
 | `skills.status` | text | 否 | publish / deprecate | `draft` / `published` / `deprecated`；新建默认 `draft`；`deprecate` 仅对 `published` 生效 |
@@ -195,11 +195,13 @@ erDiagram
 | `skills.deprecated_by` / `deprecated_at` / `deprecated_note` | text / timestamptz / text | 是 | deprecate | 废弃操作人 / 时间 / 说明（≤500 字节）；再次 publish 清空，历史在审计日志里 |
 | `skills.created_by` / `created_at` / `updated_by` / `updated_at` | text / timestamptz | 否 | 创建 / 每次写 | `updated_*` 在改元数据、追加版本、发布、废弃时刷新 |
 | `skill_versions.skill_id` + `version` | text + int | 否 | 追加 | `PRIMARY KEY (skill_id, version)`；版本号从 1 起递增；不级联删除 |
-| `skill_versions.content` | text | 否 | 追加 | Markdown 正文原文（非空、≤200 KiB）；平台不解析语义 |
+| `skill_versions.content` | text | 否 | 追加 | **SKILL.md 全文**（YAML frontmatter + Markdown 正文；非空、≤200 KiB；D-93）。frontmatter 的 `name` 必填且等于 slug、`description` 必填 1–1024 字符；可选 license / compatibility / metadata / allowed-tools；只写 Markdown 时服务端按元数据补齐 frontmatter；`sha256` 是它的摘要 |
 | `skill_versions.refs` | jsonb | 否 | 追加 | `[{kind, ref, label?}]`：关联对象引用（≤50 条；`kind` ∈ `deploy_yaml`/`runner`/`issue`/`profile`/`dataset`/`url`）；**不校验**被引用对象是否存在 |
 | `skill_versions.note` | text | 是 | 追加 | 变更说明 ≤500 字节 |
 | `skill_versions.sha256` | text | 否 | 追加 | `content` 原文的 SHA-256 hex |
 | `skill_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本**不可变**：库里没有改写 / 删除版本的路径 |
+| `skill_version_files.skill_id` + `version` + `path` | text + int + text | 否 | 追加 | `PRIMARY KEY (skill_id, version, path)`；附加文本文件相对路径（`scripts/`、`references/`、`assets/` …）；不能是 `SKILL.md`、不能含 `..` / 绝对路径（应用层校验）；随版本不可变 |
+| `skill_version_files.content` / `sha256` | text + text | 否 | 追加 | UTF-8 文本文件原文（≤200 KiB/文件；整包 ≤512 KiB；平台只存不执行）与 SHA-256 hex（D-93，仅文本，二进制资源暂不支持） |
 
 > **`related_skills` 不落库**（D-91 可发现性增强）：Runner 目录/详情的 `related_skills[]` 与
 > `POST /tasks` 校验失败 `detail.related_skills[]` 都是查询期从已发布 Skill 元数据（`runners` +
@@ -549,7 +551,7 @@ CREATE TABLE skills (
   CONSTRAINT skills_seq_uq UNIQUE (seq),
   CONSTRAINT skills_slug_uq UNIQUE (slug),
   CONSTRAINT skills_seq_ck CHECK (seq >= 1),
-  CONSTRAINT skills_slug_ck CHECK (slug ~ '^[a-z0-9][a-z0-9-]{0,63}$'),
+  CONSTRAINT skills_slug_ck CHECK (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND length(slug) <= 64),
   CONSTRAINT skills_title_ck CHECK (btrim(title) <> '' AND length(title) <= 200),
   CONSTRAINT skills_summary_ck CHECK (btrim(summary) <> '' AND length(summary) <= 500),
   CONSTRAINT skills_kind_ck CHECK (kind IN ('runner', 'deploy', 'test-design', 'troubleshooting')),
@@ -569,7 +571,7 @@ CREATE INDEX skills_tags_idx ON skills USING gin (tags);
 CREATE TABLE skill_versions (
   skill_id   text NOT NULL REFERENCES skills (id),           -- 不级联：版本不可删
   version    int  NOT NULL,
-  content    text NOT NULL,                                  -- Markdown 正文（≤200 KiB）
+  content    text NOT NULL,                                  -- SKILL.md 全文（frontmatter + Markdown，≤200 KiB）
   refs       jsonb NOT NULL DEFAULT '[]',                    -- [{kind, ref, label?}]
   note       text,
   sha256     text NOT NULL,
@@ -584,6 +586,20 @@ CREATE TABLE skill_versions (
 ALTER TABLE skills
   ADD CONSTRAINT skills_published_version_fk FOREIGN KEY (id, published_version)
   REFERENCES skill_versions (skill_id, version);
+
+-- D-93：Skill 附加文本文件（SKILL.md 之外的 scripts/ / references/ / assets/ …；随版本不可变）
+CREATE TABLE skill_version_files (
+  skill_id text NOT NULL,
+  version  int  NOT NULL,
+  path     text NOT NULL,
+  content  text NOT NULL,
+  sha256   text NOT NULL,
+  PRIMARY KEY (skill_id, version, path),
+  CONSTRAINT skill_version_files_version_fk FOREIGN KEY (skill_id, version)
+    REFERENCES skill_versions (skill_id, version),
+  CONSTRAINT skill_version_files_path_ck CHECK (path <> 'SKILL.md' AND btrim(path) <> '' AND length(path) <= 255),
+  CONSTRAINT skill_version_files_content_ck CHECK (length(content) <= 204800)
+);
 
 -- 产物索引（可重建）：路径相对 <storage-root>/<task_id>/
 CREATE TABLE artifacts (

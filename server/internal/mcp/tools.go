@@ -29,7 +29,7 @@ type Tool struct {
 // ToolCount 是 tools/list 的工具数（由静态清单推导，不双写；/meta 的 agent_caps 引用）。
 func ToolCount() int { return len(toolList()) }
 
-// toolList 返回 15 个工具的静态清单（agent-integration.md §5.3/§5.4，全部 task_id 化）。
+// toolList 返回 16 个工具的静态清单（agent-integration.md §5.3/§5.4，全部 task_id 化）。
 // inputSchema 是 JSON Schema 2020-12 的子集，additionalProperties=false：
 // 拼错的参数会被 -32602 拒绝，而不是被静默忽略。
 func toolList() []Tool {
@@ -141,7 +141,7 @@ func toolList() []Tool {
 		},
 		{
 			Name:        "argus_list_skills",
-			Description: "列出**已发布**的 Skill（GET /api/v1/skills/published），只回元数据（slug / title / summary / kind / owner / runners / tags / published_version）。草稿、已废弃与未发布的新版本不可见。可按 runner、runner_version、kind、tag、q、ref_kind+ref 检索；需要正文时再用 argus_get_skill 取 published_version。提交前的快捷入口：argus_list_runners 的 related_skills 已给出适用该 Runner 的摘要；提交校验失败的错误 detail.related_skills 也带同样提示。",
+			Description: "列出**已发布**的 Skill（GET /api/v1/skills/published），只回元数据（slug / title / summary / kind / owner / runners / tags / published_version）。草稿、已废弃与未发布的新版本不可见。可按 runner、runner_version、kind、tag、q、ref_kind+ref 检索；需要正文时再用 argus_get_skill 取 published_version。Agent Skills 规范包（D-93）：SKILL.md 是 version.content，其他文件（scripts/ / references/ / assets/ …）在 version.files 里只回清单（path / size_bytes / sha256），按需用 argus_get_skill_file 取单个文件。提交前的快捷入口：argus_list_runners 的 related_skills 已给出适用该 Runner 的摘要；提交校验失败的错误 detail.related_skills 也带同样提示。",
 			InputSchema: schemaObject(map[string]any{
 				"runner":         schemaString("适用 Runner 名（精确命中 runners 数组）"),
 				"runner_version": schemaString("Runner 版本（x.y.z；需同时给 runner；按 Skill 的 runner_version_range 过滤，约束为空视为任意版本）"),
@@ -154,10 +154,18 @@ func toolList() []Tool {
 		},
 		{
 			Name:        "argus_get_skill",
-			Description: "读取一个**已发布** Skill 的 published_version（GET /api/v1/skills/published/{slug}）。返回 JSON：skill 元数据（owner / published_version / …）+ version（content 正文、refs、sha256、note）+ source。草稿、已废弃、未发布的新版本不可见（404）。",
+			Description: "读取一个**已发布** Skill 的 published_version（GET /api/v1/skills/published/{slug}）。返回 JSON：skill 元数据（owner / published_version / …）+ version（content = SKILL.md 全文：YAML frontmatter + Markdown 正文；files = 附加文件清单（不含正文）；refs、sha256、note）+ source。草稿、已废弃、未发布的新版本不可见（404）。需要 scripts/ / references/ / assets/ 的具体内容时再调用 argus_get_skill_file（progressive disclosure）。",
 			InputSchema: schemaObject(map[string]any{
 				"slug": schemaString("Skill 的稳定 slug（来自 argus_list_skills）"),
 			}, "slug"),
+		},
+		{
+			Name:        "argus_get_skill_file",
+			Description: "按需读取已发布 Skill（Agent Skills 规范包）里的一个附加文本文件（GET /api/v1/skills/published/{slug}/files?path=…），例如 scripts/run.sh、references/REFERENCE.md、assets/template.yaml。只读 published_version 的文件；SKILL.md 本身用 argus_get_skill。返回 JSON：skill_id / version / path / content / size_bytes / sha256。",
+			InputSchema: schemaObject(map[string]any{
+				"slug": schemaString("Skill 的稳定 slug（来自 argus_list_skills）"),
+				"path": schemaString("文件相对路径（来自 argus_get_skill 的 version.files[].path，如 scripts/run.sh）"),
+			}, "slug", "path"),
 		},
 	}
 }
@@ -243,6 +251,8 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 		return s.toolListSkills(ctx, args)
 	case "argus_get_skill":
 		return s.toolGetSkill(ctx, args)
+	case "argus_get_skill_file":
+		return s.toolGetSkillFile(ctx, args)
 	default:
 		return nil, invalidParams("未知工具: " + name)
 	}
@@ -823,6 +833,31 @@ func (s *Server) toolGetSkill(ctx context.Context, raw json.RawMessage) (any, *r
 		return nil, invalidParams("argus_get_skill: slug 不能为空")
 	}
 	res, err := s.client.Get(ctx, "/api/v1/skills/published/"+url.PathEscape(slug), nil)
+	if err != nil {
+		return restError(err), nil
+	}
+	return jsonBodyResult(res.Body)
+}
+
+func (s *Server) toolGetSkillFile(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var a struct {
+		Slug string `json:"slug"`
+		Path string `json:"path"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, invalidParams("argus_get_skill_file: " + err.Error())
+	}
+	slug := strings.TrimSpace(a.Slug)
+	path := strings.TrimSpace(a.Path)
+	if slug == "" {
+		return nil, invalidParams("argus_get_skill_file: slug 不能为空")
+	}
+	if path == "" {
+		return nil, invalidParams("argus_get_skill_file: path 不能为空")
+	}
+	q := url.Values{}
+	q.Set("path", path)
+	res, err := s.client.Get(ctx, "/api/v1/skills/published/"+url.PathEscape(slug)+"/files", q)
 	if err != nil {
 		return restError(err), nil
 	}
