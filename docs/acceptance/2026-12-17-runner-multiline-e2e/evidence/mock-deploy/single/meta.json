@@ -1,0 +1,50 @@
+{
+  "runner": "mock-deploy",
+  "case": "single",
+  "description": "单条空对象记录（url 来自 env）：mock /models 首项 ready",
+  "input": "{}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0 / phase=ready",
+      "ok": true,
+      "detail": "(0, 'ready', None)"
+    },
+    {
+      "name": "/models 首项导出 stub-first-model",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "实际请求 mock /models 1 次",
+      "ok": true,
+      "detail": "1"
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.074,
+    "models_requests": 1
+  },
+  "result_summary": {
+    "status": null,
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 0,
+    "metric_groups": [],
+    "metric_names": [],
+    "notes": "",
+    "workload_keys": []
+  },
+  "deploy_state": {
+    "phase": "ready",
+    "failure": null,
+    "exports": {
+      "AG_SERVED_URL": "http://127.0.0.1:43742/v1",
+      "AG_SERVED_MODEL_NAME": "stub-first-model",
+      "AG_MODEL_PATH": "",
+      "AG_DEPLOY_REF": "service:127.0.0.1:43742"
+    }
+  }
+}

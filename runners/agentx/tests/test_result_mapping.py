@@ -249,12 +249,43 @@ check("hf_cache_dir/mmap_cache_dir 参数生效",
 tmp_params = scratch_dir("agentx-runner-params-")
 good = tmp_params / "good.jsonl"
 good.write_text(
-    '{"concurrency": 4}\n\n{"benchmark_duration_seconds": 1200, "allow_short_run": true,'
-    ' "max_context_length": 128000}\n',
+    '{"concurrency": 4, "benchmark_duration_seconds": 1200, "max_context_length": 128000}\n'
+    '\n# 注释行不算记录\n'
+    '{"concurrency": 2, "benchmark_duration_seconds": 1800, "max_context_length": 64000,'
+    ' "allow_short_run": true}\n',
     encoding="utf-8",
 )
-merged = runner.load_params(str(good))
-check("多行 JSONL 后者覆盖前者", merged["concurrency"] == 4 and merged["benchmark_duration_seconds"] == 1200)
+records = runner.load_param_records(str(good))
+check("多行 JSONL 拆成两条独立记录（注释/空行不计）", len(records) == 2)
+check("第一条记录只带自己的参数",
+      records[0][1]["concurrency"] == 4
+      and records[0][1]["benchmark_duration_seconds"] == 1200
+      and records[0][1]["allow_short_run"] is False)
+check("第二条记录不被前一行覆盖、也不继承前一行",
+      records[1][1]["concurrency"] == 2
+      and records[1][1]["benchmark_duration_seconds"] == 1800
+      and records[1][1]["max_context_length"] == 64000
+      and records[1][1]["allow_short_run"] is True)
+check("行号记录原始文件行号", records[0][0] == 1 and records[1][0] == 4)
+
+partial_record = tmp_params / "partial-record.jsonl"
+partial_record.write_text(
+    '{"concurrency": 4, "benchmark_duration_seconds": 1200, "max_context_length": 128000}\n'
+    '{"concurrency": 2}\n',
+    encoding="utf-8",
+)
+expect_param_error(
+    "后续行缺必填不能被前一行补齐",
+    lambda: runner.load_param_records(str(partial_record)),
+)
+
+single = tmp_params / "single.jsonl"
+single.write_text(
+    '{"concurrency": 4, "benchmark_duration_seconds": 1200, "max_context_length": 128000}\n',
+    encoding="utf-8",
+)
+check("单记录兼容入口返回第一条记录",
+      runner.load_params(str(single))["concurrency"] == 4)
 
 bad_field = tmp_params / "bad-field.jsonl"
 bad_field.write_text('{"nope": 1}\n', encoding="utf-8")
@@ -362,6 +393,12 @@ check("请求吞吐单位是 req_per_s", by_key[("request_throughput", "mean")][
 check("前缀命中率进 percent", by_key[("prefix_cache_hit", "mean")]["value"] == 90.19)
 check("request_count 用 count 统计量", by_key[("request_count", "count")]["value"] == 29.0)
 check("指标都带 labels.concurrency", all(m["labels"]["concurrency"] == 8 for m in metrics))
+check("单组指标也带 labels.group=1", all(m["labels"]["group"] == 1 for m in metrics))
+metrics_g2 = runner.build_metrics(export, params(concurrency=8), group=2)
+combined = metrics + metrics_g2
+combined_keys = {(m["name"], m["statistic"], json.dumps(m["labels"], sort_keys=True))
+                 for m in combined}
+check("不同组的同名指标靠 labels.group 区分、不被去重", len(combined_keys) == len(combined))
 
 invalid_stat = [m for m in metrics if m["statistic"] not in
                 ("mean", "p50", "p90", "p95", "p99", "min", "max", "sum", "count")]
@@ -408,11 +445,75 @@ check("runner 元信息正确",
 check("workload 带并发与模型", e2e["workload"]["concurrency"] == 4
       and e2e["workload"]["model_name"] == "mock-llm")
 check("workload 带 max_context_length", e2e["workload"].get("max_context_length") == 128000)
+check("单记录指标 labels.group=1",
+      all(m.get("labels", {}).get("group") == 1 for m in e2e["metrics"]))
+check("产出根目录 result.csv", (OUT_DIR / "result.csv").is_file())
+single_csv = (OUT_DIR / "result.csv").read_text(encoding="utf-8").splitlines()
+check("result.csv 带 group 列且单组行号为 1",
+      single_csv[0].split(",")[0] == "group" and all(row.startswith("1,") for row in single_csv[1:] if row))
 check("临时缓存已清理（产物配额）", not (OUT_DIR / ".cache").exists())
 check("结果里没有密钥明文", "supersecret-value" not in json.dumps(e2e, ensure_ascii=False))
 check("日志里没有密钥明文",
       "supersecret-value" not in (OUT_DIR / "logs" / "agentx.log").read_text(encoding="utf-8", errors="replace")
       if (OUT_DIR / "logs" / "agentx.log").is_file() else True)
+
+# --- 7.1 多行 JSONL：每行一组，独立执行并按 labels.group 聚合 ------------------
+multi_params = tmp_params / "e2e-multi.jsonl"
+multi_params.write_text(
+    "\n".join([
+        json.dumps({"concurrency": 4, "benchmark_duration_seconds": 1800,
+                    "max_context_length": 128000, "num_dataset_entries": 8,
+                    "agentx_cmd": stub_cmd}),
+        json.dumps({"concurrency": 2, "benchmark_duration_seconds": 1800,
+                    "max_context_length": 64000, "num_dataset_entries": 4,
+                    "agentx_cmd": stub_cmd}),
+    ]) + "\n",
+    encoding="utf-8",
+)
+code = runner.run(["--params-file", str(multi_params), "--url", "http://127.0.0.1:8000/v1",
+                   "--model_name", "mock-llm"])
+multi = read_result()
+check("多记录 stub 跑通退出码 0", code == 0, str(code))
+check("多记录结果 status=succeeded", multi["status"] == "succeeded")
+check("多记录 metrics 覆盖两组且 label 正确",
+      {m.get("labels", {}).get("group") for m in multi["metrics"]} == {1, 2}
+      and {m.get("labels", {}).get("concurrency") for m in multi["metrics"]} == {4, 2})
+check("多记录指标无 (name,statistic,labels) 撞键",
+      len({(m["name"], m["statistic"], json.dumps(m["labels"], sort_keys=True))
+           for m in multi["metrics"]}) == len(multi["metrics"]))
+check("多记录产物按组隔离",
+      any(a["path"] == "agentx/g1/profile_export_aiperf.json" for a in multi["artifacts"])
+      and any(a["path"] == "agentx/g2/profile_export_aiperf.json" for a in multi["artifacts"]))
+check("多记录日志按组隔离",
+      (OUT_DIR / "logs" / "agentx-g1.log").is_file()
+      and (OUT_DIR / "logs" / "agentx-g2.log").is_file())
+multi_rows = (OUT_DIR / "result.csv").read_text(encoding="utf-8").splitlines()
+check("多记录 result.csv 有 group 1/2 两组的行",
+      any(row.startswith("1,") for row in multi_rows[1:])
+      and any(row.startswith("2,") for row in multi_rows[1:]))
+check("多记录 workload 保留每组参数",
+      multi["workload"].get("group_count") == 2
+      and [g["concurrency"] for g in multi["workload"].get("groups", [])] == [4, 2]
+      and [g["max_context_length"] for g in multi["workload"].get("groups", [])] == [128000, 64000])
+
+# 部分组失败：成功组照常出数，失败组进 notes/CSV，整体 status=succeeded。
+os.environ["STUB_FAIL_CONCURRENCY"] = "2"
+try:
+    code = runner.run(["--params-file", str(multi_params), "--url", "http://127.0.0.1:8000/v1",
+                       "--model_name", "mock-llm"])
+finally:
+    os.environ.pop("STUB_FAIL_CONCURRENCY", None)
+partial_ok = read_result()
+check("一组失败一组成功 → 退出码 0（on_failure: continue）", code == 0, str(code))
+check("部分失败整体仍 succeeded 且只保留成功组指标",
+      partial_ok["status"] == "succeeded"
+      and partial_ok["error"] is None
+      and {m["labels"]["group"] for m in partial_ok["metrics"]} == {1})
+check("部分失败的组与原因写进 notes",
+      "组 2" in partial_ok.get("notes", "") and "失败" in partial_ok.get("notes", ""))
+partial_rows = (OUT_DIR / "result.csv").read_text(encoding="utf-8").splitlines()
+check("失败组在 result.csv 里也保留一行",
+      any(row.startswith("2,failed,") for row in partial_rows[1:]))
 
 os.environ["STUB_EXIT"] = "1"
 try:

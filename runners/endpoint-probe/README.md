@@ -15,6 +15,9 @@ endpoint-probe/
 ├── build/
 │   └── Dockerfile    # 构建定义（构建上下文 = 本目录）
 ├── run-local.sh      # 本地便捷脚本（只 run，不 build）
+├── tests/
+│   ├── smoke.sh      # 离线冒烟（宿主直跑，mock OpenAI 服务）
+│   └── mock_openai.py # 测试用最小 mock 服务（仅测试依赖 Python，运行期不用）
 └── README.md
 ```
 
@@ -49,11 +52,13 @@ endpoint-probe/
 业务输入只走输入文件，平台执行 entry 时 argv 恒空（§5.3）。输入读取优先级：
 `--params-file <path>` > `$AG_PARAMS_FILE` > `/workspace/input/params.jsonl`。
 
-输入是 **JSONL**（每行一个 JSON 对象；本 Runner 的参数放一行）：
+输入是 **JSONL**：每个非空行是一条独立记录；空白行与以 `#` 开头的注释行跳过（注释行前允许空白），行号按原文件 1-based，组号按有效记录从 1 开始。每条记录独立套用缺省值并校验，后面的行不会覆盖前面的值，也不会继承上一行的字段；未声明字段从严拒绝。单行示例：
 
 ```json
 {"wait_timeout_seconds": 600, "retry_interval_seconds": 15, "max_tokens": 1, "stream": true}
 ```
+
+所有记录先全部在本地完成校验，之后才访问网络（包括未提供模型名时查询 `/models`）。任意一条非法都会立即 `exit 2` + `VALIDATION_ERROR`，说明带原文件行号/组号，并且不发起任何请求（含 `/models`）。没有任何有效记录（无输入文件、空文件，或只有空白/注释行）时按一条缺省记录执行，保持空输入直接探测一次的行为。
 
 ```bash
 # 平台内：entry=[​"/runner/run.sh"]，参数文件落盘在 /workspace/input/params.jsonl（只读挂载）
@@ -82,12 +87,24 @@ url / model_name 是**公共参数**（§5.4.1），来源看场景：**Task 里
 `runner.yaml.parameters` 是结构化 schema（§5.4）：平台提交期校验**类型**与 **required 存在性**；
 范围/枚举/跨字段语义仍归本 Runner 运行时校验。url / model_name 不在其中（公共参数走环境变量）。
 
+以下参数在每条记录上独立套缺省值并独立校验，省略字段不会继承其他记录的值：
+
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `wait_timeout_seconds` | `600` | 就绪等待总窗口，`0` 表示只探一次；PD/慢模型可到 `18000` |
 | `retry_interval_seconds` | `15` | 轮询间隔，`>= 1` |
 | `max_tokens` | `1` | 探活请求的 token 上限，**不要调大** |
 | `stream` | `true` | 首包即通过；`false` 时要求 `content` 非空 |
+
+## 多条记录的执行与结果
+
+- 多组按记录顺序逐组执行原有探测循环；每组使用自己的 `wait_timeout_seconds`、`retry_interval_seconds`、`max_tokens`、`stream`，从本组开始独立计时、独立计数重试次数。
+- URL、模型名与 `ENDPOINT_API_KEY` 凭据对所有组共用；未提供模型名时只查询一次 `/models`，选中的模型用于全部组。
+- 日志 `logs/probe.log` 每行带 `[组 i/N]` 前缀；原始响应按组隔离在 `raw/group-<i>/last-response.txt`，旧路径 `raw/last-response.txt` 保留为最近一次请求响应的镜像。
+- 整体 `status`：**全部组就绪才 `succeeded`**；任一组失败则整体 `failed`。可重试失败（窗口用尽、不可达等）之后继续执行其余组；遇到不可重试失败（401/403、请求参数类 4xx、DNS/TLS 等）后不再执行后续组，后续组在 `workload.groups` 标 `status=skipped` 并在 `notes` 说明。
+- 整体 `error.code` 取第一个不可重试失败组（若存在），否则取第一个失败组；`error.message` 与 `error.detail`（`group` / `line` / `last_http_status`，多组时另有 `failed_groups`）指明失败组，`retryable` 沿用该组的探活规则。退出码不变：`0` 全部就绪；`1` 任一组未就绪/不可达/失败；`2` 参数或输入错误。
+- `result.json.metrics` 仍为原来的三项指标（`precheck_attempts` / `precheck_wait_seconds` / `precheck_last_http_status`，保留 name/unit/statistic），按组聚合，每组都带数字 `labels.group`（1-based；单组也是 `1`），保证 `(name,statistic,labels)` 唯一。未执行的跳过组三项为 0；`notes` 标注成功/失败/跳过组。
+- `workload`：单组保持原有键（`base_url` / `model_name` / `model_source` / `max_tokens` / `stream`）；多组在原有键之外增加 `group_count` 与 `groups`，每组摘要含 `group`、`line`、`wait_timeout_seconds`、`retry_interval_seconds`、`max_tokens`、`stream`、`status`、`precheck_attempts`、`precheck_wait_seconds`、`precheck_last_http_status` 与失败时的 `error`。多组时顶层 `max_tokens` / `stream` 取第一组，各组自己的取值以 `groups` 为准。除 `result.json` 外不再额外产生其他根目录结果文件。
 
 ## 退出码
 
@@ -128,6 +145,16 @@ jq . .local/out/result.json
 AG_OUTPUT_DIR=.local/out bash run.sh \
   --params-file /tmp/params.jsonl --url=10.0.0.10:8000 --model_name=Qwen3-32B
 ```
+
+## 离线冒烟
+
+宿主直跑，不需要 Docker / 集群 / 真实模型服务。依赖 `bash`、`jq`、`curl` 与测试用 `python3`（仅用于启动本地 mock OpenAI 服务；Runner 运行期仍只依赖 bash/jq/curl，镜像不装 Python）：
+
+```bash
+bash runners/endpoint-probe/tests/smoke.sh
+```
+
+覆盖单组兼容；两行不同参数（含第二条空对象回落到自己的缺省值）都执行、`/models` 只推断一次且 metrics 有两组 `labels.group`；第二行非法时 `exit 2` 且零请求（含 `/models`）；可重试失败后继续跑完其余组并保留成功组结果/失败说明；认证失败等不可重试错误后后续组标 `skipped` 且不再发请求。mock 会记录每次请求的路径与请求体，断言见 [`tests/smoke.sh`](tests/smoke.sh)。
 
 ## 构建（只发生在 CI）
 

@@ -123,33 +123,34 @@ type Lease struct {
 
 // Runner 是 runners 表的一行（Runner 注册表；v1 testers 表，D-66）。
 type Runner struct {
-	Name         string     `json:"name"`
-	Version      string     `json:"version"`
-	DisplayName  string     `json:"display_name"`
-	Description  string     `json:"description"`
-	Role         string     `json:"role"`
-	Builtin      bool       `json:"builtin"`
-	OnFailure    string     `json:"on_failure"`
-	Entry        []byte     `json:"entry"` // exec form 数组（jsonb）
-	InputFormat  string     `json:"input_format"`
-	InputView    *string    `json:"input_view,omitempty"` // YAML runner 的 Web 结构化视图声明（D-90）；空 = 不挂载
-	Image        string     `json:"image"`
-	Resources    []byte     `json:"resources"`
-	Concurrency  []byte     `json:"concurrency"`
-	Mounts       []byte     `json:"mounts"`
-	K8s          []byte     `json:"k8s"`
-	Parameters   []byte     `json:"parameters"`
-	Exports      []byte     `json:"exports"`
-	Consumes     []byte     `json:"consumes"`
-	EnvDecl      []byte     `json:"env_decl"`
-	Placeholder  *string    `json:"placeholder,omitempty"`
-	CleanRunner  *string    `json:"clean_runner,omitempty"` // deploy 声明式 clean 配对（D-70）；空 = 无 clean 阶段
-	SourceFile   string     `json:"source_file"`
-	ContentSHA   string     `json:"content_sha"`
-	Orphaned     bool       `json:"orphaned"`
-	RemovedAt    *time.Time `json:"removed_at,omitempty"`
-	RegisteredAt time.Time  `json:"registered_at"`
-	RegisteredBy string     `json:"registered_by"`
+	Name             string     `json:"name"`
+	Version          string     `json:"version"`
+	DisplayName      string     `json:"display_name"`
+	Description      string     `json:"description"`
+	Role             string     `json:"role"`
+	Builtin          bool       `json:"builtin"`
+	OnFailure        string     `json:"on_failure"`
+	Entry            []byte     `json:"entry"` // exec form 数组（jsonb）
+	InputFormat      string     `json:"input_format"`
+	InputCardinality *string    `json:"input_cardinality,omitempty"` // jsonl 记录数约束：single|multi；非 jsonl 为空
+	InputView        *string    `json:"input_view,omitempty"`        // YAML runner 的 Web 结构化视图声明（D-90）；空 = 不挂载
+	Image            string     `json:"image"`
+	Resources        []byte     `json:"resources"`
+	Concurrency      []byte     `json:"concurrency"`
+	Mounts           []byte     `json:"mounts"`
+	K8s              []byte     `json:"k8s"`
+	Parameters       []byte     `json:"parameters"`
+	Exports          []byte     `json:"exports"`
+	Consumes         []byte     `json:"consumes"`
+	EnvDecl          []byte     `json:"env_decl"`
+	Placeholder      *string    `json:"placeholder,omitempty"`
+	CleanRunner      *string    `json:"clean_runner,omitempty"` // deploy 声明式 clean 配对（D-70）；空 = 无 clean 阶段
+	SourceFile       string     `json:"source_file"`
+	ContentSHA       string     `json:"content_sha"`
+	Orphaned         bool       `json:"orphaned"`
+	RemovedAt        *time.Time `json:"removed_at,omitempty"`
+	RegisteredAt     time.Time  `json:"registered_at"`
+	RegisteredBy     string     `json:"registered_by"`
 }
 
 // Cluster 是 clusters 表的一行（不回显凭据内容）。

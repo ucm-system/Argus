@@ -1,0 +1,72 @@
+{
+  "runner": "aisbench-perf",
+  "case": "single-perf",
+  "description": "单条 perf 输入：单组旧布局 + labels.group=1",
+  "input": "{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 16, \"max_out_len\": 192}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0 / status=succeeded",
+      "ok": true,
+      "detail": "(0, 'succeeded')"
+    },
+    {
+      "name": "metrics 全带 dataset 与 group=1",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "单组旧目录 perf_out/ds01_*/aisbench_args 存在",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "result.csv 首列 group 且只有第 1 组 perf 行",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.435
+  },
+  "result_summary": {
+    "status": "succeeded",
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 37,
+    "metric_groups": [
+      1
+    ],
+    "metric_names": [
+      "benchmark_duration",
+      "e2e_latency",
+      "input_throughput",
+      "input_tokens",
+      "inter_token_latency",
+      "output_throughput",
+      "output_tokens",
+      "prefill_throughput",
+      "request_count",
+      "request_throughput",
+      "total_throughput",
+      "tpot",
+      "ttft"
+    ],
+    "notes": "",
+    "workload_keys": [
+      "batch_size",
+      "datasets",
+      "max_out_len",
+      "mode",
+      "model_name",
+      "num_prompts",
+      "num_warmups",
+      "request_rate",
+      "summarizer",
+      "target"
+    ]
+  },
+  "deploy_state": null
+}

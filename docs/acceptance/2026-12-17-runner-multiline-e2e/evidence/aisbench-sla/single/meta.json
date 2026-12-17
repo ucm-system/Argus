@@ -1,0 +1,70 @@
+{
+  "runner": "aisbench-sla",
+  "case": "single",
+  "description": "单条 SLA 输入：sla_out/g1、result.html/csv、labels.group=1",
+  "input": "{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"max\": 2, \"max_probes\": 2}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0 / status=succeeded",
+      "ok": true,
+      "detail": "(0, 'succeeded')"
+    },
+    {
+      "name": "metrics 全带 labels.group=1",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "产物 result.json/result.html/result.csv 与 sla_out/g1/sla_summary.json 齐全",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "result.csv 首列 group 且只有第 1 组",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.873
+  },
+  "result_summary": {
+    "status": "succeeded",
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 8,
+    "metric_groups": [
+      1
+    ],
+    "metric_names": [
+      "hit_rate",
+      "output_throughput",
+      "probes_total",
+      "sla_max_concurrency",
+      "tpot",
+      "ttft"
+    ],
+    "notes": "工具退出码 0：已得到 SLA 搜索结论；SLA 口径：TTFT AVG <= 100000ms；并发达上限 2 仍满足 SLA，可提高 --max 继续探测",
+    "workload_keys": [
+      "aisbench_cmd",
+      "base_url",
+      "concurrency",
+      "data_num",
+      "dataset",
+      "input_len",
+      "max_concurrency",
+      "max_probes",
+      "model_name",
+      "model_path",
+      "output_len",
+      "request_rate",
+      "sla",
+      "start",
+      "work_path"
+    ]
+  },
+  "deploy_state": null
+}

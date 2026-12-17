@@ -9,6 +9,9 @@
 #   3. ais_bench 退出 0 但没产物 → 仍判 failed
 #   4. 参数错误（缺 AG_SERVED_URL / 空 datasets / AG_MODEL_PATH 不存在）→ 退出码 2
 #   5. 多数据集：一个失败一个成功 → status=succeeded，失败进 notes（on_failure: continue）
+#   6. 多行 JSONL：每行一个独立实验组，产物/CSV/metrics 按 group 区分且值各自对应
+#   7. 多行 JSONL 校验：任一行非法即退出码 2，消息带原文件行号/组号/字段，且不开始执行
+#   8. 多行 JSONL 部分组失败：失败组进 notes，后续组照常执行并出数
 #
 # 跑法：bash runners/aisbench-acc/tests/smoke.sh      （KEEP_TMP=1 保留沙箱）
 # 退出码 0 = 全部通过。
@@ -100,6 +103,42 @@ run_runner() {
       bash "${RUNNER_DIR}/run.sh" --params-file "${pfile}"
 }
 
+# 多行 JSONL 版本：每一行单独注入 aisbench_cmd/work_path；注释行与空白行原样保留，
+# 用于验证 Runner 自己按原文件行号跳过并逐行独立解析。
+run_runner_jsonl() {
+  local out="$1" content="$2"
+  shift 2
+  local pfile="${TMPROOT}/params.$$.jsonl"
+  printf '%s\n' "${content}" | "${PYTHON}" -c '
+import json, sys
+raw = sys.stdin.buffer.read().decode("utf-8")
+stub_cmd, work_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = []
+for line in raw.splitlines():
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        lines.append(line)
+        continue
+    obj = json.loads(stripped)
+    obj.setdefault("aisbench_cmd", stub_cmd)
+    obj.setdefault("work_path", work_path)
+    lines.append(json.dumps(obj, ensure_ascii=False))
+with open(out_path, "w", encoding="utf-8") as handle:
+    handle.write("\n".join(lines) + "\n")
+' "${STUB_CMD}" "${RUNNER_ROOT}/ws" "${pfile}" || {
+    echo "[smoke] 生成多行 params 失败" >&2
+    return 1
+  }
+  env -u AG_PARAMS_FILE \
+      AG_OUTPUT_DIR="${out}" \
+      AG_TASK_ID="smoke-task" \
+      AG_ATTEMPT="0" \
+      AG_RUNNER_SEQ="0" \
+      AG_RUNNER_VERSION="0.1.0" \
+      "$@" \
+      bash "${RUNNER_DIR}/run.sh" --params-file "${pfile}"
+}
+
 # =============================================================================
 section "0. 静态契约校验"
 # =============================================================================
@@ -144,8 +183,9 @@ RC1=$?
 if [ -f "${OUT1}/result.json" ]; then
   pass "result.json 已产出"
   "${PYTHON}" - "${OUT1}/result.json" <<'PY'
-import json, sys
+import csv, json, os, sys
 r = json.load(open(sys.argv[1], encoding="utf-8"))
+out = os.path.dirname(sys.argv[1])
 problems = []
 if r.get("schema_version") != "2.0":
     problems.append("schema_version=%r" % r.get("schema_version"))
@@ -164,11 +204,25 @@ for m in metrics:
     if not m["labels"].get("dataset"):
         problems.append("指标 %s 缺 dataset label" % m["name"])
         break
+    if m["labels"].get("group") != 1:
+        problems.append("指标 %s 的 labels.group=%r（单记录期望 1）" % (m["name"], m["labels"].get("group")))
+        break
 keys = [(m["name"], m["statistic"], tuple(sorted(m["labels"].items()))) for m in metrics]
 if len(keys) != len(set(keys)):
     problems.append("labels 组合重复")
+for csv_name in ("result.csv", "accuracy_result.csv"):
+    csv_path = os.path.join(out, csv_name)
+    if not os.path.isfile(csv_path):
+        problems.append("缺 %s" % csv_name)
+        continue
+    rows = list(csv.DictReader(open(csv_path, encoding="utf-8")))
+    if not rows:
+        problems.append("%s 没有数据行" % csv_name)
+        continue
+    if "group" not in rows[0] or any(row.get("group") != "1" for row in rows):
+        problems.append("%s 的 group 列缺失或不是 1" % csv_name)
 print("\n".join("  \033[31mFAIL\033[0m " + p for p in problems) if problems else
-      "  \033[32mPASS\033[0m result.json 结构/状态/指标齐全且 labels 唯一")
+      "  \033[32mPASS\033[0m result.json 结构/状态/指标齐全且 labels 唯一（单记录 group=1），result.csv/accuracy_result.csv 带 group 列")
 sys.exit(1 if problems else 0)
 PY
   [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
@@ -284,6 +338,296 @@ ok = want.issubset(datasets)
 print("  \033[32mPASS\033[0m 两个数据集都出数（labels.dataset 区分）" if ok
       else "  \033[31mFAIL\033[0m 缺少数据集：%r" % (want - datasets))
 sys.exit(0 if ok else 1)
+PY
+  [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
+else
+  fail "没写 result.json"
+fi
+
+# =============================================================================
+# 6. 多行 JSONL：每行一个独立实验组
+# =============================================================================
+section "6. 多行 JSONL：每行独立实验组（group 1、2）"
+OUT6="${TMPROOT}/out-multi"
+mkdir -p "${OUT6}"
+MULTI_CONTENT=$(printf '%s\n' \
+  '# 第一行：gsm8k，max_out_len=111，batch_size=7（注释行跳过）；两行用同一数据集，靠 group 区分' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","max_out_len":111,"batch_size":7,"no_stream":true}' \
+  '' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","max_out_len":222,"batch_size":9,"request_rate":2.5,"no_stream":true}')
+run_runner_jsonl "${OUT6}" "${MULTI_CONTENT}" \
+  AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
+  AG_MODEL_PATH="${MODEL_PATH_R}" \
+  STUB_AISBENCH_GROUP_SCORE_MAP='{"1":"0.1111","2":"0.2222"}' \
+  >"${TMPROOT}/acc6.log" 2>&1
+RC6=$?
+[ "${RC6}" -eq 0 ] && pass "两行都成功 → 退出码 0" || fail "退出码 ${RC6}（期望 0），见 ${TMPROOT}/acc6.log"
+grep -q '第 1 组 1/1.*开始评测 gsm8k_gen_0_shot_cot_str' "${TMPROOT}/acc6.log" \
+  && pass "第 1 组实际执行（gsm8k）" || fail "日志里没有第 1 组执行记录"
+grep -q '第 2 组 1/1.*开始评测 gsm8k_gen_0_shot_cot_str' "${TMPROOT}/acc6.log" \
+  && pass "第 2 组实际执行（同一数据集、自己的参数）" || fail "日志里没有第 2 组执行记录"
+if [ -f "${OUT6}/result.json" ]; then
+  "${PYTHON}" - "${OUT6}" <<'PY'
+import csv, json, os, sys
+
+out = sys.argv[1]
+problems = []
+r = json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+if r.get("status") != "succeeded":
+    problems.append("status=%r" % r.get("status"))
+w = r.get("workload", {})
+for key in ("model_name", "datasets", "max_out_len", "batch_size", "request_rate",
+            "summarizer", "target"):
+    if key not in w:
+        problems.append("workload 缺既有键 %s" % key)
+if w.get("group_count") != 2:
+    problems.append("workload.group_count=%r（期望 2）" % w.get("group_count"))
+groups = w.get("groups") or []
+if [g.get("group") for g in groups] != [1, 2]:
+    problems.append("workload.groups 的 group 不是 [1, 2]：%r" % [g.get("group") for g in groups])
+expect = {
+    1: {"dataset": "gsm8k_gen_0_shot_cot_str", "max_out_len": 111, "batch_size": 7,
+        "value": 0.1111},
+    2: {"dataset": "gsm8k_gen_0_shot_cot_str", "max_out_len": 222, "batch_size": 9,
+        "value": 0.2222},
+}
+metrics = r.get("metrics", [])
+by_group = {}
+for m in metrics:
+    by_group.setdefault(m.get("labels", {}).get("group"), []).append(m)
+if set(by_group) != {1, 2}:
+    problems.append("metrics labels.group 集合=%r（期望 {1, 2}）" % sorted(by_group))
+if len(metrics) != 4:
+    problems.append("metrics 数=%d（期望 4：两组各 accuracy/score，未被去重吞掉）" % len(metrics))
+keys = [(m["name"], m["statistic"], tuple(sorted(m["labels"].items()))) for m in metrics]
+if len(keys) != len(set(keys)):
+    problems.append("(name,statistic,labels) 有重复")
+for g, want in expect.items():
+    ms = by_group.get(g, [])
+    if not ms:
+        continue
+    if {m["labels"].get("dataset") for m in ms} != {want["dataset"]}:
+        problems.append("第 %d 组 labels.dataset 不对：%r" % (g, [m["labels"].get("dataset") for m in ms]))
+    if any(m["labels"].get("summarizer") != "example" for m in ms):
+        problems.append("第 %d 组 labels.summarizer 不对" % g)
+    acc = [m for m in ms if m["name"] == "accuracy"]
+    if len(acc) != 1 or abs(acc[0]["value"] - want["value"]) > 1e-9:
+        problems.append("第 %d 组 accuracy 值不对：%r（期望 %r）"
+                        % (g, [m.get("value") for m in acc], want["value"]))
+    if any(m.get("unit") != "score" for m in ms):
+        problems.append("第 %d 组存在 unit != score" % g)
+    gs = [item for item in groups if item.get("group") == g]
+    if not gs:
+        problems.append("workload.groups 缺第 %d 组" % g)
+    else:
+        if gs[0].get("datasets") != [want["dataset"]]:
+            problems.append("第 %d 组 groups.datasets 不对：%r" % (g, gs[0].get("datasets")))
+        if gs[0].get("max_out_len") != want["max_out_len"]:
+            problems.append("第 %d 组 groups.max_out_len=%r" % (g, gs[0].get("max_out_len")))
+        if gs[0].get("batch_size") != want["batch_size"]:
+            problems.append("第 %d 组 groups.batch_size=%r" % (g, gs[0].get("batch_size")))
+    cfg_path = os.path.join(out, "acc_out", "g%d" % g, "ds1_" + want["dataset"],
+                            "model_config.py")
+    if not os.path.isfile(cfg_path):
+        problems.append("缺第 %d 组隔离目录配置：%s" % (g, cfg_path))
+    else:
+        text = open(cfg_path, encoding="utf-8").read()
+        if ("max_out_len=%d" % want["max_out_len"]) not in text:
+            problems.append("第 %d 组模型配置的 max_out_len 未按该行生效" % g)
+        if ("batch_size=%d" % want["batch_size"]) not in text:
+            problems.append("第 %d 组模型配置的 batch_size 未按该行生效" % g)
+if os.path.exists(os.path.join(out, "acc_out", "ds1_gsm8k_gen_0_shot_cot_str")):
+    problems.append("多记录时仍写到了单记录旧路径 acc_out/ds1_*（组间会碰撞）")
+for csv_name in ("result.csv", "accuracy_result.csv"):
+    path = os.path.join(out, csv_name)
+    if not os.path.isfile(path):
+        problems.append("缺输出根目录 %s" % csv_name)
+        continue
+    rows = list(csv.DictReader(open(path, encoding="utf-8")))
+    if {row.get("group") for row in rows} != {"1", "2"}:
+        problems.append("%s 的 group 列不是 1/2：%r" % (csv_name, {row.get("group") for row in rows}))
+    for row in rows:
+        for col in ("group", "dataset", "status", "metric", "value", "unit",
+                    "sample_size", "reason", "duration_s"):
+            if col not in row:
+                problems.append("%s 缺列 %s" % (csv_name, col))
+        if not row.get("dataset"):
+            problems.append("%s 有空 dataset 行" % csv_name)
+    values = {(row.get("group"), row.get("dataset")): row.get("value")
+              for row in rows if row.get("metric") == "accuracy"}
+    for g, want in expect.items():
+        got = values.get((str(g), want["dataset"]))
+        try:
+            ok = got is not None and abs(float(got) - want["value"]) <= 1e-9
+        except ValueError:
+            ok = False
+        if not ok:
+            problems.append("%s 第 %d 组 accuracy 值=%r" % (csv_name, g, got))
+artifacts = r.get("artifacts", [])
+paths = [a.get("path") for a in artifacts]
+for name in ("result.csv", "accuracy_result.csv"):
+    if paths.count(name) != 1:
+        problems.append("artifacts 里 %s 出现 %d 次（期望 1）" % (name, paths.count(name)))
+names = [a.get("name") for a in artifacts]
+if len(names) != len(set(names)):
+    problems.append("artifacts 的 name 有重复：%r" % names)
+
+print("\n".join("  \033[31mFAIL\033[0m " + p for p in problems) if problems else
+      "  \033[32mPASS\033[0m 两组各自执行、参数/值/labels.group/CSV/隔离目录均按行对应且未被去重")
+sys.exit(1 if problems else 0)
+PY
+  [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
+else
+  fail "没写 result.json"
+fi
+
+# =============================================================================
+# 7. 多行 JSONL 校验：任一行非法即退出码 2，且不开始执行
+# =============================================================================
+section "7. 多行 JSONL 校验：逐行独立 required / 原始行号"
+OUT7="${TMPROOT}/out-multi-invalid-required"
+mkdir -p "${OUT7}"
+# 第 2 行缺 datasets：旧实现会继承第 1 行并继续跑；现在必须独立校验失败。
+INVALID_REQUIRED=$(printf '%s\n' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+  '{"max_out_len":64,"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}')
+run_runner_jsonl "${OUT7}" "${INVALID_REQUIRED}" \
+  AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
+  AG_MODEL_PATH="${MODEL_PATH_R}" \
+  >"${TMPROOT}/acc7a.log" 2>&1
+RC7A=$?
+[ "${RC7A}" -eq 2 ] && pass "第 2 行缺 datasets → 退出码 2" || fail "第 2 行缺 datasets 退出码=${RC7A}（期望 2）"
+if [ -f "${OUT7}/result.json" ]; then
+  "${PYTHON}" - "${OUT7}/result.json" "第 2 行" "第 2 组" "datasets" <<'PY'
+import json, sys
+
+r = json.load(open(sys.argv[1], encoding="utf-8"))
+err = r.get("error") or {}
+text = " ".join(str(x) for x in (err.get("message", ""), err.get("detail", ""), r.get("notes", "")))
+problems = []
+if r.get("status") != "failed":
+    problems.append("status=%r" % r.get("status"))
+if err.get("code") != "VALIDATION_ERROR":
+    problems.append("error.code=%r" % err.get("code"))
+for token in sys.argv[2:]:
+    if token not in text:
+        problems.append("错误信息缺 %r：%r" % (token, text))
+print("\n".join("  \033[31mFAIL\033[0m " + p for p in problems) if problems else
+      "  \033[32mPASS\033[0m 退出码 2 + VALIDATION_ERROR，消息带行号/组号/字段 datasets")
+sys.exit(1 if problems else 0)
+PY
+  [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
+else
+  fail "没写 result.json"
+fi
+[ ! -e "${OUT7}/acc_out/g1" ] && pass "校验失败发生在执行之前（没有 g1 产物目录）" \
+  || fail "校验失败却已开始执行（出现 acc_out/g1）"
+
+OUT7B="${TMPROOT}/out-multi-invalid-line"
+mkdir -p "${OUT7B}"
+# 注释行 + 空行后，非法记录在原文件第 4 行（组号仍是第 2 组），字段 max_out_len。
+INVALID_LINE=$(printf '%s\n' \
+  '# 注释行，跳过但不改变原文件行号' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","max_out_len":111,"no_stream":true}' \
+  '' \
+  '{"datasets":["aime2024_gen_0_shot"],"datasets_dir":"'"${DATASETS_DIR_R}"'","max_out_len":0,"no_stream":true}')
+run_runner_jsonl "${OUT7B}" "${INVALID_LINE}" \
+  AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
+  AG_MODEL_PATH="${MODEL_PATH_R}" \
+  >"${TMPROOT}/acc7b.log" 2>&1
+RC7B=$?
+[ "${RC7B}" -eq 2 ] && pass "第 4 行 max_out_len 非法 → 退出码 2" || fail "第 4 行非法退出码=${RC7B}（期望 2）"
+if [ -f "${OUT7B}/result.json" ]; then
+  "${PYTHON}" - "${OUT7B}/result.json" "第 4 行" "第 2 组" "max_out_len" <<'PY'
+import json, sys
+
+r = json.load(open(sys.argv[1], encoding="utf-8"))
+err = r.get("error") or {}
+text = " ".join(str(x) for x in (err.get("message", ""), err.get("detail", ""), r.get("notes", "")))
+problems = []
+if r.get("status") != "failed":
+    problems.append("status=%r" % r.get("status"))
+if err.get("code") != "VALIDATION_ERROR":
+    problems.append("error.code=%r" % err.get("code"))
+for token in sys.argv[2:]:
+    if token not in text:
+        problems.append("错误信息缺 %r：%r" % (token, text))
+print("\n".join("  \033[31mFAIL\033[0m " + p for p in problems) if problems else
+      "  \033[32mPASS\033[0m 注释/空行被跳过，错误按原文件行号 4 / 组号 2 / 字段 max_out_len 报出")
+sys.exit(1 if problems else 0)
+PY
+  [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
+else
+  fail "没写 result.json"
+fi
+[ ! -e "${OUT7B}/acc_out/g1" ] && pass "第 2 组非法时第 1 组也没有开跑" \
+  || fail "第 2 组非法却已经执行了第 1 组"
+
+# =============================================================================
+# 8. 多行 JSONL 部分组失败：不中止后续组，notes 记录失败组
+# =============================================================================
+section "8. 多行 JSONL：第 1 组失败不中止第 2 组"
+OUT8="${TMPROOT}/out-multi-group-fail"
+mkdir -p "${OUT8}"
+GROUPFAIL_CONTENT=$(printf '%s\n' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+  '{"datasets":["aime2024_gen_0_shot"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}')
+run_runner_jsonl "${OUT8}" "${GROUPFAIL_CONTENT}" \
+  AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
+  AG_MODEL_PATH="${MODEL_PATH_R}" \
+  STUB_AISBENCH_FAIL_DATASETS="gsm8k_gen_0_shot_cot_str" \
+  STUB_AISBENCH_SCORE_MAP='{"aime2024_gen_0_shot":"0.3333"}' \
+  >"${TMPROOT}/acc8.log" 2>&1
+RC8=$?
+[ "${RC8}" -eq 0 ] && pass "第 1 组失败但第 2 组出数 → 退出码 0" || fail "退出码 ${RC8}（期望 0），见 ${TMPROOT}/acc8.log"
+if [ -f "${OUT8}/result.json" ]; then
+  "${PYTHON}" - "${OUT8}" <<'PY'
+import csv, json, os, sys
+
+out = sys.argv[1]
+problems = []
+r = json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+if r.get("status") != "succeeded":
+    problems.append("status=%r（期望 succeeded）" % r.get("status"))
+if r.get("error") is not None:
+    problems.append("error 应为 null：%r" % r.get("error"))
+metrics = r.get("metrics", [])
+if not metrics:
+    problems.append("第 2 组没有产出 metrics")
+if any(m.get("labels", {}).get("group") != 2 for m in metrics):
+    problems.append("metrics 应全部来自第 2 组：%r"
+                    % [m.get("labels", {}).get("group") for m in metrics])
+acc = [m for m in metrics if m["name"] == "accuracy"]
+if len(acc) != 1 or abs(acc[0]["value"] - 0.3333) > 1e-9:
+    problems.append("第 2 组 accuracy 值不对：%r" % [m.get("value") for m in acc])
+notes = r.get("notes", "")
+if "失败组" not in notes or "第 1 组" not in notes:
+    problems.append("notes 没有记录失败组：%r" % notes)
+groups = {g.get("group"): g for g in (r.get("workload", {}).get("groups") or [])}
+if groups.get(1, {}).get("status") != "failed" or groups.get(2, {}).get("status") != "succeeded":
+    problems.append("workload.groups 状态不对：%r"
+                    % {k: v.get("status") for k, v in groups.items()})
+for name in ("result.csv", "accuracy_result.csv"):
+    path = os.path.join(out, name)
+    if not os.path.isfile(path):
+        problems.append("缺 %s" % name)
+        continue
+    rows = list(csv.DictReader(open(path, encoding="utf-8")))
+    failed_rows = [row for row in rows if row.get("group") == "1"]
+    if not failed_rows or failed_rows[0].get("status") != "failed" or not failed_rows[0].get("reason"):
+        problems.append("%s 缺第 1 组失败行/原因" % name)
+    ok_rows = [row for row in rows if row.get("group") == "2" and row.get("metric") == "accuracy"]
+    if not ok_rows or abs(float(ok_rows[0]["value"]) - 0.3333) > 1e-9:
+        problems.append("%s 缺第 2 组成功指标" % name)
+if not os.path.isfile(os.path.join(out, "acc_out", "g1", "ds1_gsm8k_gen_0_shot_cot_str",
+                                   "model_config.py")):
+    problems.append("第 1 组隔离目录不存在")
+if not os.path.isfile(os.path.join(out, "acc_out", "g2", "ds1_aime2024_gen_0_shot",
+                                   "model_config.py")):
+    problems.append("第 2 组隔离目录不存在（没有继续执行）")
+print("\n".join("  \033[31mFAIL\033[0m " + p for p in problems) if problems else
+      "  \033[32mPASS\033[0m 第 1 组失败未中止第 2 组；notes 记失败组，CSV 两组行齐全")
+sys.exit(1 if problems else 0)
 PY
   [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
 else

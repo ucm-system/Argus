@@ -2,6 +2,16 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.8.5（2026-12-17）
+
+- 多行 JSONL：**每行 = 一个独立实验组**（空行与 `#` 注释行跳过；原文件行号、组号均为 1-based）。开跑前整体预检每行的 JSON 合法性、对象类型、白名单字段、必填项、类型/范围/跨字段（`start ≤ max`、`repeat_rate` 范围等）与 SLA 语法；任一行非法写 `result.json(status=failed, error.code=VALIDATION_ERROR)` 并 `exit 2`，错误消息带原文件行号与组号。空输入保持原有必填校验行为，CLI 公共参数（`--url`/`--model_name`/`--model_path`）仍全局生效。
+- 每组进入前重置全部 shell 变量（含 `SLA_ITEMS`/`METRICS_INFO_ITEMS` 数组、`AISBENCH_EXTRA`、`dataset`、`work_path` 等），各自独立运行一次 `sla_search`，不跨行继承/累加参数。产物按组隔离到 `sla_out/g<组>/`（`sla_summary.json`、`group.json`、`run.log`、`points/**` 等）；用户 `work_path` 仍做存在与可写预检，工具实际使用每组派生的 `<work_path>/argus-g<组>`，临时模型配置与数据集挂载不跨组碰撞，组结束即删临时模型配置。
+- 组间容错：一组工具退出码 1/2/3、超时、摘要损坏或 work_path 不可写只记该组失败并继续其他组。至少一组工具退出码 0 且摘要有效则整体 `succeeded`、`error=null`、`exit 0`，失败组写入 `notes`；全部失败则 `failed`/`exit 1`，错误码优先级 `RUNNER_NONZERO_EXIT > RESULT_INVALID > SLA_PRECHECK_FAILED > SLA_NO_FEASIBLE_CONCURRENCY`。
+- `result.json`：`metrics` 只汇总成功组的指标，每个 metric 的 `labels` 增加 1-based 整数 `group`（单组也加），保留原有 `concurrency`/`scope`/`point`/`endpoint` 维度，跨组同名指标不会撞键。`workload` 单组保持原有键；多组增加 `group_count` 与 `groups[]`（每组原参数、有效 work_path、状态/错误码/结论并发），`sla_max_concurrency` 等结论按组记录。
+- 展示：`result.csv` 开头新增 `group` 列（一行 = 组 × 探测点，不同组的 SLA 额外列取并集），保留原阶梯表列；`result.html` 扩展为多组对比（结论速览总表 + 按组结论卡/SLA/最大并发/关键指标/探测阶梯/趋势/降级警告），仍为自包含 HTML。`report.py` 的 `--summary` 可重复（按出现顺序作组号，兼容旧单组用法），新增 `--groups-root sla_out` 读取 `g<组>/group.json` 与摘要；报告失败仍不影响 `result.json` 与退出码。
+- 测试：新增 `tests/test_multiline_jsonl.py` 宿主端到端回归（两组独立运行、目录/摘要隔离、不继承参数、`labels.group` 不撞键、CSV/HTML 多组、一组失败不吞成功组、全失败错误码与非法行 exit 2）；同步 `tests/test_report.py`、`tests/test_result_mapping.py`、`tests/smoke.sh`（含多行冒烟用例与新目录布局）。
+- 版本同步：`runner.yaml` 的 `version`、`image` tag 与 `run.sh` 的 `VERSION` 从 0.8.4 升到 0.8.5；README 补充多行语义、组目录/产物布局、聚合错误规则与逐组 work_path。
+
 ## 0.8.4（2026-12-16）
 
 - `runner.yaml`：`description` 精简为面向使用者的用途、输入、产物与限制说明；检查并清理参数/环境变量说明中的内部编号与开发变更口吻。历史版本说明原样保留在本文件下方。

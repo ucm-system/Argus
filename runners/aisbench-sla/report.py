@@ -548,6 +548,9 @@ ul.notes li{margin:3px 0;font-size:12px}
 code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px}
 footer{margin-top:26px;color:var(--muted);font-size:11.5px;border-top:1px solid var(--line);
 padding-top:10px}
+.overview th,.overview td{white-space:normal;text-align:left;vertical-align:top}
+.overview td.n{text-align:right;font-variant-numeric:tabular-nums}
+.overview td.sla{font-size:11.5px}
 """
 
 
@@ -648,10 +651,348 @@ def write_result_html(out, summary, meta):
     return path
 
 
+def _measured_concurrency(summary, table):
+    measured = _num(summary.get("max_ok_concurrency_measured"))
+    if measured is None:
+        verified = [row for row in table.rows
+                    if str(row.get("verdict")) == "PASS" and not row.get("degraded")]
+        measured = max((_num(row.get("concurrency")) for row in verified), default=None)
+    return measured
+
+
+_OK_STATUSES = ("succeeded", "completed", "ok", "max_unbounded")
+
+
+def _is_ok_status(status):
+    return str(status or "") in _OK_STATUSES
+
+
+def _group_status(entry):
+    meta = entry.get("meta") or {}
+    summary = entry.get("summary")
+    status = str(meta.get("status") or "").strip()
+    if status in ("", "unknown") and isinstance(summary, dict):
+        status = str(summary.get("status") or "unknown")
+    return status or "unknown"
+
+
+def _group_problem(entry):
+    meta = entry.get("meta") or {}
+    pieces = []
+    code = str(meta.get("code") or "").strip()
+    if code:
+        pieces.append(code)
+    reason = str(meta.get("reason") or "").strip()
+    if reason:
+        pieces.append(reason)
+    problem = str(meta.get("summary_problem") or entry.get("summary_error") or "").strip()
+    if problem:
+        pieces.append(problem)
+    return "；".join(pieces)
+
+
+def _load_groups_from_summaries(paths):
+    """--summary（可重复）→ 组列表；组号按出现顺序 1-based。"""
+    entries = []
+    for index, path in enumerate(paths or [], 1):
+        with open(path, "r", encoding="utf-8") as handle:
+            summary = json.load(handle)
+        entries.append({
+            "group": index,
+            "meta": {"group": index, "source": path},
+            "summary": summary,
+            "summary_error": "",
+        })
+    return entries
+
+
+def _load_groups_from_root(root, out):
+    """run.sh 的 sla_out/ 根 → g<组>/group.json + sla_summary.json 的组列表。
+
+    group.json 是 run.sh 写的组元数据（参数、rc、状态、原因、摘要是否有效），即使某组
+    失败/没有摘要也会列出来，报告不会只显示成功的组。
+    """
+    entries = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return entries
+    for name in names:
+        if not (name.startswith("g") and name[1:].isdigit()):
+            continue
+        meta_path = os.path.join(root, name, "group.json")
+        if not os.path.isfile(meta_path):
+            continue
+        try:
+            with open(meta_path, "r", encoding="utf-8") as handle:
+                meta = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        try:
+            group = int(meta.get("group") or name[1:])
+        except (TypeError, ValueError):
+            continue
+        declared = str(meta.get("summary") or "sla_out/g%d/sla_summary.json" % group)
+        summary_path = declared if os.path.isabs(declared) else os.path.join(out, declared)
+        if not os.path.isfile(summary_path):
+            alternative = os.path.join(root, name, "sla_summary.json")
+            if os.path.isfile(alternative):
+                summary_path = alternative
+        summary = None
+        summary_error = ""
+        try:
+            with open(summary_path, "r", encoding="utf-8") as handle:
+                summary = json.load(handle)
+            if not isinstance(summary, dict):
+                summary = None
+                summary_error = "%s 不是 JSON 对象" % declared
+        except FileNotFoundError:
+            summary_error = "没有产出 %s（工具没跑到写摘要那一步）" % declared
+        except (OSError, ValueError) as exc:
+            summary_error = "%s 无法解析：%s" % (declared, exc)
+        entries.append({
+            "group": group,
+            "meta": meta,
+            "summary": summary,
+            "summary_error": summary_error,
+        })
+    entries.sort(key=lambda item: item.get("group") or 0)
+    return entries
+
+
+def _params_grid(params, meta):
+    pairs = []
+    for key, value in (params or {}).items():
+        if isinstance(value, (dict, list)):
+            shown = json.dumps(value, ensure_ascii=False)
+        elif isinstance(value, bool):
+            shown = "true" if value else "false"
+        else:
+            shown = str(value)
+        pairs.append((str(key), shown))
+    effective = meta.get("effective_work_path")
+    if effective:
+        pairs.append(("effective_work_path", str(effective)))
+    return ('<div class="grid2">'
+            + "".join(f"<div><span>{html.escape(key)}</span><span>{html.escape(value)}</span></div>"
+                      for key, value in pairs)
+            + "</div>")
+
+
+def _group_overview_table(groups):
+    head = ('<tr><th class="rowhead">组</th><th>原文件行</th><th>状态</th>'
+            '<th>SLA 约束</th><th>最大可行并发（实测）</th><th>最大可行并发（配置）</th>'
+            '<th>SLA 内最高吞吐</th><th>输出吞吐峰值</th><th>探测点</th>'
+            '<th>失败 / 说明</th></tr>')
+    body = []
+    for entry in groups:
+        meta = entry.get("meta") or {}
+        summary = entry.get("summary")
+        group = entry.get("group")
+        line = meta.get("line")
+        status = _group_status(entry)
+        cells = [
+            f'<th class="rowhead">g={html.escape(str(group))}</th>',
+            f'<td>{html.escape(str(line)) if line is not None else "—"}</td>',
+            f'<td><span class="badge {"ok" if _is_ok_status(status) else "bad"}">'
+            f'{html.escape(status)}</span></td>',
+        ]
+        if isinstance(summary, dict):
+            table = _Table(summary)
+            sla_labels = summary.get("sla_labels") or []
+            if not sla_labels and isinstance(summary.get("sla"), dict):
+                sla_labels = list(summary["sla"].keys())
+            sla_html = ("<br>".join(html.escape(str(item)) for item in sla_labels)
+                        if sla_labels else "—")
+            measured = _measured_concurrency(summary, table)
+            configured = _num(summary.get("max_ok_concurrency"))
+            throughput = summary.get("throughput") or {}
+            best = throughput.get("best_within_sla") or {}
+            peak = throughput.get("peak") or {}
+
+            def tput(item):
+                if item.get("value") is None:
+                    return "—"
+                text = f"{_fmt(_num(item.get('value')))} tok/s"
+                if item.get("concurrency") is not None:
+                    text += f"（c={_fmt(_num(item.get('concurrency')))}）"
+                return text
+
+            cells += [
+                f'<td class="sla">{sla_html}</td>',
+                f'<td class="n">{_fmt(measured) if measured is not None else "—"}</td>',
+                f'<td class="n">{_fmt(configured) if configured is not None else "—"}</td>',
+                f'<td class="n">{html.escape(tput(best))}</td>',
+                f'<td class="n">{html.escape(tput(peak))}</td>',
+                f'<td class="n">{len(table.rows)}</td>',
+            ]
+        else:
+            params = meta.get("params") or {}
+            sla = params.get("sla")
+            sla_items = sla if isinstance(sla, list) else ([sla] if sla else [])
+            sla_html = ("<br>".join(html.escape(str(item)) for item in sla_items)
+                        if sla_items else "—")
+            cells += [f'<td class="sla">{sla_html}</td>',
+                      '<td class="n">—</td>', '<td class="n">—</td>',
+                      '<td class="n">—</td>', '<td class="n">—</td>',
+                      '<td class="n">—</td>']
+        problem = (_group_problem(entry)
+                   if (not _is_ok_status(status) or not isinstance(summary, dict)) else "")
+        if not problem and isinstance(summary, dict):
+            problem = str(meta.get("summary_problem") or "").strip()
+        cells.append(f'<td class="sla">{html.escape(problem) if problem else "—"}</td>')
+        body.append("<tr>" + "".join(cells) + "</tr>")
+    return ('<div class="tablewrap"><table class="overview"><thead>' + head
+            + '</thead><tbody>' + "".join(body) + '</tbody></table></div>')
+
+
+def _group_detail_html(entry):
+    meta = entry.get("meta") or {}
+    summary = entry.get("summary")
+    group = entry.get("group")
+    status = _group_status(entry)
+    line = meta.get("line")
+    parts = [f'<h2 id="group-{html.escape(str(group))}">实验组 {html.escape(str(group))}'
+             + (f' <span class="muted">（原文件第 {html.escape(str(line))} 行）</span>'
+                if line is not None else "")
+             + f' <span class="badge {"ok" if _is_ok_status(status) else "bad"}">'
+             + f'{html.escape(status)}</span></h2>']
+    problem = _group_problem(entry)
+    if problem and (not _is_ok_status(status) or not isinstance(summary, dict)):
+        parts.append(f'<p class="bad-text">{html.escape(problem)}</p>')
+    if not isinstance(summary, dict):
+        params = meta.get("params") or {}
+        if params:
+            parts.append("<h3>组参数</h3>")
+            parts.append(_params_grid(params, meta))
+        return "".join(parts)
+
+    table = _Table(summary)
+    measured = _measured_concurrency(summary, table)
+    parts.append(_kpis(summary, table))
+    parts.append("<h3>判定口径与负载形态</h3>")
+    parts.append(_context_grid(summary))
+    parts.append("<h3>探测阶梯</h3>")
+    parts.append(_ladder_table(table, measured, _ratio_min(summary)))
+
+    endpoint_labels, endpoint_data = _endpoint_rows(summary)
+    if len(endpoint_labels) > 1:
+        parts.append("<h3>命中率（按 metrics 端点）</h3>")
+        parts.append(_endpoint_table(summary, endpoint_labels, endpoint_data, "hbm",
+                                     "HBM 命中率（%）"))
+        if any("ext" in values for bucket in endpoint_data.values() for values in bucket.values()):
+            parts.append(_endpoint_table(summary, endpoint_labels, endpoint_data, "ext",
+                                         "External 命中率（%）"))
+
+    axes = sorted({_num(row.get("concurrency")) for row in table.rows
+                   if _num(row.get("concurrency")) is not None})
+    row_by_conc = {_num(row.get("concurrency")): row for row in table.rows}
+    charts = []
+    hit_series = [("hbm_hit_rate", "HBM", "#d97706")]
+    if any(_display_value(row, "ext_hit_rate") is not None for row in table.rows):
+        hit_series.append(("ext_hit_rate", "Ext", "#7c3aed"))
+    for title, unit, series in _CHARTS + [("命中率（HBM / Ext）", "%", hit_series)]:
+        chart = _svg_chart(title, unit, series,
+                           [(conc, row_by_conc[conc]) for conc in axes if conc in row_by_conc],
+                           table.thresholds, axes)
+        if chart:
+            charts.append(chart)
+    parts.append("<h3>趋势（x = 并发）</h3>")
+    if charts:
+        parts.append('<div class="charts">' + "".join(charts) + "</div>")
+    else:
+        parts.append('<p class="table-note">探测点不足 2 个，画不出趋势图。</p>')
+
+    degraded = summary.get("degraded_points") or []
+    warnings = summary.get("warnings") or []
+    if degraded or warnings:
+        parts.append("<h3>降级与警告</h3><ul class=notes>")
+        for item in degraded:
+            parts.append(f'<li>降级点 c={html.escape(str(item.get("concurrency")))}：实测 '
+                         f'{html.escape(str(item.get("measured_concurrency")))}'
+                         f'（{html.escape(str(item.get("measured_concurrency_ratio")))}）——'
+                         f'{html.escape(str(item.get("reason") or ""))}</li>')
+        for item in warnings:
+            parts.append(f"<li>警告：{html.escape(str(item))}</li>")
+        parts.append("</ul>")
+    return "".join(parts)
+
+
+def write_multi_html(out, groups, meta):
+    """多组对比报告：结论速览 + 逐组结论卡/SLA/最大并发/阶梯明细/趋势（自包含）。"""
+    status = str(meta.get("status") or "").strip()
+    if status in ("", "unknown"):
+        if groups:
+            status = ("succeeded" if any(_is_ok_status(_group_status(entry))
+                                         for entry in groups) else "failed")
+        else:
+            status = "failed"
+    ok_count = sum(1 for entry in groups if _is_ok_status(_group_status(entry)))
+    failed_count = len(groups) - ok_count
+    tool = ""
+    for entry in groups:
+        if isinstance(entry.get("summary"), dict) and entry["summary"].get("tool"):
+            tool = str(entry["summary"].get("tool"))
+            break
+    elapsed = _num(meta.get("duration_ms"))
+    parts = [f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aisbench-sla · SLA 搜索报告（多组）</title>
+<style>{_STYLE}</style></head><body><main>"""]
+    parts.append("<h1>aisbench-sla · SLA 搜索报告</h1>")
+    parts.append(
+        f'<p><span class="badge {"ok" if _is_ok_status(status) else "bad"}">'
+        f'{html.escape(status)}</span> '
+        f'<span class="muted">task={html.escape(str(meta.get("task_id") or "local"))} · '
+        f'runner v{html.escape(str(meta.get("runner_version") or "?"))} · '
+        f'tool {html.escape(tool or "?")} · '
+        f'实验组 {len(groups)}（成功 {ok_count} / 失败 {failed_count}）'
+        + (f' · 总耗时 {_fmt(elapsed / 1000.0)} s' if elapsed is not None else "")
+        + '</span></p>')
+    reason = str(meta.get("reason") or "").strip()
+    if reason:
+        parts.append(f'<p class="muted">结论：{html.escape(reason)}</p>')
+    if str(meta.get("code") or "").strip():
+        parts.append(f'<p class="bad-text">错误码：{html.escape(str(meta.get("code")))}</p>')
+
+    parts.append("<h2>结论速览</h2>")
+    parts.append('<div class="kpis">'
+                 f'<div class="kpi"><span class="kpi-label">实验组</span>'
+                 f'<span class="kpi-value">{len(groups)} 组</span>'
+                 f'<span class="kpi-hint">每行一个独立实验组，组号按数据行 1-based</span></div>'
+                 f'<div class="kpi"><span class="kpi-label">成功 / 失败</span>'
+                 f'<span class="kpi-value">{ok_count} / {failed_count}</span>'
+                 f'<span class="kpi-hint">至少一组成功即整体 succeeded，失败组写入 notes</span></div>'
+                 f'<div class="kpi"><span class="kpi-label">总体状态</span>'
+                 f'<span class="kpi-value">{html.escape(status)}</span>'
+                 f'<span class="kpi-hint">各组明细见下方。</span></div>'
+                 '</div>')
+    parts.append(_group_overview_table(groups))
+    parts.append('<p class="table-note">一行 = 一个实验组；最大可行并发（实测）只取实测并发达标'
+                 '（≥ 目标 80%）的 PASS 点；最大可行并发（配置）是工具口径。'
+                 '同一份横比数据也以 CSV 给出：<a href="result.csv">result.csv</a>'
+                 '（开头有 group 列，一行 = 组 × 探测点）。</p>')
+    for entry in groups:
+        parts.append(_group_detail_html(entry))
+    parts.append('<footer>数据来源：各组 tool 的 sla_summary.json 与 run.sh 的 group.json，'
+                 '由 report.py 渲染；本报告为自包含 HTML（无外部依赖），可直接归档或分享。</footer>')
+    parts.append("</main></body></html>")
+    path = os.path.join(out, "result.html")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("".join(parts))
+    return path
+
+
 def _csv_columns(table):
+    return _csv_columns_from(table.columns)
+
+
+def _csv_columns_from(columns_in):
     """→ [(key, 表头)]：与阶梯表同序，命中率列名带 _pct 以免和 sla_points.csv（0~1）混淆。"""
     columns = []
-    for key, _label in table.columns:
+    for key, _label in columns_in:
         if key == "concurrency":
             columns.append(("concurrency", "concurrency"))
             columns.append(("kind", "kind"))
@@ -675,42 +1016,70 @@ def _csv_number(value):
 
 
 def write_result_csv(out, summary):
+    """旧接口（单组）：写 result.csv；实际走 write_result_csv_groups。"""
+    return write_result_csv_groups(out, [{"group": 1, "summary": summary}])
+
+
+def write_result_csv_groups(out, groups):
     """→ 写出的 result.csv 路径；没有探测点时返回 None。
 
-    阶梯表的机器可读形态：列与 result.html 的阶梯表一一对应（同样的单位、同样的顺序），
-    一行 = 一个探测点、按并发升序。平台 CSV 页直接渲染它；工具的全列原始数据仍在
-    `sla_out/sla_points.csv`（含 warmup 点与全部统计量）。"""
-    table = _Table(summary)
-    if not table.rows:
+    多组聚合 CSV：**开头固定一列 group**，其余列与 result.html 的阶梯表同列同序；
+    一行 = 组 × 探测点（按组号、并发升序）。不同组的 SLA 额外列取并集（先出现先排），
+    因此多组可以在同一张表里横向比较。平台 CSV 页直接渲染它；工具的全列原始数据仍在
+    各组 `sla_out/g<组>/sla_points.csv`（含 warmup 点与全部统计量）。
+    """
+    tables = []
+    column_order = []
+    seen = set()
+    for entry in groups or []:
+        summary = entry.get("summary") if isinstance(entry, dict) else None
+        if not isinstance(summary, dict):
+            continue
+        table = _Table(summary)
+        if not table.rows:
+            continue
+        try:
+            group = int(entry.get("group") or (len(tables) + 1))
+        except (TypeError, ValueError):
+            group = len(tables) + 1
+        tables.append((group, table))
+        for key, label in table.columns:
+            if key not in seen:
+                seen.add(key)
+                column_order.append((key, label))
+    if not tables:
         return None
-    columns = _csv_columns(table)
+    columns = _csv_columns_from(column_order)
     path = os.path.join(out, "result.csv")
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
-        writer.writerow([header for _key, header in columns])
-        for row in sorted(table.rows, key=lambda p: _num(p.get("concurrency")) or 0):
-            line = []
-            for key, _header in columns:
-                if key == "degraded":
-                    line.append("true" if row.get("degraded") else "false")
-                elif key == "reason":
-                    line.append(str(row.get("reason") or ""))
-                elif key == "verdict":
-                    line.append(str(row.get("verdict") or ""))
-                elif key == "kind":
-                    line.append(str(row.get("kind") or ""))
-                elif key == "measured_concurrency_ratio":
-                    ratio = _num(row.get("measured_concurrency_ratio"))
-                    line.append("" if ratio is None else round(ratio, 3))
-                else:
-                    value = _display_value(row, key)
-                    line.append("" if value is None else _csv_number(value))
-            writer.writerow(line)
+        writer.writerow(["group"] + [header for _key, header in columns])
+        for group, table in tables:
+            for row in sorted(table.rows, key=lambda p: _num(p.get("concurrency")) or 0):
+                line = [group]
+                for key, _header in columns:
+                    if key == "degraded":
+                        line.append("true" if row.get("degraded") else "false")
+                    elif key == "reason":
+                        line.append(str(row.get("reason") or ""))
+                    elif key == "verdict":
+                        line.append(str(row.get("verdict") or ""))
+                    elif key == "kind":
+                        line.append(str(row.get("kind") or ""))
+                    elif key == "measured_concurrency_ratio":
+                        ratio = _num(row.get("measured_concurrency_ratio"))
+                        line.append("" if ratio is None else round(ratio, 3))
+                    else:
+                        value = _display_value(row, key)
+                        line.append("" if value is None else _csv_number(value))
+                writer.writerow(line)
     return path
 
 
 def _main(argv=None):
-    """CLI：report.py --summary sla_summary.json --out <AG_OUTPUT_DIR>。
+    """CLI：report.py --groups-root sla_out --out <AG_OUTPUT_DIR>
+    或旧用法 report.py --summary sla_summary.json --out <AG_OUTPUT_DIR>
+    （--summary 可重复：按出现顺序作为组 1..N）。
 
     元信息走环境变量（AG_STATUS/AG_CODE/AG_REASON/AG_TASK_ID/AG_ATTEMPT/
     AG_RUNNER_SEQ/AG_RUNNER_VERSION/AG_DURATION_MS），由 run.sh 注入。
@@ -718,18 +1087,37 @@ def _main(argv=None):
     import argparse
 
     parser = argparse.ArgumentParser(description="sla_summary.json → result.html + result.csv")
-    parser.add_argument("--summary", required=True)
+    parser.add_argument("--summary", action="append", default=[],
+                        help="单组旧用法；可重复，出现顺序即组号")
+    parser.add_argument("--groups-root", default="",
+                        help="run.sh 的 sla_out 根（读取 g<组>/group.json + sla_summary.json）")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
-    with open(args.summary, "r", encoding="utf-8") as handle:
-        summary = json.load(handle)
+    if not args.summary and not args.groups_root:
+        parser.error("至少需要 --summary 或 --groups-root")
     meta = {
         "status": os.environ.get("AG_STATUS", "unknown"),
         "task_id": os.environ.get("AG_TASK_ID", "local"),
         "runner_version": os.environ.get("AG_RUNNER_VERSION", "unknown"),
+        "reason": os.environ.get("AG_REASON", ""),
+        "code": os.environ.get("AG_CODE", ""),
     }
-    path = write_result_html(args.out, summary, meta)
-    csv_path = write_result_csv(args.out, summary)
+    duration = os.environ.get("AG_DURATION_MS", "").strip()
+    if duration:
+        try:
+            meta["duration_ms"] = int(duration)
+        except ValueError:
+            pass
+    if args.groups_root:
+        groups = _load_groups_from_root(args.groups_root, args.out)
+    else:
+        groups = _load_groups_from_summaries(args.summary)
+    if len(groups) == 1 and isinstance(groups[0].get("summary"), dict):
+        # 单组保持 0.7.0 以来的旧报告版式（旧单测也锁这个版式）。
+        path = write_result_html(args.out, groups[0]["summary"], meta)
+    else:
+        path = write_multi_html(args.out, groups, meta)
+    csv_path = write_result_csv_groups(args.out, groups)
     print(f"[runner] result.html: {path}")
     print(f"[runner] result.csv: {csv_path or '（没有探测点，未产出）'}")
     return 0

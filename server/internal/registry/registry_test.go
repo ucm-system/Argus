@@ -200,6 +200,15 @@ func TestParseRejectsBrokenManifests(t *testing.T) {
 		{name: "input_view on jsonl", mutate: func(m string) string {
 			return m + "input_view: uc-stack-v3\n"
 		}, path: "input_view"},
+		{name: "bad input_cardinality", mutate: func(m string) string {
+			return m + "input_cardinality: many\n"
+		}, path: "input_cardinality"},
+		{name: "input_cardinality on yaml", mutate: func(m string) string {
+			m = strings.Replace(m, "input_format: jsonl", "input_format: yaml", 1)
+			m = strings.Replace(m, "parameters:\n  - name: dataset\n    type: string\n    required: true\n    description: 数据集路径\n",
+				"parameters: []\n", 1)
+			return m + "input_cardinality: single\n"
+		}, path: "input_cardinality"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -531,6 +540,37 @@ func TestValidateInput(t *testing.T) {
 	yamlSpec := domain.RunnerSpec{InputFormat: domain.InputFormatYAML}
 	if issues := ValidateInput(yamlSpec, "a: 1\n"); len(issues) != 0 {
 		t.Fatalf("yaml 输入应只做语法校验: %v", issues)
+	}
+}
+
+func TestInputCardinalityValidation(t *testing.T) {
+	// 缺省 = multi（保留既有多行语义）。
+	spec, err := Parse([]byte(validManifest))
+	if err != nil {
+		t.Fatalf("缺省 input_cardinality 应通过: %v", err)
+	}
+	if spec.InputCardinality != domain.InputCardinalityMulti {
+		t.Fatalf("缺省 InputCardinality = %q，期望 multi", spec.InputCardinality)
+	}
+	multiLine := "{\"dataset\":\"/a\"}\n{\"dataset\":\"/b\"}\n"
+	if issues := ValidateInput(spec, multiLine); len(issues) != 0 {
+		t.Fatalf("缺省 multi 应接受多行: %v", issues)
+	}
+
+	// 显式 single：解析成功，提交校验对第二条记录报 TOO_MANY_RECORDS。
+	singleSpec, err := Parse([]byte(validManifest + "input_cardinality: single\n"))
+	if err != nil {
+		t.Fatalf("input_cardinality: single 应通过: %v", err)
+	}
+	if singleSpec.InputCardinality != domain.InputCardinalitySingle {
+		t.Fatalf("InputCardinality = %q", singleSpec.InputCardinality)
+	}
+	if issues := ValidateInput(singleSpec, "{\"dataset\":\"/a\"}\n"); len(issues) != 0 {
+		t.Fatalf("single 单条应通过: %v", issues)
+	}
+	issues := ValidateInput(singleSpec, multiLine)
+	if len(issues) != 1 || issues[0].Code != domain.IssueCodeTooManyRecords || issues[0].Line != 2 {
+		t.Fatalf("single 多行应报 TOO_MANY_RECORDS@2: %v", issues)
 	}
 }
 

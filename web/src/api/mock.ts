@@ -88,6 +88,7 @@ import type {
   ImageTags,
   ImageTree,
   ImageTreeNode,
+  InputCardinality,
   SubmitResult,
   Task,
   TaskDetail,
@@ -331,6 +332,8 @@ function runnerWire(input: {
   on_failure: 'continue' | 'abort_task'
   exclusive: boolean
   input_format: 'jsonl' | 'yaml' | 'text'
+  /** JSONL 输入的记录基数声明（仅 jsonl 有意义）；缺省 / 旧数据按 multi */
+  input_cardinality?: InputCardinality
   /** YAML runner 的结构化视图声明（D-90）；缺省 = 不挂载 */
   input_view?: 'uc-stack-v3'
   placeholder: string
@@ -350,6 +353,7 @@ function runnerWire(input: {
     // exec form 数组（D-66）：平台 exec 该数组、argv 恒空
     entry: ['/runner/run.sh'],
     input_format: input.input_format,
+    input_cardinality: input.input_cardinality,
     input_view: input.input_view,
     image: `registry.dev.huawei.com/argus/${input.name}:${input.version}`,
     resources: { cpu: '4', memory: '16Gi', gpu: { resource: 'nvidia.com/gpu', count: 0 } },
@@ -447,6 +451,7 @@ const RUNNERS: RunnerWire[] = [
     on_failure: 'abort_task',
     exclusive: false,
     input_format: 'jsonl',
+    input_cardinality: 'single',
     placeholder: '{"url":"http://10.0.0.10:8000/v1","model_name":"Qwen3-32B","model_path":"/models/Qwen3-32B"}',
     parameters: [
       { name: 'url', type: 'string', required: true, description: 'OpenAI 兼容 base URL（scheme://host:port/v1）' },
@@ -473,6 +478,7 @@ const RUNNERS: RunnerWire[] = [
     on_failure: 'abort_task',
     exclusive: false,
     input_format: 'jsonl',
+    input_cardinality: 'single',
     placeholder: '{}',
     parameters: [
       { name: 'url', type: 'string', required: false, description: 'OpenAI 兼容基地址；缺省用 AG_ENDPOINT_URL（chart 内置 mock-llm）' },
@@ -498,6 +504,7 @@ const RUNNERS: RunnerWire[] = [
     on_failure: 'abort_task',
     exclusive: false,
     input_format: 'jsonl',
+    input_cardinality: 'single',
     placeholder: '{}',
     parameters: [],
     exports: [],

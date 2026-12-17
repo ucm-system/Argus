@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import copy
 import io
 import json
 import os
@@ -104,6 +105,69 @@ def run_report(out_dir, summary, env_extra=None):
     })
     env.update(env_extra or {})
     result = subprocess.run([sys.executable, REPORT, "--summary", summary_path,
+                             "--out", out_dir],
+                            capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    return os.path.join(out_dir, "result.html")
+
+
+def run_report_multi(out_dir, summaries, env_extra=None):
+    """旧 CLI 的可重复 --summary：出现顺序 = 组号 1..N。"""
+    env = dict(os.environ)
+    env.update({
+        "AG_STATUS": "succeeded", "AG_CODE": "", "AG_REASON": "",
+        "AG_TASK_ID": "t-test-multi", "AG_ATTEMPT": "2", "AG_RUNNER_SEQ": "3",
+        "AG_RUNNER_VERSION": "0.8.5", "AG_DURATION_MS": "45000",
+    })
+    env.update(env_extra or {})
+    arguments = []
+    for index, summary in enumerate(summaries, 1):
+        path = os.path.join(out_dir, "summary-g%d.json" % index)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(summary, handle, ensure_ascii=False)
+        arguments += ["--summary", path]
+    result = subprocess.run([sys.executable, REPORT] + arguments
+                            + ["--out", out_dir],
+                            capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    return os.path.join(out_dir, "result.html")
+
+
+def run_report_groups_root(out_dir, entries, env_extra=None):
+    """run.sh 的新 CLI：--groups-root sla_out（读 g<组>/group.json + summary）。"""
+    env = dict(os.environ)
+    env.update({
+        "AG_STATUS": "succeeded", "AG_CODE": "", "AG_REASON": "",
+        "AG_TASK_ID": "t-test-root", "AG_ATTEMPT": "1", "AG_RUNNER_SEQ": "1",
+        "AG_RUNNER_VERSION": "0.8.5", "AG_DURATION_MS": "30000",
+    })
+    env.update(env_extra or {})
+    sla_root = os.path.join(out_dir, "sla_out")
+    for entry in entries:
+        directory = os.path.join(sla_root, "g%d" % entry["group"])
+        os.makedirs(directory, exist_ok=True)
+        if entry.get("summary") is not None:
+            with open(os.path.join(directory, "sla_summary.json"), "w",
+                      encoding="utf-8") as handle:
+                json.dump(entry["summary"], handle, ensure_ascii=False)
+        meta = {
+            "group": entry["group"], "line": entry.get("line", entry["group"]),
+            "params": entry.get("params", {"sla": ["ttft.avg:1200"],
+                                           "work_path": "/tmp/aisbench-ws"}),
+            "rc": entry.get("rc", 0),
+            "status": entry.get("status", "succeeded"),
+            "code": entry.get("code", ""),
+            "reason": entry.get("reason", "工具退出码 0：已得到 SLA 搜索结论"),
+            "retryable": False, "exit_code": 0, "duration_ms": 100,
+            "summary": "sla_out/g%d/sla_summary.json" % entry["group"],
+            "summary_valid": entry.get("summary_valid", entry.get("summary") is not None),
+            "summary_problem": entry.get("summary_problem", ""),
+            "tool_version": "0.7.0",
+            "effective_work_path": "/tmp/aisbench-ws/argus-g%d" % entry["group"],
+        }
+        with open(os.path.join(directory, "group.json"), "w", encoding="utf-8") as handle:
+            json.dump(meta, handle, ensure_ascii=False)
+    result = subprocess.run([sys.executable, REPORT, "--groups-root", sla_root,
                              "--out", out_dir],
                             capture_output=True, text=True, env=env)
     assert result.returncode == 0, result.stderr
@@ -218,6 +282,74 @@ class ReportTests(unittest.TestCase):
         doc = io.open(path, encoding="utf-8").read()
         self.assertNotIn("<svg ", doc)
         self.assertIn("探测点不足 2 个", doc)
+
+    def test_multi_group_report_and_csv(self):
+        """多组对比：结论速览 + 按组阶梯/关键指标；CSV 开头 group 列且可横比。"""
+        second = copy.deepcopy(FIXTURE_SUMMARY)
+        second["sla"] = {"ttft_avg_ms": 800, "tpot_avg_ms": 20}
+        second["sla_labels"] = ["TTFT avg ≤ 800ms", "TPOT avg ≤ 20ms"]
+        second["max_ok_concurrency"] = 2
+        second["max_ok_concurrency_measured"] = 2
+        second["sla_max_concurrency"] = 2
+        for point in second["points"]:
+            point["ttft_avg_ms"] = 80.0
+            point["tpot_p90_ms"] = 9.0
+        path = run_report_multi(self.root, [FIXTURE_SUMMARY, second])
+        doc = io.open(path, encoding="utf-8").read()
+        self.assertNotIn("<script", doc)
+        self.assertNotIn('src="http', doc)
+        self.assertNotIn('href="http', doc)
+        self.assertIn("结论速览", doc)
+        self.assertIn("实验组 1", doc)
+        self.assertIn("实验组 2", doc)
+        self.assertIn("TTFT avg ≤ 1200ms", doc)
+        self.assertIn("TTFT avg ≤ 800ms", doc)
+        self.assertIn("最大可行并发（实测口径）", doc)
+        self.assertIn("探测阶梯", doc)
+        self.assertIn("趋势（x = 并发）", doc)  # 多组同样有趋势章节
+        # 两组的探测阶梯都在（4 点 × 2 组），不是只有最后一组
+        self.assertGreaterEqual(len(re.findall(r'<span class="v-(?:pass|fail)">', doc)), 8)
+        csv_path = os.path.join(self.root, "result.csv")
+        self.assertTrue(os.path.isfile(csv_path), "多组 result.csv 没生成")
+        with open(csv_path, newline="", encoding="utf-8") as handle:
+            reader = __import__("csv").DictReader(handle)
+            self.assertEqual(reader.fieldnames[0], "group", "group 必须是第一列")
+            rows = list(reader)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(rows[0]["group"], "1")
+        self.assertEqual(rows[4]["group"], "2")
+        self.assertEqual([row["concurrency"] for row in rows[:4]],
+                         ["1", "2", "4", "8"])
+        self.assertEqual([row["concurrency"] for row in rows[4:]],
+                         ["1", "2", "4", "8"])
+        self.assertEqual(rows[4]["ttft_avg_ms"], "80")
+
+    def test_groups_root_includes_failed_group(self):
+        """run.sh 的 --groups-root：失败组也在报告里，且列明错误码/原因/参数。"""
+        second = {"sla": ["ttft.avg:1"], "work_path": "/tmp/aisbench-ws",
+                  "input_len": 64, "max": 8}
+        path = run_report_groups_root(self.root, [
+            {"group": 1, "summary": FIXTURE_SUMMARY,
+             "params": {"sla": ["ttft.avg:1200"], "work_path": "/tmp/aisbench-ws"}},
+            {"group": 2, "summary": None, "status": "failed", "rc": 1,
+             "code": "RUNNER_NONZERO_EXIT", "reason": "工具退出码 1：执行失败",
+             "summary_valid": False, "line": 3, "params": second},
+        ])
+        doc = io.open(path, encoding="utf-8").read()
+        self.assertNotIn("<script", doc)
+        self.assertIn("结论速览", doc)
+        self.assertIn("实验组 1", doc)
+        self.assertIn("实验组 2", doc)
+        self.assertIn("原文件第 3 行", doc)
+        self.assertIn("RUNNER_NONZERO_EXIT", doc)
+        self.assertIn("工具退出码 1：执行失败", doc)
+        self.assertIn("组参数", doc)
+        self.assertIn("ttft.avg:1", doc)
+        csv_path = os.path.join(self.root, "result.csv")
+        with open(csv_path, newline="", encoding="utf-8") as handle:
+            rows = list(__import__("csv").DictReader(handle))
+        self.assertEqual({row["group"] for row in rows}, {"1"},
+                         "失败组没有探测点，不应伪造 CSV 行")
 
 
 if __name__ == "__main__":

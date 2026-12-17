@@ -6,17 +6,33 @@ set -o pipefail 下稳定触发 SIGPIPE(141)，而不是靠调度运气。
 """
 import argparse
 import json
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODELS = ["stub-first-model"] + [
     f"stub-extra-{i:04d}-" + ("x" * 64) for i in range(1, 2048)
 ]
+MODELS_REQUESTS = 0
+COUNTER_LOCK = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        global MODELS_REQUESTS
         path = self.path.split("?", 1)[0].rstrip("/")
+        if path == "/__requests":
+            with COUNTER_LOCK:
+                count = MODELS_REQUESTS
+            body = json.dumps({"models": count}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path in ("/v1/models", "/models"):
+            with COUNTER_LOCK:
+                MODELS_REQUESTS += 1
             body = json.dumps(
                 {"object": "list", "data": [{"id": m, "object": "model"} for m in MODELS]}
             ).encode("utf-8")

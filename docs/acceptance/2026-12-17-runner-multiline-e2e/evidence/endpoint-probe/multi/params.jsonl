@@ -1,0 +1,4 @@
+{"wait_timeout_seconds":5,"retry_interval_seconds":1,"max_tokens":2,"stream":false}
+
+# 第二组空对象：全部走自己的缺省 600/15/1/true
+{}

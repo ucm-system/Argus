@@ -26,6 +26,26 @@
 本 Runner 只做「封装 + 归一化」：跑工具、把结论映射成 `result.json`（附录 A）、把工具产物留在
 `/workspace/output/sla_out/`。它**不改**工具算法，也不判定「结果好不好」——达标与否由下游消费指标。
 
+## 多行输入（0.8.5 起）：每行 = 一个独立实验组
+
+输入 JSONL 的**每一个非空、非 `#` 注释行是一个独立实验组**（仍是“一行一个完整 JSON 对象”）。组号按数据行 1-based，报错同时给原文件行号和组号。各组进入前重置全部业务变量，**不跨行继承标量、不跨行累加 `sla` / `metrics_info` 数组**；每行都要自带自己的 `sla` 与 `work_path`。`--url` / `--model_name` / `--model_path` 仍是全局公共参数。
+
+开跑前先整体预检所有行：JSON 合法、是对象、白名单字段、逐行必填、类型/范围（如并发/点数为正整数、`start ≤ max`、`repeat_rate` 在 0~100%）、`dataset_type` / `prefix_warmup` 枚举、`metrics_info` 与 SLA 约束语法。**任一行非法**就写 `result.json`（`status=failed, error.code=VALIDATION_ERROR`，消息带“输入第 N 行（组 M）”），`exit 2`，不执行任何组。空输入（空文件/只有注释）保持原有必填校验行为。
+
+执行与产物按组隔离：
+
+```text
+<OUT>/sla_out/g<组>/
+├── group.json          # 组参数、行号、rc、status、code/reason、duration_ms、有效 work_path
+├── sla_summary.json    # 该组的工具结论（各自独立跑一次 sla_search）
+├── sla_points.csv / run.log / aisbench_all.log / points/**
+└── datasets/**         # 未显式给 dataset_path 时，工具默认写本组 output_dir 下
+```
+
+显式 `work_path` 仍先做存在 + 可写预检，但工具实际使用每组派生的 `<work_path>/argus-g<组>`：临时模型配置、数据集挂载、影子源码根互不覆盖，组结束删除该组临时模型配置。`dataset_path` 显式给定时仍按调用方语义共享（工具按 workload 签名缓存，各组顺序执行）；未给时随本组 `output_dir` 隔离。
+
+组间容错与聚合：一组工具退出码 1/2/3、超时、摘要缺失/损坏/dry-run 或 `work_path` 不可写，只记该组失败并继续后续组。**至少一组**工具退出码 0 且摘要有效 → 整体 `status=succeeded`、`error=null`、`exit 0`，失败组写进 `notes`；全部组失败 → `status=failed`、`exit 1`，错误码按优先级取 `RUNNER_NONZERO_EXIT > RESULT_INVALID > SLA_PRECHECK_FAILED > SLA_NO_FEASIBLE_CONCURRENCY`。`result.json.metrics` 只汇总成功组，所有 metric 的 `labels.group` 是 1-based 整数（**单组也加**），原有 `scope`/`concurrency`/`endpoint` 等维度保留，因此跨组同名同指标不会撞键。单组 `workload` 保持旧键；多组增加 `group_count` 与 `groups[]`（每组参数、有效 work_path、状态/错误码、结论并发）。
+
 ## ⚠️ 硬警告：并发点可能根本没被压满
 
 这不是「调优建议」，是**结论有效性**的前提，配置错了会得到一个看起来合理、其实什么也没测出来的数。
@@ -97,6 +117,8 @@ aisbench-sla/
 │   ├── smoke.sh           # 容器内冒烟（**唯一入口**）：成功路径 + 退出码 2/3 + 凭据零泄漏
 │   ├── Dockerfile.stub    # 离线冒烟用的 stub 镜像（python slim + tool/tests/stub_aisbench.py）
 │   ├── test_result_mapping.py  # summary fixture → result.json 映射（降级/正常/全降级）
+│   ├── test_report.py     # sla_summary → result.html / result.csv（单组 + 多组对比）
+│   ├── test_multiline_jsonl.py # 宿主端到端：多行 JSONL 每行一组、失败组不吞成功组
 │   ├── validate_result_schema.py  # result.json 按 openapi Result schema 校验（含 ErrorCode）
 │   └── fixtures/smoke_dataset.jsonl   # 8 行 × 512 字符（stub 估 ~128 token）
 └── README.md
@@ -134,14 +156,14 @@ aisbench-sla/
 | `metrics_info` | `--metrics-info`（JSON 数组） | 命中率采集端点：**PD 分离时填各 P 节点**（完整 URL，如 `http://10.3.4.1:8090/metrics`；host:port 也接受）。逐端点 + 合计都上报。缺省用被测服务 host:port；旧的 `pods` 字段仍兼容，同时给时以 `metrics_info` 为准 |
 | `dataset` | `--dataset` | 现成数据集 jsonl（跳过生成、跳过 tokenizer） |
 | `dataset_path` | `--dataset-path` | 生成数据集落盘目录 |
-| `work_path` | `--work-path` | ais_bench 的工作根，**必须存在且可写**（工具往里写模型配置与数据集软链）。平台上必须落在 `/tmp` 下；不可写时直接 failed + `RUNNER_NONZERO_EXIT` |
+| `work_path` | `--work-path <work_path>/argus-g<组>` | ais_bench 的工作根，**必须存在且可写**（工具往里写模型配置与数据集软链）。平台上必须落在 `/tmp` 下；不可写时该组 failed + `RUNNER_NONZERO_EXIT`（其他组继续）。Runner 先预检原 `work_path`，再为每组派生独立子目录 `argus-g<组>`，避免多组临时文件互相覆盖 |
 | `aisbench_cmd` | `--aisbench-cmd` | 替换 ais_bench 命令（可带参数） |
 | `aisbench_extra_args` | `--aisbench-extra-args` | 追加到 ais_bench 命令末尾 |
 | `point_timeout` | `--point-timeout` | 单点超时秒数（0 = 不限） |
 | `prefix_warmup` | `--prefix-warmup` | `per-point` / `once` / `none` |
 | `no_stream` | `--no-stream` | true 时不实时打印 ais_bench 输出（仍落盘） |
 | 环境变量 `ENDPOINT_API_KEY` | **工具直接读同名环境变量**（`sla_tool/config.py` 的 `normalize()`） | 凭据**只走环境变量**（§12.4）：`run.sh` 不把它拼进 argv（容器里 `ps` 看不到），日志只出现 `--api-key ***` 这种打码形态；工具把 ais_bench 模型配置写成读该变量的表达式，**明文 key 不落盘**，退出时临时配置还会被删掉 |
-| （Runner 固定追加） | `--output-dir <OUT>/sla_out --no-color --no-banner` | 产物目录固定、禁颜色、禁启动横幅 |
+| （Runner 固定追加） | `--output-dir <OUT>/sla_out/g<组> --no-color --no-banner` | 按组隔离产物目录、禁颜色、禁启动横幅 |
 
 **没有映射的参数**（工具里存在但本 Runner 未建模）：`--config`、`--pods`（用 `metrics_info` 代替）、`--npu-num`、`--length_mean/std/min/max`、
 `--gsm8k-source`、`--test-type`、`--enable-think`、`--reset-cache`、`--seed-per-point`/`--no-seed-per-point`、
@@ -160,8 +182,9 @@ aisbench-sla/
    去重新生成数据集（要 transformers）。复用同一份数据集的代价是各点命中率会逐点饱和，工具会在
    `warnings` 里明说（本 Runner 把它写进 `result.json.notes`）。
 3. 未传的数值字段不进工具 argv，由工具用自己的默认值（与 `runner.yaml` 的 `default` 一致）。
-4. **开跑前清空 `<OUT>/sla_out`**、退出时删掉 `<work_path>/ais_bench/…/vllm_api_chat_temp.py`
-   （生成的临时模型配置，本身不含凭据）——本地复用同一个输出目录时不会读到上次的残留。
+4. **开跑前清空 `<OUT>/sla_out`**；每组退出/结束删掉该组 `<work_path>/argus-g<组>/ais_bench/…/vllm_api_chat_temp.py`
+   （生成的临时模型配置，本身不含凭据），临时组参数目录在 EXIT 时清理——本地复用同一个输出目录、
+   多组共用同一个 `work_path` 都不会读到上次/别组的残留。
 
 ## 退出码与 result.json 映射
 
@@ -180,9 +203,9 @@ SLA 搜索天然是多点数据（预检 + 指数阶梯 + 二分），平台长�
 | 观察面 | 给谁 | 内容 |
 |---|---|---|
 | `result.json` | 平台 / 下游 | 附录 A 长表：`sla_max_concurrency`、`output_throughput`、选中点的 `ttft`/`tpot`/`hit_rate`、`probes_total` |
-| `result.html` | **人**（默认打开） | 结论卡 → 判定口径 + 负载形态 → 探测阶梯（**阈值印在表头、越线标红**，HBM / 外部命中率两列）→ 趋势图（x = 并发、阈值虚线、FAIL 红圈、命中率画 HBM+Ext）→ 降级与警告 |
-| `result.csv` | 横比 / 二次处理 | 与阶梯表同列同序，一行 = 一个探测点（按并发升序）；命中率为百分数（`hbm_hit_rate_pct` / `ext_hit_rate_pct`） |
-| `sla_out/sla_points.csv` | 现场排查 | 工具原生全列（含 warmup 点与全部统计量），本 Runner 不改写 |
+| `result.html` | **人**（默认打开） | 多组对比：**结论速览**总表（各组状态/SLA/最大并发/吞吐/探测点/失败原因）→ 按组：结论卡 → 判定口径 + 负载形态 → 探测阶梯（**阈值印在表头、越线标红**，HBM / 外部命中率两列）→ 趋势图（x = 并发、阈值虚线、FAIL 红圈、命中率画 HBM+Ext）→ 降级与警告。单组时保持 0.7.0 的旧版式 |
+| `result.csv` | 横比 / 二次处理 | **开头固定 `group` 列**，其余与阶梯表同列同序；一行 = 组 × 一个探测点（按组号、并发升序）；不同组的 SLA 额外列取并集；命中率为百分数（`hbm_hit_rate_pct` / `ext_hit_rate_pct`） |
+| `sla_out/g<组>/sla_points.csv` | 现场排查 | 该组工具原生全列（含 warmup 点与全部统计量），本 Runner 不改写 |
 
 > 0.7.0 之前只有 html + json，而 html 把 SLA 阈值放在一张独立表里、阶梯表只有裸数字（也没有外部命中率），
 > 趋势图的 x 又是**探测顺序**（预检 → ×2 → 二分，二分点会往回跳）——读者要来回对照，
@@ -192,14 +215,16 @@ SLA 搜索天然是多点数据（预检 + 指数阶梯 + 二分），平台长�
 
 | 场景 | Runner exit | `result.json.status` | `error.code` |
 |---|---|---|---|
-| 工具退出码 `0`（找到可行并发；含到上限仍达标的 `max_unbounded`） | `0` | `succeeded` | — |
+| 单组工具退出码 `0`（找到可行并发；含到上限仍达标的 `max_unbounded`） | `0` | `succeeded` | — |
+| 多组中至少一组工具退出码 `0` 且摘要有效（其他组失败） | `0` | `succeeded` | —（失败组进 `notes`） |
 | 工具退出码 `2`（预检：并发=1 就不达标） | `1` | `failed` | `SLA_PRECHECK_FAILED` |
 | 工具退出码 `3`（没有任何并发点达标） | `1` | `failed` | `SLA_NO_FEASIBLE_CONCURRENCY` |
 | 工具退出码 `1`（参数/执行错误，如缺 `--sla`、`--work-path` 不存在、ais_bench 起不来） | `1` | `failed` | `RUNNER_NONZERO_EXIT` |
 | 工具被信号终止 / OOM / 解释器缺失 | `1` | `failed` | `RUNNER_NONZERO_EXIT` |
 | 工具退出码 `0` 但 `sla_summary.json` **缺失/损坏/空/没有 points**，或只做了 dry-run | `1` | `failed` | `RESULT_INVALID` |
-| `--work_path` 不存在且建不了、或存在但不可写 | `1` | `failed` | `RUNNER_NONZERO_EXIT` |
-| 本脚本参数错误（未知参数、缺 `--url`/`--sla`/`--work_path`、类型不对、`--help`） | `2` | `failed` | `VALIDATION_ERROR` |
+| 某组 `--work_path` 不存在且建不了、或存在但不可写（其他组继续） | 有成功组 `0`，全失败 `1` | 同上 | `RUNNER_NONZERO_EXIT`（该组） |
+| 多组全部失败（混合错误码时按优先级选） | `1` | `failed` | `RUNNER_NONZERO_EXIT > RESULT_INVALID > SLA_PRECHECK_FAILED > SLA_NO_FEASIBLE_CONCURRENCY` |
+| 本脚本参数/输入预检错误（未知参数、任一行缺字段/类型不对/非法 SLA，消息带行号+组号，`--help`） | `2` | `failed` | `VALIDATION_ERROR` |
 
 > 「摘要损坏」这一行不是理论情况：以前只检查文件是否存在，`sla_summary.json` 被截断/写成空文件时
 > 会记成 `succeeded` + 0 指标，下游拿到一个「成功但没有结论」的 Task。0.4.0 起 `run.sh` 会真正
@@ -224,7 +249,7 @@ SLA 搜索天然是多点数据（预检 + 指数阶梯 + 二分），平台长�
 
 ## result.json 里的 metrics（从哪来）
 
-全部取自 `<OUT>/sla_out/sla_summary.json`（工具自己写的摘要，字段见 `tool/sla_tool/report.py`）。
+全部取自各组 `<OUT>/sla_out/g<组>/sla_summary.json`（工具自己写的摘要，字段见 `tool/sla_tool/report.py`）；只汇总整体成功组的指标，失败组不贡献。
 **取不到就不写**，并在 `notes` 说明缺了哪个、为什么——不编数。
 
 指标名只放**指标**：统计量与单位走 `statistic` / `unit`，维度走 `labels`（附录 A、`openapi.yaml`
@@ -232,12 +257,16 @@ SLA 搜索天然是多点数据（预检 + 指数阶梯 + 二分），平台长�
 
 | `metrics[].name` | 来源字段 | `unit` | `statistic` | `labels` |
 |---|---|---|---|---|
-| `sla_max_concurrency` | **实测并发达标**（实测/目标 ≥ 0.8）的 PASS 点里最大的 `concurrency` | `count` | `count` | `{"scope":"search"}` |
-| `output_throughput` | `throughput.peak.value`（最高输出吞吐；可能出现在不达标的点） | `tokens_per_s` | `max` | `{concurrency}` |
-| `ttft` | 选中点（上表那个并发点）的 `ttft_avg_ms` | `ms` | `mean` | `{concurrency}` |
-| `tpot` | 同上点的 `tpot_p90_ms` | `ms` | `p90` | `{concurrency}` |
-| `hit_rate` | 同上点的 `hbm_hit_rate × 100`（**有则给**：服务没暴露 `/metrics` 就没有） | `percent` | `mean` | `{concurrency}`；给了 `metrics_info` 时每个端点再各出一条，带 `endpoint="host:port"` |
-| `probes_total` | `points[]` 里 `kind != "warmup"` 的条数（预热不计入预算） | `count` | `count` | `{"scope":"search"}` |
+| `sla_max_concurrency` | **实测并发达标**（实测/目标 ≥ 0.8）的 PASS 点里最大的 `concurrency` | `count` | `count` | `{"scope":"search","group":N}` |
+| `output_throughput` | `throughput.peak.value`（最高输出吞吐；可能出现在不达标的点） | `tokens_per_s` | `max` | `{concurrency, group}` |
+| `ttft` | 选中点（上表那个并发点）的 `ttft_avg_ms` | `ms` | `mean` | `{concurrency, group}` |
+| `tpot` | 同上点的 `tpot_p90_ms` | `ms` | `p90` | `{concurrency, group}` |
+| `hit_rate` | 同上点的 `hbm_hit_rate × 100`（**有则给**：服务没暴露 `/metrics` 就没有） | `percent` | `mean` | `{concurrency, group}`；给了 `metrics_info` 时每个端点再各出一条，带 `endpoint="host:port"` |
+| `probes_total` | 本组 `points[]` 里 `kind != "warmup"` 的条数（预热不计入预算） | `count` | `count` | `{"scope":"search","group":N}` |
+
+`labels.group` 是 1-based 组号（就是输入 JSONL 的数据行序号，单组也是 `1`），所有指标都带；
+只汇总整体成功组的指标（失败组不贡献，见 `notes`）。`sla_max_concurrency` 等结论因此按组区分，
+跨组同名指标不会撞键（平台按 `name+labels` 识别指标）。
 
 0.3.0 → 0.4.0 的改名对照（旧名字把统计量/单位编码进了名字，已废弃）：
 
@@ -262,33 +291,42 @@ data_num / sla 列表 / start / max_concurrency / **concurrency**（结论落在
 aisbench_cmd）。`metadata` 记录工具名、工具版本（`aisbench-sla 0.7.0`）、vendored commit 与
 「有本地改动」的说明。
 
+多组时 `workload` 保留全局 `base_url` / `model_name` / `model_path`，并增加 `group_count` 与
+`groups[]`：每项含 `group`、`line`（原文件行号）、`status` / `code` / `rc`、`params`（该行原始参数，
+含 `sla`、`work_path` 等）、`effective_work_path`、该组 `sla_max_concurrency` / `concurrency`
+（实测达标的最大并发；无结论时退回该组 `max` 或默认 256）。单组保持原有键不变。
+
 > `runner.image_ref` 恒为 `"unknown"` 是**预期**：平台目前不注入 `AG_RUNNER_IMAGE`
 > （`executor/render.go` 没给 Job 设这个变量）。离开平台跑（`run-local.sh` / `docker run`）时
 > 可自己设该环境变量让溯源信息完整。
 
 ## 产物
 
-工具**直接**把产物写进 `<OUT>/sla_out/`（§6.8「产物直落最终路径」，平台不搬运字节）：
+工具**直接**把产物写进 `<OUT>/sla_out/g<组>/`（§6.8「产物直落最终路径」，平台不搬运字节）：
 
 ```text
 /workspace/output/
 ├── result.json            # 平台长表（附录 A schema 2.0）
-├── result.html            # **人看：SLA 搜索报告**（自包含 HTML；结论卡 + 阈值表头 + 趋势图）
-├── result.csv             # **数据面：与阶梯表同列同序**（一行 = 一个探测点，按并发升序）
-├── logs/sla.log           # 工具 stdout+stderr 的 tee（Runner 自己的时间线也在这里）
+├── result.html            # **人看：多组对比报告**（自包含 HTML；结论速览 + 按组结论卡/阶梯/趋势）
+├── result.csv             # **数据面：开头 group 列**（一行 = 组 × 探测点，按组号、并发升序）
+├── logs/sla.log           # 各组工具 stdout+stderr 的 tee（Runner 自己的时间线也在这里）
 ├── raw/                   # 自由区（当前为空，保留给 CONFIG_SNAPSHOT 之类）
-└── sla_out/               # 工具原生产物
-    ├── sla_summary.json   # 结论、SLA 口径、全部探测点
-    ├── sla_points.csv     # 每点一行：并发/判定/统计量/吞吐/命中率/实测并发（全列，含 warmup）
-    ├── run.log            # 工具自身日志
-    ├── aisbench_all.log   # 工具消息 + 各阶段 ais_bench 原始输出（追加）
-    ├── datasets/          # 生成的数据集（用 --dataset 时为空/不产生）
-    └── points/c<N>/       # 每点的 warmup.log / full.log
+│   └── groups/g<组>.json  # 本次输入每组的原始参数 + 原文件行号（预检时写入；供聚合/报告）
+└── sla_out/
+    └── g<组>/             # 每个实验组一个独立目录（组号 = 数据行 1-based）
+        ├── group.json     # 组元数据：params/line/rc/status/code/reason/duration_ms/summary_valid/effective_work_path
+        ├── sla_summary.json   # 本组结论、SLA 口径、全部探测点
+        ├── sla_points.csv     # 本组每点一行：并发/判定/统计量/吞吐/命中率/实测并发（全列，含 warmup）
+        ├── run.log        # 本组工具日志
+        ├── aisbench_all.log   # 本组工具消息 + 各阶段 ais_bench 原始输出
+        ├── datasets/      # 本组生成的数据集（用 --dataset 时为空/不产生）
+        └── points/c<N>/   # 本组每点的 warmup.log / full.log
 ```
 
 `result.json.artifacts` 按附录 A 列出（`{name, path, size_bytes, sha256}`，`path` 相对 `/workspace/output`）：
-`result.html`、`result.csv`、`sla_out/sla_summary.json`、`sla_out/sla_points.csv`、`sla_out/run.log`、
-`sla_out/aisbench_all.log`、`sla_out/points/**` 下全部文件。
+`result.html`、`result.csv`、以及每组 `sla_out/g<组>/` 下的 `group.json`、`sla_summary.json`、
+`sla_points.csv`、`run.log`、`aisbench_all.log`、`points/**` 全部文件；`name` 是去掉 `sla_out/` 前缀的
+相对名（如 `g1/sla_summary.json`），跨组不重名。
 
 **单个文件超过 50MB 时**保留末尾 50MB（日志的尾部才是现场），并在该 artifact 上加 `truncated: true`，
 同时在 `notes` 里写明原大小。`datasets/**` 不进 artifacts（可能很大，且可用 `--dataset` 复用）。
@@ -496,7 +534,7 @@ ais_bench 的逐点产物在 `sla_out/`。实测一次 3 点真跑（`--data_num
 
 `tool/tests/` 自带两个离线夹具：`mock_vllm.py`（带 `/metrics` 与 `/__sim__/traffic` 的假 vLLM）与
 `stub_aisbench.py`（读模型配置、按 `ttft_p90 = 100 + 20×c` 打印 ais_bench 风格汇总的假 ais_bench）。
-`tests/smoke.sh` 在容器里把它们串起来，跑**五次**真实的 `/runner/run.sh` 并断言：
+`tests/smoke.sh` 在容器里把它们串起来，跑**六次**真实的 `/runner/run.sh` 并断言：
 
 | 用例 | 构造方式 | 断言 |
 |---|---|---|
@@ -505,6 +543,7 @@ ais_bench 的逐点产物在 `sla_out/`。实测一次 3 点真跑（`--data_num
 | metrics_info（两个端点） | 起**两个** mock vLLM，`metrics_info` 指两者，stub 同时推流量 | 退出码 0；`labels.endpoint` 覆盖 2 个端点且聚合那条仍在；`sla_summary.points[].hit_rate_by_endpoint` 齐；`workload.metrics_info` 有值；`result.html` 出「按 metrics 端点」表 |
 | 退出码 2 | `--start=2` + `STUB_FAIL_AT=1`（预检点失败） | Runner 退出码 1、`error.code=SLA_PRECHECK_FAILED`、`detail.tool_status=preflight_failed` |
 | 退出码 3 | `--start=1` + `STUB_FAIL_AT=1`（首个探测点失败） | Runner 退出码 1、`error.code=SLA_NO_FEASIBLE_CONCURRENCY`、`detail.tool_status=none_passed` |
+| 多行 JSONL（两组） | 同一输入文件写两行，不同 SLA / `max` | Runner 退出码 0；`sla_out/g1`、`g2` 各有摘要；metrics 的 `labels.group` 覆盖 {1,2} 且不撞键；`result.csv` 首列 `group` 有两组；`result.html` 出结论速览与两组；组 2 使用独立 `argus-g2` work_path |
 
 另外整轮用 `ENDPOINT_API_KEY=sk-test-SECRET123` 跑，最后 `grep -r` 产物目录与 `work_path`：
 **必须 0 命中**（凭据零泄漏，评审 #62 硬问题 1 的常驻红证）。
@@ -616,11 +655,12 @@ docker run --rm --add-host=host.docker.internal:host-gateway \
 3. **`hit_rate` 依赖目标服务的 `/metrics`**：只有暴露 `vllm:prefix_cache_queries_total` /
    `vllm:prefix_cache_hits_total` 才有；没有（或抓取失败）就不写该指标，`notes` 里写明原因。
 4. **`--work_path` 必须可写，且平台上要落在 `/tmp`**：工具要写
-   `<work_path>/ais_bench/benchmark/configs/models/vllm_api/vllm_api_chat_temp.py` 与数据集；
+   `<work_path>/argus-g<组>/ais_bench/benchmark/configs/models/vllm_api/vllm_api_chat_temp.py` 与数据集；
    平台 Executor 固定 `readOnlyRootFilesystem: true`，只有 `/workspace/output` 与 `/tmp` 可写。
-   写不了时 0.4.0 **直接 failed + RUNNER_NONZERO_EXIT**（不再打一行 log 硬着头皮跑）。
+   写不了时该组 **failed + RUNNER_NONZERO_EXIT**（其他组继续；不再打一行 log 硬着头皮跑）。
    0.2.0 起 `run.sh` 用 `AIS_BENCH_DATASETS_CACHE` + `--config-dir` 把 `/tmp/aisbench-ws` 接给 ais_bench
    （见上面「构建与运行真镜像」里的 work_path 接线），**不要再写 `/benchmark`**：那里属 root 且平台只读。
+   0.8.5 起再派生每组独立子目录 `argus-g<组>`，多组共用同一个 `work_path` 也不会互相覆盖临时配置/挂载。
 5. **平台的 `--model_path` 不校验存在性**（§10.4 路径对平台不透明），而工具会校验；路径写错时的表现是
    `exit 1` + `RUNNER_NONZERO_EXIT`，`notes` 里能看到工具的原始报错。
 6. **`stub_aisbench.py` 只能证明链路，不能当结论**：它的 TTFT/TPOT 是确定性公式（`100 + 20×c` /
@@ -632,7 +672,7 @@ docker run --rm --add-host=host.docker.internal:host-gateway \
 8. **`runner.image_ref` 恒为 `unknown` 是预期**：平台不注入 `AG_RUNNER_IMAGE`
    （`executor/render.go` 没给 Job 设这个变量），离开平台跑时可以自己设。
 9. **未建模的工具开关**见「参数映射」末段；当前版本不做 dict 化透传（避免把未声明的参数悄悄带进平台语义）。
-10. `run.sh` 用 `STUB_WORK_DIR` 让 stub 找到逐点改写的模型配置；真 ais_bench 不读该变量，但如果你换的是
+10. `run.sh` 每组用 `STUB_WORK_DIR=<work_path>/argus-g<组>` 让 stub 找到逐点改写的模型配置；真 ais_bench 不读该变量，但如果你换的是
     另一个自定义 `--aisbench_cmd`，它可能也需要类似的工作区提示（工具本身通过 `--work-dir` 传运行目录）。
 
 ## 维护者验证清单
@@ -647,6 +687,8 @@ py -3.11 runners/aisbench-sla/tool/tests/test_offline.py
 py -3.11 runners/aisbench-sla/tests/test_result_mapping.py
 # 3.5) result.html + result.csv（sla_summary.json 夹具 → 自包含 HTML 与同列 CSV；不需要 docker）
 py -3.11 runners/aisbench-sla/tests/test_report.py
+# 3.6) 多行 JSONL 端到端（mock_vllm + stub_aisbench，直接跑 run.sh；WSL/Linux，需 requests）
+python3 runners/aisbench-sla/tests/test_multiline_jsonl.py
 # 4) result.json 按平台契约校验（需要 pyyaml + jsonschema；缺依赖会跳过）
 py -3.11 runners/aisbench-sla/tests/validate_result_schema.py
 # 5) 镜像离线冒烟（构建上下文 = Runner 目录，与发版矩阵一致）

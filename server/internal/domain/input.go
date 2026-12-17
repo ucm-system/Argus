@@ -70,7 +70,7 @@ func jsonTypeOf(raw json.RawMessage) string {
 	return ""
 }
 
-// ValidateJSONLInput 按 C-8.4 校验 jsonl 输入原文：
+// ValidateJSONLInput 按 C-8.4 校验 jsonl 输入原文（默认 cardinality=multi）：
 //   - 逐行 JSON.parse（错误带行号）；
 //   - 校验"是对象"（错误带行号）；
 //   - 按 params 校验字段**类型**与 **required 存在性**（错误带行号 + 字段名）；
@@ -78,6 +78,13 @@ func jsonTypeOf(raw json.RawMessage) string {
 //   - 空行跳过；`#` 开头为注释行跳过；
 //   - 单行超 MaxInputLineBytes、总行数超 MaxInputLines → 防滥用拒绝。
 func ValidateJSONLInput(raw string, params []Param) []ValidationIssue {
+	return ValidateJSONLInputCardinality(raw, params, InputCardinalityMulti)
+}
+
+// ValidateJSONLInputCardinality 与 ValidateJSONLInput 相同，额外校验记录数上限：
+// cardinality=single 时最多一条有效记录（空行/`#` 注释不计）；出现第二条时在第二条所在行加
+// TOO_MANY_RECORDS。0 条不因 cardinality 报错，required 校验仍按原规则拦截。
+func ValidateJSONLInputCardinality(raw string, params []Param, cardinality string) []ValidationIssue {
 	var issues []ValidationIssue
 	add := func(line int, code, field, format string, args ...any) {
 		issues = append(issues, ValidationIssue{
@@ -103,6 +110,10 @@ func ValidateJSONLInput(raw string, params []Param) []ValidationIssue {
 	lines := strings.Split(raw, "\n")
 	present := map[string]bool{}
 	count := 0
+	recordCount := 0
+	if cardinality == "" {
+		cardinality = InputCardinalityMulti
+	}
 	for i, line := range lines {
 		lineNo := i + 1
 		trimmed := strings.TrimSpace(line)
@@ -122,6 +133,11 @@ func ValidateJSONLInput(raw string, params []Param) []ValidationIssue {
 		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
 			add(lineNo, IssueCodeInputSyntax, "", "第 %d 行不是合法 JSON: %s", lineNo, err.Error())
 			continue
+		}
+		recordCount++
+		if cardinality == InputCardinalitySingle && recordCount == 2 {
+			add(lineNo, IssueCodeTooManyRecords, "",
+				"该 Runner 仅接受单条记录；第 %d 行是多余的第二条记录（input_cardinality: single）", lineNo)
 		}
 		for name, val := range obj {
 			p, declared := byName[name]
@@ -181,13 +197,18 @@ func ValidateTextInput(raw string) []ValidationIssue { return nil }
 // ValidateInput 是提交校验的一步到位入口（C-8.4）：按 input_format 分派。
 // yaml/text 时 parameters 必须为 []（由提交校验另行保证，这里不重复判）。
 func ValidateInput(format, raw string, params []Param) []ValidationIssue {
+	return ValidateInputCardinality(format, raw, params, InputCardinalityMulti)
+}
+
+// ValidateInputCardinality 与 ValidateInput 相同，并为 jsonl 传入记录数上限声明。
+func ValidateInputCardinality(format, raw string, params []Param, cardinality string) []ValidationIssue {
 	switch format {
 	case InputFormatYAML:
 		return ValidateYAMLInput(raw)
 	case InputFormatText:
 		return ValidateTextInput(raw)
 	default:
-		return ValidateJSONLInput(raw, params)
+		return ValidateJSONLInputCardinality(raw, params, cardinality)
 	}
 }
 

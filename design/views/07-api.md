@@ -199,7 +199,8 @@ RBAC 与人类用户同一套（§2.3）；Bearer 通道天然免 CSRF。
 校验失败时 `detail.issues[] = [{path, code, message}]`，`path` 用 `runners[2].input` 形式；jsonl 输入问题
 另带 `line`（行号，从 1 起）与 `field`（字段名），供 UI 定位。issue 级 `code` 是稳定契约：jsonl 输入校验用
 `INPUT_SYNTAX`（逐行解析失败，或该行不是 JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、
-`REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）；exports 重名用
+`REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）、`TOO_MANY_RECORDS`
+（Runner 声明 `input_cardinality: single` 时出现第二条有效记录，`line` 指向该行）；exports 重名用
 `EXPORT_KEY_DUP`（与顶层 `Error.code` 不是同一套命名空间）。
 
 > **产物契约（D-74，三选一）**：test / pre_check 的 runner 产出 `result.json` / `result.html` / `result.csv`
@@ -410,7 +411,7 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据） |
+| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`input_cardinality`（jsonl 记录数约束：single/multi，缺省 multi）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据） |
 | `GET` | `/runners/{name}` | 该 name 的最新版本（带 `latest` / `retired`） |
 | `GET` | `/runners/{name}/versions/{version}` | 指定版本（含 parameters/env 声明；退役版本仍可按 `name@version` 精确读取） |
 | `GET` | `/profiles` | Execution Profile + 挂载能力 |

@@ -101,26 +101,27 @@ type taskDetailDTO struct {
 
 // runnerDTO 是 Runner 目录项（openapi Runner：runner.yaml 结构 + 注册表元数据）。
 type runnerDTO struct {
-	Name        string          `json:"name"`
-	Version     string          `json:"version"`
-	DisplayName string          `json:"display_name"`
-	Description string          `json:"description"`
-	Role        string          `json:"role"`
-	Builtin     bool            `json:"builtin"`
-	OnFailure   string          `json:"on_failure"`
-	Entry       json.RawMessage `json:"entry"`
-	InputFormat string          `json:"input_format"`
-	InputView   *string         `json:"input_view"`
-	Image       string          `json:"image"`
-	Resources   json.RawMessage `json:"resources"`
-	Concurrency json.RawMessage `json:"concurrency"`
-	Mounts      json.RawMessage `json:"mounts"`
-	Parameters  json.RawMessage `json:"parameters"`
-	Exports     json.RawMessage `json:"exports"`
-	Consumes    json.RawMessage `json:"consumes"`
-	Env         json.RawMessage `json:"env"`
-	Placeholder *string         `json:"placeholder"`
-	CleanRunner *string         `json:"clean_runner"`
+	Name             string          `json:"name"`
+	Version          string          `json:"version"`
+	DisplayName      string          `json:"display_name"`
+	Description      string          `json:"description"`
+	Role             string          `json:"role"`
+	Builtin          bool            `json:"builtin"`
+	OnFailure        string          `json:"on_failure"`
+	Entry            json.RawMessage `json:"entry"`
+	InputFormat      string          `json:"input_format"`
+	InputCardinality *string         `json:"input_cardinality"`
+	InputView        *string         `json:"input_view"`
+	Image            string          `json:"image"`
+	Resources        json.RawMessage `json:"resources"`
+	Concurrency      json.RawMessage `json:"concurrency"`
+	Mounts           json.RawMessage `json:"mounts"`
+	Parameters       json.RawMessage `json:"parameters"`
+	Exports          json.RawMessage `json:"exports"`
+	Consumes         json.RawMessage `json:"consumes"`
+	Env              json.RawMessage `json:"env"`
+	Placeholder      *string         `json:"placeholder"`
+	CleanRunner      *string         `json:"clean_runner"`
 
 	// 注册表元数据（openapi Runner 的 allOf 第二支）。
 	ContentSHA   string     `json:"content_sha"`
@@ -323,21 +324,22 @@ func toRunnerDTO(n *store.Runner) runnerDTO {
 	return runnerDTO{
 		Name: n.Name, Version: n.Version, DisplayName: n.DisplayName,
 		Description: n.Description, Role: n.Role, Builtin: n.Builtin,
-		OnFailure:   n.OnFailure,
-		Entry:       jsonOrArray(n.Entry),
-		InputFormat: n.InputFormat,
-		InputView:   n.InputView,
-		Image:       n.Image,
-		Resources:   jsonOrObject(n.Resources),
-		Concurrency: jsonOrObject(n.Concurrency),
-		Mounts:      jsonOrArray(n.Mounts),
-		Parameters:  jsonOrArray(n.Parameters),
-		Exports:     jsonOrArray(n.Exports),
-		Consumes:    jsonOrArray(n.Consumes),
-		Env:         jsonOrObject(n.EnvDecl),
-		Placeholder: n.Placeholder,
-		CleanRunner: n.CleanRunner,
-		ContentSHA:  n.ContentSHA, SourceFile: n.SourceFile,
+		OnFailure:        n.OnFailure,
+		Entry:            jsonOrArray(n.Entry),
+		InputFormat:      n.InputFormat,
+		InputCardinality: n.InputCardinality,
+		InputView:        n.InputView,
+		Image:            n.Image,
+		Resources:        jsonOrObject(n.Resources),
+		Concurrency:      jsonOrObject(n.Concurrency),
+		Mounts:           jsonOrArray(n.Mounts),
+		Parameters:       jsonOrArray(n.Parameters),
+		Exports:          jsonOrArray(n.Exports),
+		Consumes:         jsonOrArray(n.Consumes),
+		Env:              jsonOrObject(n.EnvDecl),
+		Placeholder:      n.Placeholder,
+		CleanRunner:      n.CleanRunner,
+		ContentSHA:       n.ContentSHA, SourceFile: n.SourceFile,
 		Orphaned: n.Orphaned, Retired: n.Orphaned,
 		RemovedAt:    utcPtr(n.RemovedAt),
 		RegisteredAt: n.RegisteredAt.UTC(),

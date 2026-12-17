@@ -132,6 +132,27 @@ func ValidInputFormat(f string) bool {
 	return false
 }
 
+// InputCardinality 是 jsonl 输入允许的记录条数声明（runner.yaml `input_cardinality`）：
+//   - multi（默认）：每个非空行是一条独立记录，全部由 Runner 消费；
+//   - single：最多只接受一条非空、非 `#` 注释的 JSON 对象记录（0 条仍合法，是否允许空输入由 required 决定），
+//     超过一条在提交期以 TOO_MANY_RECORDS 拒绝，独立运行时由 Runner 自行拒绝。
+const (
+	InputCardinalitySingle = "single"
+	InputCardinalityMulti  = "multi"
+)
+
+// InputCardinalities 是 input_cardinality 的白名单全集（注册校验/文档用）。
+var InputCardinalities = []string{InputCardinalitySingle, InputCardinalityMulti}
+
+// ValidInputCardinality 报告 input_cardinality 是否白名单取值之一（空串由调用方先判空 = 缺省）。
+func ValidInputCardinality(c string) bool {
+	switch c {
+	case InputCardinalitySingle, InputCardinalityMulti:
+		return true
+	}
+	return false
+}
+
 // InputViewUCStackV3 是 runner.yaml `input_view` 的当前唯一白名单取值（D-90）：
 // Web 提交页为该 Runner 的输入原文挂载 uc-stack 结构化视图（角色列表 + 通用字段树）。
 const InputViewUCStackV3 = "uc-stack-v3"
@@ -265,6 +286,10 @@ type RunnerSpec struct {
 	OnFailure   string   `json:"on_failure" yaml:"on_failure"`
 	Entry       []string `json:"entry" yaml:"entry"`               // exec form 数组（§5.2）
 	InputFormat string   `json:"input_format" yaml:"input_format"` // jsonl | yaml | text
+	// InputCardinality 是 jsonl 输入允许的记录条数声明（可选；仅 input_format=jsonl）：
+	// single = 最多一条记录（deploy/clean 等单次执行），multi = 每行一条独立记录（默认）。
+	// 只影响平台提交校验与 Web 编辑方式，不改变 params.jsonl 的文件协议。
+	InputCardinality string `json:"input_cardinality,omitempty" yaml:"input_cardinality"`
 	// InputView 是 YAML runner 对 Web 结构化视图的声明（D-90，可选；仅 input_format=yaml）。
 	// 非空时必须在白名单内（domain.InputViews）；平台只透传，不解析输入语义。
 	InputView   string            `json:"input_view,omitempty" yaml:"input_view"`

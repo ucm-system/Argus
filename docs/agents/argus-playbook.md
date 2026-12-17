@@ -188,7 +188,7 @@ curl -sS -X POST "$API/api/v1/tasks" \
 `line`（jsonl 行号，从 1 起）→ 对照第 1 步拿到的 `parameters` 修 Manifest → 重发。
 issue 级 `code` 是稳定契约，常见取值：
 `INPUT_SYNTAX`（逐行解析失败，或该行不是 JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、
-`REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）、
+`REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）、`TOO_MANY_RECORDS`（Runner 只接受单条记录却给了多条）、
 `EXPORT_KEY_DUP`（两个 runner 导出同名 key）。
 
 MCP：`argus_submit_task`（支持 dry_run=true）。CLI：`argus submit -f task.yaml --json`。

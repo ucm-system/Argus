@@ -1,0 +1,44 @@
+{
+  "runner": "sleep",
+  "case": "multi-invalid-precheck",
+  "description": "第二行 duration_seconds=-1：立即 exit 2，不等待第一组",
+  "input": "{\"duration_seconds\":1}\n{\"duration_seconds\":-1}\n",
+  "exit_code": 2,
+  "expected_exit": 2,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 2 / VALIDATION_ERROR",
+      "ok": true,
+      "detail": "输入第 2 行（第 2 组）：duration_seconds 必须是非负整数（秒）"
+    },
+    {
+      "name": "错误带第 2 行/第 2 组",
+      "ok": true,
+      "detail": "输入第 2 行（第 2 组）：duration_seconds 必须是非负整数（秒）"
+    },
+    {
+      "name": "未先等待第一组（耗时 < 1s）",
+      "ok": true,
+      "detail": "0.033"
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.033
+  },
+  "result_summary": {
+    "status": "failed",
+    "error_code": "VALIDATION_ERROR",
+    "error_message": "输入第 2 行（第 2 组）：duration_seconds 必须是非负整数（秒）",
+    "metrics_count": 0,
+    "metric_groups": [],
+    "metric_names": [],
+    "notes": "sleep-only runner：无业务指标（D-74 最小 result.json）",
+    "workload_keys": [
+      "duration_seconds",
+      "group_count",
+      "groups"
+    ]
+  },
+  "deploy_state": null
+}

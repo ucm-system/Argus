@@ -335,6 +335,8 @@ CREATE TABLE runners (                                       -- Runner 注册表
   entry         jsonb NOT NULL,                              -- exec form 数组（如 ["/runner/run.sh"]，§5.2）
   input_format  text NOT NULL DEFAULT 'jsonl'
                 CHECK (input_format IN ('jsonl','yaml','text')),   -- §5.4（D-67）
+  input_cardinality text
+                CHECK (input_cardinality IN ('single','multi')),   -- §5.4：jsonl 记录数约束（NULL = 非 jsonl；缺省按 multi）
   image         text NOT NULL,
   resources     jsonb NOT NULL,
   concurrency   jsonb NOT NULL,                             -- {endpoint_exclusive: bool}，仅外接模式有效

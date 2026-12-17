@@ -1,0 +1,49 @@
+{
+  "runner": "aisbench-perf",
+  "case": "multi-invalid-precheck",
+  "description": "第二行 batch_size=0：开跑前 exit 2，第一组不执行",
+  "input": "{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 16}\n{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 0}\n",
+  "exit_code": 2,
+  "expected_exit": 2,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 2 / VALIDATION_ERROR",
+      "ok": true,
+      "detail": "输入第 2 行（第 2 组）：batch_size 必须为正整数"
+    },
+    {
+      "name": "错误带第 2 行/第 2 组/batch_size",
+      "ok": true,
+      "detail": "输入第 2 行（第 2 组）：batch_size 必须为正整数"
+    },
+    {
+      "name": "未创建 perf_out",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.343
+  },
+  "result_summary": {
+    "status": "failed",
+    "error_code": "VALIDATION_ERROR",
+    "error_message": "输入第 2 行（第 2 组）：batch_size 必须为正整数",
+    "metrics_count": 0,
+    "metric_groups": [],
+    "metric_names": [],
+    "notes": "输入第 2 行（第 2 组）：batch_size 必须为正整数",
+    "workload_keys": [
+      "mode",
+      "model_name",
+      "npu_num",
+      "phases",
+      "rounds",
+      "rounds_detail",
+      "summarizer",
+      "target"
+    ]
+  },
+  "deploy_state": null
+}

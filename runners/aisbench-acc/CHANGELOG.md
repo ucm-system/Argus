@@ -2,6 +2,15 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 3.0.2（2026-12-17）
+
+- 多行 JSONL 改为**每行一个独立实验组**：逐行独立套默认值、独立校验（`datasets` 每行必填），后行不再覆盖前行、也不跨行继承默认值；空白行与 `#` 注释行跳过，错误按原文件 1-based 行号 + 组号 + 字段报出（退出码 2 + `VALIDATION_ERROR`）。所有记录全部校验预检通过后才开始执行。
+- 每组独立运行：多行时产物隔离到 `acc_out/g<组>/`（含 `models/`、`ds<i>_<dataset>/`、`ais_bench_outputs/`），显式 `output_dir` 也按组套一层 `g<组>`；单行保持既有 `acc_out/ds<i>_...` 等路径。一组运行失败不中止后续组；至少一组出数则 `succeeded` 并在 `notes` 记录失败组，全部无出数才 `failed`。
+- 结果聚合：所有组 metrics 汇总，`labels` 增加 1-based 整数 `group`（单组也加），保证 `(name, statistic, labels)` 唯一；`workload` 多组时增加 `group_count` 与 `groups` 摘要，单组保持既有键。
+- 新增输出根目录 `result.csv`（平台结果页直接预览，带 `group` 列与 `group,dataset,status,metric,value,unit,sample_size,reason,duration_s` 各列）；`accuracy_result.csv` 同步加 `group` 列并与之一致；`_list_artifacts` 白名单登记两者且不重复、多组产物短名带组号。
+- `tests/stub_aisbench.py` 支持按数据集指定分数/失败；`tests/smoke.sh` 增加多行 JSONL 独立组、逐行校验（原始行号）与部分组失败不中止后续组的回归。
+- `runner.yaml` 的 `description` 补充多行语义、组号与产物说明；`version` 与 `image` tag 从 3.0.1 升到 3.0.2，`run.sh` 的 `AG_RUNNER_VERSION` 缺省值与驱动兜底版本同步。
+
 ## 3.0.1（2026-12-16）
 
 - `runner.yaml`：`description` 精简为面向使用者的用途、输入、产物与限制说明；检查并清理参数/环境变量说明中的内部编号与开发变更口吻。历史版本说明原样保留在本文件下方。

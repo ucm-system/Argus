@@ -8,9 +8,10 @@
 宁可缺数不可编数）。
 
 指标命名遵守 §5.9：`snake_case`，维度放 `labels`（不准出现 `ttft_c8` 这类名字）。
-labels 三维：
-  group  —— 轮次序号（多轮实验互相区分）
-  point  —— `r<轮次>p<阶段>`，保证 (name,statistic,labels) 全局唯一
+输入文件每行是一条独立实验记录（组），labels 维度：
+  group  —— **输入记录组号**（1-based 整数；单组也带，跨组不撞键）
+  round  —— 组内轮次序号（原 `labels.group` 的轮次维度改名而来，避免与记录组冲突）
+  point  —— `r<轮次>p<阶段>`（组内唯一；跨组由 group 区分）
   phase  —— `warmup` | `full`
 """
 
@@ -118,8 +119,21 @@ def _label_point(row: dict) -> tuple:
     return round_no, f"r{round_no}p{phase}"
 
 
-def build_metrics(rows: list) -> tuple:
+def _record_group(value, default: int = 1) -> int:
+    """输入记录组号统一成 1-based 整数（labels.group 的契约类型）。"""
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
+def build_metrics(rows: list, record_group=None) -> tuple:
     """JSONL 行 → 平台 metrics 列表 + notes。
+
+    ``record_group`` 是输入记录组号（1-based 整数，由调用方按组传入）；不传时
+    优先取 row 自带的 ``group`` 字段（聚合后的 JSONL 会带上它），否则按 1。
+    组内轮次维度在 labels.round（字符串），不再占用 labels.group。
 
     去重规则：`(name, statistic, labels)` 必须唯一。工具对同一轮同一阶段只写一行，
     所以正常不会撞；撞了说明输入被重复执行，保留第一条并记账。
@@ -128,7 +142,11 @@ def build_metrics(rows: list) -> tuple:
     seen = set()
 
     for row in rows:
-        group, point = _label_point(row)
+        round_no, point = _label_point(row)
+        if record_group is not None:
+            group = _record_group(record_group)
+        else:
+            group = _record_group(row.get("group", 1))
         phase = str(row.get("phase") or "full")
         # label 是**维度**，不是元数据：结果页每个不同的 label 键占一列
         # （web/components/app/MetricsTable.tsx 按 labels 分组、逐键成列）。
@@ -141,9 +159,11 @@ def build_metrics(rows: list) -> tuple:
         # input_len / output_len / concurrency 必须进 workload 或 labels，不得丢失）：
         #   - 结果页**不渲染 workload**（RunnerResultPanel 只画 MetricsTable + notes），
         #     所以这三项必须留在 labels 里，否则页面上彻底看不见；
-        #   - group / point 是多轮多阶段的唯一区分维度，少了会撞键（§附录 A 唯一性）。
+        #   - group / round / point 是记录组 × 轮次 × 阶段的唯一区分维度，少了会撞键
+        #     （附录 A 唯一性）。group 是输入记录组（int），round 是组内轮次（str）。
         base_labels = {
             "group": group,
+            "round": round_no,
             "point": point,
             "phase": phase,
             "input_len": str(row.get("input_len", "")),
@@ -287,8 +307,15 @@ def _target_describe(context: dict) -> dict:
 
 
 def build_result(context: dict, cfg: dict, rows: list, notes: list,
-                 status: str, error: dict) -> dict:
-    metrics, metric_notes = build_metrics(rows)
+                 status: str, error: dict, metrics=None, workload=None) -> dict:
+    """组装 result.json。
+
+    ``metrics`` / ``workload`` 可由调用方传入已聚合好的结果（多组 mixed 模式
+    在 run_perf.py 里聚合）；不传时按 rows 调 build_metrics，保持单测/旧调用兼容。
+    """
+    metric_notes = []
+    if metrics is None:
+        metrics, metric_notes = build_metrics(rows)
     notes = list(notes) + metric_notes
 
     phases = sorted({str(r.get("phase") or "full") for r in rows})
@@ -305,21 +332,8 @@ def build_result(context: dict, cfg: dict, rows: list, notes: list,
                 "retryable": False,
             }
 
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "task_id": context["task_id"],
-        "attempt_no": context["attempt_no"],
-        "runner_seq": context["runner_seq"],
-        "runner": {
-            "name": context["runner_name"],
-            "version": context["runner_version"],
-            "image_ref": context["image_ref"],
-        },
-        "status": status,
-        "started_at": context["started_at"],
-        "finished_at": now_rfc3339(),
-        "duration_ms": context["duration_ms"],
-        "workload": {
+    if workload is None:
+        workload = {
             "model_name": cfg.get("model_name", ""),
             # 必须是**对象**，不是字符串（附录 A 把 workload 定为 object）。
             # 实测旧实现输出 `"target": ""`，前端拿不到 endpoint/mode/host/port。
@@ -343,7 +357,23 @@ def build_result(context: dict, cfg: dict, rows: list, notes: list,
                  if item.get(key) is not None}
                 for item in (cfg.get("rounds") or []) if isinstance(item, dict)
             ],
+        }
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "task_id": context["task_id"],
+        "attempt_no": context["attempt_no"],
+        "runner_seq": context["runner_seq"],
+        "runner": {
+            "name": context["runner_name"],
+            "version": context["runner_version"],
+            "image_ref": context["image_ref"],
         },
+        "status": status,
+        "started_at": context["started_at"],
+        "finished_at": now_rfc3339(),
+        "duration_ms": context["duration_ms"],
+        "workload": workload,
         "metrics": metrics,
         "error": error,
         "artifacts": context.get("artifacts", []),

@@ -61,13 +61,36 @@ env:
 `prefix_num` / `repeat_rate` / `dp` / `seed` / `test_name`；缺省字段继承 Runner 默认值。
 `seed=0` 表示纯随机（不可复现）；`repeat_rate` 可写 `0.5` 或 `"50%"`。
 
+### 2.3 多行 JSONL（每行 = 一个独立实验组）
+
+输入文件里**每个非空行是一条独立记录**（空行和 `#` 开头的注释行跳过；行号仍按原文件
+1-based 计）。每条记录独立套用本文件的默认值并独立校验，互不覆盖、不跨行泄漏；所有记录
+先全部解析、归一化、校验，任一记录非法就以退出码 2 报 `VALIDATION_ERROR`，错误信息带
+**输入行号、组号和字段名**，不会开始执行任何一组。
+
+每行都可以写 `mode=perf` 或 `mode=prefix`（省略默认 `perf`），不同行可以混合两种模式，
+各自独立执行。CLI `--mode` 会覆盖所有组的模式（并按覆盖后的模式校验条件必填）。
+
+```json
+{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str"],"batch_size":8,"max_out_len":128}
+{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str"],"batch_size":32,"max_out_len":256}
+```
+
+多组时每组产物隔离：perf 在 `perf_out/g<N>/`，prefix 在 `prefix_out/g<N>/`（前缀工具
+自己的 CSV/JSONL 也在该组目录），日志在 `logs/g<N>/`；prefix 显式给的 `work_path` 会落到
+`<work_path>/g<N>/`。**单记录输入仍沿用原来的路径**（兼容既有脚本与文档）。
+
+组间失败互不中止：某组失败/超时/无指标记入 `notes` 并继续其余组；至少一组出数则整体
+`status: succeeded`（失败组写 notes），全部组都没有指标/失败才 `failed`，错误码按
+`RUNNER_TIMEOUT` > `RUNNER_NONZERO_EXIT` > `RUNNER_ERROR` > `RESULT_MISSING` 选取。
+
 ---
 
 ## 3. 参数
 
 | 参数 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `mode` | string | `perf` | `perf` 或 `prefix`，一次 Task 只跑一种 |
+| `mode` | string | `perf` | 单条记录的 `perf` 或 `prefix`；JSONL 每行可各选一种，`--mode` 覆盖所有组 |
 | **perf 模式** | | | |
 | `datasets` | array | — | **perf 必填**。ais_bench 数据集**配置名**（如 `gsm8k_gen_0_shot_cot_str`；裸名 `gsm8k` 会 `UTILS-MATCH-001`），对应 `<datasets_dir>/**/<名字>.py` |
 | `datasets_dir` | string | `/data/aisbench_configs/datasets` | 数据集配置目录（chart 的 dataset 卷挂在 `/data`；`/benchmark/...` 是旧平台兼容路径） |
@@ -84,7 +107,7 @@ env:
 | `npu_num` | int | `1` | 用于单卡吞吐换算 |
 | `pods` | array | `[]` | 要抓 `/metrics` 的 `"ip:port"`；空 = 从 `AG_SERVED_URL` 推导。PD 分离时要显式给各 DP 域 |
 | **共用** | | | |
-| `work_path` | string | `""` | 可写工作目录；空 = `$AG_OUTPUT_DIR/prefix_out/work` |
+| `work_path` | string | `""` | 可写工作目录；空 = `$AG_OUTPUT_DIR/prefix_out/work`；多组时按组落到 `[<work_path>]/g<N>/` |
 | `run_timeout` | int | `0` | 超时秒数，0 = 不限；超时按进程组终止 |
 | `aisbench_cmd` | string | `ais_bench` | ais_bench 命令（按 shell 解析）；离线冒烟指向桩 |
 | `aisbench_extra_args` | string | `""` | 追加到 ais_bench 末尾的原始参数 |
@@ -105,21 +128,40 @@ env:
 ```
 $AG_OUTPUT_DIR/
 ├── result.json                    # 契约产物（附录 A schema 2.0）
-├── aisbench_result.csv            # perf: 一行 = 数据集 × 指标(statistic)
-├── prefix_bench_result.csv        # prefix: 上游工具原始宽表（一轮一行）
-├── prefix_bench_result.jsonl      # prefix: 上游工具原始 JSONL
+├── result.csv                     # 全组/全模式指标长表（带 group 列，结果页可直接预览）
+├── aisbench_result.csv            # perf: 一行 = 组 × 数据集 × 指标(statistic)，带 group 列
+├── prefix_bench_result.csv        # prefix: 一行 = 组 × 轮次 × 阶段，带 group 列
+├── prefix_bench_result.jsonl      # prefix: 每行带 group 字段（轮次维度仍是 round）
 ├── logs/
-│   ├── perf_ds01_<dataset>.log    # 每个数据集的完整 ais_bench 输出
-│   └── prefix.log                 # prefix 工具完整输出
+│   ├── perf_ds01_<dataset>.log    # 单组：每个数据集的完整 ais_bench 输出
+│   ├── prefix.log                 # 单组：prefix 工具完整输出
+│   └── g<N>/...                   # 多组：每组的上述日志，互不覆盖
 ├── perf_out/
-│   ├── models/model_config.py     # 本次生成的模型配置（留档可审计）
-│   └── ds01_<dataset>/            # 每个数据集：models/ + ais_bench 工作目录
+│   ├── models/model_config.py     # 单组：本次生成的模型配置（留档可审计）
+│   ├── ds01_<dataset>/            # 单组：每个数据集 models/ + ais_bench 工作目录
+│   └── g<N>/...                   # 多组：每组的 models/ 与 ds*/ 各自隔离
 ├── prefix_out/
-│   ├── datasets/                  # 生成的前缀/完整数据集 jsonl
-│   ├── work/                      # ais_bench 工作树（模型配置、数据集软链）
-│   └── ais_bench_outputs/         # ais_bench 原始 results
+│   ├── datasets/                  # 单组：生成的前缀/完整数据集 jsonl
+│   ├── work/                      # 单组：ais_bench 工作树（模型配置、数据集软链）
+│   ├── ais_bench_outputs/         # 单组：ais_bench 原始 results
+│   └── g<N>/                      # 多组：每组 datasets/、work/、ais_bench_outputs/
+│                                  #       与 prefix_bench_result.csv/jsonl
 └── .cwd/                          # prefix 工具的 cwd（它把 temp_api.py 写在这里）
 ```
+
+### result.csv（结果页直接预览）
+
+输出根目录的 `result.csv` 把**所有组、所有模式**的指标汇总成人类可读长表（与
+`result.json.metrics` 是同一份已去重指标）。列：
+`group, input_line, mode, dataset, round, point, phase, metric, statistic, value, unit, sample_size, status`。
+perf 行填 `dataset`，prefix 行填组内 `round`/`point`/`phase`；`group` 是输入记录组号
+（1-based 整数，单组也是 1）。
+
+`aisbench_result.csv` 与 `prefix_bench_result.csv` 保留原有列与内容，并在首列新增
+`group`（`prefix_bench_result.jsonl` 每行新增 `group` 字段）。产物清单
+（`artifacts`）会排除根目录的 `result.json` / `result.csv` / `result.html`，避免平台
+重复索引；`perf_out/g<N>/…`、`prefix_out/g<N>/…` 等各组原始产物仍会登记（300 条上限、
+相对路径、只收普通文件）。
 
 ### 日志怎么看
 
@@ -144,11 +186,13 @@ stderr、ais_bench / prefix 工具的输出打 stdout，两者都会进那个文
 `mean`/`p50`/`p90`/`p95`/`p99`/`min`/`max`）、`output_throughput` / `input_throughput` /
 `total_throughput` / `prefill_throughput`（`tok/s`）、`request_throughput`（`req/s`）、
 `benchmark_duration`（`s`）、`request_count` / `input_tokens` / `output_tokens`（`count`）。
-全部带 `labels.dataset`。
+全部带 `labels.dataset` 与 `labels.group`（输入记录组号，1-based 整数；单组也带）。
 
 **prefix**：`prefix_cache_hit_rate`（`ratio`）、`external_prefix_cache_hit_rate`（`ratio`），
 带 `labels.cache`；每 DP 一条额外带 `labels.dp_id`；性能类指标按
-`labels.point = "r<轮>p<阶段>"` 区分 warmup/full 与不同轮次。
+`labels.round`（组内轮次，如 `"1"`）与 `labels.point = "r<轮>p<阶段>"` 区分 warmup/full
+与不同轮次；`labels.group` 是**输入记录组号**（整数），不是轮次号——同一 runner 内
+`(name, statistic, labels)` 唯一，跨组同名指标不会被去重吞掉。
 
 ---
 
@@ -163,6 +207,7 @@ stderr、ais_bench / prefix 工具的输出打 stdout，两者都会进那个文
 | 5 | `tee aisbench.log` 追加 + 解析读整个文件 | 第 2 轮 warmup 读到第 1 轮 full 的数字 | 每次执行前截断 |
 | 6 | `sed -i` 改镜像内模型配置 | 只读根文件系统下直接失败 | 运行期生成临时配置 + `--config-dir`，留档在产物里 |
 | 7 | `E2EL` 行名归一化只留字母 | `E2EL` → `EEL`，端到端延迟**静默丢失** | 保留字母+数字（`normalize_row_label`，有回归测试） |
+| 8 | 多行 JSONL 合并成一份配置、后行覆盖前行 | 多组实验只剩最后一组参数，目录/日志/模型配置跨组碰撞 | 每行 = 一个独立实验组，逐条套默认值/校验；多组产物隔离到 `g<N>`，metrics 带 `labels.group`，`result.csv` 聚合 |
 
 `tool/` 里 vendored 工具的 8 条本地改动见 [`tool/VENDORED.md`](tool/VENDORED.md)。
 
@@ -176,8 +221,10 @@ stderr、ais_bench / prefix 工具的输出打 stdout，两者都会进那个文
 python3 -m unittest discover -s runners/aisbench-perf/tests -p 'test_*.py'
 ```
 
-覆盖：缺值不出指标、`-1` 哨兵、命中率不可用不是 0%、labels 组合唯一、mode 条件必填、
-`E2EL` 解析、`AG_SERVED_URL` 归一化（含主机名用回环地址占位）、数据集目录预检。
+覆盖：缺值不出指标、`-1` 哨兵、命中率不可用不是 0%、labels 组合唯一、记录组 `group` 与
+组内轮次 `round` 不冲突、多行记录逐条独立归一化（含行号/组号/字段报错、注释与空行跳过、
+`--mode` 覆盖）、mode 条件必填、`E2EL` 解析、`AG_SERVED_URL` 归一化（含主机名用回环地址
+占位）、数据集目录预检。
 
 ### 6.2 离线冒烟（假 ais_bench + 假服务）
 
@@ -185,8 +232,13 @@ python3 -m unittest discover -s runners/aisbench-perf/tests -p 'test_*.py'
 bash runners/aisbench-perf/tests/smoke.sh          # KEEP_TMP=1 保留沙箱排障
 ```
 
-6 组用例：perf 正常出数 / ais_bench 非零退出 / 退出 0 但无指标 / 4 类参数错误 /
-prefix 带 `/metrics` / prefix 无 `/metrics`。
+10 组用例：perf 正常出数 / ais_bench 非零退出 / 退出 0 但无指标 / 4 类参数错误 /
+prefix 带 `/metrics` / prefix 无 `/metrics` / 超时杀进程组 / 多行 perf 两组 /
+多行 prefix 两组 / perf+prefix 混合多组。
+
+本地开发机没装 `transformers` 时，冒烟会自动把同仓 `aisbench-prefix/tests/fakepkgs`
+（逐字符假 tokenizer，仅测试用）加入 `PYTHONPATH`，让 prefix 用例也能离线跑通；镜像里
+有真 `transformers` 时不会使用它。
 
 冒烟的 `PYTHON` 会被同时用于「直接执行」和「拼进 `aisbench_cmd` 由 shlex 拆开执行」，
 两者都要求 POSIX 路径；Windows/MSYS 下脚本会自动用 `cygpath` 转换。
@@ -227,8 +279,11 @@ Dockerfile 里 `ARG AIS_BENCH_VERSION` / `ARG TORCH_VERSION` 已钉死；构建�
 `result.json` 的 `status` 与退出码一致；失败时带 `error.code`（`VALIDATION_ERROR` /
 `RESULT_MISSING` / `RUNNER_TIMEOUT` / `RUNNER_NONZERO_EXIT` / `RUNNER_ERROR`）。
 
-**部分数据集失败但仍有指标** → `status: succeeded`，失败清单写进 `notes`（不吞整轮，
-也不假装全成功）。**跑完但一个指标都没有** → `failed` + `RESULT_MISSING`（D-74）。
+**多组输入**：某组失败/超时/无指标记入 `notes` 并继续其余组；**至少一组出数** →
+`status: succeeded`（失败组仍写 notes）。**全部组都没有指标/失败** → `failed`，错误码
+按 `RUNNER_TIMEOUT` > `RUNNER_NONZERO_EXIT` > `RUNNER_ERROR` > `RESULT_MISSING` 选取。
+单组时同理：**部分数据集失败但仍有指标** → `succeeded`，失败清单写进 `notes`；
+**跑完但一个指标都没有** → `failed` + `RESULT_MISSING`（D-74）。
 
 ---
 
@@ -245,3 +300,4 @@ Dockerfile 里 `ARG AIS_BENCH_VERSION` / `ARG TORCH_VERSION` 已钉死；构建�
 | 命中率显示 `N/A` | 服务没有 `/metrics` 或没有 `prefix_cache_*` 计数器；`logs/prefix.log` 里有 `[hit-rate] 命中率未采集：<reason>` |
 | 指标里没有 `e2e_latency` | ais_bench 输出里没有 `E2EL` 行（可能是失败运行）；看 `logs/perf_ds*.log` |
 | prefix 报 `FileNotFoundError: temp_api.py` | 镜像里 `/runner` 只读；`run.sh` 已 `cd` 到 `$AG_OUTPUT_DIR/.cwd`，若自定义了入口需保持该行为 |
+| `VALIDATION_ERROR: 输入第 N 行（第 M 组）` | 该 JSONL 记录自身参数非法（如 `batch_size` 非正、`datasets`/`rounds` 为空）；按行号/组号定位，所有记录都校验通过才会开始执行 |
