@@ -190,6 +190,20 @@ const onFrame = (e: Envelope) => {
 
 **分页**：按 D-61——**UI 用 offset（`page` / `page_size` + `total`），Agent / CLI 用游标**（`GET /tasks?limit=50&cursor=<opaque>` → `{items, next_cursor}`，游标由服务端编码排序键 `(submitted_at DESC, id DESC)`，客户端只回传不解析），`limit` 默认 50、上限 200。日志是唯一例外（按字节 `offset`，见 §4.3）。
 
+### 3.1 资源库工作台（D-94）
+
+`DeployYamlLibraryPage` 与 `SkillLibraryPage` 不各自实现列表 / 抽屉 / 版本 / 发布流程，统一复用
+`web/src/components/app/library/LibraryWorkbench.tsx`：
+
+| 层 | 工作台负责（一次实现，所有库复用） | adapter / 页面负责（每个库自己的表现形式） |
+|---|---|---|
+| 列表 | `list` 数据加载 / 刷新、搜索框、配置式 filter、表格外壳、空/错/骨架态、`?open=<id>` 深链、`${prefix}-row` 等 testId 前缀、行点击打开 | `columns[].cell` 单元格渲染、`searchText`、`filters`、`rowActions`（可选）、空态文案 |
+| 抽屉 | 版本切换（统一 `<Select>`，选项标注已发布）、默认选已发布版本（否则最新候选）、版本元信息行、操作条（编辑元数据 / 新增版本 / 发布此版本 / 归档或废弃）、`${prefix}-drawer`、`${prefix}-version-picker`、`${prefix}-publish` 等 testId | `drawerTitle` / `drawerDescription`、`renderDrawerMeta`（元数据 / 审计信息）、`renderVersion`（YAML 编辑器 / SKILL.md + files）、`renderDrawerFooter`（如 YAML 的提交入口） |
+| 弹窗 | 新建（元数据 + 首版）、编辑元数据、追加版本、发布确认、关闭确认（归档 / 废弃）；统一保存 / 错误展示 / 校验字段错误 / 关闭与刷新、发布与关闭后的 toast | `renderMetaFields` / `renderVersionFields`（字段与编辑器）、`metaIssues` / `versionIssues`、弹窗标题 / 说明 / 确认正文与 toast 文案 |
+| 写操作 | 统一走 adapter：`create` / `updateMeta` / `createVersion` / `publish` / `close`；成功后 `reload()` 重拉列表并推进 `refreshKey` 让抽屉重读 | 各 adapter 把草稿映射成对应 REST 请求体并调用 `api.*`；关闭语义由 `close` 配置（key / 文案 / mutate / 是否关抽屉）；`archive` 与 `deprecate` 只是不同配置 |
+
+**边界（避免过度抽象）**：工作台不是配置驱动的低代码表单生成器——字段渲染仍是页面的 React 组件；后端也不合并表 / API（各库的约束、索引、检索与生命周期不同）。新增一个库 = 一份 adapter + 少量字段组件 + 自己的后端资源；列表 / 抽屉 / 版本 / 发布流程不再复制。
+
 ### 4 关键交互实现
 
 #### 4.1 提交页

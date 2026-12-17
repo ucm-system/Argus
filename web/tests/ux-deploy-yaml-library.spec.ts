@@ -111,7 +111,7 @@ test('②③ 新建条目 → 追加版本（v1 原文不变）', async ({ page 
   await created.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
   const drawer = page.getByRole('dialog')
   await expect(drawer.getByTestId('deploy-yaml-view')).toContainText('port: 8080')
-  await drawer.getByTestId('deploy-yaml-version-picker').getByRole('button', { name: 'v1' }).click()
+  await drawer.getByTestId('deploy-yaml-version-picker').selectOption('1')
   await expect(drawer.getByTestId('deploy-yaml-view')).toContainText('port: 80')
   await expect(drawer.getByTestId('deploy-yaml-view')).not.toContainText('port: 8080')
 })
@@ -213,7 +213,7 @@ test('⑦ D-92：新建 / 追加版本先成未发布候选，显式发布后才
   await expect(drawer2.getByTestId('deploy-yaml-view')).toContainText('port: 80')
   await expect(drawer2.getByTestId('deploy-yaml-published-mark')).toBeVisible()
   // 切到候选 v2：可预览，但提交按钮置灰；发布 v2 后生效。
-  await drawer2.getByTestId('deploy-yaml-version-picker').getByRole('button', { name: 'v2' }).click()
+  await drawer2.getByTestId('deploy-yaml-version-picker').selectOption('2')
   await expect(drawer2.getByTestId('deploy-yaml-view')).toContainText('port: 8080')
   await expect(drawer2.getByTestId('deploy-yaml-submit-task')).toBeDisabled()
   await drawer2.getByTestId('deploy-yaml-publish').click()
