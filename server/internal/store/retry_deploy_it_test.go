@@ -99,4 +99,43 @@ func TestIT_RetryTaskRefreshesDeployReleaseName(t *testing.T) {
 		got.Input != "values: {}" || got.SpecDigest != "digest" {
 		t.Fatalf("冻结的 deploy 引用键被重试更新冲掉: %+v", got)
 	}
+	// issue #334 评审：retry 后旧 attempt 的延迟归档不能把 release_name / phase / failure
+	// 覆盖回 attempt 1 的旧值（只允许当前 attempt 更新 tasks.deploy 摘要）。
+	if err := s.RecordDeployState(ctx, taskID, 1, "attempts/1/deploy-state.json", domain.DeployDoc{
+		ReleaseName: oldRelease, Phase: "blocked",
+		Failure: &domain.Failure{Code: domain.CodeDeployBlocked, Message: "attempt 1 stale", Retryable: true},
+	}); err != nil {
+		t.Fatalf("RecordDeployState(attempt1): %v", err)
+	}
+	tk3, err := s.Tasks.Get(ctx, nil, taskID)
+	if err != nil {
+		t.Fatalf("Tasks.Get#3: %v", err)
+	}
+	var afterStale domain.DeployDoc
+	if err := json.Unmarshal(tk3.Deploy, &afterStale); err != nil {
+		t.Fatalf("tasks.deploy after stale write: %v", err)
+	}
+	if afterStale.ReleaseName != want {
+		t.Fatalf("旧 attempt 归档覆盖了 release_name: got %q want %q", afterStale.ReleaseName, want)
+	}
+	if afterStale.Failure != nil || afterStale.Phase == "blocked" {
+		t.Fatalf("旧 attempt 归档污染了当前 deploy 摘要: %+v", afterStale)
+	}
+	// 当前 attempt 的快照仍允许正常更新。
+	if err := s.RecordDeployState(ctx, taskID, 2, "attempts/2/deploy-state.json", domain.DeployDoc{
+		ReleaseName: want, Phase: "ready", GenetStatus: "deployed",
+	}); err != nil {
+		t.Fatalf("RecordDeployState(attempt2): %v", err)
+	}
+	tk4, err := s.Tasks.Get(ctx, nil, taskID)
+	if err != nil {
+		t.Fatalf("Tasks.Get#4: %v", err)
+	}
+	var latest domain.DeployDoc
+	if err := json.Unmarshal(tk4.Deploy, &latest); err != nil {
+		t.Fatalf("tasks.deploy after current write: %v", err)
+	}
+	if latest.Phase != "ready" || latest.ReleaseName != want {
+		t.Fatalf("当前 attempt 归档应正常更新: %+v", latest)
+	}
 }
