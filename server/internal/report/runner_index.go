@@ -34,13 +34,29 @@ func (w *Writer) IndexRunnerArtifacts(ctx context.Context, taskID string, attemp
 	}
 	root := filepath.Join(w.Root, taskID)
 	dirs, exportRef := runnerArtifactPaths(root, rr)
-	rows := collectRunnerArtifacts(root, taskID, dirs, exportRef, *rr)
-	if len(rows) == 0 {
-		return nil
-	}
 	return w.Store.InTx(ctx, func(tx pgx.Tx) error {
+		// 与 Task 终态全量重建共用同一把 Task 级事务咨询锁，并把扫描放进临界区：
+		// 否则全量路径「先扫盘、再 DELETE+重插」可能删掉快照后增量提交的晚到文件（#390 评审）。
+		if err := lockArtifactIndex(ctx, tx, taskID); err != nil {
+			return err
+		}
+		rows := collectRunnerArtifacts(root, taskID, dirs, exportRef, *rr)
+		if len(rows) == 0 {
+			return nil
+		}
 		return w.Store.Artifacts.UpsertItems(ctx, tx, rows)
 	})
+}
+
+// lockArtifactIndex 串行化同一 Task 的增量/全量产物索引（跨连接、跨 Writer 生效）。
+// 必须在扫描文件之前取得，直到事务提交/回滚才释放；因此：
+//   - 全量重建先拿到锁：扫描时晚到文件已落盘就进快照，之后到达的增量会等全量提交后再 upsert；
+//   - 增量先拿到锁：全量重建等待其提交后再扫描/DELETE+重插，不会删除晚到行。
+func lockArtifactIndex(ctx context.Context, tx pgx.Tx, taskID string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, taskID); err != nil {
+		return fmt.Errorf("report: lock artifact index for %s: %w", taskID, err)
+	}
+	return nil
 }
 
 // runnerArtifactPaths 返回该执行记录按磁盘布局对应的扫描目录与 exports 落档引用。

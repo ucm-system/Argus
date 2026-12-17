@@ -55,6 +55,8 @@ func TestIT_TerminalRunnerArtifactsVisibleWhileTaskRunning(t *testing.T) {
 			InputRef: "input/" + artifactpath.RunnerSegment("acc") + "/", OnFailure: domain.OnFailureContinue,
 			TimeoutSeconds: 600, Status: string(domain.RunnerPending)},
 	}
+	preExportRef := artifactpath.ExportRef("precheck")
+	runners[0].ExportsRef = &preExportRef
 	if _, _, err := st.SubmitTask(ctx, store.SubmitParams{Task: task, Runners: runners, Actor: "it"}); err != nil {
 		t.Fatalf("SubmitTask: %v", err)
 	}
@@ -83,6 +85,7 @@ func TestIT_TerminalRunnerArtifactsVisibleWhileTaskRunning(t *testing.T) {
 	writeAPITestArtifact(t, filepath.Join(taskRoot, "runners", preSeg, "result.json"), `{"status":"ok"}`)
 	writeAPITestArtifact(t, filepath.Join(taskRoot, "runners", preSeg, "logs", "stdout.log"), "precheck ok\n")
 	writeAPITestArtifact(t, filepath.Join(taskRoot, "runners", preSeg, "raw", "out.bin"), "raw")
+	writeAPITestArtifact(t, filepath.Join(taskRoot, filepath.FromSlash(preExportRef)), "AG_PRE=ok\n")
 	writeAPITestArtifact(t, filepath.Join(taskRoot, "runners", accSeg, "result.json"), `{"status":"todo"}`)
 
 	out, err := st.FinishRunnerRun(ctx, store.RunnerFinish{
@@ -130,6 +133,33 @@ func TestIT_TerminalRunnerArtifactsVisibleWhileTaskRunning(t *testing.T) {
 	}
 	if paths["runners/"+accSeg+"/result.json"] {
 		t.Errorf("seq2 尚未终态，其文件不应出现在 seq1 的 artifacts: %v", paths)
+	}
+	// issue #390 评审：增量索引把 exports 写入 artifacts 行后，Runner 级兜底不能再
+	// 从盘上追加一份；items / by_kind.export / total_size_bytes 都只算一次。
+	runnerBody := decodeBody(t, rec)
+	if !paths[preExportRef] {
+		t.Errorf("Runner 级 artifacts 缺 exports 结算产物 %s", preExportRef)
+	}
+	items, _ := runnerBody["items"].([]any)
+	if len(items) != len(paths) {
+		t.Fatalf("Runner 级 artifacts 有重复 path：items=%d unique=%d body=%v", len(items), len(paths), runnerBody)
+	}
+	if byKind, _ := runnerBody["by_kind"].(map[string]any); byKind != nil {
+		exports, _ := byKind["export"].([]any)
+		if len(exports) != 1 {
+			t.Fatalf("by_kind.export 应只有 1 条（不重复计数），实际 %d: %v", len(exports), exports)
+		}
+	}
+	var sum int64
+	for _, it := range items {
+		if m, _ := it.(map[string]any); m != nil {
+			if n, ok := m["size_bytes"].(float64); ok {
+				sum += int64(n)
+			}
+		}
+	}
+	if got, _ := runnerBody["total_size_bytes"].(float64); int64(got) != sum {
+		t.Fatalf("total_size_bytes=%v，应为各 item 之和 %d（重复计数会把它算大）", runnerBody["total_size_bytes"], sum)
 	}
 	rec = srv.do(t, http.MethodGet, "/api/v1/tasks/"+taskID+"/runners/1/result", "")
 	if rec.Code != http.StatusOK {

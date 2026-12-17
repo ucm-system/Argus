@@ -360,47 +360,59 @@ func eventLine(e store.Event) map[string]any {
 
 // ---- 产物索引重建（派生数据；路径相对 <storage-root>/<task_id>/，C-7.5）---------
 
+// artifactIndexBeforeReplaceHook 仅测试使用：全量重建已在事务锁内完成扫描、
+// 尚未 DELETE+重插时挂起，以便确定性复现与增量索引的竞态（-race 不依赖它）。
+var artifactIndexBeforeReplaceHook func(taskID string)
+
 func (w *Writer) indexArtifacts(ctx context.Context, taskID, dir string, runners []store.RunnerRun) error {
-	var rows []store.Artifact
 	root := filepath.Join(w.Root, taskID)
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil // 单个文件不可读不阻塞索引重建（可重试）
-		}
-		if d.IsDir() {
-			return nil
-		}
-		// Runner 的实时进度侧通道：生命周期类似进程内遥测，不是交付产物；
-		// 不纳入产物清单 / bundle / 下载（由 runner progress API 单独读取）。
-		if d.Name() == ".argus-progress.json" {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		att, seq := artifactOwners(rel, runners)
-		rows = append(rows, store.Artifact{
-			TaskID:    taskID,
-			AttemptNo: att,
-			RunnerSeq: seq,
-			Path:      rel,
-			SizeBytes: info.Size(),
-			Kind:      classifyArtifact(rel),
-			MTime:     ptrTime(info.ModTime()),
-		})
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Path < rows[j].Path })
 	return w.Store.InTx(ctx, func(tx pgx.Tx) error {
+		// 与 IndexRunnerArtifacts 共用同一把 Task 级咨询锁；扫描必须在临界区内完成，
+		// 否则过期快照的 DELETE+重插会丢掉扫描后、DELETE 前由增量路径提交的晚到产物。
+		if err := lockArtifactIndex(ctx, tx, taskID); err != nil {
+			return err
+		}
+		var rows []store.Artifact
+		err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil // 单个文件不可读不阻塞索引重建（可重试）
+			}
+			if d.IsDir() {
+				return nil
+			}
+			// Runner 的实时进度侧通道：生命周期类似进程内遥测，不是交付产物；
+			// 不纳入产物清单 / bundle / 下载（由 runner progress API 单独读取）。
+			if d.Name() == ".argus-progress.json" {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return nil
+			}
+			rel = filepath.ToSlash(rel)
+			att, seq := artifactOwners(rel, runners)
+			rows = append(rows, store.Artifact{
+				TaskID:    taskID,
+				AttemptNo: att,
+				RunnerSeq: seq,
+				Path:      rel,
+				SizeBytes: info.Size(),
+				Kind:      classifyArtifact(rel),
+				MTime:     ptrTime(info.ModTime()),
+			})
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		sort.Slice(rows, func(i, j int) bool { return rows[i].Path < rows[j].Path })
+		if artifactIndexBeforeReplaceHook != nil {
+			artifactIndexBeforeReplaceHook(taskID)
+		}
 		return w.Store.Artifacts.UpsertBatch(ctx, tx, taskID, rows)
 	})
 }

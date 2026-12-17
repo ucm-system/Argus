@@ -111,10 +111,16 @@ func (s *Server) serveRunnerArtifacts(w http.ResponseWriter, r *http.Request, rr
 		return
 	}
 	out := groupArtifacts(rows)
-	// exports 落档不进索引表：直接从盘上列（attempts/<n>/exports/<seq>.exports.env）。
+	// 增量索引会把 exports 落档纳入 artifacts 行；这里保留「索引为空时从盘上补列」
+	// 的兜底，但必须按 path 去重，否则同一 exports 产物会在 items / by_kind /
+	// total_size_bytes 中重复计数（#390 评审）。
+	seen := make(map[string]bool, len(out.Items))
+	for _, item := range out.Items {
+		seen[item.Path] = true
+	}
 	if rr.ExportsRef != nil && *rr.ExportsRef != "" && s.cfg.StorageRoot != "" {
 		full := filepath.Join(s.cfg.StorageRoot, rr.TaskID, filepath.FromSlash(*rr.ExportsRef))
-		if st, serr := os.Stat(full); serr == nil && !st.IsDir() {
+		if st, serr := os.Stat(full); !seen[*rr.ExportsRef] && serr == nil && !st.IsDir() {
 			dto := artifactDTO{Path: *rr.ExportsRef, Kind: "export", SizeBytes: st.Size(),
 				AttemptNo: &rr.AttemptNo, RunnerSeq: &rr.Seq}
 			out.Items = append(out.Items, dto)
@@ -122,6 +128,10 @@ func (s *Server) serveRunnerArtifacts(w http.ResponseWriter, r *http.Request, rr
 			out.TotalSizeBytes += dto.SizeBytes
 		}
 	}
+	writeSortedArtifacts(w, out)
+}
+
+func writeSortedArtifacts(w http.ResponseWriter, out artifactListDTO) {
 	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Path < out.Items[j].Path })
 	writeJSON(w, http.StatusOK, out)
 }

@@ -239,3 +239,86 @@ func TestIT_RunnerCancelHookIndexesArtifacts(t *testing.T) {
 		t.Fatalf("Task 应仍 running: status=%v err=%v", task, err)
 	}
 }
+
+// issue #390 评审：全量重建在事务锁内完成扫描后、DELETE+重插前，增量路径必须等待同一把锁；
+// 否则晚到文件会被“过期快照 + 无条件 DELETE”永久删除。本测试用确定性挂起复现交错：
+// 全量已扫描（没有 late.log）→ 写 late.log 并启动增量 → 增量应阻塞 → 放行全量提交 →
+// 增量再补上 late.log；最终 Task/Runner 清单均含 late.log 且无重复。
+func TestIT_ArtifactFullRebuildAndIncrementalDoNotLoseLateFiles(t *testing.T) {
+	s := newITStoreReport(t)
+	ctx := context.Background()
+	taskID, _ := newRunningTaskWithRunners(t, s)
+	root := t.TempDir()
+	w := &Writer{Store: s, Root: root, MaxReportBytes: 20 << 20}
+	taskRoot := filepath.Join(root, taskID)
+	preSeg := artifactpath.RunnerSegment("precheck")
+	writeTestArtifact(t, filepath.Join(taskRoot, "runners", preSeg, "result.json"), `{}`)
+	latePath := "runners/" + preSeg + "/logs/late.log"
+	lateFull := filepath.Join(taskRoot, filepath.FromSlash(latePath))
+
+	runs, err := s.RunnerRuns.ListByAttempt(ctx, nil, taskID, 1)
+	if err != nil {
+		t.Fatalf("ListByAttempt: %v", err)
+	}
+
+	scanned := make(chan struct{})
+	release := make(chan struct{})
+	var once bool
+	artifactIndexBeforeReplaceHook = func(id string) {
+		if id == taskID && !once {
+			once = true
+			close(scanned)
+			<-release
+		}
+	}
+	t.Cleanup(func() { artifactIndexBeforeReplaceHook = nil })
+
+	rebuildDone := make(chan error, 1)
+	go func() {
+		rebuildDone <- w.indexArtifacts(ctx, taskID, taskRoot, runs)
+	}()
+	select {
+	case <-scanned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("全量重建未在 5s 内扫描到挂起点")
+	}
+	// 全量快照已生成（此时没有 late.log），现在晚到日志落盘，并启动增量索引。
+	writeTestArtifact(t, lateFull, "late log\n")
+	incDone := make(chan error, 1)
+	go func() {
+		incDone <- w.IndexRunnerArtifacts(ctx, taskID, 1, 1)
+	}()
+	// 增量必须等待全量事务持有的 Task 级咨询锁；若提前完成，错误就在此处暴露。
+	select {
+	case err := <-incDone:
+		t.Fatalf("增量索引在全量重建持锁期间提前完成（会被随后的 DELETE 删掉晚到文件）: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-rebuildDone; err != nil {
+		t.Fatalf("全量重建: %v", err)
+	}
+	if err := <-incDone; err != nil {
+		t.Fatalf("增量索引: %v", err)
+	}
+
+	rows, err := s.Artifacts.ListByTask(ctx, nil, taskID)
+	if err != nil {
+		t.Fatalf("ListByTask: %v", err)
+	}
+	seen := map[string]int{}
+	for _, r := range rows {
+		seen[r.Path]++
+	}
+	if seen[latePath] != 1 {
+		t.Fatalf("晚到产物 %s 应恰好出现 1 次，实际 rows=%+v", latePath, rows)
+	}
+	if seen["runners/"+preSeg+"/result.json"] != 1 {
+		t.Fatalf("全量重建后的原有产物应保留且不重复: %+v", rows)
+	}
+	for path, n := range seen {
+		if n != 1 {
+			t.Fatalf("产物 %s 重复 %d 次", path, n)
+		}
+	}
+}
