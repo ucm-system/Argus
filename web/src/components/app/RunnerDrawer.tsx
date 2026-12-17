@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { api } from '@/api'
 import type { RunnerParameter } from '@/api/types'
+import { RelatedSkills } from '@/components/app/RelatedSkills'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Drawer } from '@/components/ui/drawer'
 import { MarkdownView } from '@/components/ui/markdown-view'
@@ -210,6 +211,11 @@ export function RunnerDrawer({
             <dt className="text-fg-3" title="Runner 从上游步骤获取的参数">上游参数（consumes）</dt>
             <dd className="break-all font-mono text-2xs text-fg-2">{detail.data.consumes?.join('、') || '—'}</dd>
           </dl>
+
+          {/* 相关 Skill（D-91）：已发布、适用本 Runner（按当前版本约束过滤）的操作指南。 */}
+          {name ? (
+            <RelatedSkills runners={[name]} runnerVersion={detail.data.version} className="flex flex-col gap-1.5 rounded-md border border-line-soft bg-surface-2 px-3 py-2" />
+          ) : null}
 
           {detail.data.placeholder ? (
             <div>

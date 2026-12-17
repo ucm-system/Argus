@@ -87,6 +87,20 @@ import type {
   SharedMount,
   SharedMountPatch,
   SharedMountWrite,
+  Skill,
+  SkillCreateRequest,
+  SkillDeprecateRequest,
+  SkillDetail,
+  SkillKind,
+  SkillListQuery,
+  SkillPublishedDetail,
+  SkillPublishRequest,
+  SkillRef,
+  SkillRefKind,
+  SkillStatus,
+  SkillUpdateRequest,
+  SkillVersion,
+  SkillVersionCreateRequest,
   ManifestSnapshot,
   ModelListing,
   ImageTags,
@@ -294,6 +308,383 @@ function seedDeployYamls(): MockDeployYaml[] {
       ],
     },
   ]
+}
+
+/** Skill 库的一条（mock）：条目 + 追加式不可变的版本列表。 */
+interface MockSkill {
+  skill: Skill
+  versions: SkillVersion[]
+}
+
+const SKILL_KINDS: SkillKind[] = ['runner', 'deploy', 'test-design', 'troubleshooting']
+const SKILL_REF_KINDS: SkillRefKind[] = ['deploy_yaml', 'runner', 'issue', 'profile', 'dataset', 'url']
+const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+const SKILL_RUNNER_VERSION_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
+const SKILL_RANGE_TERM_RE = /^(>=|<=|>|<|=)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
+
+function skillValidation(issues: ValidationIssue[]): ApiClientError {
+  return new ApiClientError(400, {
+    code: 'VALIDATION_ERROR',
+    message: 'Skill 未通过校验',
+    detail: { issues },
+    retryable: false,
+    trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+  })
+}
+
+function skillConflict(message: string): ApiClientError {
+  return new ApiClientError(409, {
+    code: 'CONFLICT',
+    message,
+    retryable: false,
+    trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+  })
+}
+
+function parseSkillRange(range: string): Array<{ op: string; ver: [number, number, number] }> | null {
+  const trimmed = range.trim()
+  if (!trimmed || trimmed === '*') return []
+  const terms = trimmed.replace(/,/g, ' ').split(/\s+/).filter(Boolean)
+  const out: Array<{ op: string; ver: [number, number, number] }> = []
+  for (const term of terms) {
+    if (term === '*') return null
+    const m = SKILL_RANGE_TERM_RE.exec(term)
+    if (!m) return null
+    out.push({ op: m[1] || '=', ver: skillVersionParts(m[2] ?? '') })
+  }
+  return out
+}
+
+function skillVersionParts(version: string): [number, number, number] {
+  const core = version.split('-')[0] ?? ''
+  const nums = core.split('.').map((n) => Number.parseInt(n, 10))
+  return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0]
+}
+
+function compareSkillVersions(a: [number, number, number], b: [number, number, number]): number {
+  for (let i = 0; i < 3; i += 1) {
+    const av = a[i] ?? 0
+    const bv = b[i] ?? 0
+    if (av !== bv) return av < bv ? -1 : 1
+  }
+  return 0
+}
+
+function skillRangeMatches(range: string | null | undefined, version: string): boolean {
+  const rng = (range ?? '').trim()
+  if (!SKILL_RUNNER_VERSION_RE.test(version)) return false
+  if (!rng || rng === '*') return true
+  const terms = parseSkillRange(rng)
+  if (!terms) return false
+  const nums = skillVersionParts(version)
+  for (const t of terms) {
+    const c = compareSkillVersions(nums, t.ver)
+    const ok =
+      (t.op === '>=' && c >= 0) ||
+      (t.op === '<=' && c <= 0) ||
+      (t.op === '>' && c > 0) ||
+      (t.op === '<' && c < 0) ||
+      (t.op === '=' && c === 0)
+    if (!ok) return false
+  }
+  return true
+}
+
+function validateSkillRange(range: string | null | undefined, issues: ValidationIssue[]): string | null {
+  if (range === null || range === undefined) return null
+  const trimmed = range.trim()
+  if (!trimmed || trimmed === '*') return null
+  if (byteLength(trimmed) > 100) {
+    issues.push({ path: 'runner_version_range', code: 'TOO_LONG', message: 'runner_version_range 不得超过 100 字节' })
+    return null
+  }
+  if (!parseSkillRange(trimmed)) {
+    issues.push({
+      path: 'runner_version_range',
+      code: 'INPUT_SYNTAX',
+      message: '版本约束无法解析（支持 [>=|<=|>|<|=]x.y.z，多个条件用空格或逗号分隔）',
+    })
+    return null
+  }
+  return trimmed
+}
+
+function validateSkillRefs(refs: SkillRef[] | undefined, issues: ValidationIssue[]): SkillRef[] {
+  const list = refs ?? []
+  if (list.length > 50) issues.push({ path: 'refs', code: 'INPUT_TOO_LARGE', message: 'refs 最多 50 项' })
+  return list.map((ref, i) => {
+    const base = `refs[${i}]`
+    const kind = ref.kind.trim()
+    if (!kind) issues.push({ path: `${base}.kind`, code: 'REQUIRED', message: `${base}.kind 不能为空` })
+    else if (!SKILL_REF_KINDS.includes(kind as SkillRefKind)) {
+      issues.push({ path: `${base}.kind`, code: 'ENUM', message: `${base}.kind 只能是 deploy_yaml|runner|issue|profile|dataset|url` })
+    }
+    const text = ref.ref.trim()
+    if (!text) issues.push({ path: `${base}.ref`, code: 'REQUIRED', message: `${base}.ref 不能为空` })
+    else if (byteLength(text) > 500) issues.push({ path: `${base}.ref`, code: 'TOO_LONG', message: `${base}.ref 不得超过 500 字节` })
+    const label = ref.label?.trim() || null
+    if (label && byteLength(label) > 200) {
+      issues.push({ path: `${base}.label`, code: 'TOO_LONG', message: `${base}.label 不得超过 200 字节` })
+    }
+    return { kind: kind as SkillRefKind, ref: text, label }
+  })
+}
+
+/** 与后端同口径的 Skill 元数据校验（kind/owner/runners/tags/range/title/summary）。 */
+function validateSkillMeta(
+  meta: {
+    slug?: string
+    title: string
+    summary: string
+    kind: string
+    owner: string
+    runners: string[]
+    runnerVersionRange?: string | null
+    tags: string[]
+  },
+  checkSlug: boolean,
+  issues: ValidationIssue[],
+): { title: string; summary: string; kind: SkillKind; owner: string; runners: string[]; range: string | null; tags: string[]; slug?: string } {
+  const checkText = (path: string, raw: string, max: number) => {
+    const v = raw.trim()
+    if (!v) issues.push({ path, code: 'REQUIRED', message: `${path} 不能为空` })
+    else if (byteLength(v) > max) issues.push({ path, code: 'TOO_LONG', message: `${path} 不得超过 ${max} 字节` })
+    return v
+  }
+  let slug: string | undefined
+  if (checkSlug) {
+    const v = (meta.slug ?? '').trim()
+    if (!v) issues.push({ path: 'slug', code: 'REQUIRED', message: 'slug 不能为空' })
+    else if (!SKILL_SLUG_RE.test(v)) {
+      issues.push({ path: 'slug', code: 'INPUT_SYNTAX', message: 'slug 必须是 1–64 位小写字母/数字/连字符，且以字母或数字开头' })
+    } else slug = v
+  }
+  const title = checkText('title', meta.title, 200)
+  const summary = checkText('summary', meta.summary, 500)
+  const owner = checkText('owner', meta.owner, 200)
+  const kind = meta.kind.trim()
+  if (!kind) issues.push({ path: 'kind', code: 'REQUIRED', message: 'kind 不能为空' })
+  else if (!SKILL_KINDS.includes(kind as SkillKind)) {
+    issues.push({ path: 'kind', code: 'ENUM', message: 'kind 只能是 runner|deploy|test-design|troubleshooting' })
+  }
+  const runners: string[] = []
+  if (meta.runners.length > 20) issues.push({ path: 'runners', code: 'INPUT_TOO_LARGE', message: 'runners 最多 20 项' })
+  meta.runners.forEach((raw, i) => {
+    const name = raw.trim()
+    if (!name) issues.push({ path: `runners[${i}]`, code: 'REQUIRED', message: `runners[${i}] 不能为空` })
+    else if (!/^[a-z0-9-]{1,63}$/.test(name)) {
+      issues.push({ path: `runners[${i}]`, code: 'INPUT_SYNTAX', message: `runners[${i}] 必须是小写字母/数字/连字符，≤63 字符` })
+    } else if (!runners.includes(name)) runners.push(name)
+  })
+  const tags: string[] = []
+  if (meta.tags.length > 20) issues.push({ path: 'tags', code: 'INPUT_TOO_LARGE', message: 'tags 最多 20 项' })
+  meta.tags.forEach((raw, i) => {
+    const tag = raw.trim()
+    if (!tag) issues.push({ path: `tags[${i}]`, code: 'REQUIRED', message: `tags[${i}] 不能为空` })
+    else if (byteLength(tag) > 50) issues.push({ path: `tags[${i}]`, code: 'TOO_LONG', message: `tags[${i}] 不得超过 50 字节` })
+    else if (!tags.includes(tag)) tags.push(tag)
+  })
+  const range = validateSkillRange(meta.runnerVersionRange, issues)
+  return {
+    title,
+    summary,
+    kind: (SKILL_KINDS.includes(kind as SkillKind) ? kind : 'runner') as SkillKind,
+    owner,
+    runners,
+    range,
+    tags,
+    slug,
+  }
+}
+
+/** mock 初始 Skill 库：两份「已发布」试点 + 一份草稿（演示草稿不会出现在已发布面）。 */
+function seedSkills(): MockSkill[] {
+  const now = nowIso()
+  const mk = (
+    seq: number,
+    slug: string,
+    title: string,
+    summary: string,
+    kind: SkillKind,
+    status: SkillStatus,
+    runners: string[],
+    tags: string[],
+    content: string,
+    refs: SkillRef[],
+  ): MockSkill => {
+    const id = `sk_mock_${String(seq).padStart(4, '0')}`
+    const version: SkillVersion = {
+      skill_id: id,
+      version: 1,
+      note: '示例（mock）',
+      refs,
+      sha256: mockSha256(content),
+      size_bytes: byteLength(content),
+      created_by: 'user:mock',
+      created_at: now,
+      content,
+    }
+    const skill: Skill = {
+      id,
+      seq,
+      slug,
+      title,
+      summary,
+      kind,
+      status,
+      owner: 'Argus 维护组',
+      runners,
+      runner_version_range: null,
+      tags,
+      latest_version: 1,
+      published_version: status === 'published' ? 1 : null,
+      published_by: status === 'published' ? 'user:mock' : null,
+      published_at: status === 'published' ? now : null,
+      deprecated_by: null,
+      deprecated_at: null,
+      deprecated_note: null,
+      created_by: 'user:mock',
+      created_at: now,
+      updated_by: 'user:mock',
+      updated_at: now,
+    }
+    return { skill, versions: [version] }
+  }
+  const genetContent = [
+    '# genet-deploy 部署指南',
+    '',
+    '> 示例内容（mock）。强制校验以 `runner.yaml` 与提交校验为准。',
+    '',
+    '## 提交前检查清单',
+    '',
+    '- `service.role` 与实际监听的角色一致，`http.ports` 写声明端口。',
+    '- 队列排队时间不计入服务就绪时长；`deploy-state.json` 的 `phase=ready` 才是就绪。',
+    '- 内存与 `/dev/shm` 的 `sizeLimit` 不超过机型可承受范围。',
+    '',
+    '## 最小示例',
+    '',
+    '```yaml',
+    'service:',
+    '  role: engine',
+    'roles:',
+    '  - name: engine',
+    '    image: <image>',
+    '    http:',
+    '      ports: [8000]',
+    '```',
+    '',
+    '## 常见失败',
+    '',
+    '- 长期 pending：先看事件里的调度原因与资源余量。',
+    '- CrashLoopBackOff：看容器日志与 `model_path` 是否指向真实权重目录。',
+    '',
+    '模板见部署 YAML 库的「最小 Genet values」条目。',
+    '',
+  ].join('\n')
+  const aisContent = [
+    '# AISBench 精度 / 性能 / SLA 测试设计',
+    '',
+    '> 示例内容（mock）。参数默认值与校验以 `runner.yaml` 为准。',
+    '',
+    '## 三者怎么选',
+    '',
+    '- 精度（aisbench-acc）：先确认模型在数据集上的得分，mock 服务不适合评估精度。',
+    '- 性能（aisbench-perf）：固定输入/输出长度与并发，比较吞吐与延迟。',
+    '- SLA（aisbench-sla）：给定延迟阈值，搜索满足约束的最大并发。',
+    '',
+    '## 检查清单',
+    '',
+    '- 数据集配置目录 `/mnt/private/dataset/aisbench_configs/datasets` 已由共享存储挂载。',
+    '- `num_prompts` / `data_num` 足以压满目标并发（`data_num >= 4 × max`）。',
+    '- 预算：`max_probes` 与单点超时之和不要超过 Task 超时。',
+    '',
+    '## 结果有效性',
+    '',
+    '不要只看退出码：确认 `result.json` 里有目标指标、样本数与 `degraded` 标记；失败原因在 `notes`。',
+    '',
+  ].join('\n')
+  const draftContent = '# evalscope-acc（草稿）\n\n整理中，尚未发布。\n'
+  return [
+    mk(1, 'genet-deploy', 'genet-deploy 部署指南', 'genet-deploy 的提交前检查、排队语义与常见失败排查。', 'deploy', 'published',
+      ['genet-deploy'], ['deploy', 'genet', 'troubleshooting'], genetContent,
+      [
+        { kind: 'runner', ref: 'genet-deploy', label: 'Runner 目录' },
+        { kind: 'deploy_yaml', ref: 'dye_mock_0001', label: '最小 Genet values 示例' },
+      ]),
+    mk(2, 'aisbench-acc-perf-sla', 'AISBench 测试设计指南', 'aisbench-acc / perf / sla 的数据集、预算与结果解读。', 'test-design', 'published',
+      ['aisbench-acc', 'aisbench-perf', 'aisbench-sla'], ['aisbench', 'accuracy', 'performance', 'sla'], aisContent,
+      [
+        { kind: 'runner', ref: 'aisbench-acc', label: 'Runner 目录' },
+        { kind: 'runner', ref: 'aisbench-perf', label: 'Runner 目录' },
+        { kind: 'runner', ref: 'aisbench-sla', label: 'Runner 目录' },
+      ]),
+    mk(3, 'evalscope-acc', 'evalscope-acc 使用指南（草稿）', '等待评审的精度评测操作指南。', 'runner', 'draft',
+      ['evalscope-acc'], ['accuracy'], draftContent, []),
+  ]
+}
+
+function skillVersionMeta(v: SkillVersion): SkillVersion {
+  const copy = { ...v }
+  delete copy.content
+  return copy
+}
+
+function mockValidateSkillContent(content: string, issues: ValidationIssue[]): void {
+  if (!content.trim()) issues.push({ path: 'content', code: 'REQUIRED', message: 'content 不能为空' })
+  else if (byteLength(content) > 200 * 1024) {
+    issues.push({ path: 'content', code: 'INPUT_TOO_LARGE', message: 'content 超过 200 KiB 上限' })
+  }
+}
+
+function mockValidateSkillNote(note: string | null | undefined, issues: ValidationIssue[]): void {
+  if (note && byteLength(note) > 500) issues.push({ path: 'note', code: 'TOO_LONG', message: 'note 不得超过 500 字节' })
+}
+
+/** mock 的 Skill 列表过滤（与后端 List 同口径：AND 组合；ref 过滤命中 published_version 的 refs）。 */
+function mockListSkills(query: SkillListQuery | undefined, publishedOnly: boolean): Skill[] {
+  const q = query ?? {}
+  const issues: ValidationIssue[] = []
+  if (!publishedOnly && q.status) {
+    const parts = q.status.split(',').map((s) => s.trim()).filter(Boolean)
+    if (parts.some((s) => !['draft', 'published', 'deprecated'].includes(s))) {
+      issues.push({ path: 'status', code: 'ENUM', message: 'status 只能是 draft|published|deprecated' })
+    }
+  }
+  if (q.kind && !SKILL_KINDS.includes(q.kind)) {
+    issues.push({ path: 'kind', code: 'ENUM', message: 'kind 只能是 runner|deploy|test-design|troubleshooting' })
+  }
+  if (q.runner_version) {
+    if (!q.runner) issues.push({ path: 'runner_version', code: 'REQUIRED', message: 'runner_version 需要同时提供 runner' })
+    else if (!SKILL_RUNNER_VERSION_RE.test(q.runner_version)) {
+      issues.push({ path: 'runner_version', code: 'INPUT_SYNTAX', message: 'runner_version 必须是 x.y.z 形式的三段版本号' })
+    }
+  }
+  if ((q.ref_kind === undefined) !== (q.ref === undefined)) {
+    issues.push({ path: 'ref', code: 'REQUIRED', message: 'ref_kind 与 ref 必须同时提供' })
+  }
+  if (issues.length > 0) throw skillValidation(issues)
+
+  const statuses = !publishedOnly && q.status ? q.status.split(',').map((s) => s.trim()).filter(Boolean) : null
+  const needle = q.q?.trim().toLowerCase() ?? ''
+  return state.skills
+    .filter(({ skill, versions }) => {
+      if (publishedOnly && skill.status !== 'published') return false
+      if (statuses && !statuses.includes(skill.status)) return false
+      if (q.kind && skill.kind !== q.kind) return false
+      if (q.runner && !skill.runners.includes(q.runner)) return false
+      if (q.runner_version && !skillRangeMatches(skill.runner_version_range, q.runner_version)) return false
+      if (q.tag && !skill.tags.includes(q.tag)) return false
+      if (needle && ![skill.slug, skill.title, skill.summary, skill.owner].some((s) => s.toLowerCase().includes(needle))) {
+        return false
+      }
+      if (q.ref_kind && q.ref) {
+        if (skill.status !== 'published' || skill.published_version == null) return false
+        const published = versions.find((v) => v.version === skill.published_version)
+        if (!published?.refs.some((r) => r.kind === q.ref_kind && r.ref === q.ref)) return false
+      }
+      return true
+    })
+    .map(({ skill }) => clone(skill))
 }
 
 function clone<T>(value: T): T {
@@ -624,6 +1015,8 @@ interface MockState {
   sharedMounts: SharedMount[]
   /** 部署 YAML 库（D-89）：条目 + 追加式不可变的多版本 yaml（归档 = 从列表消失） */
   deployYamls: MockDeployYaml[]
+  /** Skill 库（D-91）：条目 + 追加式不可变的多版本 Markdown（草稿/已发布/已废弃） */
+  skills: MockSkill[]
   secrets: AdminSecret[]
   audit: AuditEntry[]
   timers: Map<string, ReturnType<typeof setInterval>>
@@ -632,6 +1025,7 @@ interface MockState {
 const state: MockState = {
   sharedMounts: [],
   deployYamls: seedDeployYamls(),
+  skills: seedSkills(),
   tasks: {},
   attemptRunners: {},
   logs: {},
@@ -4278,6 +4672,229 @@ export const mockApi: Api = {
     // 重复归档 404（契约）；归档是**软删**：行与全部版本留在 state 里，序号因此不复用
     if (!item) notFound(`部署 YAML 条目 ${entryId}`)
     item.archived = true
+  },
+
+  /* ---------------------------------------------------------------- Skill 库（D-91） */
+
+  async listSkills(query?: SkillListQuery): Promise<Skill[]> {
+    await delay(90)
+    return mockListSkills(query, false)
+  },
+
+  async getSkill(skillId: string): Promise<SkillDetail> {
+    await delay(90)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    return clone({
+      skill: item.skill,
+      versions: item.versions.map(skillVersionMeta),
+    })
+  },
+
+  async getSkillVersion(skillId: string, version: number): Promise<SkillVersion> {
+    await delay(90)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    return clone(found)
+  },
+
+  async createSkill(body: SkillCreateRequest): Promise<Skill> {
+    await delay(160)
+    const issues: ValidationIssue[] = []
+    const meta = validateSkillMeta(
+      {
+        slug: body.slug,
+        title: body.title,
+        summary: body.summary,
+        kind: body.kind,
+        owner: body.owner,
+        runners: body.runners ?? [],
+        runnerVersionRange: body.runner_version_range,
+        tags: body.tags ?? [],
+      },
+      true,
+      issues,
+    )
+    const refs = validateSkillRefs(body.refs, issues)
+    mockValidateSkillContent(body.content, issues)
+    mockValidateSkillNote(body.note, issues)
+    if (issues.length > 0) throw skillValidation(issues)
+    if (state.skills.some((row) => row.skill.slug === meta.slug)) {
+      throw skillConflict('slug 已存在')
+    }
+    const seq = state.skills.reduce((max, row) => Math.max(max, row.skill.seq), 0) + 1
+    const now = nowIso()
+    const actor = getCurrentUser()
+    const id = `sk_mock_${seq}_${Math.random().toString(16).slice(2, 8)}`
+    const version: SkillVersion = {
+      skill_id: id,
+      version: 1,
+      note: body.note ?? null,
+      refs,
+      sha256: mockSha256(body.content),
+      size_bytes: byteLength(body.content),
+      created_by: actor,
+      created_at: now,
+      content: body.content,
+    }
+    const skill: Skill = {
+      id,
+      seq,
+      slug: meta.slug ?? '',
+      title: meta.title,
+      summary: meta.summary,
+      kind: meta.kind,
+      status: 'draft',
+      owner: meta.owner,
+      runners: meta.runners,
+      runner_version_range: meta.range,
+      tags: meta.tags,
+      latest_version: 1,
+      published_version: null,
+      published_by: null,
+      published_at: null,
+      deprecated_by: null,
+      deprecated_at: null,
+      deprecated_note: null,
+      created_by: actor,
+      created_at: now,
+      updated_by: actor,
+      updated_at: now,
+    }
+    state.skills.push({ skill, versions: [version] })
+    return clone(skill)
+  },
+
+  async updateSkill(skillId: string, body: SkillUpdateRequest): Promise<Skill> {
+    await delay(160)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const issues: ValidationIssue[] = []
+    const meta = validateSkillMeta(
+      {
+        title: body.title ?? item.skill.title,
+        summary: body.summary ?? item.skill.summary,
+        kind: body.kind ?? item.skill.kind,
+        owner: body.owner ?? item.skill.owner,
+        runners: body.runners ?? item.skill.runners,
+        runnerVersionRange:
+          body.runner_version_range !== undefined ? body.runner_version_range : item.skill.runner_version_range,
+        tags: body.tags ?? item.skill.tags,
+      },
+      false,
+      issues,
+    )
+    if (issues.length > 0) throw skillValidation(issues)
+    Object.assign(item.skill, {
+      title: meta.title,
+      summary: meta.summary,
+      kind: meta.kind,
+      owner: meta.owner,
+      runners: meta.runners,
+      runner_version_range: meta.range,
+      tags: meta.tags,
+      updated_by: getCurrentUser(),
+      updated_at: nowIso(),
+    })
+    return clone(item.skill)
+  },
+
+  async createSkillVersion(skillId: string, body: SkillVersionCreateRequest): Promise<SkillVersion> {
+    await delay(160)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const issues: ValidationIssue[] = []
+    const refs = validateSkillRefs(body.refs, issues)
+    mockValidateSkillContent(body.content, issues)
+    mockValidateSkillNote(body.note, issues)
+    if (issues.length > 0) throw skillValidation(issues)
+    const now = nowIso()
+    const actor = getCurrentUser()
+    const version: SkillVersion = {
+      skill_id: skillId,
+      version: item.skill.latest_version + 1,
+      note: body.note ?? null,
+      refs,
+      sha256: mockSha256(body.content),
+      size_bytes: byteLength(body.content),
+      created_by: actor,
+      created_at: now,
+      content: body.content,
+    }
+    item.versions.push(version)
+    item.skill.latest_version = version.version
+    item.skill.updated_by = actor
+    item.skill.updated_at = now
+    return clone(version)
+  },
+
+  async publishSkill(skillId: string, body: SkillPublishRequest): Promise<Skill> {
+    await delay(140)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    if (!item.versions.some((v) => v.version === body.version)) notFound(`Skill 版本 ${skillId}@${body.version}`)
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(item.skill, {
+      status: 'published',
+      published_version: body.version,
+      published_by: actor,
+      published_at: now,
+      deprecated_by: null,
+      deprecated_at: null,
+      deprecated_note: null,
+      updated_by: actor,
+      updated_at: now,
+    })
+    return clone(item.skill)
+  },
+
+  async deprecateSkill(skillId: string, body: SkillDeprecateRequest): Promise<Skill> {
+    await delay(140)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    if (item.skill.status !== 'published') throw skillConflict('只有已发布的 Skill 可以废弃')
+    const issues: ValidationIssue[] = []
+    mockValidateSkillNote(body.note, issues)
+    if (issues.length > 0) throw skillValidation(issues)
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(item.skill, {
+      status: 'deprecated',
+      deprecated_by: actor,
+      deprecated_at: now,
+      deprecated_note: body.note ?? null,
+      updated_by: actor,
+      updated_at: now,
+    })
+    return clone(item.skill)
+  },
+
+  async listPublishedSkills(query?: SkillListQuery): Promise<Skill[]> {
+    await delay(90)
+    return mockListSkills(query, true)
+  },
+
+  async getPublishedSkill(slug: string): Promise<SkillPublishedDetail> {
+    await delay(90)
+    const item = state.skills.find((row) => row.skill.slug === slug)
+    if (!item || item.skill.status !== 'published' || item.skill.published_version == null) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: '已发布的 Skill 不存在',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const version = item.versions.find((v) => v.version === item.skill.published_version)
+    if (!version) notFound(`Skill 版本 ${slug}@${item.skill.published_version}`)
+    return clone({
+      source: `skill:${slug}@${version.version}`,
+      skill: item.skill,
+      version,
+    })
   },
 
   /**

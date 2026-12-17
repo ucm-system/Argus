@@ -1,0 +1,528 @@
+package api
+
+// Skill 库集成测试（D-91；真 PG）。
+// 覆盖：生命周期（draft→published→deprecated→再发布）、已发布只读面（草稿不可见）、
+// 版本不可变、元数据与检索、审计、RBAC、校验、试点种子。
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ucm-system/testplane/server/internal/store"
+)
+
+func uniqueSkillSlug(prefix string) string {
+	return fmt.Sprintf("%s-%d-%d", strings.ToLower(prefix), time.Now().UnixNano()%1e9, adminNameSeq.Add(1))
+}
+
+func skillCreateBody(slug string, overrides map[string]any) string {
+	m := map[string]any{
+		"slug":    slug,
+		"title":   "部署指南",
+		"summary": "如何正确使用 Runner 的要点",
+		"kind":    "deploy",
+		"owner":   "平台组",
+		"runners": []string{"genet-deploy"},
+		"tags":    []string{"deploy", "genet"},
+		"content": "# 标题\n\n正文第一版\n",
+		"refs":    []map[string]any{{"kind": "runner", "ref": "genet-deploy", "label": "Runner 目录"}},
+		"note":    "首版",
+	}
+	for k, v := range overrides {
+		m[k] = v
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+func skillVersionBody(content string, refs []map[string]any, note string) string {
+	b, _ := json.Marshal(map[string]any{"content": content, "refs": refs, "note": note})
+	return string(b)
+}
+
+func listItemByID(list map[string]any, id string) map[string]any {
+	items, _ := list["items"].([]any)
+	for _, it := range items {
+		if m, _ := it.(map[string]any); m != nil && m["id"] == id {
+			return m
+		}
+	}
+	return nil
+}
+
+func requireIssue(t *testing.T, body map[string]any, path, code string) {
+	t.Helper()
+	issues, _ := detailOf(t, body)["issues"].([]any)
+	for _, it := range issues {
+		if m, _ := it.(map[string]any); m != nil && m["path"] == path && m["code"] == code {
+			return
+		}
+	}
+	t.Fatalf("期望 issue path=%s code=%s，实际 %v", path, code, issues)
+}
+
+// TestSkills_LifecyclePublishedSurfaceAndAudit 覆盖完整生命周期 + Agent 只读面只回已发布版本 + 审计。
+func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
+	e := newAdminTestEnv(t)
+	slug := uniqueSkillSlug("deploy-guide")
+
+	// 建 Skill：v1 落库，状态 draft。
+	rec := e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, nil), "ops")
+	created := requireStatus(t, rec, http.StatusCreated)
+	id, _ := created["id"].(string)
+	if id == "" {
+		t.Fatalf("响应缺少 id: %v", created)
+	}
+	if created["status"] != "draft" || created["latest_version"] != float64(1) {
+		t.Fatalf("新建应为 draft + latest_version=1: %v", created)
+	}
+	if created["published_version"] != nil {
+		t.Fatalf("新建不应有 published_version: %v", created)
+	}
+	if created["slug"] != slug || created["kind"] != "deploy" || created["owner"] != "平台组" {
+		t.Fatalf("元数据不对: %v", created)
+	}
+
+	// 管理面列表：默认含草稿；status=published 不含；runner 过滤命中。
+	list := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills?status=draft&runner=genet-deploy", "", "viewer"), http.StatusOK)
+	if listItemByID(list, id) == nil {
+		t.Fatalf("管理面列表应包含草稿 %s: %v", id, list)
+	}
+	list = requireStatus(t, e.do(http.MethodGet, "/api/v1/skills?status=published", "", "viewer"), http.StatusOK)
+	if listItemByID(list, id) != nil {
+		t.Fatal("草稿不应出现在 status=published 的管理面列表")
+	}
+
+	// Agent 只读面：草稿不可见（列表与详情都不可见）。
+	rec = e.do(http.MethodGet, "/api/v1/skills/published?runner=genet-deploy", "", "viewer")
+	pubList := requireStatus(t, rec, http.StatusOK)
+	if listItemByID(pubList, id) != nil {
+		t.Fatal("草稿不应出现在 /skills/published 列表")
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer")
+	requireError(t, rec, http.StatusNotFound, "NOT_FOUND")
+
+	// 管理面详情：版本元数据不含 content；单版本端点含 content 与 refs。
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id, "", "viewer")
+	detail := requireStatus(t, rec, http.StatusOK)
+	versions, _ := detail["versions"].([]any)
+	if len(versions) != 1 {
+		t.Fatalf("详情应回 1 个版本: %v", detail)
+	}
+	v1Meta := versions[0].(map[string]any)
+	if _, has := v1Meta["content"]; has {
+		t.Fatalf("详情版本列表不应带 content 正文: %v", v1Meta)
+	}
+	if sha, _ := v1Meta["sha256"].(string); len(sha) != 64 {
+		t.Fatalf("sha256 应为 64 位 hex: %v", v1Meta)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer")
+	v1 := requireStatus(t, rec, http.StatusOK)
+	if v1["content"] != "# 标题\n\n正文第一版\n" {
+		t.Fatalf("v1 正文不对: %v", v1["content"])
+	}
+	if refs, _ := v1["refs"].([]any); len(refs) != 1 {
+		t.Fatalf("v1 refs 应回 1 条: %v", v1)
+	}
+
+	// 追加 v2（不可变：v1 不变、版本号递增）；此时仍为草稿。
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/versions",
+		skillVersionBody("# v2\n\n第二版\n", []map[string]any{{"kind": "deploy_yaml", "ref": "dye_x"}}, "第二版"), "ops")
+	v2 := requireStatus(t, rec, http.StatusCreated)
+	if v2["version"] != float64(2) || v2["content"] != "# v2\n\n第二版\n" {
+		t.Fatalf("v2 不对: %v", v2)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer")
+	if again := requireStatus(t, rec, http.StatusOK); again["content"] != v1["content"] {
+		t.Fatal("追加版本后 v1 正文被改写（版本必须不可变）")
+	}
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
+
+	// 发布 v2：Agent 只读面立即可见且返回 v2 正文（不是 metadata-only）。
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":2}`, "ops")
+	published := requireStatus(t, rec, http.StatusOK)
+	if published["status"] != "published" || published["published_version"] != float64(2) {
+		t.Fatalf("发布 v2 后状态不对: %v", published)
+	}
+	pubList = requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/published?runner=genet-deploy", "", "viewer"), http.StatusOK)
+	if item := listItemByID(pubList, id); item == nil || item["published_version"] != float64(2) {
+		t.Fatalf("已发布列表应含该 Skill 且 published_version=2: %v", item)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer")
+	pubDetail := requireStatus(t, rec, http.StatusOK)
+	if pubDetail["source"] != "skill:"+slug+"@2" {
+		t.Fatalf("source 应为 skill:<slug>@<version>: %v", pubDetail["source"])
+	}
+	pv := pubDetail["version"].(map[string]any)
+	if pv["content"] != "# v2\n\n第二版\n" || pv["version"] != float64(2) {
+		t.Fatalf("已发布详情应回 published_version 的正文: %v", pv)
+	}
+	sk := pubDetail["skill"].(map[string]any)
+	if sk["owner"] != "平台组" || sk["slug"] != slug {
+		t.Fatalf("已发布详情应带 owner/slug 元数据: %v", sk)
+	}
+
+	// 已发布状态下追加 v3：不自动上线，Agent 仍拿到 v2。
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/versions",
+		skillVersionBody("# v3 draft candidate\n", nil, "未发布候选"), "ops")
+	requireStatus(t, rec, http.StatusCreated)
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id, "", "viewer")
+	afterAppend := requireStatus(t, rec, http.StatusOK)["skill"].(map[string]any)
+	if afterAppend["status"] != "published" || afterAppend["latest_version"] != float64(3) ||
+		afterAppend["published_version"] != float64(2) {
+		t.Fatalf("追加版本不应改 published_version: %v", afterAppend)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK)["version"].(map[string]any)["content"]; got != "# v2\n\n第二版\n" {
+		t.Fatalf("未发布的新版本不得对 Agent 可见，实际是 %v", got)
+	}
+
+	// 可以发布旧版本（钉版本 / 回滚）。
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":1}`, "ops")
+	if got := requireStatus(t, rec, http.StatusOK)["published_version"]; got != float64(1) {
+		t.Fatalf("publish v1 应把 published_version 钉到 1: %v", got)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK)["version"].(map[string]any)["content"]; got != v1["content"] {
+		t.Fatalf("发布 v1 后 Agent 应拿到 v1 正文: %v", got)
+	}
+
+	// PATCH 只改元数据：不改版本、不改状态；支持清空版本约束。
+	rec = e.do(http.MethodPatch, "/api/v1/skills/"+id,
+		`{"title":"新标题","summary":"新摘要","owner":"运维组","kind":"troubleshooting","tags":["troubleshoot"],"runners":["genet-deploy","aisbench-acc"],"runner_version_range":">=1.0.0 <2.0.0"}`,
+		"ops")
+	patched := requireStatus(t, rec, http.StatusOK)
+	if patched["title"] != "新标题" || patched["kind"] != "troubleshooting" || patched["owner"] != "运维组" {
+		t.Fatalf("PATCH 元数据未生效: %v", patched)
+	}
+	if patched["latest_version"] != float64(3) || patched["published_version"] != float64(1) ||
+		patched["status"] != "published" {
+		t.Fatalf("PATCH 不应改版本/状态: %v", patched)
+	}
+	if patched["runner_version_range"] != ">=1.0.0 <2.0.0" {
+		t.Fatalf("runner_version_range 未生效: %v", patched)
+	}
+	rec = e.do(http.MethodPatch, "/api/v1/skills/"+id, `{"runner_version_range":""}`, "ops")
+	if got := requireStatus(t, rec, http.StatusOK)["runner_version_range"]; got != nil {
+		t.Fatalf("runner_version_range 传空串应清空: %v", got)
+	}
+
+	// 按 runner_version 检索：先把范围设为 >=1.0.0 <2.0.0。
+	requireStatus(t, e.do(http.MethodPatch, "/api/v1/skills/"+id, `{"runner_version_range":">=1.0.0 <2.0.0"}`, "ops"), http.StatusOK)
+	matchList := requireStatus(t, e.do(http.MethodGet,
+		"/api/v1/skills/published?runner=genet-deploy&runner_version=1.5.0", "", "viewer"), http.StatusOK)
+	if listItemByID(matchList, id) == nil {
+		t.Fatal("版本约束 >=1.0.0 <2.0.0 应命中 1.5.0")
+	}
+	missList := requireStatus(t, e.do(http.MethodGet,
+		"/api/v1/skills/published?runner=genet-deploy&runner_version=2.0.0", "", "viewer"), http.StatusOK)
+	if listItemByID(missList, id) != nil {
+		t.Fatal("版本约束 >=1.0.0 <2.0.0 不应命中 2.0.0")
+	}
+
+	// 按标签 / 关键字检索。
+	byTag := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/published?tag=troubleshoot", "", "viewer"), http.StatusOK)
+	if listItemByID(byTag, id) == nil {
+		t.Fatal("tag 过滤应命中")
+	}
+	byQ := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/published?q="+slug, "", "viewer"), http.StatusOK)
+	if listItemByID(byQ, id) == nil {
+		t.Fatal("q 过滤应命中 slug")
+	}
+
+	// 废弃：Agent 只读面不再返回；管理面仍可读（行与全部版本保留）。
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/deprecate", `{"note":"已过期，请用新版"}`, "ops")
+	deprecated := requireStatus(t, rec, http.StatusOK)
+	if deprecated["status"] != "deprecated" || deprecated["deprecated_note"] != "已过期，请用新版" {
+		t.Fatalf("废弃状态不对: %v", deprecated)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer")
+	requireError(t, rec, http.StatusNotFound, "NOT_FOUND")
+	depList := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/published?runner=genet-deploy", "", "viewer"), http.StatusOK)
+	if listItemByID(depList, id) != nil {
+		t.Fatal("已废弃 Skill 不应出现在已发布列表")
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id, "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK)["skill"].(map[string]any); got["status"] != "deprecated" {
+		t.Fatalf("管理面仍应读到已废弃 Skill: %v", got)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/2", "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK)["content"]; got != "# v2\n\n第二版\n" {
+		t.Fatalf("废弃后历史版本正文必须仍可读: %v", got)
+	}
+
+	// 已废弃 → 再次 publish 可重新启用，且清掉废弃标记。
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":3}`, "ops")
+	republished := requireStatus(t, rec, http.StatusOK)
+	if republished["status"] != "published" || republished["published_version"] != float64(3) ||
+		republished["deprecated_at"] != nil || republished["deprecated_note"] != nil {
+		t.Fatalf("重新发布应重新启用并清掉废弃标记: %v", republished)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug, "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK)["version"].(map[string]any)["content"]; got != "# v3 draft candidate\n" {
+		t.Fatalf("重新发布后 Agent 应拿到 v3 正文: %v", got)
+	}
+
+	// 草稿不能直接废弃（409）。
+	draftSlug := uniqueSkillSlug("draft-only")
+	rec = e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(draftSlug, nil), "ops")
+	draftID := requireStatus(t, rec, http.StatusCreated)["id"].(string)
+	requireError(t, e.do(http.MethodPost, "/api/v1/skills/"+draftID+"/deprecate", `{}`, "ops"),
+		http.StatusConflict, "CONFLICT")
+
+	// 审计：创建 / 追加版本 / 发布 / 元数据更新 / 废弃都留痕，对象类型=skill、对象 id 归属正确。
+	rows := e.auditRows(store.AuditFilter{ObjectType: objectTypeSkill, ObjectID: id})
+	seen := map[string]bool{}
+	sawVersion2 := false
+	for _, a := range rows {
+		seen[a.Action] = true
+		if a.Action == actionSkillVersionAdded {
+			var detail map[string]any
+			if err := json.Unmarshal(a.Detail, &detail); err == nil && detail["version"] == float64(2) {
+				sawVersion2 = true
+			}
+		}
+	}
+	for _, want := range []string{actionSkillCreated, actionSkillUpdated, actionSkillVersionAdded,
+		actionSkillPublished, actionSkillDeprecated} {
+		if !seen[want] {
+			t.Fatalf("审计缺少 %s（实际 %v）", want, seen)
+		}
+	}
+	if !sawVersion2 {
+		t.Fatal("skill_version_added 审计应带 version=2")
+	}
+}
+
+// TestSkills_ValidationAndErrors 覆盖 400（必填 / 枚举 / 超限 / 非法约束 / PATCH 禁改字段）与 404/409。
+func TestSkills_ValidationAndErrors(t *testing.T) {
+	e := newAdminTestEnv(t)
+	slug := uniqueSkillSlug("valid")
+
+	base := map[string]any{
+		"slug": slug, "title": "t", "summary": "s", "kind": "runner", "owner": "o",
+		"runners": []string{"genet-deploy"}, "tags": []string{"a"}, "content": "# x\n",
+	}
+	cases := []struct {
+		label  string
+		mutate func(m map[string]any)
+		path   string
+		code   string
+	}{
+		{"slug 为空", func(m map[string]any) { m["slug"] = "  " }, "slug", "REQUIRED"},
+		{"slug 非法", func(m map[string]any) { m["slug"] = "Bad_Slug" }, "slug", "INPUT_SYNTAX"},
+		{"title 为空", func(m map[string]any) { m["title"] = " " }, "title", "REQUIRED"},
+		{"summary 超长", func(m map[string]any) { m["summary"] = strings.Repeat("s", 501) }, "summary", "TOO_LONG"},
+		{"kind 非法", func(m map[string]any) { m["kind"] = "unknown" }, "kind", "ENUM"},
+		{"owner 为空", func(m map[string]any) { m["owner"] = "" }, "owner", "REQUIRED"},
+		{"content 为空", func(m map[string]any) { m["content"] = " \n " }, "content", "REQUIRED"},
+		{"content 超 200KiB", func(m map[string]any) { m["content"] = strings.Repeat("a", 200*1024+1) }, "content", "INPUT_TOO_LARGE"},
+		{"note 超长", func(m map[string]any) { m["note"] = strings.Repeat("n", 501) }, "note", "TOO_LONG"},
+		{"runner 非法", func(m map[string]any) { m["runners"] = []string{"Bad_Runner"} }, "runners[0]", "INPUT_SYNTAX"},
+		{"runner 为空", func(m map[string]any) { m["runners"] = []string{" "} }, "runners[0]", "REQUIRED"},
+		{"tag 超长", func(m map[string]any) { m["tags"] = []string{strings.Repeat("t", 51)} }, "tags[0]", "TOO_LONG"},
+		{"范围非法", func(m map[string]any) { m["runner_version_range"] = ">=abc" }, "runner_version_range", "INPUT_SYNTAX"},
+		{"refs kind 非法", func(m map[string]any) { m["refs"] = []map[string]any{{"kind": "nope", "ref": "x"}} }, "refs[0].kind", "ENUM"},
+		{"refs ref 为空", func(m map[string]any) { m["refs"] = []map[string]any{{"kind": "runner", "ref": " "}} }, "refs[0].ref", "REQUIRED"},
+		{"refs label 超长", func(m map[string]any) {
+			m["refs"] = []map[string]any{{"kind": "runner", "ref": "x", "label": strings.Repeat("l", 201)}}
+		}, "refs[0].label", "TOO_LONG"},
+	}
+	for _, c := range cases {
+		m := map[string]any{}
+		for k, v := range base {
+			m[k] = v
+		}
+		c.mutate(m)
+		b, _ := json.Marshal(m)
+		rec := e.do(http.MethodPost, "/api/v1/skills", string(b), "ops")
+		body := requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+		requireIssue(t, body, c.path, c.code)
+	}
+
+	// 正例创建成功。
+	rec := e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, nil), "ops")
+	created := requireStatus(t, rec, http.StatusCreated)
+	id := created["id"].(string)
+
+	// 重复 slug → 409。
+	requireError(t, e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, nil), "ops"),
+		http.StatusConflict, "CONFLICT")
+
+	// PATCH 禁改字段：一律 400 UNSUPPORTED（不静默忽略）。
+	for _, body := range []string{`{"content":"x"}`, `{"slug":"other"}`, `{"status":"published"}`, `{"refs":[]}`, `{"version":2}`, `{"note":"x"}`} {
+		rec := e.do(http.MethodPatch, "/api/v1/skills/"+id, body, "ops")
+		resp := requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+		issues, _ := detailOf(t, resp)["issues"].([]any)
+		ok := false
+		for _, it := range issues {
+			if m, _ := it.(map[string]any); m["code"] == "UNSUPPORTED" {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Fatalf("PATCH %s 应 400 UNSUPPORTED: %v", body, issues)
+		}
+	}
+	// 被拒后版本/元数据未变。
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id, "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK)["skill"].(map[string]any); got["latest_version"] != float64(1) || got["slug"] != slug {
+		t.Fatalf("被拒的 PATCH 不应改动数据: %v", got)
+	}
+
+	// 发布 / 废弃的错误路径。
+	requireError(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":9}`, "ops"),
+		http.StatusNotFound, "NOT_FOUND")
+	requireError(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":0}`, "ops"),
+		http.StatusBadRequest, "VALIDATION_ERROR")
+	requireError(t, e.do(http.MethodPost, "/api/v1/skills/sk_missing/publish", `{"version":1}`, "ops"),
+		http.StatusNotFound, "NOT_FOUND")
+	requireError(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/deprecate", `{}`, "ops"),
+		http.StatusConflict, "CONFLICT")
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/abc", "", "viewer"),
+		http.StatusBadRequest, "VALIDATION_ERROR")
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/2", "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/sk_missing", "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/published/no-such-skill", "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
+
+	// 查询参数校验。
+	for _, q := range []string{
+		"status=bogus", "kind=bogus", "runner=Bad_Runner",
+		"runner_version=1.2.3", "runner=genet-deploy&runner_version=abc",
+		"ref_kind=deploy_yaml", "ref_kind=bogus&ref=x",
+	} {
+		rec := e.do(http.MethodGet, "/api/v1/skills?"+q, "", "viewer")
+		requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+		if q == "status=bogus" {
+			// 已发布面固定 status=published，不接受 status 过滤参数（未知参数按惯例忽略）。
+			continue
+		}
+		rec = e.do(http.MethodGet, "/api/v1/skills/published?"+q, "", "viewer")
+		requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	}
+}
+
+// TestSkills_RBAC 钉住 07 §2.3：读 viewer+、写 operator+（oidc 环境，dev 恒 admin 验不了）。
+func TestSkills_RBAC(t *testing.T) {
+	idp := newFakeIdP(t, "testplane")
+	srv, _, cleanup := oidcTestServer(t, idp)
+	defer cleanup()
+
+	token := func(groups []string, sub string) string {
+		return idp.signToken(map[string]any{
+			"iss": idp.base(), "sub": sub, "aud": idp.client,
+			"groups": groups,
+			"exp":    time.Now().Add(5 * time.Minute).Unix(),
+		})
+	}
+	operator := token([]string{"tp-ops"}, "ops-bob")
+	viewer := token([]string{"tp-viewers"}, "view-carol")
+
+	do := func(method, path, body, bearer string) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	slug := uniqueSkillSlug("rbac")
+	for _, path := range []string{"/api/v1/skills", "/api/v1/skills/published"} {
+		if rec := do(http.MethodGet, path, "", viewer); rec.Code != http.StatusOK {
+			t.Fatalf("viewer GET %s 应 200，得到 %d\nbody=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+	writeCases := []struct{ method, path, body string }{
+		{http.MethodPost, "/api/v1/skills", skillCreateBody(slug, nil)},
+		{http.MethodPatch, "/api/v1/skills/sk_x", `{"title":"x"}`},
+		{http.MethodPost, "/api/v1/skills/sk_x/versions", skillVersionBody("# x\n", nil, "")},
+		{http.MethodPost, "/api/v1/skills/sk_x/publish", `{"version":1}`},
+		{http.MethodPost, "/api/v1/skills/sk_x/deprecate", `{}`},
+	}
+	for _, c := range writeCases {
+		rec := do(c.method, c.path, c.body, viewer)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("viewer %s %s 应 403，得到 %d\nbody=%s", c.method, c.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// operator 可写：创建 → 发布 → viewer 可读已发布正文。
+	rec := do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, nil), operator)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("operator POST /skills 应 201，得到 %d\nbody=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("解析创建响应失败: %v body=%s", err, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/api/v1/skills/"+created.ID+"/publish", `{"version":1}`, operator)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("operator publish 应 200，得到 %d\nbody=%s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodGet, "/api/v1/skills/published/"+slug, "", viewer)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "正文第一版") {
+		t.Fatalf("viewer 读已发布 Skill 应 200 且含正文，得到 %d\nbody=%s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/api/v1/skills/"+created.ID+"/deprecate", `{}`, operator)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("operator deprecate 应 200，得到 %d\nbody=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestSkills_PilotSeeds 验证种子：两份试点 Skill 已发布且可被 Agent 只读面按 Runner 取得。
+func TestSkills_PilotSeeds(t *testing.T) {
+	e := newAdminTestEnv(t)
+
+	for _, c := range []struct {
+		runner string
+		slug   string
+	}{
+		{"genet-deploy", "genet-deploy"},
+		{"aisbench-acc", "aisbench-acc-perf-sla"},
+		{"aisbench-perf", "aisbench-acc-perf-sla"},
+		{"aisbench-sla", "aisbench-acc-perf-sla"},
+	} {
+		rec := e.do(http.MethodGet, "/api/v1/skills/published?runner="+c.runner, "", "viewer")
+		list := requireStatus(t, rec, http.StatusOK)
+		found := false
+		items, _ := list["items"].([]any)
+		for _, it := range items {
+			if m, _ := it.(map[string]any); m != nil && m["slug"] == c.slug && m["status"] == "published" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("试点 Skill %s 应可通过 runner=%s 在已发布面检索到: %v", c.slug, c.runner, items)
+		}
+	}
+
+	rec := e.do(http.MethodGet, "/api/v1/skills/published/genet-deploy", "", "viewer")
+	detail := requireStatus(t, rec, http.StatusOK)
+	v := detail["version"].(map[string]any)
+	content, _ := v["content"].(string)
+	if len(content) < 200 || !strings.Contains(content, "genet-deploy") {
+		t.Fatalf("genet-deploy 试点正文过短或不是 Markdown 内容: len=%d", len(content))
+	}
+	if refs, _ := v["refs"].([]any); len(refs) == 0 {
+		t.Fatal("试点 Skill 应带有关联对象引用")
+	}
+}

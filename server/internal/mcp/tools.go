@@ -29,7 +29,7 @@ type Tool struct {
 // ToolCount 是 tools/list 的工具数（由静态清单推导，不双写；/meta 的 agent_caps 引用）。
 func ToolCount() int { return len(toolList()) }
 
-// toolList 返回 13 个工具的静态清单（agent-integration.md §5.3/§5.4，全部 task_id 化）。
+// toolList 返回 15 个工具的静态清单（agent-integration.md §5.3/§5.4，全部 task_id 化）。
 // inputSchema 是 JSON Schema 2020-12 的子集，additionalProperties=false：
 // 拼错的参数会被 -32602 拒绝，而不是被静默忽略。
 func toolList() []Tool {
@@ -139,6 +139,26 @@ func toolList() []Tool {
 			Description: "列出已登记的 Execution Profile 与挂载能力（GET /api/v1/profiles）：name/cluster/namespace/scheduler/queue/mounts；提交 Task 时 execution.profile 必须命中这里。",
 			InputSchema: schemaObject(nil),
 		},
+		{
+			Name:        "argus_list_skills",
+			Description: "列出**已发布**的 Skill（GET /api/v1/skills/published），只回元数据（slug / title / summary / kind / owner / runners / tags / published_version）。草稿、已废弃与未发布的新版本不可见。可按 runner、runner_version、kind、tag、q、ref_kind+ref 检索；需要正文时再用 argus_get_skill 取 published_version。",
+			InputSchema: schemaObject(map[string]any{
+				"runner":         schemaString("适用 Runner 名（精确命中 runners 数组）"),
+				"runner_version": schemaString("Runner 版本（x.y.z；需同时给 runner；按 Skill 的 runner_version_range 过滤，约束为空视为任意版本）"),
+				"kind":           schemaEnum("按类型过滤", "runner", "deploy", "test-design", "troubleshooting"),
+				"tag":            schemaString("按标签过滤"),
+				"q":              schemaString("关键字（大小写不敏感子串，匹配 slug/title/summary/owner）"),
+				"ref_kind":       schemaEnum("按已发布版本引用的关联对象类型过滤（需同时给 ref）", "deploy_yaml", "runner", "issue", "profile", "dataset", "url"),
+				"ref":            schemaString("关联对象引用值（如部署 YAML 条目 id）；需同时给 ref_kind"),
+			}),
+		},
+		{
+			Name:        "argus_get_skill",
+			Description: "读取一个**已发布** Skill 的 published_version（GET /api/v1/skills/published/{slug}）。返回 JSON：skill 元数据（owner / published_version / …）+ version（content 正文、refs、sha256、note）+ source。草稿、已废弃、未发布的新版本不可见（404）。",
+			InputSchema: schemaObject(map[string]any{
+				"slug": schemaString("Skill 的稳定 slug（来自 argus_list_skills）"),
+			}, "slug"),
+		},
 	}
 }
 
@@ -219,6 +239,10 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 		return s.toolQueueStatus(ctx, args)
 	case "argus_list_profiles":
 		return s.toolListProfiles(ctx, args)
+	case "argus_list_skills":
+		return s.toolListSkills(ctx, args)
+	case "argus_get_skill":
+		return s.toolGetSkill(ctx, args)
 	default:
 		return nil, invalidParams("未知工具: " + name)
 	}
@@ -730,6 +754,75 @@ func (s *Server) toolQueueStatus(ctx context.Context, _ json.RawMessage) (any, *
 
 func (s *Server) toolListProfiles(ctx context.Context, _ json.RawMessage) (any, *rpcError) {
 	res, err := s.client.Get(ctx, "/api/v1/profiles", nil)
+	if err != nil {
+		return restError(err), nil
+	}
+	return jsonBodyResult(res.Body)
+}
+
+func (s *Server) toolListSkills(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var a struct {
+		Runner        string `json:"runner"`
+		RunnerVersion string `json:"runner_version"`
+		Kind          string `json:"kind"`
+		Tag           string `json:"tag"`
+		Q             string `json:"q"`
+		RefKind       string `json:"ref_kind"`
+		Ref           string `json:"ref"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, invalidParams("argus_list_skills: " + err.Error())
+	}
+	runner := strings.TrimSpace(a.Runner)
+	runnerVersion := strings.TrimSpace(a.RunnerVersion)
+	if runnerVersion != "" && runner == "" {
+		return nil, invalidParams("argus_list_skills: runner_version 需要同时提供 runner")
+	}
+	kind := strings.TrimSpace(a.Kind)
+	switch kind {
+	case "", "runner", "deploy", "test-design", "troubleshooting":
+	default:
+		return nil, invalidParams("argus_list_skills: kind 只能是 runner|deploy|test-design|troubleshooting")
+	}
+	refKind := strings.TrimSpace(a.RefKind)
+	ref := strings.TrimSpace(a.Ref)
+	if (refKind == "") != (ref == "") {
+		return nil, invalidParams("argus_list_skills: ref_kind 与 ref 必须同时提供")
+	}
+	switch refKind {
+	case "", "deploy_yaml", "runner", "issue", "profile", "dataset", "url":
+	default:
+		return nil, invalidParams("argus_list_skills: ref_kind 只能是 deploy_yaml|runner|issue|profile|dataset|url")
+	}
+	q := url.Values{}
+	for k, v := range map[string]string{
+		"runner": runner, "runner_version": runnerVersion, "kind": kind,
+		"tag": strings.TrimSpace(a.Tag), "q": strings.TrimSpace(a.Q),
+		"ref_kind": refKind, "ref": ref,
+	} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	res, err := s.client.Get(ctx, "/api/v1/skills/published", q)
+	if err != nil {
+		return restError(err), nil
+	}
+	return jsonBodyResult(res.Body)
+}
+
+func (s *Server) toolGetSkill(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var a struct {
+		Slug string `json:"slug"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, invalidParams("argus_get_skill: " + err.Error())
+	}
+	slug := strings.TrimSpace(a.Slug)
+	if slug == "" {
+		return nil, invalidParams("argus_get_skill: slug 不能为空")
+	}
+	res, err := s.client.Get(ctx, "/api/v1/skills/published/"+url.PathEscape(slug), nil)
 	if err != nil {
 		return restError(err), nil
 	}

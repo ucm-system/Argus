@@ -1,0 +1,456 @@
+package store
+
+// Skill 库（D-91；views/03 §3.2 的 skills / skill_versions）。
+//
+// 语义要点：
+//   - 版本追加式不可变：本文件**只有** AppendVersion（INSERT），没有改写 / 删除版本的路径；
+//   - 生命周期 draft → published → deprecated：Publish 把 published_version 钉到某个已存在的
+//     不可变版本上；Deprecate 只改 lifecycle 标记，行与全部版本保留；
+//   - 不提供物理删除 / 归档：废弃即终态标记，可再次 Publish 重新启用；
+//   - seq 是稳定序号：创建时取 max+1（事务级 advisory lock 串行化），不重排、不复用；
+//   - runners / tags / refs 都是 jsonb 数组，平台不校验引用的 Runner / 部署 YAML / issue 是否存在。
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ucm-system/testplane/server/internal/domain"
+)
+
+// skillSeqLockKey 是"取下一个 seq"的串行化锁键（pg_advisory_xact_lock）。
+const skillSeqLockKey int64 = 8907002
+
+// SkillRepo 是 Skill 库的仓储。
+type SkillRepo struct{ s *Store }
+
+// Skill 是 skills 的一行（条目元数据；不含正文）。
+type Skill struct {
+	ID                 string
+	Seq                int
+	Slug               string
+	Title              string
+	Summary            string
+	Kind               string
+	Status             string
+	Owner              string
+	Runners            []string
+	RunnerVersionRange *string
+	Tags               []string
+	LatestVersion      int
+	PublishedVersion   *int
+	PublishedBy        *string
+	PublishedAt        *time.Time
+	DeprecatedBy       *string
+	DeprecatedAt       *time.Time
+	DeprecatedNote     *string
+	CreatedBy          string
+	CreatedAt          time.Time
+	UpdatedBy          string
+	UpdatedAt          time.Time
+}
+
+// SkillRef 是版本里一条关联对象（refs[] 的元素）。
+type SkillRef struct {
+	Kind  string  `json:"kind"`
+	Ref   string  `json:"ref"`
+	Label *string `json:"label,omitempty"`
+}
+
+// SkillVersion 是 skill_versions 的一行。
+// ListVersions 只回元数据（Content 为空，SizeBytes 由 octet_length 现算）；GetVersion 回全文。
+type SkillVersion struct {
+	SkillID   string
+	Version   int
+	Content   string
+	Refs      []SkillRef
+	Note      *string
+	SHA256    string
+	SizeBytes int
+	CreatedBy string
+	CreatedAt time.Time
+}
+
+// SkillFilter 是 List 的过滤条件（全部为 AND）。
+type SkillFilter struct {
+	// Statuses 非空时按状态 IN 过滤。
+	Statuses []string
+	Kind     string
+	// Runner 精确命中 runners 数组里的一项；RunnerVersion 非空时再按版本约束过滤
+	// （约束为空的 Skill 视为任意版本）。RunnerVersion 只在 Runner 非空时有意义。
+	Runner        string
+	RunnerVersion string
+	Tag           string
+	// Q 是大小写不敏感的子串，匹配 slug / title / summary / owner。
+	Q string
+	// RefKind + Ref 同时非空时，只返回**已发布版本**的 refs 含该关联对象的 Skill
+	// （隐含 status=published 且 published_version 非空）。
+	RefKind string
+	Ref     string
+}
+
+const skillCols = `id, seq, slug, title, summary, kind, status, owner, runners, runner_version_range,
+	tags, latest_version, published_version, published_by, published_at, deprecated_by, deprecated_at,
+	deprecated_note, created_by, created_at, updated_by, updated_at`
+
+const skillVersionMetaCols = `skill_id, version, refs, note, sha256, octet_length(content), created_by, created_at`
+
+const skillVersionCols = `skill_id, version, content, refs, note, sha256, octet_length(content), created_by, created_at`
+
+func scanSkill(row interface{ Scan(...any) error }) (*Skill, error) {
+	var sk Skill
+	var runners, tags []byte
+	if err := row.Scan(&sk.ID, &sk.Seq, &sk.Slug, &sk.Title, &sk.Summary, &sk.Kind, &sk.Status,
+		&sk.Owner, &runners, &sk.RunnerVersionRange, &tags, &sk.LatestVersion, &sk.PublishedVersion,
+		&sk.PublishedBy, &sk.PublishedAt, &sk.DeprecatedBy, &sk.DeprecatedAt, &sk.DeprecatedNote,
+		&sk.CreatedBy, &sk.CreatedAt, &sk.UpdatedBy, &sk.UpdatedAt); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(runners, &sk.Runners); err != nil {
+		return nil, fmt.Errorf("decode runners: %w", err)
+	}
+	if err := json.Unmarshal(tags, &sk.Tags); err != nil {
+		return nil, fmt.Errorf("decode tags: %w", err)
+	}
+	if sk.Runners == nil {
+		sk.Runners = []string{}
+	}
+	if sk.Tags == nil {
+		sk.Tags = []string{}
+	}
+	sk.CreatedAt = sk.CreatedAt.UTC()
+	sk.UpdatedAt = sk.UpdatedAt.UTC()
+	if sk.PublishedAt != nil {
+		utc := sk.PublishedAt.UTC()
+		sk.PublishedAt = &utc
+	}
+	if sk.DeprecatedAt != nil {
+		utc := sk.DeprecatedAt.UTC()
+		sk.DeprecatedAt = &utc
+	}
+	return &sk, nil
+}
+
+func scanSkillVersion(row interface{ Scan(...any) error }, withContent bool) (*SkillVersion, error) {
+	var v SkillVersion
+	var refs []byte
+	var err error
+	if withContent {
+		err = row.Scan(&v.SkillID, &v.Version, &v.Content, &refs, &v.Note, &v.SHA256, &v.SizeBytes,
+			&v.CreatedBy, &v.CreatedAt)
+	} else {
+		err = row.Scan(&v.SkillID, &v.Version, &refs, &v.Note, &v.SHA256, &v.SizeBytes,
+			&v.CreatedBy, &v.CreatedAt)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(refs, &v.Refs); err != nil {
+		return nil, fmt.Errorf("decode refs: %w", err)
+	}
+	if v.Refs == nil {
+		v.Refs = []SkillRef{}
+	}
+	v.CreatedAt = v.CreatedAt.UTC()
+	return &v, nil
+}
+
+// NewSkillID 生成 sk_<unixNano>_<12hex>（不透明，与 dye_ 同款形态）。
+func NewSkillID(now time.Time) string {
+	return fmt.Sprintf("sk_%d_%s", now.UnixNano(), randomID(12))
+}
+
+func marshalSkillStrings(v []string) []byte {
+	if v == nil {
+		v = []string{}
+	}
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func marshalSkillRefs(v []SkillRef) []byte {
+	if v == nil {
+		v = []SkillRef{}
+	}
+	b, _ := json.Marshal(v)
+	return b
+}
+
+// List 按过滤条件返回 Skill 条目（不含正文），按 seq 升序。
+func (r *SkillRepo) List(ctx context.Context, tx pgx.Tx, f SkillFilter) ([]Skill, error) {
+	var where []string
+	var args []any
+	next := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	from := `FROM skills s`
+	if len(f.Statuses) > 0 {
+		placeholders := make([]string, 0, len(f.Statuses))
+		for _, st := range f.Statuses {
+			args = append(args, st)
+			placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
+		}
+		where = append(where, "s.status IN ("+strings.Join(placeholders, ", ")+")")
+	}
+	if f.Kind != "" {
+		where = append(where, "s.kind = "+next(f.Kind))
+	}
+	if f.Runner != "" {
+		where = append(where, "s.runners @> "+next(string(marshalSkillStrings([]string{f.Runner})))+"::jsonb")
+	}
+	if f.Tag != "" {
+		where = append(where, "s.tags @> "+next(string(marshalSkillStrings([]string{f.Tag})))+"::jsonb")
+	}
+	if f.Q != "" {
+		p := next(f.Q)
+		where = append(where, "(s.slug ILIKE '%' || "+p+" || '%' OR s.title ILIKE '%' || "+p+
+			" || '%' OR s.summary ILIKE '%' || "+p+" || '%' OR s.owner ILIKE '%' || "+p+" || '%')")
+	}
+	if f.RefKind != "" && f.Ref != "" {
+		from += ` JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.published_version`
+		where = append(where, "s.status = 'published'")
+		where = append(where, "v.refs @> "+
+			next(string(marshalSkillRefs([]SkillRef{{Kind: f.RefKind, Ref: f.Ref}})))+"::jsonb")
+	}
+
+	sql := `SELECT ` + qualifySkillCols("s") + ` ` + from
+	if len(where) > 0 {
+		sql += ` WHERE ` + strings.Join(where, " AND ")
+	}
+	sql += ` ORDER BY s.seq`
+	rows, err := r.s.db(tx).Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list skills: %w", err)
+	}
+	defer rows.Close()
+	var out []Skill
+	for rows.Next() {
+		sk, err := scanSkill(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan skill: %w", err)
+		}
+		if f.RunnerVersion != "" {
+			rng := ""
+			if sk.RunnerVersionRange != nil {
+				rng = *sk.RunnerVersionRange
+			}
+			if !domain.VersionRangeMatches(rng, f.RunnerVersion) {
+				continue
+			}
+		}
+		out = append(out, *sk)
+	}
+	return out, rows.Err()
+}
+
+// qualifySkillCols 给列清单加上表别名前缀（join 时避免歧义）。
+func qualifySkillCols(alias string) string {
+	cols := strings.Split(skillCols, ",")
+	for i, c := range cols {
+		cols[i] = alias + "." + strings.TrimSpace(c)
+	}
+	return strings.Join(cols, ", ")
+}
+
+// Get 读一条 Skill；不存在返回 domain.ErrNotFound。
+func (r *SkillRepo) Get(ctx context.Context, tx pgx.Tx, id string) (*Skill, error) {
+	row := r.s.db(tx).QueryRow(ctx, `SELECT `+skillCols+` FROM skills WHERE id = $1`, id)
+	sk, err := scanSkill(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("store: skill %s: %w", id, domain.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: get skill %s: %w", id, err)
+	}
+	return sk, nil
+}
+
+// GetBySlug 按稳定 slug 读 Skill；不存在返回 domain.ErrNotFound。
+func (r *SkillRepo) GetBySlug(ctx context.Context, tx pgx.Tx, slug string) (*Skill, error) {
+	row := r.s.db(tx).QueryRow(ctx, `SELECT `+skillCols+` FROM skills WHERE slug = $1`, slug)
+	sk, err := scanSkill(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("store: skill slug %s: %w", slug, domain.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: get skill slug %s: %w", slug, err)
+	}
+	return sk, nil
+}
+
+// Create 插入一条 Skill：ID 缺省时生成，seq 取当前最大值 +1（稳定序号）。
+func (r *SkillRepo) Create(ctx context.Context, tx pgx.Tx, sk *Skill) error {
+	now := r.s.now()
+	if sk.ID == "" {
+		sk.ID = NewSkillID(now)
+	}
+	if sk.Status == "" {
+		sk.Status = domain.SkillStatusDraft
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, skillSeqLockKey); err != nil {
+		return fmt.Errorf("store: lock skill seq: %w", err)
+	}
+	if err := r.s.db(tx).QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM skills`).Scan(&sk.Seq); err != nil {
+		return fmt.Errorf("store: next skill seq: %w", err)
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `
+		INSERT INTO skills (id, seq, slug, title, summary, kind, status, owner, runners,
+		                    runner_version_range, tags, latest_version, created_by, created_at,
+		                    updated_by, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $13, $14)`,
+		sk.ID, sk.Seq, sk.Slug, sk.Title, sk.Summary, sk.Kind, sk.Status, sk.Owner,
+		string(marshalSkillStrings(sk.Runners)), sk.RunnerVersionRange,
+		string(marshalSkillStrings(sk.Tags)), sk.LatestVersion,
+		actorOf(sk.CreatedBy), now); err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("store: skill %s: %w", sk.ID, domain.ErrConflict)
+		}
+		return fmt.Errorf("store: create skill %s: %w", sk.ID, err)
+	}
+	sk.CreatedAt, sk.UpdatedAt = now, now
+	sk.CreatedBy, sk.UpdatedBy = actorOf(sk.CreatedBy), actorOf(sk.CreatedBy)
+	return nil
+}
+
+// UpdateMeta 只改元数据（slug / 状态 / 版本内容不可通过这里改）。
+// 不存在返回 domain.ErrNotFound。
+func (r *SkillRepo) UpdateMeta(ctx context.Context, tx pgx.Tx, sk *Skill) error {
+	now := r.s.now()
+	tag, err := r.s.db(tx).Exec(ctx, `
+		UPDATE skills
+		   SET title = $2, summary = $3, kind = $4, owner = $5, runners = $6,
+		       runner_version_range = $7, tags = $8, updated_by = $9, updated_at = $10
+		 WHERE id = $1`,
+		sk.ID, sk.Title, sk.Summary, sk.Kind, sk.Owner,
+		string(marshalSkillStrings(sk.Runners)), sk.RunnerVersionRange,
+		string(marshalSkillStrings(sk.Tags)), actorOf(sk.UpdatedBy), now)
+	if err != nil {
+		return fmt.Errorf("store: update skill %s: %w", sk.ID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("store: skill %s: %w", sk.ID, domain.ErrNotFound)
+	}
+	sk.UpdatedAt = now
+	sk.UpdatedBy = actorOf(sk.UpdatedBy)
+	return nil
+}
+
+// AppendVersion 追加一个**不可变**版本：版本号 = latest_version + 1（同事务内回写）。
+// Skill 不存在返回 domain.ErrNotFound；SHA256 由 content 原文现算并回填。
+func (r *SkillRepo) AppendVersion(ctx context.Context, tx pgx.Tx, v *SkillVersion) error {
+	now := r.s.now()
+	if err := r.s.db(tx).QueryRow(ctx, `
+		UPDATE skills
+		   SET latest_version = latest_version + 1, updated_by = $2, updated_at = $3
+		 WHERE id = $1
+		 RETURNING latest_version`, v.SkillID, actorOf(v.CreatedBy), now).Scan(&v.Version); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("store: skill %s: %w", v.SkillID, domain.ErrNotFound)
+		}
+		return fmt.Errorf("store: bump skill version %s: %w", v.SkillID, err)
+	}
+	sum := sha256.Sum256([]byte(v.Content))
+	v.SHA256 = hex.EncodeToString(sum[:])
+	if _, err := r.s.db(tx).Exec(ctx, `
+		INSERT INTO skill_versions (skill_id, version, content, refs, note, sha256, created_by, created_at)
+		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)`,
+		v.SkillID, v.Version, v.Content, string(marshalSkillRefs(v.Refs)), v.Note, v.SHA256,
+		actorOf(v.CreatedBy), now); err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("store: skill version %s@%d: %w", v.SkillID, v.Version, domain.ErrConflict)
+		}
+		return fmt.Errorf("store: append skill version %s@%d: %w", v.SkillID, v.Version, err)
+	}
+	v.CreatedAt = now
+	v.CreatedBy = actorOf(v.CreatedBy)
+	v.SizeBytes = len(v.Content)
+	return nil
+}
+
+// ListVersions 返回全部版本元数据（不含正文），按版本号升序。
+func (r *SkillRepo) ListVersions(ctx context.Context, tx pgx.Tx, skillID string) ([]SkillVersion, error) {
+	rows, err := r.s.db(tx).Query(ctx,
+		`SELECT `+skillVersionMetaCols+` FROM skill_versions WHERE skill_id = $1 ORDER BY version`, skillID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list skill versions %s: %w", skillID, err)
+	}
+	defer rows.Close()
+	var out []SkillVersion
+	for rows.Next() {
+		v, err := scanSkillVersion(rows, false)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan skill version: %w", err)
+		}
+		out = append(out, *v)
+	}
+	return out, rows.Err()
+}
+
+// GetVersion 读一个版本的全文；不存在返回 domain.ErrNotFound。
+func (r *SkillRepo) GetVersion(ctx context.Context, tx pgx.Tx, skillID string, version int) (*SkillVersion, error) {
+	row := r.s.db(tx).QueryRow(ctx,
+		`SELECT `+skillVersionCols+` FROM skill_versions WHERE skill_id = $1 AND version = $2`,
+		skillID, version)
+	v, err := scanSkillVersion(row, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("store: skill version %s@%d: %w", skillID, version, domain.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: get skill version %s@%d: %w", skillID, version, err)
+	}
+	return v, nil
+}
+
+// Publish 把 published_version 钉到一个已存在的版本（draft / published / deprecated 都可以）。
+// 同时清掉上一轮废弃标记（审计日志保留历史）。Skill 不存在 → ErrNotFound；
+// 目标版本不存在 → ErrNotFound（由复合外键兜底）。
+func (r *SkillRepo) Publish(ctx context.Context, tx pgx.Tx, id string, version int, actor string) error {
+	now := r.s.now()
+	var publishedVersion *int
+	err := r.s.db(tx).QueryRow(ctx, `
+		UPDATE skills
+		   SET status = 'published', published_version = $2, published_by = $3, published_at = $4,
+		       deprecated_by = NULL, deprecated_at = NULL, deprecated_note = NULL,
+		       updated_by = $3, updated_at = $4
+		 WHERE id = $1
+		 RETURNING published_version`, id, version, actorOf(actor), now).Scan(&publishedVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("store: skill %s: %w", id, domain.ErrNotFound)
+	}
+	if err != nil {
+		if isForeignKeyViolation(err) {
+			return fmt.Errorf("store: skill %s version %d: %w", id, version, domain.ErrNotFound)
+		}
+		return fmt.Errorf("store: publish skill %s@%d: %w", id, version, err)
+	}
+	return nil
+}
+
+// Deprecate 把已发布 Skill 标为 deprecated（保留 published_version 与全部版本）。
+// 不存在 → ErrNotFound；当前不是 published → ErrConflict。
+func (r *SkillRepo) Deprecate(ctx context.Context, tx pgx.Tx, id string, note *string, actor string) error {
+	now := r.s.now()
+	tag, err := r.s.db(tx).Exec(ctx, `
+		UPDATE skills
+		   SET status = 'deprecated', deprecated_by = $2, deprecated_at = $3, deprecated_note = $4,
+		       updated_by = $2, updated_at = $3
+		 WHERE id = $1 AND status = 'published'`, id, actorOf(actor), now, note)
+	if err != nil {
+		return fmt.Errorf("store: deprecate skill %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		if _, gerr := r.Get(ctx, tx, id); gerr != nil {
+			return gerr
+		}
+		return fmt.Errorf("store: deprecate skill %s: %w", id, domain.ErrConflict)
+	}
+	return nil
+}

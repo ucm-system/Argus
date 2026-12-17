@@ -1,0 +1,66 @@
+package_type: stack
+model_path: "/mnt/model/<model-dir>"
+environment:
+  queue: "<volcano-queue>"
+  podTemplate:
+    spec:
+      hostNetwork: true
+      schedulerName: volcano
+      nodeSelector:
+        kubernetes.io/hostname: "<node-name>"
+      tolerations:
+        - key: "<pool-taint-key>"
+          operator: Equal
+          value: "<pool-taint-value>"
+          effect: NoSchedule
+      # 还需按机型补齐：containers[].securityContext、Ascend 驱动/固件挂载、/etc/hccn.conf 等
+  # 跨机/PD 还需 nodeEnv 的节点网络变量，按机型模板补齐
+podDefaults:
+  resources:
+    requests:
+      huawei.com/Ascend910: "<accelerator-count>"
+      cpu: "<cpu>"
+      memory: "<memory>"
+    limits:
+      huawei.com/Ascend910: "<accelerator-count>"
+      cpu: "<cpu>"
+      memory: "<memory>"
+roles:
+  - name: engine
+    image: "<serving-image>"
+    replicas: 1
+    podsPerInstance: 1
+    http:
+      ports: [8000]
+    resources:
+      requests:
+        huawei.com/Ascend910: "<accelerator-count>"
+        cpu: "<cpu>"
+        memory: "<memory>"
+      limits:
+        huawei.com/Ascend910: "<accelerator-count>"
+        cpu: "<cpu>"
+        memory: "<memory>"
+    storage:
+      - name: shm
+        mountPath: /dev/shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: "<shm-limit>"
+      # 另需把权重目录挂到 /mnt/model/<model-dir>（挂载类型按机型模板）
+    script: /uc-stack/engine.sh
+    files:
+      /uc-stack/engine.sh: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        MODEL_PATH="/mnt/model/<model-dir>"
+        exec vllm serve "$MODEL_PATH" \
+          --host 0.0.0.0 \
+          --port "$PORT" \
+          --served-model-name "<served-name>"
+gang:
+  - engine
+service:
+  role: engine
+  type: ClusterIP
+  port: 80

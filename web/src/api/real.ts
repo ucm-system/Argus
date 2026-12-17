@@ -56,6 +56,16 @@ import type {
   SharedMount,
   SharedMountPatch,
   SharedMountWrite,
+  Skill,
+  SkillCreateRequest,
+  SkillDeprecateRequest,
+  SkillDetail,
+  SkillListQuery,
+  SkillPublishedDetail,
+  SkillPublishRequest,
+  SkillUpdateRequest,
+  SkillVersion,
+  SkillVersionCreateRequest,
   ManifestSnapshot,
   SkipAccepted,
   SubmitResult,
@@ -103,6 +113,21 @@ function normalizeQueueStatus(raw: unknown): QueueStatus {
     },
     volcano: (rec['volcano'] ?? undefined) as QueueStatus['volcano'],
   }
+}
+
+/** Skill 列表查询串（省略空值）。 */
+function skillListQs(query?: SkillListQuery): string {
+  if (!query) return ''
+  return qs({
+    status: query.status,
+    kind: query.kind,
+    runner: query.runner,
+    runner_version: query.runner_version,
+    tag: query.tag,
+    q: query.q,
+    ref_kind: query.ref_kind,
+    ref: query.ref,
+  })
 }
 
 export const realApi: Api = {
@@ -458,6 +483,68 @@ export const realApi: Api = {
   /** 归档（204 空体）：走 requestVoid */
   async archiveDeployYaml(entryId: string): Promise<void> {
     await requestVoid(`/deploy-yamls/${encodeURIComponent(entryId)}`, { method: 'DELETE' })
+  },
+
+  /* ---------------------------------------------------------------- Skill 库（D-91） */
+
+  /** `GET /skills`：管理面列表（默认全部状态） */
+  async listSkills(query?: SkillListQuery): Promise<Skill[]> {
+    const data = await request<unknown>(`/skills${skillListQs(query)}`)
+    return asArray<Skill>(data)
+  },
+
+  /** `GET /skills/{skill_id}`：元数据 + 全部版本元数据（不含正文） */
+  getSkill(skillId: string): Promise<SkillDetail> {
+    return request<SkillDetail>(`/skills/${encodeURIComponent(skillId)}`)
+  },
+
+  /** `GET /skills/{skill_id}/versions/{version}`：单版本全文（含 content 与 refs） */
+  getSkillVersion(skillId: string, version: number): Promise<SkillVersion> {
+    return request<SkillVersion>(`/skills/${encodeURIComponent(skillId)}/versions/${version}`)
+  },
+
+  createSkill(body: SkillCreateRequest): Promise<Skill> {
+    return request<Skill>('/skills', { method: 'POST', body: JSON.stringify(body) })
+  },
+
+  /** 只改元数据（省略字段保留旧值） */
+  updateSkill(skillId: string, body: SkillUpdateRequest): Promise<Skill> {
+    return request<Skill>(`/skills/${encodeURIComponent(skillId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    })
+  },
+
+  createSkillVersion(skillId: string, body: SkillVersionCreateRequest): Promise<SkillVersion> {
+    return request<SkillVersion>(`/skills/${encodeURIComponent(skillId)}/versions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  publishSkill(skillId: string, body: SkillPublishRequest): Promise<Skill> {
+    return request<Skill>(`/skills/${encodeURIComponent(skillId)}/publish`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  deprecateSkill(skillId: string, body: SkillDeprecateRequest): Promise<Skill> {
+    return request<Skill>(`/skills/${encodeURIComponent(skillId)}/deprecate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  /** `GET /skills/published`：Agent 只读面（只回已发布） */
+  async listPublishedSkills(query?: SkillListQuery): Promise<Skill[]> {
+    const data = await request<unknown>(`/skills/published${skillListQs(query)}`)
+    return asArray<Skill>(data)
+  },
+
+  /** `GET /skills/published/{slug}`：published_version 正文 + 来源/owner/sha256 */
+  getPublishedSkill(slug: string): Promise<SkillPublishedDetail> {
+    return request<SkillPublishedDetail>(`/skills/published/${encodeURIComponent(slug)}`)
   },
 
   /* 管理（仅 admin） */

@@ -160,6 +160,35 @@ curl -sS "$API/api/v1/deploy-yamls/<entry_id>/versions/<n>" -H "Authorization: B
   pending 节流告警与超窗兜底；`AG_DEPLOY_PRECHECK` 已废弃并被忽略，issue #306）。
 - 版本不可变、条目只归档：想改 yaml 就追加新版本，不要指望原地覆盖。
 
+### 2.2 Skill 库：先按 Runner 读已发布的操作指南（D-91）
+
+Runner 用法、测试设计口径与排障经验沉淀为可版本化的 Skill（Markdown 正文 + 检查清单 + 示例 +
+`refs` 关联对象）。**Skill 是建议性知识**：强制约束仍以 `runner.yaml`、提交校验与后端逻辑为准，
+不要把 Skill 当校验器，也不要因为 Skill 里写了什么就跳过参数校验。
+
+```bash
+# 按 Runner / 版本 / 类型 / 标签检索已发布的 Skill（只回元数据）
+curl -sS "$API/api/v1/skills/published?runner=genet-deploy&runner_version=1.0.22" \
+  -H "Authorization: Bearer $TOKEN"
+# 取已发布版本的完整正文（source / version / owner / sha256 都在响应里）
+curl -sS "$API/api/v1/skills/published/genet-deploy" -H "Authorization: Bearer $TOKEN"
+
+# CLI：列表 → 读正文（stdout 是 Markdown，来源/版本/owner 标注在 stderr；--json 取完整信封）
+argus skills --runner aisbench-acc --json
+argus skill genet-deploy --json
+```
+
+- **只读已发布面**：`/api/v1/skills/published*`（CLI `argus skills` / `argus skill`，MCP
+  `argus_list_skills` / `argus_get_skill`）只返回 `status=published` 的 `published_version`。
+  草稿、已废弃与未发布的新版本不可见（404）；不要用管理面 `/api/v1/skills*` 取操作知识。
+- `runner_version` 必须和 `runner` 一起给，按 Skill 的 `runner_version_range` 过滤（空 = 任意版本；
+  语法 `[>=|<=|>|<|=]x.y.z`，空格或逗号分隔即 AND）。
+- 引用 Skill 时标注 `source`（`skill:<slug>@<version>`）、`skill.owner` 与 `version.sha256`；
+  `refs[]` 可指向部署 YAML 条目（`deploy_yaml`）、Runner（`runner`）、issue、Profile、数据集或链接，
+  引用对象是否存在由使用方核对（平台不校验）。
+- 管理端写操作（新建 / 追加版本 / 发布 / 废弃）需 `operator+`；版本追加式不可变，追加新版本**不会自动上线**，
+  `POST /api/v1/skills/{id}/publish {"version":N}` 才切换 `published_version`。
+
 ## 3. 提交（不幂等！）
 
 ```bash
@@ -332,12 +361,14 @@ MCP：`argus_retry_task` / `argus_cancel_task` / `argus_clean_task`。CLI：`arg
 规律：`retryable=true` 才允许自动重试类动作（整 Task `retry` 是唯一平台内重试入口）；
 `409 CONFLICT/ATTEMPT_EXHAUSTED/CANCELED` 是终局拒绝；提交类 400 一律先修 Manifest 再重发。
 
-## 8. MCP 工具 ↔ REST 端点对照（13 工具）
+## 8. MCP 工具 ↔ REST 端点对照（15 工具）
 
 | MCP 工具 | REST 端点 | 对应本手册 |
 |---|---|---|
 | `argus_list_runners` | `GET /api/v1/runners`（+`/{name}`、`/{name}/versions/{version}`） | §1 |
 | `argus_list_profiles` | `GET /api/v1/profiles` | §1 |
+| `argus_list_skills` | `GET /api/v1/skills/published`（只读已发布面） | §2.2 |
+| `argus_get_skill` | `GET /api/v1/skills/published/{slug}`（published_version 正文） | §2.2 |
 | `argus_queue_status` | `GET /api/v1/queue-status` | §7（RESOURCE_EXHAUSTED 分诊） |
 | `argus_submit_task` | `POST /api/v1/tasks`（`?dry_run=true` 可选） | §2–§3 |
 | `argus_get_task` | `GET /api/v1/tasks/{task_id}` | §4 方式 A |

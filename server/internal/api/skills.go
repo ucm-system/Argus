@@ -1,0 +1,974 @@
+package api
+
+// Skill 库（D-91；07 §5.10）。
+//
+// 语义要点：
+//   - Skill 是**建议性、可版本化**的操作知识（Markdown 正文 + 关联对象引用），不是运行时配置，
+//     也不替代 runner.yaml / OpenAPI / 提交校验 / 后端逻辑里的强制约束；
+//   - 版本**追加式不可变**：只有 POST /skills/{skill_id}/versions 能加版本，没有任何端点能
+//     改写或删除已有版本；正文的 SHA-256 随版本落库；
+//   - 生命周期 draft → published → deprecated：新建为 draft；`POST .../publish` 把
+//     published_version 钉到某个已存在版本（追加新版本不会自动上线）；`POST .../deprecate`
+//     仅对已发布 Skill 生效，行与全部版本保留；无物理删除；
+//   - 读 viewer+（注册在 prefix router）、写 operator+（requireRole 组）；
+//   - Agent 只读面 `GET /skills/published*` 只返回 status=published 的 published_version，
+//     草稿 / 已废弃 / 未发布的新版本一律不可见；
+//   - 写操作与 audit_log 同事务提交；失败也记一条 rejected。
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/ucm-system/testplane/server/internal/domain"
+	"github.com/ucm-system/testplane/server/internal/store"
+)
+
+const (
+	// 审计动作（03 §4.6.1）与对象类型。
+	actionSkillCreated      = "skill_created"
+	actionSkillUpdated      = "skill_updated"
+	actionSkillVersionAdded = "skill_version_added"
+	actionSkillPublished    = "skill_published"
+	actionSkillDeprecated   = "skill_deprecated"
+	objectTypeSkill         = "skill"
+
+	skillTitleMaxLen     = 200
+	skillSummaryMaxLen   = 500
+	skillOwnerMaxLen     = 200
+	skillNoteMaxLen      = 500
+	skillRangeMaxLen     = 100
+	skillContentMaxLen   = 200 * 1024
+	skillRunnersMaxCount = 20
+	skillTagsMaxCount    = 20
+	skillTagMaxLen       = 50
+	skillRefsMaxCount    = 50
+	skillRefMaxLen       = 500
+	skillLabelMaxLen     = 200
+	skillSlugMaxLen      = 64
+	skillQueryMaxLen     = 200
+)
+
+// ---- DTO ------------------------------------------------------------------
+
+type skillDTO struct {
+	ID                 string     `json:"id"`
+	Seq                int        `json:"seq"`
+	Slug               string     `json:"slug"`
+	Title              string     `json:"title"`
+	Summary            string     `json:"summary"`
+	Kind               string     `json:"kind"`
+	Status             string     `json:"status"`
+	Owner              string     `json:"owner"`
+	Runners            []string   `json:"runners"`
+	RunnerVersionRange *string    `json:"runner_version_range"`
+	Tags               []string   `json:"tags"`
+	LatestVersion      int        `json:"latest_version"`
+	PublishedVersion   *int       `json:"published_version"`
+	PublishedBy        *string    `json:"published_by"`
+	PublishedAt        *time.Time `json:"published_at"`
+	DeprecatedBy       *string    `json:"deprecated_by"`
+	DeprecatedAt       *time.Time `json:"deprecated_at"`
+	DeprecatedNote     *string    `json:"deprecated_note"`
+	CreatedBy          string     `json:"created_by"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedBy          string     `json:"updated_by"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+type skillVersionDTO struct {
+	SkillID   string           `json:"skill_id"`
+	Version   int              `json:"version"`
+	Note      *string          `json:"note"`
+	Refs      []store.SkillRef `json:"refs"`
+	SHA256    string           `json:"sha256"`
+	SizeBytes int              `json:"size_bytes"`
+	CreatedBy string           `json:"created_by"`
+	CreatedAt time.Time        `json:"created_at"`
+	// Content 只在单版本端点（GET .../versions/{version}）、已发布面详情与写入响应里出现；
+	// 条目详情里的版本列表只回元数据。
+	Content *string `json:"content,omitempty"`
+}
+
+type skillDetailDTO struct {
+	Skill    skillDTO          `json:"skill"`
+	Versions []skillVersionDTO `json:"versions"`
+}
+
+// skillPublishedDetailDTO 是 Agent 只读面 `GET /skills/published/{slug}` 的响应：
+// Skill 元数据 + **published_version** 的完整正文（不是 latest_version）。
+type skillPublishedDetailDTO struct {
+	// Source 是稳定的来源标识（`skill:<slug>@<published_version>`），Agent 引用时应连同版本 / owner 一起标注。
+	Source  string          `json:"source"`
+	Skill   skillDTO        `json:"skill"`
+	Version skillVersionDTO `json:"version"`
+}
+
+func toSkillDTO(sk *store.Skill) skillDTO {
+	runners := sk.Runners
+	if runners == nil {
+		runners = []string{}
+	}
+	tags := sk.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	return skillDTO{
+		ID: sk.ID, Seq: sk.Seq, Slug: sk.Slug, Title: sk.Title, Summary: sk.Summary,
+		Kind: sk.Kind, Status: sk.Status, Owner: sk.Owner, Runners: runners,
+		RunnerVersionRange: sk.RunnerVersionRange, Tags: tags,
+		LatestVersion: sk.LatestVersion, PublishedVersion: sk.PublishedVersion,
+		PublishedBy: sk.PublishedBy, PublishedAt: sk.PublishedAt,
+		DeprecatedBy: sk.DeprecatedBy, DeprecatedAt: sk.DeprecatedAt, DeprecatedNote: sk.DeprecatedNote,
+		CreatedBy: sk.CreatedBy, CreatedAt: sk.CreatedAt,
+		UpdatedBy: sk.UpdatedBy, UpdatedAt: sk.UpdatedAt,
+	}
+}
+
+func toSkillVersionDTO(v *store.SkillVersion, withContent bool) skillVersionDTO {
+	refs := v.Refs
+	if refs == nil {
+		refs = []store.SkillRef{}
+	}
+	dto := skillVersionDTO{
+		SkillID: v.SkillID, Version: v.Version, Note: v.Note, Refs: refs,
+		SHA256: v.SHA256, SizeBytes: v.SizeBytes, CreatedBy: v.CreatedBy, CreatedAt: v.CreatedAt,
+	}
+	if withContent {
+		content := v.Content
+		dto.Content = &content
+	}
+	return dto
+}
+
+// ---- 请求体 ---------------------------------------------------------------
+
+type skillCreateRequest struct {
+	Slug               string           `json:"slug"`
+	Title              string           `json:"title"`
+	Summary            string           `json:"summary"`
+	Kind               string           `json:"kind"`
+	Owner              string           `json:"owner"`
+	Runners            []string         `json:"runners"`
+	RunnerVersionRange *string          `json:"runner_version_range"`
+	Tags               []string         `json:"tags"`
+	Content            string           `json:"content"`
+	Refs               []store.SkillRef `json:"refs"`
+	Note               *string          `json:"note"`
+}
+
+// skillUpdateRequest：PATCH 只改元数据；省略的字段保留旧值。
+// 要清空 runner_version_range 传空串；runners / tags 传 [] 清空。
+type skillUpdateRequest struct {
+	Title              *string   `json:"title"`
+	Summary            *string   `json:"summary"`
+	Kind               *string   `json:"kind"`
+	Owner              *string   `json:"owner"`
+	Runners            *[]string `json:"runners"`
+	RunnerVersionRange *string   `json:"runner_version_range"`
+	Tags               *[]string `json:"tags"`
+}
+
+type skillVersionCreateRequest struct {
+	Content string           `json:"content"`
+	Refs    []store.SkillRef `json:"refs"`
+	Note    *string          `json:"note"`
+}
+
+type skillPublishRequest struct {
+	Version int `json:"version"`
+}
+
+type skillDeprecateRequest struct {
+	Note *string `json:"note"`
+}
+
+// ---- 校验 -----------------------------------------------------------------
+
+// hasSkillControlChar：拒绝控制字符（0x00–0x1F、0x7F）；allowNewlines 时放行 \n 与 \t。
+func hasSkillControlChar(s string, allowNewlines bool) bool {
+	for _, r := range s {
+		if r == 0x7f || (r < 0x20 && !(allowNewlines && (r == '\n' || r == '\t'))) {
+			return true
+		}
+	}
+	return false
+}
+
+func skillIssue(path, code, message string) map[string]any {
+	return map[string]any{"path": path, "code": code, "message": message}
+}
+
+func checkSkillText(path, v string, max int, allowNewlines bool) (string, map[string]any) {
+	trimmed := strings.TrimSpace(v)
+	switch {
+	case trimmed == "":
+		return "", skillIssue(path, domain.IssueCodeRequired, path+" 不能为空")
+	case len(trimmed) > max:
+		return "", skillIssue(path, domain.IssueCodeTooLong,
+			fmt.Sprintf("%s 不得超过 %d 字节", path, max))
+	case hasSkillControlChar(trimmed, allowNewlines):
+		return "", skillIssue(path, domain.IssueCodeInputSyntax, path+" 不能含控制字符")
+	}
+	return trimmed, nil
+}
+
+// skillMetaInput 是元数据校验的原始输入（创建与 PATCH 合并后共用一套校验）。
+type skillMetaInput struct {
+	Slug               string
+	Title              string
+	Summary            string
+	Kind               string
+	Owner              string
+	Runners            []string
+	RunnerVersionRange *string
+	Tags               []string
+}
+
+type skillMeta struct {
+	Slug               string
+	Title              string
+	Summary            string
+	Kind               string
+	Owner              string
+	Runners            []string
+	RunnerVersionRange *string
+	Tags               []string
+}
+
+// validateSkillMeta 校验并归一化 Skill 元数据。checkSlug=true 用于创建（slug 必填且合法）。
+func validateSkillMeta(in skillMetaInput, checkSlug bool) (skillMeta, []map[string]any) {
+	var out skillMeta
+	var issues []map[string]any
+
+	if checkSlug {
+		slug := strings.TrimSpace(in.Slug)
+		switch {
+		case slug == "":
+			issues = append(issues, skillIssue("slug", domain.IssueCodeRequired, "slug 不能为空"))
+		case !domain.ValidSkillSlug(slug):
+			issues = append(issues, skillIssue("slug", domain.IssueCodeInputSyntax,
+				"slug 必须是 1–64 位小写字母/数字/连字符，且以字母或数字开头"))
+		default:
+			out.Slug = slug
+		}
+	}
+
+	check := func(path, raw string, max int, allowNewlines bool) string {
+		v, iss := checkSkillText(path, raw, max, allowNewlines)
+		if iss != nil {
+			issues = append(issues, iss)
+		}
+		return v
+	}
+	out.Title = check("title", in.Title, skillTitleMaxLen, false)
+	out.Summary = check("summary", in.Summary, skillSummaryMaxLen, true)
+	out.Owner = check("owner", in.Owner, skillOwnerMaxLen, false)
+	kind := strings.TrimSpace(in.Kind)
+	switch {
+	case kind == "":
+		issues = append(issues, skillIssue("kind", domain.IssueCodeRequired, "kind 不能为空"))
+	case !domain.ValidSkillKind(kind):
+		issues = append(issues, skillIssue("kind", domain.IssueCodeEnum,
+			"kind 只能是 runner|deploy|test-design|troubleshooting"))
+	default:
+		out.Kind = kind
+	}
+
+	// runners：非空字符串、小写字母/数字/连字符、≤63 字符；去重；最多 20 项。
+	out.Runners = []string{}
+	if len(in.Runners) > skillRunnersMaxCount {
+		issues = append(issues, skillIssue("runners", domain.IssueCodeInputTooLarge,
+			fmt.Sprintf("runners 最多 %d 项", skillRunnersMaxCount)))
+	}
+	seenRunner := map[string]bool{}
+	for i, raw := range in.Runners {
+		path := fmt.Sprintf("runners[%d]", i)
+		name := strings.TrimSpace(raw)
+		switch {
+		case name == "":
+			issues = append(issues, skillIssue(path, domain.IssueCodeRequired, path+" 不能为空"))
+		case !domain.ValidRunnerName(name):
+			issues = append(issues, skillIssue(path, domain.IssueCodeInputSyntax,
+				path+" 必须是小写字母/数字/连字符，≤63 字符"))
+		case seenRunner[name]:
+			// 重复项静默去重（不制造无意义报错）
+		default:
+			seenRunner[name] = true
+			out.Runners = append(out.Runners, name)
+		}
+	}
+
+	// runner_version_range：可空；非空时校验语法（见 domain.ParseVersionRange）。
+	if in.RunnerVersionRange != nil {
+		rng := strings.TrimSpace(*in.RunnerVersionRange)
+		switch {
+		case domain.IsAnyRangeText(rng):
+			out.RunnerVersionRange = nil
+		case len(rng) > skillRangeMaxLen:
+			issues = append(issues, skillIssue("runner_version_range", domain.IssueCodeTooLong,
+				fmt.Sprintf("runner_version_range 不得超过 %d 字节", skillRangeMaxLen)))
+		default:
+			if _, err := domain.ParseVersionRange(rng); err != nil {
+				issues = append(issues, skillIssue("runner_version_range", domain.IssueCodeInputSyntax,
+					err.Error()))
+			} else {
+				out.RunnerVersionRange = &rng
+			}
+		}
+	}
+
+	// tags：去首尾空白、非空、≤50 字节、无控制字符；去重；最多 20 项。
+	out.Tags = []string{}
+	if len(in.Tags) > skillTagsMaxCount {
+		issues = append(issues, skillIssue("tags", domain.IssueCodeInputTooLarge,
+			fmt.Sprintf("tags 最多 %d 项", skillTagsMaxCount)))
+	}
+	seenTag := map[string]bool{}
+	for i, raw := range in.Tags {
+		path := fmt.Sprintf("tags[%d]", i)
+		tag := strings.TrimSpace(raw)
+		switch {
+		case tag == "":
+			issues = append(issues, skillIssue(path, domain.IssueCodeRequired, path+" 不能为空"))
+		case len(tag) > skillTagMaxLen:
+			issues = append(issues, skillIssue(path, domain.IssueCodeTooLong,
+				fmt.Sprintf("%s 不得超过 %d 字节", path, skillTagMaxLen)))
+		case hasSkillControlChar(tag, false):
+			issues = append(issues, skillIssue(path, domain.IssueCodeInputSyntax, path+" 不能含控制字符"))
+		case seenTag[tag]:
+		default:
+			seenTag[tag] = true
+			out.Tags = append(out.Tags, tag)
+		}
+	}
+	return out, issues
+}
+
+// validateSkillContent：正文非空、≤200 KiB（不改写原文——原样落库并算 sha256）。
+func validateSkillContent(raw string) []map[string]any {
+	if strings.TrimSpace(raw) == "" {
+		return []map[string]any{skillIssue("content", domain.IssueCodeRequired, "content 不能为空")}
+	}
+	if len(raw) > skillContentMaxLen {
+		return []map[string]any{skillIssue("content", domain.IssueCodeInputTooLarge,
+			"content 超过 200 KiB 上限")}
+	}
+	return nil
+}
+
+func validateSkillNote(note *string) []map[string]any {
+	if note == nil {
+		return nil
+	}
+	if len(*note) > skillNoteMaxLen {
+		return []map[string]any{skillIssue("note", domain.IssueCodeTooLong, "note 不得超过 500 字节")}
+	}
+	return nil
+}
+
+// validateSkillRefs 校验 refs：最多 50 条；kind 白名单；ref 非空且 ≤500 字节；label 可空且 ≤200 字节。
+func validateSkillRefs(refs []store.SkillRef) ([]store.SkillRef, []map[string]any) {
+	var issues []map[string]any
+	out := make([]store.SkillRef, 0, len(refs))
+	if len(refs) > skillRefsMaxCount {
+		issues = append(issues, skillIssue("refs", domain.IssueCodeInputTooLarge,
+			fmt.Sprintf("refs 最多 %d 项", skillRefsMaxCount)))
+	}
+	for i, ref := range refs {
+		base := fmt.Sprintf("refs[%d]", i)
+		kind := strings.TrimSpace(ref.Kind)
+		switch {
+		case kind == "":
+			issues = append(issues, skillIssue(base+".kind", domain.IssueCodeRequired, base+".kind 不能为空"))
+		case !domain.ValidSkillRefKind(kind):
+			issues = append(issues, skillIssue(base+".kind", domain.IssueCodeEnum,
+				base+".kind 只能是 deploy_yaml|runner|issue|profile|dataset|url"))
+		}
+		refText := strings.TrimSpace(ref.Ref)
+		switch {
+		case refText == "":
+			issues = append(issues, skillIssue(base+".ref", domain.IssueCodeRequired, base+".ref 不能为空"))
+		case len(refText) > skillRefMaxLen:
+			issues = append(issues, skillIssue(base+".ref", domain.IssueCodeTooLong,
+				fmt.Sprintf("%s.ref 不得超过 %d 字节", base, skillRefMaxLen)))
+		case hasSkillControlChar(refText, false):
+			issues = append(issues, skillIssue(base+".ref", domain.IssueCodeInputSyntax, base+".ref 不能含控制字符"))
+		}
+		var label *string
+		if ref.Label != nil {
+			l := strings.TrimSpace(*ref.Label)
+			if l != "" {
+				switch {
+				case len(l) > skillLabelMaxLen:
+					issues = append(issues, skillIssue(base+".label", domain.IssueCodeTooLong,
+						fmt.Sprintf("%s.label 不得超过 %d 字节", base, skillLabelMaxLen)))
+				case hasSkillControlChar(l, false):
+					issues = append(issues, skillIssue(base+".label", domain.IssueCodeInputSyntax,
+						base+".label 不能含控制字符"))
+				default:
+					label = &l
+				}
+			}
+		}
+		out = append(out, store.SkillRef{Kind: kind, Ref: refText, Label: label})
+	}
+	return out, issues
+}
+
+// skillIDFromPath 取路径里的 skill_id（空串视为非法）。
+func skillIDFromPath(r *http.Request) (string, bool) {
+	id := strings.TrimSpace(chi.URLParam(r, "skill_id"))
+	return id, id != ""
+}
+
+// ---- 查询解析 --------------------------------------------------------------
+
+// parseSkillListQuery 解析列表查询参数（管理面与已发布面共用）。
+// forcePublished=true 时强制只查已发布（忽略 status 参数）。
+func parseSkillListQuery(r *http.Request, forcePublished bool) (store.SkillFilter, string, string) {
+	q := r.URL.Query()
+	f := store.SkillFilter{}
+	if forcePublished {
+		f.Statuses = []string{domain.SkillStatusPublished}
+	} else if raw := strings.TrimSpace(q.Get("status")); raw != "" {
+		seen := map[string]bool{}
+		for _, part := range strings.Split(raw, ",") {
+			st := strings.TrimSpace(part)
+			if st == "" {
+				continue
+			}
+			if !domain.ValidSkillStatus(st) {
+				return f, "status", "status 只能是 draft|published|deprecated（可逗号分隔多个）"
+			}
+			if !seen[st] {
+				seen[st] = true
+				f.Statuses = append(f.Statuses, st)
+			}
+		}
+	}
+	if kind := strings.TrimSpace(q.Get("kind")); kind != "" {
+		if !domain.ValidSkillKind(kind) {
+			return f, "kind", "kind 只能是 runner|deploy|test-design|troubleshooting"
+		}
+		f.Kind = kind
+	}
+	f.Runner = strings.TrimSpace(q.Get("runner"))
+	if f.Runner != "" && !domain.ValidRunnerName(f.Runner) {
+		return f, "runner", "runner 必须是小写字母/数字/连字符，≤63 字符"
+	}
+	f.RunnerVersion = strings.TrimSpace(q.Get("runner_version"))
+	if f.RunnerVersion != "" {
+		if f.Runner == "" {
+			return f, "runner_version", "runner_version 需要同时提供 runner"
+		}
+		if !domain.ValidRunnerVersion(f.RunnerVersion) {
+			return f, "runner_version", "runner_version 必须是 x.y.z 形式的三段版本号"
+		}
+	}
+	f.Tag = strings.TrimSpace(q.Get("tag"))
+	if len(f.Tag) > skillTagMaxLen {
+		return f, "tag", fmt.Sprintf("tag 不得超过 %d 字节", skillTagMaxLen)
+	}
+	f.Q = strings.TrimSpace(q.Get("q"))
+	if len(f.Q) > skillQueryMaxLen {
+		return f, "q", fmt.Sprintf("q 不得超过 %d 字节", skillQueryMaxLen)
+	}
+	f.RefKind = strings.TrimSpace(q.Get("ref_kind"))
+	f.Ref = strings.TrimSpace(q.Get("ref"))
+	if f.RefKind != "" || f.Ref != "" {
+		if f.RefKind == "" || f.Ref == "" {
+			return f, "ref", "ref_kind 与 ref 必须同时提供"
+		}
+		if !domain.ValidSkillRefKind(f.RefKind) {
+			return f, "ref_kind", "ref_kind 只能是 deploy_yaml|runner|issue|profile|dataset|url"
+		}
+		if len(f.Ref) > skillRefMaxLen {
+			return f, "ref", fmt.Sprintf("ref 不得超过 %d 字节", skillRefMaxLen)
+		}
+	}
+	return f, "", ""
+}
+
+// ---- 读（viewer+） --------------------------------------------------------
+
+// handleListSkills 是 GET /api/v1/skills（viewer+）：管理面列表，默认含全部状态（草稿 / 已发布 / 已废弃），
+// 按稳定序号升序；只回元数据，不含正文。
+func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	f, field, msg := parseSkillListQuery(r, false)
+	if field != "" {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "查询参数非法",
+			map[string]any{"field": field, "reason": msg}, false)
+		return
+	}
+	rows, err := s.st.Skills.List(ctx, nil, f)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	items := make([]skillDTO, 0, len(rows))
+	for i := range rows {
+		items = append(items, toSkillDTO(&rows[i]))
+	}
+	writeJSON(w, http.StatusOK, paged[skillDTO]{Items: items})
+}
+
+// handleGetSkill 是 GET /api/v1/skills/{skill_id}（viewer+）：元数据 + 全部版本元数据（不含正文）。
+func (s *Server) handleGetSkill(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 skill_id 非法",
+			map[string]any{"param": "skill_id"}, false)
+		return
+	}
+	sk, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	versions, err := s.st.Skills.ListVersions(ctx, nil, id)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	items := make([]skillVersionDTO, 0, len(versions))
+	for i := range versions {
+		items = append(items, toSkillVersionDTO(&versions[i], false))
+	}
+	writeJSON(w, http.StatusOK, skillDetailDTO{Skill: toSkillDTO(sk), Versions: items})
+}
+
+// parseSkillVersionPath 解析路径里的版本号：必须是 ≥1 的整数。
+func parseSkillVersionPath(r *http.Request, param string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(chi.URLParam(r, param)))
+	return n, err == nil && n >= 1
+}
+
+// handleGetSkillVersion 是 GET /api/v1/skills/{skill_id}/versions/{version}（viewer+）：
+// 单版本全文（含 content 与 refs），含未发布草稿版本——管理面用；Agent 走 /skills/published。
+func (s *Server) handleGetSkillVersion(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 skill_id 非法",
+			map[string]any{"param": "skill_id"}, false)
+		return
+	}
+	version, ok := parseSkillVersionPath(r, "version")
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 version 必须是 ≥1 的整数",
+			map[string]any{"param": "version"}, false)
+		return
+	}
+	if _, err := s.st.Skills.Get(ctx, nil, id); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	v, err := s.st.Skills.GetVersion(ctx, nil, id, version)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toSkillVersionDTO(v, true))
+}
+
+// handleListPublishedSkills 是 GET /api/v1/skills/published（viewer+）：
+// Agent 只读面，只返回 status=published 的 Skill 元数据（不含正文，正文走 /skills/published/{slug}）。
+// 支持 runner / runner_version / kind / tag / q / ref_kind+ref 过滤；草稿与已废弃一律不可见。
+func (s *Server) handleListPublishedSkills(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	f, field, msg := parseSkillListQuery(r, true)
+	if field != "" {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "查询参数非法",
+			map[string]any{"field": field, "reason": msg}, false)
+		return
+	}
+	rows, err := s.st.Skills.List(ctx, nil, f)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	items := make([]skillDTO, 0, len(rows))
+	for i := range rows {
+		items = append(items, toSkillDTO(&rows[i]))
+	}
+	writeJSON(w, http.StatusOK, paged[skillDTO]{Items: items})
+}
+
+// handleGetPublishedSkill 是 GET /api/v1/skills/published/{slug}（viewer+）：
+// 返回已发布 Skill 的元数据 + **published_version** 的完整正文与 refs。
+// 草稿 / 已废弃 / 不存在统一 404，不泄露未发布内容。
+func (s *Server) handleGetPublishedSkill(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
+	if slug == "" {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 slug 非法",
+			map[string]any{"param": "slug"}, false)
+		return
+	}
+	sk, err := s.st.Skills.GetBySlug(ctx, nil, slug)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			fail(w, r, http.StatusNotFound, domain.CodeNotFound, "已发布的 Skill 不存在",
+				map[string]any{"slug": slug}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if sk.Status != domain.SkillStatusPublished || sk.PublishedVersion == nil {
+		fail(w, r, http.StatusNotFound, domain.CodeNotFound, "已发布的 Skill 不存在",
+			map[string]any{"slug": slug}, false)
+		return
+	}
+	v, err := s.st.Skills.GetVersion(ctx, nil, sk.ID, *sk.PublishedVersion)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, skillPublishedDetailDTO{
+		Source:  fmt.Sprintf("skill:%s@%d", sk.Slug, *sk.PublishedVersion),
+		Skill:   toSkillDTO(sk),
+		Version: toSkillVersionDTO(v, true),
+	})
+}
+
+// ---- 写（operator+） ------------------------------------------------------
+
+// handleCreateSkill 是 POST /api/v1/skills（operator+，201）：建 Skill 并写入首版正文（v1），状态 draft。
+func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var req skillCreateRequest
+	if !s.decodeAdminJSON(w, r, &req) {
+		return
+	}
+	meta, issues := validateSkillMeta(skillMetaInput{
+		Slug: req.Slug, Title: req.Title, Summary: req.Summary, Kind: req.Kind, Owner: req.Owner,
+		Runners: req.Runners, RunnerVersionRange: req.RunnerVersionRange, Tags: req.Tags,
+	}, true)
+	contentIssues := validateSkillContent(req.Content)
+	refs, refIssues := validateSkillRefs(req.Refs)
+	issues = append(issues, contentIssues...)
+	issues = append(issues, refIssues...)
+	issues = append(issues, validateSkillNote(req.Note)...)
+	if len(issues) > 0 {
+		s.rejectValidation(w, r, actionSkillCreated, objectTypeSkill, "",
+			"Skill 校验失败", map[string]any{"issues": issues})
+		return
+	}
+	// slug 唯一：先给可读的 409（并发窗口由 store 的 UNIQUE 冲突兜底）。
+	if _, err := s.st.Skills.GetBySlug(ctx, nil, meta.Slug); err == nil {
+		s.rejectWrite(w, r, actionSkillCreated, objectTypeSkill, "",
+			http.StatusConflict, domain.CodeConflict, "slug 已存在",
+			map[string]any{"slug": meta.Slug}, false)
+		return
+	} else if !errors.Is(err, domain.ErrNotFound) {
+		s.failErr(w, r, err)
+		return
+	}
+
+	sk := &store.Skill{
+		ID: store.NewSkillID(time.Now()), Slug: meta.Slug, Title: meta.Title, Summary: meta.Summary,
+		Kind: meta.Kind, Status: domain.SkillStatusDraft, Owner: meta.Owner,
+		Runners: meta.Runners, RunnerVersionRange: meta.RunnerVersionRange, Tags: meta.Tags,
+		CreatedBy: Actor(ctx), UpdatedBy: Actor(ctx),
+	}
+	version := &store.SkillVersion{Content: req.Content, Refs: refs, Note: req.Note, CreatedBy: Actor(ctx)}
+	err := s.st.InAuditedTx(ctx, s.auditEntry(r, actionSkillCreated, objectTypeSkill, sk.ID,
+		map[string]any{"slug": meta.Slug, "kind": meta.Kind, "version": 1,
+			"size_bytes": len(req.Content), "runners": meta.Runners}), func(tx pgx.Tx) error {
+		if err := s.st.Skills.Create(ctx, tx, sk); err != nil {
+			return err
+		}
+		version.SkillID = sk.ID
+		return s.st.Skills.AppendVersion(ctx, tx, version)
+	})
+	if err != nil {
+		s.failSkillWrite(w, r, actionSkillCreated, sk.ID, err)
+		return
+	}
+	sk.LatestVersion = version.Version
+	s.logger.Info("skill created", "id", sk.ID, "slug", sk.Slug, "seq", sk.Seq, "version", version.Version)
+	writeJSON(w, http.StatusCreated, toSkillDTO(sk))
+}
+
+// handleUpdateSkill 是 PATCH /api/v1/skills/{skill_id}（operator+，200）：只改元数据。
+// slug / status / content / refs / version 不可通过 PATCH 改（正文请追加新版本）。
+func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		s.rejectValidation(w, r, actionSkillUpdated, objectTypeSkill, "",
+			"路径里的 skill_id 非法", map[string]any{"param": "skill_id"})
+		return
+	}
+	var req skillUpdateRequest
+	raw, ok := s.decodeAdminJSONRaw(w, r, &req)
+	if !ok {
+		return
+	}
+	if key := jsonHasAnyKey(raw, "slug", "status", "content", "refs", "version", "published_version",
+		"latest_version", "note"); key != "" {
+		s.rejectValidation(w, r, actionSkillUpdated, objectTypeSkill, id,
+			"Skill 只允许改元数据", map[string]any{"issues": []map[string]any{skillIssue(key,
+				domain.IssueCodeUnsupported,
+				key+" 不可通过 PATCH 修改：正文/refs 请 POST /skills/{skill_id}/versions 追加新版本；"+
+					"slug 不可改；状态请用 publish / deprecate 端点")}})
+		return
+	}
+	cur, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionSkillUpdated, objectTypeSkill, id,
+				http.StatusNotFound, domain.CodeNotFound, "Skill 不存在",
+				map[string]any{"skill_id": id}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	in := skillMetaInput{
+		Slug: cur.Slug, Title: cur.Title, Summary: cur.Summary, Kind: cur.Kind, Owner: cur.Owner,
+		Runners: cur.Runners, RunnerVersionRange: cur.RunnerVersionRange, Tags: cur.Tags,
+	}
+	if req.Title != nil {
+		in.Title = *req.Title
+	}
+	if req.Summary != nil {
+		in.Summary = *req.Summary
+	}
+	if req.Kind != nil {
+		in.Kind = *req.Kind
+	}
+	if req.Owner != nil {
+		in.Owner = *req.Owner
+	}
+	if req.Runners != nil {
+		in.Runners = *req.Runners
+	}
+	if req.RunnerVersionRange != nil {
+		in.RunnerVersionRange = req.RunnerVersionRange
+	}
+	if req.Tags != nil {
+		in.Tags = *req.Tags
+	}
+	meta, issues := validateSkillMeta(in, false)
+	if len(issues) > 0 {
+		s.rejectValidation(w, r, actionSkillUpdated, objectTypeSkill, id,
+			"Skill 校验失败", map[string]any{"issues": issues})
+		return
+	}
+	next := &store.Skill{
+		ID: id, Title: meta.Title, Summary: meta.Summary, Kind: meta.Kind, Owner: meta.Owner,
+		Runners: meta.Runners, RunnerVersionRange: meta.RunnerVersionRange, Tags: meta.Tags,
+		UpdatedBy: Actor(ctx),
+	}
+	err = s.st.InAuditedTx(ctx, s.auditEntry(r, actionSkillUpdated, objectTypeSkill, id,
+		map[string]any{"slug": cur.Slug, "kind": next.Kind, "title": next.Title,
+			"runners": next.Runners, "tags": next.Tags}), func(tx pgx.Tx) error {
+		return s.st.Skills.UpdateMeta(ctx, tx, next)
+	})
+	if err != nil {
+		s.failSkillWrite(w, r, actionSkillUpdated, id, err)
+		return
+	}
+	// 回填不可变字段，返回完整条目。
+	next.Seq, next.Slug, next.Status = cur.Seq, cur.Slug, cur.Status
+	next.LatestVersion, next.PublishedVersion = cur.LatestVersion, cur.PublishedVersion
+	next.PublishedBy, next.PublishedAt = cur.PublishedBy, cur.PublishedAt
+	next.DeprecatedBy, next.DeprecatedAt, next.DeprecatedNote = cur.DeprecatedBy, cur.DeprecatedAt, cur.DeprecatedNote
+	next.CreatedBy, next.CreatedAt = cur.CreatedBy, cur.CreatedAt
+	s.logger.Info("skill updated", "id", id, "slug", cur.Slug)
+	writeJSON(w, http.StatusOK, toSkillDTO(next))
+}
+
+// handleCreateSkillVersion 是 POST /api/v1/skills/{skill_id}/versions（operator+，201）：
+// 追加一个不可变的新版本。已发布 Skill 追加后 published_version 不变（新版是未发布候选）。
+func (s *Server) handleCreateSkillVersion(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		s.rejectValidation(w, r, actionSkillVersionAdded, objectTypeSkill, "",
+			"路径里的 skill_id 非法", map[string]any{"param": "skill_id"})
+		return
+	}
+	var req skillVersionCreateRequest
+	if !s.decodeAdminJSON(w, r, &req) {
+		return
+	}
+	refs, issues := validateSkillRefs(req.Refs)
+	issues = append(validateSkillContent(req.Content), issues...)
+	issues = append(issues, validateSkillNote(req.Note)...)
+	if len(issues) > 0 {
+		s.rejectValidation(w, r, actionSkillVersionAdded, objectTypeSkill, id,
+			"Skill 版本校验失败", map[string]any{"issues": issues})
+		return
+	}
+	version := &store.SkillVersion{SkillID: id, Content: req.Content, Refs: refs, Note: req.Note,
+		CreatedBy: Actor(ctx)}
+	// 版本号在事务里才确定（latest_version + 1），审计条目也放进同一事务：业务写成功带真实版本号。
+	err := s.st.InTx(ctx, func(tx pgx.Tx) error {
+		if err := s.st.Skills.AppendVersion(ctx, tx, version); err != nil {
+			return err
+		}
+		if err := s.st.AppendAuditTx(ctx, tx, s.auditEntry(r, actionSkillVersionAdded, objectTypeSkill, id,
+			map[string]any{"version": version.Version, "sha256": version.SHA256,
+				"size_bytes": len(req.Content)})); err != nil {
+			return fmt.Errorf("api: 审计写入失败，业务变更已回滚: %w: %w", domain.ErrTx, err)
+		}
+		return nil
+	})
+	if err != nil {
+		s.failSkillWrite(w, r, actionSkillVersionAdded, id, err)
+		return
+	}
+	s.logger.Info("skill version appended", "id", id, "version", version.Version, "sha256", version.SHA256)
+	writeJSON(w, http.StatusCreated, toSkillVersionDTO(version, true))
+}
+
+// handlePublishSkill 是 POST /api/v1/skills/{skill_id}/publish（operator+，200）：
+// 把某个已存在的版本设为对 Agent 生效的 published_version（draft / deprecated 也由此重新上线）。
+func (s *Server) handlePublishSkill(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		s.rejectValidation(w, r, actionSkillPublished, objectTypeSkill, "",
+			"路径里的 skill_id 非法", map[string]any{"param": "skill_id"})
+		return
+	}
+	var req skillPublishRequest
+	if !s.decodeAdminJSON(w, r, &req) {
+		return
+	}
+	if req.Version < 1 {
+		s.rejectValidation(w, r, actionSkillPublished, objectTypeSkill, id,
+			"Skill 发布校验失败", map[string]any{"issues": []map[string]any{skillIssue("version",
+				domain.IssueCodeRequired, "version 必须是 ≥1 的整数")}})
+		return
+	}
+	cur, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionSkillPublished, objectTypeSkill, id,
+				http.StatusNotFound, domain.CodeNotFound, "Skill 不存在",
+				map[string]any{"skill_id": id}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if _, err := s.st.Skills.GetVersion(ctx, nil, id, req.Version); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionSkillPublished, objectTypeSkill, id,
+				http.StatusNotFound, domain.CodeNotFound, "Skill 版本不存在",
+				map[string]any{"skill_id": id, "version": req.Version}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	prev := any(nil)
+	if cur.PublishedVersion != nil {
+		prev = *cur.PublishedVersion
+	}
+	err = s.st.InAuditedTx(ctx, s.auditEntry(r, actionSkillPublished, objectTypeSkill, id,
+		map[string]any{"slug": cur.Slug, "version": req.Version, "previous_version": prev}),
+		func(tx pgx.Tx) error {
+			return s.st.Skills.Publish(ctx, tx, id, req.Version, Actor(ctx))
+		})
+	if err != nil {
+		s.failSkillWrite(w, r, actionSkillPublished, id, err)
+		return
+	}
+	next, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	s.logger.Info("skill published", "id", id, "slug", next.Slug, "version", req.Version)
+	writeJSON(w, http.StatusOK, toSkillDTO(next))
+}
+
+// handleDeprecateSkill 是 POST /api/v1/skills/{skill_id}/deprecate（operator+，200）：
+// 已发布 → 已废弃（行与全部版本保留；可再次 publish 重新启用）。
+func (s *Server) handleDeprecateSkill(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		s.rejectValidation(w, r, actionSkillDeprecated, objectTypeSkill, "",
+			"路径里的 skill_id 非法", map[string]any{"param": "skill_id"})
+		return
+	}
+	var req skillDeprecateRequest
+	if !s.decodeAdminJSON(w, r, &req) {
+		return
+	}
+	if issues := validateSkillNote(req.Note); len(issues) > 0 {
+		s.rejectValidation(w, r, actionSkillDeprecated, objectTypeSkill, id,
+			"Skill 废弃校验失败", map[string]any{"issues": issues})
+		return
+	}
+	cur, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionSkillDeprecated, objectTypeSkill, id,
+				http.StatusNotFound, domain.CodeNotFound, "Skill 不存在",
+				map[string]any{"skill_id": id}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if cur.Status != domain.SkillStatusPublished {
+		s.rejectWrite(w, r, actionSkillDeprecated, objectTypeSkill, id,
+			http.StatusConflict, domain.CodeConflict, "只有已发布的 Skill 可以废弃",
+			map[string]any{"skill_id": id, "status": cur.Status}, false)
+		return
+	}
+	version := 0
+	if cur.PublishedVersion != nil {
+		version = *cur.PublishedVersion
+	}
+	err = s.st.InAuditedTx(ctx, s.auditEntry(r, actionSkillDeprecated, objectTypeSkill, id,
+		map[string]any{"slug": cur.Slug, "published_version": version}),
+		func(tx pgx.Tx) error {
+			return s.st.Skills.Deprecate(ctx, tx, id, req.Note, Actor(ctx))
+		})
+	if err != nil {
+		s.failSkillWrite(w, r, actionSkillDeprecated, id, err)
+		return
+	}
+	next, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	s.logger.Info("skill deprecated", "id", id, "slug", next.Slug)
+	writeJSON(w, http.StatusOK, toSkillDTO(next))
+}
+
+// failSkillWrite 把写路径的错误映射成统一响应（与 deploy yaml 写端点同一套）。
+func (s *Server) failSkillWrite(w http.ResponseWriter, r *http.Request, action, id string, err error) {
+	switch {
+	case errors.Is(err, domain.ErrTx):
+		s.failAuditTx(w, r, action, objectTypeSkill, id, err)
+	case errors.Is(err, domain.ErrNotFound):
+		s.rejectWrite(w, r, action, objectTypeSkill, id,
+			http.StatusNotFound, domain.CodeNotFound, "Skill 或版本不存在",
+			map[string]any{"skill_id": id}, false)
+	case errors.Is(err, domain.ErrConflict):
+		s.rejectWrite(w, r, action, objectTypeSkill, id,
+			http.StatusConflict, domain.CodeConflict, "Skill 状态或 slug 冲突，请重试或更换 slug",
+			map[string]any{"skill_id": id}, true)
+	default:
+		s.failWriteErr(w, r, action, objectTypeSkill, id, err)
+	}
+}

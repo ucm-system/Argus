@@ -174,6 +174,31 @@ erDiagram
 | `deploy_yaml_versions.sha256` | text | 否 | 追加 | yaml 原文的 SHA-256 hex；可复现性核对 |
 | `deploy_yaml_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本**不可变**：库里没有改写 / 删除版本的路径 |
 
+**`skills` / `skill_versions`**（Skill 库，D-91；07 §5.10）
+
+| 列 | 类型 | 空 | 写时机 | 语义 / 规则 |
+|---|---|---|---|---|
+| `skills.id` | text | 否 | 创建 | `sk_<unixNano>_<12hex>`（不透明；端点路径参数） |
+| `skills.seq` | int | 否 | 创建 | 稳定序号：`MAX(seq)+1`（事务级 advisory lock 串行化），不重排、不复用；UNIQUE |
+| `skills.slug` | text | 否 | 创建 | 稳定检索键 `^[a-z0-9][a-z0-9-]{0,63}$`，全局 UNIQUE；创建后**不可改**（Agent 按它取已发布正文） |
+| `title` / `summary` / `owner` | text | 否 | 创建 / PATCH | 标题 ≤200 字节；摘要 ≤500 字节（可含换行）；责任人自由文本 ≤200 字节；不做字典 |
+| `skills.kind` | text | 否 | 创建 / PATCH | `runner` / `deploy` / `test-design` / `troubleshooting` |
+| `skills.status` | text | 否 | publish / deprecate | `draft` / `published` / `deprecated`；新建默认 `draft`；`deprecate` 仅对 `published` 生效 |
+| `skills.runners` | jsonb | 否 | 创建 / PATCH | 适用 Runner 名数组（每项 `^[a-z0-9-]{1,63}$`，≤20 项，去重；空数组 = 通用）；**不校验** Runner 是否已登记 |
+| `skills.runner_version_range` | text | 是 | 创建 / PATCH | 可选版本约束 ≤100 字节（如 `>=1.0.0 <2.0.0`）；空 / `*` = 任意；语法 `[>=|<=|>|<|=]x.y.z` 空格或逗号 AND，不支持 `||`/`^`/`~`；比较只看三段数字（与 Runner 目录排序同口径） |
+| `skills.tags` | jsonb | 否 | 创建 / PATCH | 场景 / 主题标签字符串数组（每项 ≤50 字节，≤20 项，去重） |
+| `skills.latest_version` | int | 否 | 追加版本 | 已追加的最大版本号；与版本表同事务回写；只增不减 |
+| `skills.published_version` | int | 是 | publish | 当前对 Agent 生效的版本；未发布过 = NULL；复合外键 `(id, published_version) → skill_versions(skill_id, version)` 保证目标版本真实存在；追加版本**不改**它 |
+| `skills.published_by` / `published_at` | text / timestamptz | 是 | publish | 最近一次发布的操作人 / 时间 |
+| `skills.deprecated_by` / `deprecated_at` / `deprecated_note` | text / timestamptz / text | 是 | deprecate | 废弃操作人 / 时间 / 说明（≤500 字节）；再次 publish 清空，历史在审计日志里 |
+| `skills.created_by` / `created_at` / `updated_by` / `updated_at` | text / timestamptz | 否 | 创建 / 每次写 | `updated_*` 在改元数据、追加版本、发布、废弃时刷新 |
+| `skill_versions.skill_id` + `version` | text + int | 否 | 追加 | `PRIMARY KEY (skill_id, version)`；版本号从 1 起递增；不级联删除 |
+| `skill_versions.content` | text | 否 | 追加 | Markdown 正文原文（非空、≤200 KiB）；平台不解析语义 |
+| `skill_versions.refs` | jsonb | 否 | 追加 | `[{kind, ref, label?}]`：关联对象引用（≤50 条；`kind` ∈ `deploy_yaml`/`runner`/`issue`/`profile`/`dataset`/`url`）；**不校验**被引用对象是否存在 |
+| `skill_versions.note` | text | 是 | 追加 | 变更说明 ≤500 字节 |
+| `skill_versions.sha256` | text | 否 | 追加 | `content` 原文的 SHA-256 hex |
+| `skill_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本**不可变**：库里没有改写 / 删除版本的路径 |
+
 ---
 
 ### 3.2 完整 DDL
@@ -480,6 +505,69 @@ CREATE TABLE deploy_yaml_versions (
   CONSTRAINT deploy_yaml_versions_note_ck    CHECK (note IS NULL OR length(note) <= 500)
 );
 
+-- Skill 库（D-91）：条目元数据 + 追加式不可变的多版本 Markdown 知识
+CREATE TABLE skills (
+  id                   text PRIMARY KEY,                     -- sk_<unixNano>_<12hex>
+  seq                  int  NOT NULL,
+  slug                 text NOT NULL,
+  title                text NOT NULL,
+  summary              text NOT NULL,
+  kind                 text NOT NULL,                        -- runner | deploy | test-design | troubleshooting
+  status               text NOT NULL DEFAULT 'draft',        -- draft | published | deprecated
+  owner                text NOT NULL,
+  runners              jsonb NOT NULL DEFAULT '[]',          -- 适用 Runner 名数组
+  runner_version_range text,                                 -- 可选版本约束；NULL = 任意版本
+  tags                 jsonb NOT NULL DEFAULT '[]',
+  latest_version       int  NOT NULL DEFAULT 0,
+  published_version    int,                                  -- 当前对 Agent 生效的版本
+  published_by         text,
+  published_at         timestamptz,
+  deprecated_by        text,
+  deprecated_at        timestamptz,
+  deprecated_note      text,
+  created_by           text NOT NULL,
+  created_at           timestamptz NOT NULL DEFAULT now(),
+  updated_by           text NOT NULL,
+  updated_at           timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT skills_seq_uq UNIQUE (seq),
+  CONSTRAINT skills_slug_uq UNIQUE (slug),
+  CONSTRAINT skills_seq_ck CHECK (seq >= 1),
+  CONSTRAINT skills_slug_ck CHECK (slug ~ '^[a-z0-9][a-z0-9-]{0,63}$'),
+  CONSTRAINT skills_title_ck CHECK (btrim(title) <> '' AND length(title) <= 200),
+  CONSTRAINT skills_summary_ck CHECK (btrim(summary) <> '' AND length(summary) <= 500),
+  CONSTRAINT skills_kind_ck CHECK (kind IN ('runner', 'deploy', 'test-design', 'troubleshooting')),
+  CONSTRAINT skills_status_ck CHECK (status IN ('draft', 'published', 'deprecated')),
+  CONSTRAINT skills_owner_ck CHECK (btrim(owner) <> '' AND length(owner) <= 200),
+  CONSTRAINT skills_runners_ck CHECK (jsonb_typeof(runners) = 'array'),
+  CONSTRAINT skills_tags_ck CHECK (jsonb_typeof(tags) = 'array'),
+  CONSTRAINT skills_runner_range_ck CHECK (runner_version_range IS NULL OR length(runner_version_range) <= 100),
+  CONSTRAINT skills_latest_ck CHECK (latest_version >= 0),
+  CONSTRAINT skills_published_version_ck CHECK (published_version IS NULL OR published_version >= 1),
+  CONSTRAINT skills_deprecated_note_ck CHECK (deprecated_note IS NULL OR length(deprecated_note) <= 500)
+);
+CREATE INDEX skills_seq_idx ON skills (seq);
+CREATE INDEX skills_runners_idx ON skills USING gin (runners);
+CREATE INDEX skills_tags_idx ON skills USING gin (tags);
+
+CREATE TABLE skill_versions (
+  skill_id   text NOT NULL REFERENCES skills (id),           -- 不级联：版本不可删
+  version    int  NOT NULL,
+  content    text NOT NULL,                                  -- Markdown 正文（≤200 KiB）
+  refs       jsonb NOT NULL DEFAULT '[]',                    -- [{kind, ref, label?}]
+  note       text,
+  sha256     text NOT NULL,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (skill_id, version),
+  CONSTRAINT skill_versions_version_ck CHECK (version >= 1),
+  CONSTRAINT skill_versions_content_ck CHECK (btrim(content) <> '' AND length(content) <= 204800),
+  CONSTRAINT skill_versions_refs_ck CHECK (jsonb_typeof(refs) = 'array'),
+  CONSTRAINT skill_versions_note_ck CHECK (note IS NULL OR length(note) <= 500)
+);
+ALTER TABLE skills
+  ADD CONSTRAINT skills_published_version_fk FOREIGN KEY (id, published_version)
+  REFERENCES skill_versions (skill_id, version);
+
 -- 产物索引（可重建）：路径相对 <storage-root>/<task_id>/
 CREATE TABLE artifacts (
   task_id    text NOT NULL,
@@ -526,6 +614,10 @@ CREATE INDEX audit_object_idx ON audit_log (object_type, object_id);
 | `deploy_yaml_created` / `deploy_yaml_updated` | 新建 / 改元数据（07 §5.8 / D-89；失败也记 `rejected`） | `deploy_yaml_entry` |
 | `deploy_yaml_version_added` | 追加一个不可变版本（失败也记 `rejected`） | `deploy_yaml_entry` |
 | `deploy_yaml_archived` | 归档条目（软删；失败也记 `rejected`） | `deploy_yaml_entry` |
+| `skill_created` / `skill_updated` | 新建 Skill（含首版 v1）/ 改元数据（07 §5.10 / D-91；失败也记 `rejected`） | `skill` |
+| `skill_version_added` | 追加一个不可变版本（带真实 version / sha256；失败也记 `rejected`） | `skill` |
+| `skill_published` | 发布：把 `published_version` 钉到某个已存在版本（带 version / previous_version；失败也记 `rejected`） | `skill` |
+| `skill_deprecated` | 废弃已发布 Skill（行与版本保留；失败也记 `rejected`） | `skill` |
 | `rbac_rejected` | 403：角色不足（中间件拒绝，进不到 handler） | `http_request` |
 | `csrf_rejected` | 403：Cookie 写操作缺/错 `X-CSRF-Token` | `http_request` |
 | `auth_rejected` | 401：无/坏凭据（`actor=anonymous`） | `http_request` |
@@ -842,6 +934,7 @@ expand/contract 两段式：先建新表双写，历史数据迁移脚本批量�
 | `audit_log` | 365 天（合规） | 定时归档，不随 Task 删除 |
 | `runners` | 永久 | 不删；`orphaned` 标记（`registry.Store.MarkRunnerOrphaned` 落库，重启不丢，§5.6.1） |
 | `deploy_yaml_entries` / `deploy_yaml_versions` | 永久 | 不物理删除：条目只归档（`archived_at`），版本只增不改（D-89） |
+| `skills` / `skill_versions` | 永久 | 不物理删除：只有状态标记（draft / published / deprecated），版本只增不改（D-91） |
 
 容量估算（P0，日 100 Task、单 Task 5 runner、attempt 均值 1.2）：
 
@@ -863,6 +956,7 @@ expand/contract 两段式：先建新表双写，历史数据迁移脚本批量�
 | Runners | 镜像内 `/app/runners` | 启动扫描 + 校验（只认根目录 `runner.yaml`，§5.5）；有错拒绝启动（K-3）；同版本内容变化拒绝启动（`RUNNER_VERSION_PINNED`）；目录消失的版本标 `orphaned`（`registry.Store.MarkRunnerOrphaned`） |
 | 内置 service-deploy / service-clean / endpoint-probe | 随平台发版 | 不接受运行时上传（§12.1） |
 | Clusters / Profiles | Helm values 首次 seed + admin API 维护 | values 只做首次插入，之后以库为准（开发/验收环境种子：`cluster-01` + `k8s-npu`，D-42） |
+| 试点 Skill（D-91） | 二进制内嵌 `seeds/skills/*.md` | `skills` 表为空时播种两份**已发布** Skill：`genet-deploy`、`aisbench-acc-perf-sla`；部署 YAML 库为空时同时补一份最小 values 模板 `dye_seed_genet_minimal`（供 Skill 的 `deploy_yaml` ref 引用）；表非空不覆盖 |
 | Secret 引用 | admin API 登记 | 只存 `namespace/name/key`，不存值 |
 | 平台配置 | 环境变量 / ConfigMap（`AG_*`） | 不落库；见 05 §4 |
 

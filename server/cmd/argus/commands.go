@@ -1318,3 +1318,153 @@ func minDuration(a, b time.Duration) time.Duration {
 	}
 	return b
 }
+
+// ---- skills / skill（D-91：Agent 只读已发布 Skill） ---------------------------
+
+// cmdSkills 列出**已发布**的 Skill（GET /api/v1/skills/published）。
+// 只走已发布面：草稿、已废弃与未发布的新版本不会出现在结果里。
+func (a *app) cmdSkills(args []string) int {
+	fs := flag.NewFlagSet("skills", flag.ContinueOnError)
+	runner := fs.String("runner", "", "按适用 Runner 过滤（精确命中 runners）")
+	runnerVersion := fs.String("runner-version", "", "Runner 版本 x.y.z（需同时给 --runner）")
+	kind := fs.String("kind", "", "按类型过滤：runner|deploy|test-design|troubleshooting")
+	tag := fs.String("tag", "", "按标签过滤")
+	qstr := fs.String("q", "", "关键字（slug/title/summary/owner 子串）")
+	refKind := fs.String("ref-kind", "", "按已发布版本引用的关联对象类型过滤：deploy_yaml|runner|issue|profile|dataset|url")
+	ref := fs.String("ref", "", "关联对象引用值（需同时给 --ref-kind）")
+	jsonOut := &a.jsonOut
+	fs.BoolVar(jsonOut, "json", a.jsonOut, "机器可读输出")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return a.flagError(err)
+	}
+	if len(pos) > 0 {
+		return a.usageError("skills 不接受位置参数")
+	}
+	if *runnerVersion != "" && strings.TrimSpace(*runner) == "" {
+		return a.usageError("--runner-version 需要同时提供 --runner")
+	}
+	switch *kind {
+	case "", "runner", "deploy", "test-design", "troubleshooting":
+	default:
+		return a.usageError("--kind 只能是 runner|deploy|test-design|troubleshooting")
+	}
+	if (strings.TrimSpace(*refKind) == "") != (strings.TrimSpace(*ref) == "") {
+		return a.usageError("--ref-kind 与 --ref 必须同时提供")
+	}
+	q := url.Values{}
+	for k, v := range map[string]string{
+		"runner": strings.TrimSpace(*runner), "runner_version": strings.TrimSpace(*runnerVersion),
+		"kind": *kind, "tag": strings.TrimSpace(*tag), "q": strings.TrimSpace(*qstr),
+		"ref_kind": strings.TrimSpace(*refKind), "ref": strings.TrimSpace(*ref),
+	} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+
+	res, err := a.api.get(context.Background(), "/api/v1/skills/published", q)
+	if err != nil {
+		return a.fail(err)
+	}
+	if *jsonOut {
+		writeCompactJSON(a.stdout, res.Body)
+		return exitOK
+	}
+	var list struct {
+		Items []struct {
+			Slug             string   `json:"slug"`
+			Title            string   `json:"title"`
+			Summary          string   `json:"summary"`
+			Kind             string   `json:"kind"`
+			Owner            string   `json:"owner"`
+			Runners          []string `json:"runners"`
+			Tags             []string `json:"tags"`
+			PublishedVersion *int     `json:"published_version"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(res.Body, &list); err != nil {
+		return a.fail(fmt.Errorf("控制面返回了无法解析的 Skill 列表: %w", err))
+	}
+	if len(list.Items) == 0 {
+		fmt.Fprintln(a.stdout, "（没有已发布的 Skill）")
+		return exitOK
+	}
+	join := func(v []string) string {
+		if len(v) == 0 {
+			return "—"
+		}
+		return strings.Join(v, ",")
+	}
+	for _, sk := range list.Items {
+		ver := 0
+		if sk.PublishedVersion != nil {
+			ver = *sk.PublishedVersion
+		}
+		fmt.Fprintf(a.stdout, "%s@v%d  %s  %s\n", sk.Slug, ver, sk.Kind, sk.Title)
+		fmt.Fprintf(a.stdout, "  owner: %s · runners: %s · tags: %s\n",
+			sk.Owner, join(sk.Runners), join(sk.Tags))
+		if s := strings.TrimSpace(sk.Summary); s != "" {
+			fmt.Fprintf(a.stdout, "  %s\n", strings.Join(strings.Fields(s), " "))
+		}
+	}
+	return exitOK
+}
+
+// cmdSkill 读取一个**已发布** Skill 的 published_version 正文。
+// 文本模式下 stdout 只写 Markdown 正文（可管道），来源 / 版本 / owner / sha256 标注写 stderr；
+// --json 输出完整信封（source、skill 元数据、version.content/refs/sha256），供 Agent 程序化引用。
+func (a *app) cmdSkill(args []string) int {
+	fs := flag.NewFlagSet("skill", flag.ContinueOnError)
+	jsonOut := &a.jsonOut
+	fs.BoolVar(jsonOut, "json", a.jsonOut, "机器可读输出（含来源/版本/owner/sha256）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return a.flagError(err)
+	}
+	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+		return a.usageError("skill 需要且只接受一个 <slug> 参数")
+	}
+	slug := strings.TrimSpace(pos[0])
+	res, err := a.api.get(context.Background(),
+		"/api/v1/skills/published/"+url.PathEscape(slug), nil)
+	if err != nil {
+		return a.fail(err)
+	}
+	if *jsonOut {
+		writeCompactJSON(a.stdout, res.Body)
+		return exitOK
+	}
+	var detail struct {
+		Source string `json:"source"`
+		Skill  struct {
+			Slug    string   `json:"slug"`
+			Title   string   `json:"title"`
+			Owner   string   `json:"owner"`
+			Runners []string `json:"runners"`
+			Tags    []string `json:"tags"`
+		} `json:"skill"`
+		Version struct {
+			Version int     `json:"version"`
+			Content string  `json:"content"`
+			SHA256  string  `json:"sha256"`
+			Note    *string `json:"note"`
+		} `json:"version"`
+	}
+	if err := json.Unmarshal(res.Body, &detail); err != nil {
+		return a.fail(fmt.Errorf("控制面返回了无法解析的 Skill 详情: %w", err))
+	}
+	source := detail.Source
+	if source == "" {
+		source = fmt.Sprintf("skill:%s@%d", slug, detail.Version.Version)
+	}
+	fmt.Fprintf(a.stderr, "argus skill: source=%s version=v%d owner=%s sha256=%s\n",
+		source, detail.Version.Version, detail.Skill.Owner, detail.Version.SHA256)
+	if _, err := io.WriteString(a.stdout, detail.Version.Content); err != nil {
+		return a.fail(err)
+	}
+	if !strings.HasSuffix(detail.Version.Content, "\n") {
+		fmt.Fprintln(a.stdout)
+	}
+	return exitOK
+}

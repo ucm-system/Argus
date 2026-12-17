@@ -4,6 +4,7 @@ import { ChevronRight, Search } from 'lucide-react'
 import { parse as parseYaml } from 'yaml'
 import { api, toApiError, writeBlockedReason } from '@/api'
 import type { ApiErrorBody, DeployYamlEntry, DeployYamlVersion } from '@/api/types'
+import { RelatedSkills } from '@/components/app/RelatedSkills'
 import { useIdentity } from '@/hooks/useIdentity'
 import { useAsync } from '@/hooks/useAsync'
 import { PageHeader } from '@/components/app/PageHeader'
@@ -699,6 +700,11 @@ function DeployYamlDrawer({
 
           {versionError ? <ErrorState error={versionError} compact /> : null}
           {loadingVersion && !versionData ? <TableSkeleton rows={6} cols={1} /> : null}
+          {/* 相关已发布 Skill（D-91）：已发布版本的 refs.kind=deploy_yaml 且 ref 指向本条目。 */}
+          <RelatedSkills
+            refLink={{ kind: 'deploy_yaml', ref: entry.id }}
+            className="flex flex-col gap-1.5 rounded-md border border-line-soft bg-surface-2 px-3 py-2"
+          />
           {/* 只渲染「当前选中版本」的原文：版本号必须与选择一致，绝不拿上一版的内容顶替 */}
           {versionData && versionData.version === version && versionData.yaml !== undefined ? (
             <YamlEditor

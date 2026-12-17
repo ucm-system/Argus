@@ -1,5 +1,5 @@
 // Package api 是 HTTP 边界：路由、中间件、鉴权、错误映射、SSE（v2：/api/v1 全表对齐
-// server/api/openapi.yaml 的 67 路径 / 80 operations）。
+// server/api/openapi.yaml 的 80 路径 / 95 operations）。
 //
 // 规则（05 §3.1）：api 只做鉴权、校验、读写投影；不直接调 executor、不写 SQL，
 // 状态推进一律通过 store 门面 / 编排层出口。所有业务端点在 /api/v1 下（07 §1），
@@ -166,7 +166,7 @@ func New(d Deps) *Server {
 	return s
 }
 
-// Handler 组装路由（server/api/openapi.yaml 的 80 operations）。
+// Handler 组装路由（server/api/openapi.yaml 的 95 operations）。
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(s.middlewareRequestID)
@@ -218,6 +218,12 @@ func (s *Server) Handler() http.Handler {
 			r.Patch("/deploy-yamls/{entry_id}", s.handleUpdateDeployYaml)
 			r.Post("/deploy-yamls/{entry_id}/versions", s.handleCreateDeployYamlVersion)
 			r.Delete("/deploy-yamls/{entry_id}", s.handleArchiveDeployYaml)
+			// Skill 库写操作（D-91，07 §5.10）：元数据可改、版本只增不改、发布 = 钉版本、废弃 = 生命周期终态。
+			r.Post("/skills", s.handleCreateSkill)
+			r.Patch("/skills/{skill_id}", s.handleUpdateSkill)
+			r.Post("/skills/{skill_id}/versions", s.handleCreateSkillVersion)
+			r.Post("/skills/{skill_id}/publish", s.handlePublishSkill)
+			r.Post("/skills/{skill_id}/deprecate", s.handleDeprecateSkill)
 		})
 
 		// 管理面（07 §5.4）：全部要求 admin。写操作同事务/事后写 audit_log（C-10）。
@@ -291,6 +297,12 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/deploy-yamls", s.handleListDeployYamls)
 		r.Get("/deploy-yamls/{entry_id}", s.handleGetDeployYaml)
 		r.Get("/deploy-yamls/{entry_id}/versions/{version}", s.handleGetDeployYamlVersion)
+		// Skill 库（D-91，07 §5.10）：管理面可读全部状态；/skills/published* 是 Agent 只读面（只回已发布版本）。
+		r.Get("/skills", s.handleListSkills)
+		r.Get("/skills/published", s.handleListPublishedSkills)
+		r.Get("/skills/published/{slug}", s.handleGetPublishedSkill)
+		r.Get("/skills/{skill_id}", s.handleGetSkill)
+		r.Get("/skills/{skill_id}/versions/{version}", s.handleGetSkillVersion)
 
 		// 观测层（只读，viewer+；降级返回 200，观测指南 §4）。
 		r.Get("/pool", s.handlePool)

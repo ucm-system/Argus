@@ -268,6 +268,8 @@ func TestToolsList(t *testing.T) {
 		"argus_get_file",
 		"argus_queue_status",
 		"argus_list_profiles",
+		"argus_list_skills",
+		"argus_get_skill",
 	}
 	if len(result.Tools) != len(want) {
 		t.Fatalf("工具数 = %d，期望 %d", len(result.Tools), len(want))
@@ -599,6 +601,85 @@ func TestToolsCallProfiles(t *testing.T) {
 	items, _ := body["items"].([]any)
 	if len(items) != 1 {
 		t.Fatalf("profiles 返回 %+v", body)
+	}
+}
+
+// TestToolsCallSkills 验证 Skill 只读工具：只走 /skills/published*（草稿不可见由服务端保证），
+// 查询参数正确透传，详情 JSON（source / skill / version）原样返回。
+func TestToolsCallSkills(t *testing.T) {
+	h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/skills/published":
+			q := r.URL.Query()
+			if q.Get("runner") != "genet-deploy" || q.Get("runner_version") != "1.2.3" ||
+				q.Get("kind") != "deploy" || q.Get("tag") != "values" || q.Get("q") != "队列" ||
+				q.Get("ref_kind") != "deploy_yaml" || q.Get("ref") != "dye_x" {
+				t.Errorf("查询参数不对: %v", q)
+			}
+			_, _ = io.WriteString(w, `{"items":[{"id":"sk_1","slug":"genet-deploy","status":"published","published_version":1,"latest_version":2,"title":"部署指南","summary":"s","kind":"deploy","owner":"o","runners":["genet-deploy"],"tags":[]}],"has_more":false}`)
+		case "/api/v1/skills/published/genet-deploy":
+			if r.Method != http.MethodGet {
+				t.Errorf("method = %s", r.Method)
+			}
+			_, _ = io.WriteString(w, `{"source":"skill:genet-deploy@1","skill":{"id":"sk_1","slug":"genet-deploy","status":"published","published_version":1,"latest_version":2,"title":"部署指南","summary":"s","kind":"deploy","owner":"o","runners":["genet-deploy"],"tags":[]},"version":{"skill_id":"sk_1","version":1,"note":null,"refs":[],"sha256":"abc","size_bytes":3,"created_by":"user:x","created_at":"2026-12-17T00:00:00Z","content":"# hi"}}`)
+		default:
+			t.Errorf("意外路径: %s", r.URL.Path)
+		}
+	}))
+
+	resp := h.call(t, 30, "tools/call", map[string]any{
+		"name": "argus_list_skills",
+		"arguments": map[string]any{
+			"runner": "genet-deploy", "runner_version": "1.2.3", "kind": "deploy",
+			"tag": "values", "q": "队列", "ref_kind": "deploy_yaml", "ref": "dye_x",
+		},
+	})
+	res := decodeToolResult(t, resp)
+	if res.IsError {
+		t.Fatalf("list_skills 不应 isError: %s", res.Content[0].Text)
+	}
+	body := decodeToolJSON(t, res.Content[0].Text)
+	items, _ := body["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("list_skills 返回 %+v", body)
+	}
+
+	resp = h.call(t, 31, "tools/call", map[string]any{
+		"name":      "argus_get_skill",
+		"arguments": map[string]any{"slug": "genet-deploy"},
+	})
+	res = decodeToolResult(t, resp)
+	if res.IsError {
+		t.Fatalf("get_skill 不应 isError: %s", res.Content[0].Text)
+	}
+	detail := decodeToolJSON(t, res.Content[0].Text)
+	if detail["source"] != "skill:genet-deploy@1" {
+		t.Errorf("source = %v", detail["source"])
+	}
+	version, _ := detail["version"].(map[string]any)
+	if version["content"] != "# hi" {
+		t.Errorf("version.content = %v", version["content"])
+	}
+	skill, _ := detail["skill"].(map[string]any)
+	if skill["owner"] != "o" || skill["published_version"] != float64(1) {
+		t.Errorf("skill 元数据 = %v", skill)
+	}
+
+	// 缺 slug → -32602（协议错误，不访问控制面）。
+	resp = h.call(t, 32, "tools/call", map[string]any{
+		"name":      "argus_get_skill",
+		"arguments": map[string]any{},
+	})
+	if resp.Error == nil || resp.Error.Code != codeInvalidParams {
+		t.Errorf("缺 slug 应 -32602，得到 %+v", resp.Error)
+	}
+	// runner_version 缺 runner → -32602。
+	resp = h.call(t, 33, "tools/call", map[string]any{
+		"name":      "argus_list_skills",
+		"arguments": map[string]any{"runner_version": "1.2.3"},
+	})
+	if resp.Error == nil || resp.Error.Code != codeInvalidParams {
+		t.Errorf("runner_version 缺 runner 应 -32602，得到 %+v", resp.Error)
 	}
 }
 

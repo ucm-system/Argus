@@ -120,6 +120,8 @@ Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作�
 | `GET /secrets` | — | ✅ | ✅ |
 | `GET /deploy-yamls*`（部署 YAML 库读，D-89） | ✅ | ✅ | ✅ |
 | `POST /deploy-yamls`、`PATCH /deploy-yamls/{entry_id}`、`POST /deploy-yamls/{entry_id}/versions`、`DELETE /deploy-yamls/{entry_id}` | — | ✅ | ✅ |
+| `GET /skills*`、`GET /skills/published*`（Skill 库读，D-91） | ✅ | ✅ | ✅ |
+| `POST /skills`、`PATCH /skills/{skill_id}`、`POST /skills/{skill_id}/versions`、`POST /skills/{skill_id}/publish`、`POST /skills/{skill_id}/deprecate` | — | ✅ | ✅ |
 | `/tokens*`（自己的 PAT，D-83） | ✅ | ✅ | ✅ |
 | `/admin/tokens*`（任意人的 PAT，审计/应急吊销） | — | — | ✅ |
 | `/admin/*` | — | — | ✅ |
@@ -643,6 +645,52 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 `GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}` 确认仓库存在。探测本身失败则
 保留原始错误分类，不凭失败的探测编造结论。
 Harbor 未配置（`AG_HARBOR_URL` 为空）时两个端点都直接回 `available:false`，不做任何外呼。
+
+### 5.10 Skill 库（D-91）
+
+Skill 是**建议性、可版本化**的操作知识：一条 Skill = 元数据（`slug` / 标题 / 摘要 / `kind` ∈
+`runner`·`deploy`·`test-design`·`troubleshooting` / `owner` / 适用 `runners[]` / 可选
+`runner_version_range` / `tags[]`）+ **追加式不可变**的 Markdown 版本（正文 ≤200 KiB、`refs[]`
+关联对象、变更说明、`sha256`）。**不是运行时配置，也不替代校验器**：强制约束仍在
+`runner.yaml`、OpenAPI、提交校验与后端逻辑里；Skill 内容不参与 Task 提交校验，不执行任意脚本，
+不保存密钥 / 真实任务数据 / 内网地址。不提供物理删除；`slug` / `seq` 稳定，`slug` 创建后不可改。
+
+生命周期 **draft → published → deprecated**：新建为 `draft`；追加版本不会自动上线
+（`published_version` 不变，`latest_version > published_version` 表示有未发布候选）；
+`publish {version}` 把 `published_version` 钉到某个已存在版本（可发布旧版本 / 重新启用
+deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本。写操作与 `audit_log`
+同事务提交（`object_type = skill`，action：`skill_created` / `skill_updated` /
+`skill_version_added` / `skill_published` / `skill_deprecated`）。
+
+**两套读面**：
+
+- **管理面**（`/skills*`，viewer+）：可读全部状态（含草稿与未发布版本），供 Web 管理页使用。
+- **Agent 只读面**（`/skills/published*`，viewer+）：**只返回 `status=published` 的
+  `published_version`**；草稿、已废弃与未发布的新版本一律不可见（草稿 / 已废弃的详情统一 404）。
+  CLI `argus skills` / `argus skill <slug>` 与 MCP `argus_list_skills` / `argus_get_skill`
+  只走这一套只读面。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/skills` | 管理面列表（默认全部状态，按 `seq` 升序；只回元数据）。过滤：`status`（可逗号分隔多个）、`kind`、`runner`、`runner_version`（需同时给 `runner`）、`tag`、`q`（slug/title/summary/owner 子串）、`ref_kind`+`ref` |
+| `GET` | `/skills/{skill_id}` | 管理面详情：元数据 + 全部版本元数据（不含 `content`） |
+| `GET` | `/skills/{skill_id}/versions/{version}` | 单版本全文（含 `content` / `refs`；可含草稿版本） |
+| `GET` | `/skills/published` | Agent 只读面列表：只回 `status=published` 的 Skill 元数据；过滤 `runner` / `runner_version` / `kind` / `tag` / `q` / `ref_kind`+`ref`（匹配 published_version 的 refs） |
+| `GET` | `/skills/published/{slug}` | Agent 只读面详情：`source`（`skill:<slug>@<published_version>`）+ `skill` 元数据 + **published_version** 的完整正文与 refs；草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND` |
+| `POST` | `/skills` | 建 Skill 并写入首版正文（v1），状态 `draft`；`slug` 冲突 → 409 `CONFLICT` |
+| `PATCH` | `/skills/{skill_id}` | 只改元数据（`title`/`summary`/`kind`/`owner`/`runners`/`runner_version_range`/`tags`）；请求体带 `slug`/`status`/`content`/`refs`/`version`/`published_version`/`latest_version`/`note` 一律 400 `UNSUPPORTED` |
+| `POST` | `/skills/{skill_id}/versions` | 追加一个不可变的新版本（不自动上线） |
+| `POST` | `/skills/{skill_id}/publish` | `{version}` 必须已存在，把 `published_version` 钉到它并置 `status=published`（清废弃标记） |
+| `POST` | `/skills/{skill_id}/deprecate` | 已发布 → 已废弃（`{note?}` ≤500 字节）；非 published → 409 `CONFLICT` |
+
+校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`slug`, `title`, `summary`, `kind`,
+`owner`, `runners[i]`, `runner_version_range`, `tags[i]`, `content`, `refs[i].kind`, `refs[i].ref`,
+`refs[i].label`, `note`}，`code` ∈ {`REQUIRED`, `TOO_LONG`, `INPUT_TOO_LARGE`, `INPUT_SYNTAX`,
+`ENUM`, `UNSUPPORTED`}。`content` ≤200 KiB（请求体总上限仍为 1 MiB → 413）；
+`runner_version_range` 语法为 `[>=|<=|>|<|=]x.y.z` 条件用空格或逗号分隔（AND），空 / `*` = 任意，
+不支持 `||`/`^`/`~`，版本比较只看三段数字（与 Runner 目录排序同口径）。
+`refs[].kind` ∈ `deploy_yaml` / `runner` / `issue` / `profile` / `dataset` / `url`，平台不校验被引用
+对象是否存在。查询参数非法 → 400 `VALIDATION_ERROR`（`detail.field` 标明参数名）。
 
 ---
 

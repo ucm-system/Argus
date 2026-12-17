@@ -810,6 +810,133 @@ export interface DeployYamlVersionCreateRequest {
   note?: string | null
 }
 
+/* ================================================================ Skill 库（D-91 / 07 §5.10） */
+
+/** `Skill.kind` 白名单：操作指南的类型。 */
+export type SkillKind = 'runner' | 'deploy' | 'test-design' | 'troubleshooting'
+
+/** `Skill.status` 生命周期：draft → published → deprecated。 */
+export type SkillStatus = 'draft' | 'published' | 'deprecated'
+
+/** `SkillRef.kind` 白名单：关联对象类型（平台不校验被引用对象是否存在）。 */
+export type SkillRefKind = 'deploy_yaml' | 'runner' | 'issue' | 'profile' | 'dataset' | 'url'
+
+/** `SkillRef` schema：Skill 版本里的一条关联对象引用。 */
+export interface SkillRef {
+  kind: SkillRefKind
+  ref: string
+  label?: string | null
+}
+
+/** `Skill` schema：Skill 库条目元数据（不含正文）。 */
+export interface Skill {
+  id: string
+  seq: number
+  slug: string
+  title: string
+  summary: string
+  kind: SkillKind
+  status: SkillStatus
+  owner: string
+  runners: string[]
+  runner_version_range?: string | null
+  tags: string[]
+  /** 已追加的最大版本号（只增不减）。 */
+  latest_version: number
+  /** 当前对 Agent 生效的版本；从未发布过为 null。 */
+  published_version?: number | null
+  published_by?: string | null
+  published_at?: Timestamp | null
+  deprecated_by?: string | null
+  deprecated_at?: Timestamp | null
+  deprecated_note?: string | null
+  created_by: string
+  created_at: Timestamp
+  updated_by: string
+  updated_at: Timestamp
+}
+
+/** `SkillVersion` schema：Skill 的一个不可变版本（`content` 只在单版本/已发布详情/写入响应里出现）。 */
+export interface SkillVersion {
+  skill_id: string
+  version: number
+  note?: string | null
+  refs: SkillRef[]
+  sha256: string
+  size_bytes: number
+  created_by: string
+  created_at: Timestamp
+  content?: string
+}
+
+/** `SkillDetail` schema：管理面详情（元数据 + 全部版本元数据，不含正文）。 */
+export interface SkillDetail {
+  skill: Skill
+  versions: SkillVersion[]
+}
+
+/** `SkillPublishedDetail` schema：Agent 只读面详情（published_version 的完整正文 + 来源标识）。 */
+export interface SkillPublishedDetail {
+  source: string
+  skill: Skill
+  version: SkillVersion
+}
+
+/** `SkillCreateRequest` schema：新建 Skill（带首版 content）。 */
+export interface SkillCreateRequest {
+  slug: string
+  title: string
+  summary: string
+  kind: SkillKind
+  owner: string
+  runners?: string[]
+  runner_version_range?: string | null
+  tags?: string[]
+  content: string
+  refs?: SkillRef[]
+  note?: string | null
+}
+
+/** `SkillUpdateRequest` schema：PATCH 只改元数据。 */
+export interface SkillUpdateRequest {
+  title?: string
+  summary?: string
+  kind?: SkillKind
+  owner?: string
+  runners?: string[]
+  runner_version_range?: string
+  tags?: string[]
+}
+
+/** `SkillVersionCreateRequest` schema：追加一个不可变的新版本。 */
+export interface SkillVersionCreateRequest {
+  content: string
+  refs?: SkillRef[]
+  note?: string | null
+}
+
+/** `SkillPublishRequest` schema：把某个已存在的版本钉为 published_version。 */
+export interface SkillPublishRequest {
+  version: number
+}
+
+/** `SkillDeprecateRequest` schema：已发布 → 已废弃（note 可空）。 */
+export interface SkillDeprecateRequest {
+  note?: string | null
+}
+
+/** `SkillListQuery`：管理面 / 已发布面列表的过滤条件。 */
+export interface SkillListQuery {
+  status?: string
+  kind?: SkillKind
+  runner?: string
+  runner_version?: string
+  tag?: string
+  q?: string
+  ref_kind?: SkillRefKind
+  ref?: string
+}
+
 /** `ModelListing` schema：`GET /models` 的应答（`available:false` 不是错误，前端回退手输框）。 */
 export interface ModelListing {
   available: boolean

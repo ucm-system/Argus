@@ -6,6 +6,7 @@ import { api, writeBlockedReason } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, ModelListing, Runner, RunnerParameter, RunnerSpec, TaskManifest, ValidationIssue } from '@/api/types'
 import { RunnerDrawer } from '@/components/app/RunnerDrawer'
+import { RelatedSkills } from '@/components/app/RelatedSkills'
 import { DeployYamlInput } from '@/components/app/DeployYamlInput'
 import { DeployStackInput } from '@/components/app/DeployStackInput'
 import { RunnerParamForm, type ParamFieldCopy } from '@/components/app/RunnerParamForm'
@@ -430,6 +431,16 @@ export function SubmitPage() {
     ? 'genet-deploy'
     : (platformDeployRunners[0]?.name ?? '')
   const deployRunnerObj = deployRunners.find((r) => r.name === deployRunnerName)
+  /** 当前表单涉及的 Runner（服务来源 + 测试步骤），用于展示相关已发布 Skill（D-91）。 */
+  const involvedRunnerNames = useMemo(() => {
+    const names = new Set<string>()
+    if (deployRunnerName) names.add(deployRunnerName)
+    for (const draft of runnerDrafts) {
+      const runnerName = draft.runner || defaultRunner
+      if (runnerName) names.add(runnerName)
+    }
+    return [...names]
+  }, [deployRunnerName, runnerDrafts, defaultRunner])
   /** 本次提交是「已有服务 · exist-deploy」形态（UI 分组 + 提交体映射都看它） */
   const serviceViaRunner = sourceMode === 'service' && !!existDeployRunner && deployRunnerName === existDeployRunner.name
   /** yaml 输入（genet-deploy）→ YAML 编辑器；jsonl（exist-deploy / mock-deploy）→ 表单或 JSONL 编辑器 */
@@ -1761,6 +1772,12 @@ export function SubmitPage() {
           </details>
         </CardBody>
       </Card>
+
+      {/* 相关已发布 Skill（D-91）：建议性知识，按当前选择的 Runner 匹配；没有匹配时整块不渲染。 */}
+      <RelatedSkills
+        runners={involvedRunnerNames}
+        className="flex flex-col gap-2 rounded-xl border border-line bg-surface px-4 py-3 shadow-xs"
+      />
 
         </div>
 
