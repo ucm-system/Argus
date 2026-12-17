@@ -46,12 +46,17 @@ export function Segmented<T extends string>({
       role="group"
       aria-label={ariaLabel}
       data-testid={testId}
-      className={cn('relative inline-flex rounded-md bg-surface-3 p-0.5', disabled && 'opacity-50', className)}
+      className={cn(
+        'relative inline-flex rounded-md bg-surface-3 p-0.5',
+        'ring-1 ring-inset ring-line-soft',
+        disabled && 'opacity-50',
+        className,
+      )}
     >
       {indicator ? (
         <span
           aria-hidden
-          className="pointer-events-none absolute bottom-0.5 left-0 top-0.5 rounded-sm bg-primary-chip transition-[transform,width] duration-150 ease-out"
+          className="pointer-events-none absolute bottom-0.5 left-0 top-0.5 rounded-sm bg-primary-chip shadow-xs transition-[transform,width] duration-150 ease-out"
           style={{ transform: `translateX(${indicator.left}px)`, width: `${indicator.width}px` }}
         />
       ) : null}

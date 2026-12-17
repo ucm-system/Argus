@@ -1,0 +1,179 @@
+{
+  "generated_at": "2026-12-17T06:57:32.88775986Z",
+  "sources": {
+    "genet": {
+      "available": true,
+      "detail": null,
+      "stale": false
+    },
+    "k8s": {
+      "available": true,
+      "detail": null,
+      "stale": false
+    }
+  },
+  "queue": "genet-exclusive",
+  "pool_type": "exclusive",
+  "summary": {
+    "running": 5,
+    "inqueue": 1,
+    "pending": 0,
+    "unknown": 0
+  },
+  "items": [
+    {
+      "name": "e2e-a910-v1-pg",
+      "namespace": "genet-infer",
+      "phase": "Running",
+      "queue": "genet-exclusive",
+      "reason": "tasks in gang are ready to be scheduled",
+      "since": "2026-12-17T04:48:57Z",
+      "conditions": [
+        {
+          "type": "Scheduled",
+          "status": "True",
+          "reason": "tasks in gang are ready to be scheduled",
+          "message": "",
+          "last_transition_time": "2026-12-17T04:48:57Z"
+        }
+      ],
+      "genet_reason": "tasks in gang are ready to be scheduled",
+      "in_k8s": true,
+      "in_genet": true,
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-a910-v2-pg",
+      "namespace": "genet-infer",
+      "phase": "Running",
+      "queue": "genet-exclusive",
+      "reason": "tasks in gang are ready to be scheduled",
+      "since": "2026-12-17T04:43:43Z",
+      "conditions": [
+        {
+          "type": "Scheduled",
+          "status": "True",
+          "reason": "tasks in gang are ready to be scheduled",
+          "message": "",
+          "last_transition_time": "2026-12-17T04:43:43Z"
+        }
+      ],
+      "genet_reason": "tasks in gang are ready to be scheduled",
+      "in_k8s": true,
+      "in_genet": true,
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-a910c-v1-pg",
+      "namespace": "genet-infer",
+      "phase": "Running",
+      "queue": "genet-exclusive",
+      "reason": "tasks in gang are ready to be scheduled",
+      "since": "2026-12-17T04:43:46Z",
+      "conditions": [
+        {
+          "type": "Scheduled",
+          "status": "True",
+          "reason": "tasks in gang are ready to be scheduled",
+          "message": "",
+          "last_transition_time": "2026-12-17T04:43:46Z"
+        }
+      ],
+      "genet_reason": "tasks in gang are ready to be scheduled",
+      "in_k8s": true,
+      "in_genet": true,
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-a950-blocked-pg",
+      "namespace": "genet-infer",
+      "phase": "Inqueue",
+      "queue": "genet-exclusive",
+      "reason": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable",
+      "since": "2026-12-17T04:43:56Z",
+      "blocked": {
+        "layer": "unknown",
+        "kind": "unclassified",
+        "reason": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable",
+        "source": "podgroup",
+        "since": "2026-12-17T04:43:56Z",
+        "hint": "",
+        "evidence": [
+          {
+            "source": "podgroup",
+            "at": "2026-12-17T04:43:56Z",
+            "text": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable"
+          },
+          {
+            "source": "genet_podgroup",
+            "at": null,
+            "text": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable"
+          }
+        ],
+        "attribution": "none"
+      },
+      "conditions": [
+        {
+          "type": "Unschedulable",
+          "status": "True",
+          "reason": "NotEnoughResources",
+          "message": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable",
+          "last_transition_time": "2026-12-17T04:43:56Z"
+        }
+      ],
+      "genet_reason": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable",
+      "in_k8s": true,
+      "in_genet": true,
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-a950-v1-pg",
+      "namespace": "genet-infer",
+      "phase": "Running",
+      "queue": "genet-exclusive",
+      "reason": "tasks in gang are ready to be scheduled",
+      "since": "2026-12-17T04:43:50Z",
+      "conditions": [
+        {
+          "type": "Scheduled",
+          "status": "True",
+          "reason": "tasks in gang are ready to be scheduled",
+          "message": "",
+          "last_transition_time": "2026-12-17T04:43:50Z"
+        }
+      ],
+      "genet_reason": "tasks in gang are ready to be scheduled",
+      "in_k8s": true,
+      "in_genet": true,
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-gpu-v1-pg",
+      "namespace": "genet-infer",
+      "phase": "Running",
+      "queue": "genet-exclusive",
+      "reason": "2/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 2 minAvailable; Pending: 1 Unschedulable",
+      "since": "2026-12-17T04:43:54Z",
+      "conditions": [
+        {
+          "type": "Unschedulable",
+          "status": "True",
+          "reason": "NotEnoughResources",
+          "message": "2/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 2 minAvailable; Pending: 1 Unschedulable",
+          "last_transition_time": "2026-12-17T04:43:52Z"
+        },
+        {
+          "type": "Scheduled",
+          "status": "True",
+          "reason": "tasks in gang are ready to be scheduled",
+          "message": "",
+          "last_transition_time": "2026-12-17T04:43:54Z"
+        }
+      ],
+      "genet_reason": "2/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 2 minAvailable; Pending: 1 Unschedulable",
+      "in_k8s": true,
+      "in_genet": true,
+      "attribution": "podgroup"
+    }
+  ]
+}

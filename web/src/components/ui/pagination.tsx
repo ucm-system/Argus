@@ -92,7 +92,7 @@ export function Pagination({
         data-testid="pagination"
         className={cn('flex flex-wrap items-center gap-3 border-t border-line-soft px-5 py-3 text-xs text-fg-3', className)}
       >
-        <span data-testid="pagination-total">共 {total} 条</span>
+        <span data-testid="pagination-total" className="tabular-nums">共 {total} 条</span>
         {pageSizeSelect}
       </div>
     )
@@ -106,7 +106,7 @@ export function Pagination({
         className,
       )}
     >
-      <span data-testid="pagination-total">共 {total} 条</span>
+      <span data-testid="pagination-total" className="tabular-nums">共 {total} 条</span>
       {pageSizeSelect}
       <span data-testid="pagination-page" className="ml-auto tabular-nums">
         第 {Math.min(page, totalPages)} / {totalPages} 页
@@ -155,7 +155,7 @@ export function Pagination({
                 'outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
                 item === page
                   ? 'border border-line bg-surface font-medium text-fg shadow-xs'
-                  : 'border border-transparent text-fg-2 hover:bg-line-soft hover:text-fg',
+                  : 'border border-transparent text-fg-2 hover:bg-surface-2 hover:text-fg',
               )}
             >
               {item}

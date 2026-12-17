@@ -513,6 +513,87 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 快照带 `generated_at` 与 `sources.*.stale` 角标。配置见 `AG_OBSERVE_*` / `AG_GENET_URL`（deploy/README
 观测层章节有降级排查表，`tls_error` 先查 CA）。
 
+**资源池节点卡（issue #383，对齐 Genet 节点卡并适配 Argus 独占池语义）**：`GET /api/v1/pool` 的
+`pool.nodes.items[]` 是节点卡网格、节点矩阵与节点详情的**同一份**数据源（K8s Node + Pod 快照，
+采集时间见 `pool.nodes.observed_at`，实时性由 `sources.k8s.stale` 标注）：
+
+- 节点身份：`name` / `ready` / `ip`（InternalIP 优先，其次 ExternalIP；未上报缺省）/ `taints` /
+  `pool_labels`（selector 引用键、键名含 `pool` 的标签与 `genet.io/` 域标签，如
+  `genet.io/pool-type=exclusive`）。池类型 `pool.type` 来自 Genet（如 `exclusive` → 独占池）；
+  Genet 不可用时未知，不臆造。
+- `resources[]`：既有 CPU / 内存 / 加速卡单节点水位（`total/used/available`，`available` 已扣该节点
+  Pod requests 与 reserve）；大页**不**并入这里。
+- `accelerators[]`：独占池整卡计数——`total`、`idle`（空闲可用，未就绪节点为 0）、`allocated`
+  （已分配给 Pod）、`unavailable`（`total − allocated − idle`，含未就绪与预留）。**禁止**出现
+  「可分配 Pod 槽位 / 每卡最多 N Pod / 已占 X/Y 槽位」等共享池字段。`card_details_reported`
+  表示逐卡→Pod 归属是否已上报；当前 K8s DevicePlugin 口径拿不到，恒为 `false`，前端不再显示
+  逐卡归属占位文案。`holders[]` 是节点级持有者（该节点非终态 Pod 的 requests 汇总，
+  `namespace/pod/service/requested`），**不是**逐卡映射；一个 Pod 可请求多张卡。
+- `hugepages[]`：节点 `allocatable` 中上报了容量的 `hugepages-*` 规格，按容量升序（64Ki / 2Mi /
+  32Mi / 1Gi 等），字段 `size/total/used/available/unit=bytes`；空数组 = 未上报大页规格，
+  `used/available=-1` = Pod 请求量未知；UI 对空数组整块不渲染，均不渲染成 0 / 占位文案。
+- `numa`：`{reported, zones[]}`。Argus 当前没有 NUMA 采集源，恒 `reported=false, zones=[]`；
+  前端在未上报/无 zone 时不渲染 NUMA 区块，绝不显示 0。后续接入 node agent 再按 zone 填 `resources[]`。
+- `pods[]`：调度到该节点的非终态 Pod（`namespace/name/phase/ready/release/restarts/
+  waiting_reason/requests`），用于节点详情；与矩阵/卡片同源，不单独造 Pod 计数。
+- 前端 `/clusters` 资源池的最终信息架构（2026-12 精简）：**CardHeader（双源状态/更新时间/重试）
+  → 池节点 → 服务**。已移除池摘要 hero、设备水位卡、队列卡、独立阻塞面板（这些总览信息不再重复；
+  `/clusters` 也不再渲染 Volcano 调度队列）；`/clusters` 下半部分只保留「集群」卡（集群连接 +
+  平台并发 + 排队 Runner，平台并发并入集群卡）。
+  - 池节点默认**节点卡网格**（与矩阵可切换），支持搜索（名称/IP/设备类型）、就绪筛选与
+    利用率/空闲卡排序；卡片 1600/2K 视口一行 4 个、紧凑高度，430 移动端单列。占用环取
+    CPU/内存/加速卡 `used/total` 最大值（tooltip 说明）；卡状态色块（空闲/已占用/不可用）；
+    CPU/内存读数、大页剩余/总量。**未上报/未提供的规格整块不显示**（大页为空、NUMA 无 zone、
+    加速卡分布未知等），不出现「未上报 / 待上报」占位、不造 0，未知数值用 `—`。
+    节点卡只保留自明信息：CPU/内存短标签、加速卡短名（完整资源 type 仅 title）、保持持有者
+    与卡块；不在每张卡重复更新时间、卡数文字说明或服务端字段解释。
+  - **只展示 Genet 独占池节点**：优先按 `pool_labels['genet.io/pool-type']==exclusive`，否则
+    `genet.io/node-pool` 为 `non-shared`/`exclusive`；两者都没有标签时保留（无法判定）。
+    **不要按 taint 过滤**：Genet v3 的 `genet.io/non-shared-pool=true:NoSchedule` 是独占池的内部
+    调度标记（Genet-deploy 会注入 toleration，真实 E2E 5 个 release 均调度成功），不是共享池标记。
+    该内部 taint（以及 `genet.io/bare-metal-pool`、`genet.io/node-pool`）不在节点卡/矩阵/详情中展示；
+    普通运维污点仍照常显示。卡片只显示简洁「独占池」标签，不暴露内部 node-pool 值。
+  - 节点详情只保留资源明细、加速卡、大页、NUMA、Pods、关联服务；阻塞原因与 PodGroup/队列关系
+    不再放进节点抽屉。服务行的「阻塞环节/原因」与抽屉内「为什么阻塞」保留（外部服务没有 Task 可挂）。
+  - **阻塞原因下沉到对应 Task 详情**（`TaskBlockedPanel`）：懒加载，仅在 Task 有 deploy 且非终态时
+    请求 `/blocked`；条目有 `task_id` 时只认精确相等，无 `task_id` 时按 `deploy.release_name` 与
+    `subject`（双方有 namespace 时核对）匹配；来源不可用/未命中/加载中均不渲染，不谎报「无阻塞」。
+  - **懒加载**：路由 `ClustersPage` 已 lazy；`NodeDetailDrawer`、`NodeMatrix`、`ServiceDrawer`、
+    `TaskBlockedPanel`、`RawJsonViewer` 均拆为独立 chunk，仅在打开节点/切矩阵/点服务/命中阻塞时加载。
+  - 旧设备区/份额键不再在 `/clusters` 展示（设备与队列汇总以 API/观测能力为准）。
+  这是**只读资源视图**：Argus 不负责调度，不提供「选节点/自动调度」等可操作控件；
+  真实节点选择由 Genet/Volcano 执行。
+
+**最新 Genet 兼容（2026-12 E2E 实测）**：新版 Genet 的 `physicalCapacity.memory` 是整数 GiB
+（如 `"92"` 表示 92 GiB；CPU 为整数核、加速卡为整数张），不是 K8s Quantity。Argus
+`genet.ParsePhysicalResourceQuantity` 会把无单位内存按 GiB 换算成 bytes；`physicalCapacity.memory`
+与 K8s Σ allocatable 按 GiB 粒度比较（避免把 Genet 向下取整误报为 mismatch）。API 字段形状不变。
+
+> 已知上游现象（E2E 实测，待 Genet 侧修复）：最新 Genet 在 Volcano 1.16.1 下返回的
+> `queue.running/pending/inqueue` 恒为 0（Queue.status 未维护这些计数），顶层
+> `runningServices/queuedServices` 在实测中也不稳定（同一批 5 运行 / 1 阻塞服务先后出现过
+> 5/1 与 0/6）。Argus **不**用顶层字段兜底（否则会把数量显示错）；`workloads.genet` 保持
+> queue.* 原值，`workloads.k8s` 按本池 PodGroup 给出真实计数。`/clusters` 不再展示队列/工作量双列，
+> 这两个字段仍保留在 `GET /api/v1/pool` 契约中。
+
+**服务（Genet Deploy / Helm release）资源占用**：`/clusters` 的既有「服务」卡
+（`GET /api/v1/services` 的 Genet release 清单）直接展示服务在池节点上的资源占用，**不新增 API 字段**：
+
+- 数据来源：`services[].name` 与 `pool.nodes.items[].pods[]` 的匹配（依次按 `pod.release`、
+  服务清单同名 Pod、Pod 名称前缀）；只统计池节点上**非终态** Pod 的 `requests`（CPU millicores、
+  内存/大页 bytes、加速卡 count）。这是 K8s 调度请求量，**不是监控实际用量**；该语义保留在
+  tooltip/aria 中，不在页面堆叠脚注。
+- 服务区由表格改为**服务卡网格**：每个服务展示名称/命名空间/创建方/状态/服务地址/Pod 就绪/
+  阻塞环节与 hint；**资源占用可视化**：CPU/内存用量条（分母为独占池节点 allocatable）、按加速卡
+  类型的已占用色块（每张卡一块，超过 40 张折叠为 `+N`）、节点 chips 与 Pod 数。匹配不到池节点
+  Pod 或 K8s 不可达时**不渲染资源区**（不显示「未匹配/未上报」占位），不把「没匹配到」渲染成 0；
+  顶部旧汇总条与脚注已移除，避免与每服务可视化重复。
+- 服务详情抽屉保留「池节点资源占用」：汇总 chips、大页、匹配到的 Pod 明细表（节点 / Pod / 状态 /
+  资源请求）。阻塞中、尚未调度的服务（如 `qwen3-32b-abc12`）不显示资源区；已运行服务（如
+  `deepseek-c`、`glm`、`qwen3-32b-prod`）按实际池节点 Pod 汇总。
+- 范围：**只展示 Genet Deploy 使用资源池的服务**（Helm release 的 Pod），不包含 Argus Task 的
+  Runner Pod（它们没有 Genet release，属于执行器观测范围）。
+
 ### 5.8 部署 YAML 库（D-89）
 
 一条条目 = 一组元数据（序号 / 模型 / 框架 / UCM / 机型）+ **多版本** yaml。yaml 原文对平台**不透明**

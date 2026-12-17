@@ -1,0 +1,8 @@
+NAME                           STATUS   ROLES           AGE    VERSION   INTERNAL-IP   EXTERNAL-IP   OS-IMAGE                         KERNEL-VERSION                      CONTAINER-RUNTIME
+argus-pool-e2e-control-plane   Ready    control-plane   154m   v1.33.1   172.18.0.6    <none>        Debian GNU/Linux 12 (bookworm)   6.18.58.1-microsoft-standard-WSL2   containerd://2.1.1
+argus-pool-e2e-worker          Ready    <none>          153m   v1.33.1   172.18.0.3    <none>        Debian GNU/Linux 12 (bookworm)   6.18.58.1-microsoft-standard-WSL2   containerd://2.1.1
+argus-pool-e2e-worker2         Ready    <none>          153m   v1.33.1   172.18.0.9    <none>        Debian GNU/Linux 12 (bookworm)   6.18.58.1-microsoft-standard-WSL2   containerd://2.1.1
+argus-pool-e2e-worker3         Ready    <none>          153m   v1.33.1   172.18.0.2    <none>        Debian GNU/Linux 12 (bookworm)   6.18.58.1-microsoft-standard-WSL2   containerd://2.1.1
+argus-pool-e2e-worker4         Ready    <none>          153m   v1.33.1   172.18.0.4    <none>        Debian GNU/Linux 12 (bookworm)   6.18.58.1-microsoft-standard-WSL2   containerd://2.1.1
+argus-pool-e2e-worker5         Ready    <none>          153m   v1.33.1   172.18.0.7    <none>        Debian GNU/Linux 12 (bookworm)   6.18.58.1-microsoft-standard-WSL2   containerd://2.1.1
+argus-pool-e2e-worker6         Ready    <none>          153m   v1.33.1   172.18.0.8    <none>        Debian GNU/Linux 12 (bookworm)   6.18.58.1-microsoft-standard-WSL2   containerd://2.1.1

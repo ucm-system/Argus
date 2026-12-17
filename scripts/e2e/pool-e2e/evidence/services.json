@@ -1,0 +1,224 @@
+{
+  "generated_at": "2026-12-17T06:57:32.862917371Z",
+  "sources": {
+    "genet": {
+      "available": true,
+      "detail": null,
+      "stale": false
+    },
+    "k8s": {
+      "available": true,
+      "detail": null,
+      "stale": false
+    }
+  },
+  "items": [
+    {
+      "name": "e2e-gpu-v1",
+      "namespace": "genet-infer",
+      "status": "deployed",
+      "model": "",
+      "description": "",
+      "endpoint": {
+        "status": "",
+        "url": "",
+        "message": ""
+      },
+      "pods": [
+        {
+          "name": "e2e-gpu-v1-api-8c59d9c58-6hrtj",
+          "namespace": "genet-infer",
+          "node": "argus-pool-e2e-worker6",
+          "ready": true,
+          "phase": "Running",
+          "restarts": 0,
+          "scheduled": true
+        },
+        {
+          "name": "e2e-gpu-v1-api-8c59d9c58-jr2m7",
+          "namespace": "genet-infer",
+          "node": "argus-pool-e2e-worker6",
+          "ready": true,
+          "phase": "Running",
+          "restarts": 0,
+          "scheduled": true
+        }
+      ],
+      "scheduled": true,
+      "owned_by": "external",
+      "task_id": "",
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-a950-v1",
+      "namespace": "genet-infer",
+      "status": "deployed",
+      "model": "",
+      "description": "",
+      "endpoint": {
+        "status": "",
+        "url": "",
+        "message": ""
+      },
+      "pods": [
+        {
+          "name": "e2e-a950-v1-api-694566dc9d-nx7jv",
+          "namespace": "genet-infer",
+          "node": "argus-pool-e2e-worker5",
+          "ready": true,
+          "phase": "Running",
+          "restarts": 0,
+          "scheduled": true
+        }
+      ],
+      "scheduled": true,
+      "owned_by": "external",
+      "task_id": "",
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-a910c-v1",
+      "namespace": "genet-infer",
+      "status": "deployed",
+      "model": "",
+      "description": "",
+      "endpoint": {
+        "status": "",
+        "url": "",
+        "message": ""
+      },
+      "pods": [
+        {
+          "name": "e2e-a910c-v1-api-68f4748d7d-dk8qz",
+          "namespace": "genet-infer",
+          "node": "argus-pool-e2e-worker4",
+          "ready": true,
+          "phase": "Running",
+          "restarts": 0,
+          "scheduled": true
+        }
+      ],
+      "scheduled": true,
+      "owned_by": "external",
+      "task_id": "",
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-a910-v2",
+      "namespace": "genet-infer",
+      "status": "deployed",
+      "model": "",
+      "description": "",
+      "endpoint": {
+        "status": "",
+        "url": "",
+        "message": ""
+      },
+      "pods": [
+        {
+          "name": "e2e-a910-v2-api-7d569777bd-7zt4x",
+          "namespace": "genet-infer",
+          "node": "argus-pool-e2e-worker",
+          "ready": true,
+          "phase": "Running",
+          "restarts": 0,
+          "scheduled": true
+        }
+      ],
+      "scheduled": true,
+      "owned_by": "external",
+      "task_id": "",
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-a910-v1",
+      "namespace": "genet-infer",
+      "status": "deployed",
+      "model": "",
+      "description": "",
+      "endpoint": {
+        "status": "",
+        "url": "",
+        "message": ""
+      },
+      "pods": [
+        {
+          "name": "e2e-a910-v1-api-6997bb4d58-9wbpm",
+          "namespace": "genet-infer",
+          "node": "argus-pool-e2e-worker3",
+          "ready": true,
+          "phase": "Running",
+          "restarts": 0,
+          "scheduled": true
+        },
+        {
+          "name": "e2e-a910-v1-api-6997bb4d58-w99sc",
+          "namespace": "genet-infer",
+          "node": "argus-pool-e2e-worker2",
+          "ready": true,
+          "phase": "Running",
+          "restarts": 0,
+          "scheduled": true
+        }
+      ],
+      "scheduled": true,
+      "owned_by": "external",
+      "task_id": "",
+      "attribution": "podgroup"
+    },
+    {
+      "name": "e2e-a950-blocked",
+      "namespace": "genet-infer",
+      "status": "deployed",
+      "model": "",
+      "description": "",
+      "endpoint": {
+        "status": "",
+        "url": "",
+        "message": ""
+      },
+      "pods": [
+        {
+          "name": "e2e-a950-blocked-api-54bbb84f6b-296g6",
+          "namespace": "genet-infer",
+          "node": "",
+          "ready": false,
+          "phase": "Pending",
+          "restarts": 0,
+          "scheduled": false
+        }
+      ],
+      "scheduled": false,
+      "owned_by": "external",
+      "task_id": "",
+      "blocked": {
+        "layer": "unknown",
+        "kind": "unclassified",
+        "reason": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable",
+        "source": "podgroup",
+        "since": "2026-12-17T04:43:56Z",
+        "hint": "",
+        "evidence": [
+          {
+            "source": "podgroup",
+            "at": "2026-12-17T04:43:56Z",
+            "text": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable"
+          },
+          {
+            "source": "genet_podgroup",
+            "at": null,
+            "text": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable"
+          }
+        ],
+        "attribution": "none"
+      },
+      "attribution": "podgroup"
+    }
+  ],
+  "summary": {
+    "total": 6,
+    "ready": 6,
+    "blocked": 1,
+    "unknown": 0
+  }
+}

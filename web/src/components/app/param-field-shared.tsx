@@ -127,11 +127,7 @@ export function ParamHelp({ name, text }: { name: string; text: string }) {
             className="z-50 w-96 max-w-[calc(100vw-2rem)] rounded-md border border-line bg-surface p-3 shadow-overlay data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
           >
             <div className="mb-1.5 font-mono text-2xs text-fg-3">{name}</div>
-            {text ? (
-              <MarkdownView compact source={text} />
-            ) : (
-              <p className="text-xs leading-[18px] text-fg-3">未提供字段说明</p>
-            )}
+            {text ? <MarkdownView compact source={text} /> : null}
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>
       ) : null}

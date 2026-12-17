@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, Download, Search } from 'lucide-react'
 import { parse as parseYaml } from 'yaml'
-import { Badge } from '@/components/ui/badge'
+import { PageHeader } from '@/components/app/PageHeader'
 import { Button } from '@/components/ui/button'
-import { Card, CardBody, CardHeader } from '@/components/ui/card'
+import { Card, CardBody } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { saveBlob } from '@/lib/download'
@@ -34,12 +34,41 @@ interface Operation {
 
 const METHOD_ORDER = ['get', 'post', 'put', 'patch', 'delete']
 
-const METHOD_TONE: Record<string, 'ok' | 'info' | 'warn' | 'err' | 'muted'> = {
-  get: 'info',
-  post: 'ok',
-  put: 'warn',
-  patch: 'warn',
-  delete: 'err',
+/**
+ * 方法徽标：等宽、定宽、弱染底。GET 保持中性（最常用的读操作不该满屏泛蓝），
+ * 写操作才用语义色——颜色只做扫读锚点，文字（方法本身）始终是主语义。
+ */
+const METHOD_BADGE: Record<string, string> = {
+  GET: 'border-line bg-surface-2 text-fg-2',
+  POST: 'border-success/20 bg-success-weak text-success-text',
+  PUT: 'border-warn/25 bg-warn-weak text-warn-text',
+  PATCH: 'border-warn/25 bg-warn-weak text-warn-text',
+  DELETE: 'border-danger/20 bg-danger-weak text-danger-text',
+}
+
+function MethodBadge({ method }: { method: string }) {
+  return (
+    <span
+      className={cn(
+        'inline-flex h-6 w-[4.25rem] shrink-0 items-center justify-center rounded-md border font-mono text-2xs font-medium uppercase tracking-[0.03em]',
+        METHOD_BADGE[method] ?? 'border-line bg-surface-2 text-fg-3',
+      )}
+    >
+      {method}
+    </span>
+  )
+}
+
+/** 响应状态码用了哪个语义色（2xx 成功 / 4xx 注意 / 其余危险）。 */
+function statusTone(status: string): string {
+  if (status.startsWith('2')) return 'text-success-text'
+  if (status.startsWith('4')) return 'text-warn-text'
+  return 'text-danger-text'
+}
+
+/** 端点锚点 id：方法 + 路径去掉花括号/斜杠。 */
+function endpointAnchor(method: string, path: string): string {
+  return `api-op-${method.toLowerCase()}-${path.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '')}`
 }
 
 /** 从 `#/components/...` 引用里取末段，给参数/响应摘要用 */
@@ -162,57 +191,72 @@ export function ApiPage() {
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-4" data-testid="api-page">
+    <div className="flex min-w-0 flex-col gap-5" data-testid="api-page">
+      <PageHeader
+        title="API 参考"
+        description={
+          specSource == null && !specError
+            ? '正在加载接口定义…'
+            : `${info.title ?? 'openapi.yaml'}${info.version ? ` · v${info.version}` : ''}`
+        }
+      />
+
       <Card>
-        <CardHeader
-          tone="primary"
-          title="API 参考"
-          sub={
-            specSource == null && !specError
-              ? '正在加载接口定义…'
-              : `${info.title ?? 'openapi.yaml'}${info.version ? ` · v${info.version}` : ''}`
-          }
-          actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-fg-3"
-                  aria-hidden
-                />
-                <Input
-                  value={keyword}
-                  onChange={(event) => setKeyword(event.target.value)}
-                  placeholder="按路径 / 摘要过滤"
-                  aria-label="按路径或摘要过滤端点"
-                  className="h-9 w-56 pl-8"
-                />
-              </div>
-              <Button
-                size="sm"
-                variant="primary"
-                data-testid="download-openapi"
-                icon={<Download className="size-3" aria-hidden />}
-                disabled={specSource == null}
-                onClick={download}
-              >
-                下载 openapi.yaml
-              </Button>
+        <div className="flex flex-col gap-3 px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="relative w-full min-w-0 sm:w-64">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-fg-3"
+                aria-hidden
+              />
+              <Input
+                value={keyword}
+                onChange={(event) => setKeyword(event.target.value)}
+                placeholder="按路径 / 摘要过滤"
+                aria-label="按路径或摘要过滤端点"
+                className="h-9 w-full pl-8"
+              />
             </div>
-          }
-        />
-        <CardBody className="flex flex-wrap items-center gap-3 text-xs text-fg-3">
-          {/* 契约还没到时不能显示「共 0 个端点」——那是把加载态说成空结果 */}
-          <span data-testid="api-endpoint-count">
-            {specSource == null && !specError ? '正在加载 openapi.yaml…' : `共 ${operations.length} 个端点`}
-          </span>
-          <span aria-hidden>·</span>
-          <span>
-            {groups.length} 个分组
-            {keyword ? ` · 当前匹配 ${shown} 个` : ''}
-          </span>
-          <span aria-hidden>·</span>
-          <span>路径含 attempts 的接口只用于查看旧记录；新集成请使用 Task 下的 Runner 接口。</span>
-        </CardBody>
+            {/* 契约还没到时不能显示「共 0 个端点」——那是把加载态说成空结果 */}
+            <span
+              data-testid="api-endpoint-count"
+              className="inline-flex h-7 items-center rounded-full border border-line bg-surface-2/60 px-2.5 text-2xs font-medium tabular-nums text-fg-2"
+            >
+              {specSource == null && !specError ? '正在加载 openapi.yaml…' : `共 ${operations.length} 个端点`}
+            </span>
+            <span className="text-xs tabular-nums text-fg-3">
+              {groups.length} 个分组
+              {keyword ? ` · 当前匹配 ${shown} 个` : ''}
+            </span>
+            <Button
+              variant="primary"
+              className="sm:ml-auto"
+              data-testid="download-openapi"
+              icon={<Download className="size-4" aria-hidden />}
+              disabled={specSource == null}
+              onClick={download}
+            >
+              下载 openapi.yaml
+            </Button>
+          </div>
+          {groups.length > 0 ? (
+            <nav aria-label="API 分组" className="flex flex-wrap gap-1.5 border-t border-line-soft pt-3">
+              {groups.map(([tag, items]) => (
+                <a
+                  key={tag}
+                  href={`#api-group-${tag}`}
+                  className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 font-mono text-2xs text-fg-2 transition-colors duration-150 hover:border-line-strong hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                  <span className="truncate">{tag}</span>
+                  <span className="shrink-0 tabular-nums text-fg-3">{items.length}</span>
+                </a>
+              ))}
+            </nav>
+          ) : null}
+          <p className="border-t border-line-soft pt-2.5 text-2xs leading-5 text-fg-3">
+            路径含 attempts 的接口只用于查看旧记录；新集成请使用 Task 下的 Runner 接口。
+          </p>
+        </div>
       </Card>
 
       {groups.length === 0 ? (
@@ -241,74 +285,104 @@ export function ApiPage() {
         </Card>
       ) : (
         groups.map(([tag, items]) => (
-          <Card key={tag} data-testid={`api-group-${tag}`}>
-            <CardHeader tone="muted" title={tag === 'attempts' ? '历史记录接口（attempts）' : tag} sub={`${items.length} 个端点`} />
+          <Card key={tag} id={`api-group-${tag}`} data-testid={`api-group-${tag}`} className="scroll-mt-4">
+            <header className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-line-soft px-5 py-3.5">
+              <h2 className="min-w-0 text-sm font-semibold leading-5 tracking-[-0.01em] text-fg">
+                {tag === 'attempts' ? '历史记录接口（attempts）' : tag}
+              </h2>
+              <span className="inline-flex h-5 items-center rounded-full bg-surface-3 px-2 text-2xs tabular-nums text-fg-3">
+                {items.length} 个端点
+              </span>
+            </header>
             <ul className="divide-y divide-line-soft">
               {items.map((operation) => {
                 const key = `${operation.method} ${operation.path}`
                 const open = expanded === key
+                const detailId = endpointAnchor(operation.method, operation.path)
                 return (
                   <li key={key}>
                     <button
                       type="button"
                       data-testid="api-endpoint-row"
                       aria-expanded={open}
+                      aria-controls={open ? detailId : undefined}
                       onClick={() => setExpanded(open ? null : key)}
-                      className="flex w-full min-w-0 items-center gap-3 px-5 py-2.5 text-left transition-colors hover:bg-surface-2"
+                      className={cn(
+                        'grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-5 py-2.5 text-left outline-none transition-colors duration-150 lg:flex',
+                        'focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50',
+                        open ? 'bg-surface-2/50' : 'hover:bg-surface-2/60',
+                      )}
                     >
-                      <Badge tone={METHOD_TONE[operation.method.toLowerCase()] ?? 'muted'} className="w-16 justify-center font-mono">
-                        {operation.method}
-                      </Badge>
+                      <MethodBadge method={operation.method} />
                       {/* 路径最长 ~510px：窄屏若坚持不换行，会被 Card 的 overflow-hidden 裁掉、
                           连带把展开箭头挤出卡片。lg（1024）以下允许折行，够宽再回到单行。 */}
-                      <code className="min-w-0 break-all font-mono text-xs text-fg lg:shrink-0 lg:break-normal">{operation.path}</code>
-                      <span className="min-w-0 flex-1 truncate text-xs text-fg-3" title={operation.summary}>
+                      <code className="min-w-0 break-all font-mono text-xs leading-5 text-fg lg:shrink-0 lg:break-normal">{operation.path}</code>
+                      <span
+                        className="col-span-2 col-start-2 row-start-2 min-w-0 text-xs leading-5 text-fg-3 lg:flex-1 lg:truncate"
+                        title={operation.summary}
+                      >
                         {operation.summary}
                       </span>
                       <ChevronDown
-                        className={cn('size-3.5 shrink-0 text-fg-3 transition-transform duration-150', open && 'rotate-180')}
+                        className={cn('col-start-3 row-start-1 size-3.5 shrink-0 text-fg-3 transition-transform duration-150', open && 'rotate-180')}
                         aria-hidden
                       />
                     </button>
 
                     {open ? (
-                      <div className="flex flex-col gap-3 border-t border-line-soft bg-surface-2/60 px-5 py-3 text-2xs">
+                      <div
+                        id={detailId}
+                        className="flex flex-col gap-4 border-t border-line-soft bg-surface-2/40 px-5 py-4 text-2xs"
+                      >
                         {operation.operationId ? (
-                          <p className="text-fg-3">
-                            operationId：<code className="font-mono text-fg-2">{operation.operationId}</code>
+                          <p className="flex flex-wrap items-baseline gap-1.5 text-fg-3">
+                            <span>operationId</span>
+                            <code className="font-mono text-fg-2">{operation.operationId}</code>
                           </p>
                         ) : null}
-                        <div>
-                          <p className="mb-1 font-medium text-fg-2">参数（{operation.parameters.length}）</p>
-                          {operation.parameters.length === 0 ? (
-                            <p className="text-fg-3">无</p>
-                          ) : (
-                            <ul className="flex flex-col gap-1">
-                              {operation.parameters.map((parameter) => (
-                                <li key={`${parameter.name}-${parameter.in ?? ''}`} className="flex flex-wrap items-baseline gap-2">
-                                  <code className="font-mono text-fg-2">{parameter.name}</code>
-                                  {parameter.in ? <Badge tone="muted">{parameter.in}</Badge> : null}
-                                  {parameter.required ? <Badge tone="warn">必填</Badge> : null}
-                                  {parameter.description ? (
-                                    <span className="min-w-0 flex-1 text-fg-3">{parameter.description}</span>
-                                  ) : null}
+                        <div className="grid gap-4 lg:grid-cols-2">
+                          <div className="min-w-0">
+                            <p className="mb-2 font-medium text-fg-2">参数（{operation.parameters.length}）</p>
+                            {operation.parameters.length === 0 ? (
+                              <p className="text-fg-3">无</p>
+                            ) : (
+                              <ul className="flex flex-col divide-y divide-line-soft overflow-hidden rounded-lg border border-line-soft bg-surface">
+                                {operation.parameters.map((parameter) => (
+                                  <li
+                                    key={`${parameter.name}-${parameter.in ?? ''}`}
+                                    className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 py-2"
+                                  >
+                                    <code className="font-mono text-fg">{parameter.name}</code>
+                                    {parameter.in ? <span className="text-fg-3">{parameter.in}</span> : null}
+                                    {parameter.required ? (
+                                      <span className="rounded-sm bg-warn-weak px-1 py-px font-medium text-warn-text">必填</span>
+                                    ) : null}
+                                    {parameter.description ? (
+                                      <span className="min-w-0 flex-1 text-fg-3">{parameter.description}</span>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="mb-2 font-medium text-fg-2">响应（{operation.responses.length}）</p>
+                            <ul className="flex flex-col divide-y divide-line-soft overflow-hidden rounded-lg border border-line-soft bg-surface">
+                              {operation.responses.map((response) => (
+                                <li key={response.status} className="flex items-baseline gap-2 px-3 py-2">
+                                  <span
+                                    className={cn(
+                                      'w-8 shrink-0 font-mono font-medium tabular-nums',
+                                      statusTone(response.status),
+                                    )}
+                                  >
+                                    {response.status}
+                                  </span>
+                                  <span className="min-w-0 flex-1 text-fg-3">{response.description}</span>
                                 </li>
                               ))}
                             </ul>
-                          )}
-                        </div>
-                        <div>
-                          <p className="mb-1 font-medium text-fg-2">响应（{operation.responses.length}）</p>
-                          <ul className="flex flex-wrap gap-2">
-                            {operation.responses.map((response) => (
-                              <li key={response.status} className="flex items-baseline gap-1.5">
-                                <Badge tone={response.status.startsWith('2') ? 'ok' : response.status.startsWith('4') ? 'warn' : 'err'}>
-                                  {response.status}
-                                </Badge>
-                                <span className="text-fg-3">{response.description}</span>
-                              </li>
-                            ))}
-                          </ul>
+                          </div>
                         </div>
                       </div>
                     ) : null}

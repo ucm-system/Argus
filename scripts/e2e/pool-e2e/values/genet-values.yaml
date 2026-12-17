@@ -1,0 +1,223 @@
+# Argus · 多节点池 E2E：最新 Genet（main，含 Volcano 启用）values
+#
+# 用法（从 Genet 源码根执行；-f 指向本文件）：
+#   helm install genet <genet-src>/helm/genet -n genet --create-namespace \
+#     -f scripts/e2e/pool-e2e/values/genet-values.yaml --set cronJob.useTimeZoneField=true
+#
+# 与 deploy/genet-local/values-min.yaml 的差异（面向本次池 E2E）：
+# - backend.image 改为本地构建的 genet-backend:pool-e2e（最新 main + pvc-cleanup）
+# - 启用 Volcano（队列由 Genet 自动 ensure：genet-shared / genet-exclusive / genet-baremetal），
+#   queueService + autoCapacity + manageQueues 全开，供队列概况/排队验证
+# - gpu.availableTypes 换成 4 种假卡（与 kind worker 标签/假设备插件资源名一一对应）
+# - helm.inferenceNamespace 留默认 genet-infer（v3 Stack 的 release 落地处，不再是 API Key 的 ns）；
+#   OpenAPI Key 仍绑定 namespace argus-svc（受管身份命名空间）
+# - 其余生产依赖（OAuth / 用户 RBAC / NFS 挂载 / 前端 / webshell / 清理 CronJob）按本地环境关闭
+timezone: "Asia/Shanghai"
+cronJob:
+  useTimeZoneField: true
+
+backend:
+  replicas: 1
+  image:
+    repository: genet-backend
+    tag: pool-e2e
+  imagePullPolicy: IfNotPresent
+  # 上游默认 affinity 会排除带 nvidia/accelerator 标签的节点；本地集群没有这些标签，显式清空。
+  # 池 worker 会被 Genet 自己打上 genet.io/non-shared-pool:NoSchedule 污点（独占池），
+  # 控制面也有 kind 默认的 node-role control-plane:NoSchedule —— 控制面组件统一 pin 到
+  # control-plane 并容忍这两个污点，避免重启后无处可调（worker 留给池内工作负载）。
+  affinity: {}
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: genet.io/non-shared-pool
+      operator: Exists
+      effect: NoSchedule
+  config:
+    volcano:
+      enabled: true
+      schedulerName: "volcano"
+      queueService:
+        enabled: true
+        stackAsyncReady: true
+        defaultMaxRunningServices: 0
+        defaultMaxQueuedServices: 0
+        defaultMaxQueueGPUs: 0
+        defaultPriority: normal
+        defaultMaxAllowedPriority: normal
+        webhookAllowPrivateNet: true
+      queuePrefix: "genet-"
+      defaultQueue: "genet-shared"
+      manageQueues: true
+      autoCapacity: true
+      syncNodeGroupLabel: false
+      nodeGroupLabel: "volcano.sh/nodegroup-name"
+      diagnostics:
+        enabled: false
+      queues:
+        - poolType: shared
+          weight: 5
+          reclaimable: false
+        - poolType: exclusive
+          weight: 4
+          reclaimable: false
+        - poolType: baremetal
+          weight: 1
+          reclaimable: false
+
+    # 生产时间窗/访问控制本地关（需要 webhook + 周期对账；非本次验收范围）
+    accessPolicy:
+      enabled: false
+    startupLogs:
+      enabled: false
+
+    # 两个 NFS 后端挂载必须关：默认指向内网地址，本地 kind 挂不上会 FailedMount
+    userWorkspaceInit:
+      enabled: false
+    modelBrowser:
+      enabled: false
+
+    # 不接企业 OAuth：dev 模式内置 dev-user（同时列入 adminUsers）
+    oauth:
+      enabled: false
+    userRBAC:
+      enabled: false
+      autoCreate: false
+    oidcProvider:
+      enabled: false
+
+    openAPI:
+      enabled: true
+      # 控制面 namespace（放 genet-openapi-keys Secret），不是 release 落地 ns
+      namespace: "genet-open-api"
+      # 不用静态 apiKeys（上游静态 key 迁移路径有 bug）；装好后用管理 API 创建并写入 Argus Secret
+      apiKeys: []
+
+    adminUsers:
+      - "dev-user"
+
+    gpu:
+      poolPolicies:
+        shared:
+          schedulingMode: "nativeProxySharing"
+          maxPodsPerGPU: 4
+        exclusive:
+          schedulingMode: "exclusive"
+      nodePool:
+        enabled: true
+        nonSharedLabelKey: "genet.io/node-pool"
+        nonSharedLabelValue: "non-shared"
+        nonSharedTaintKey: "genet.io/non-shared-pool"
+        nonSharedTaintValue: "true"
+        nonSharedTaintEffect: "NoSchedule"
+        syncIntervalSeconds: 60
+        deleteIncompatiblePodsOnPoolChange: false
+      # 假卡类型：resourceName 与假设备插件广告的 extended resource 一致；
+      # nodeSelector 对应 kind-config.template.yaml 里 worker 的 e2e.argus.io/fake-device 标签
+      availableTypes:
+        - name: "E2E Ascend 910"
+          platform: "amd64"
+          resourceName: "huawei.com/Ascend910"
+          type: "ascend"
+          maxCardsPerPod: 8
+          nodeSelector:
+            "e2e.argus.io/fake-device": "ascend910"
+        - name: "E2E Ascend 910C"
+          platform: "amd64"
+          resourceName: "huawei.com/Ascend910C"
+          type: "ascend"
+          maxCardsPerPod: 8
+          nodeSelector:
+            "e2e.argus.io/fake-device": "ascend910c"
+        - name: "E2E Ascend 950"
+          platform: "amd64"
+          resourceName: "huawei.com/Ascend950"
+          type: "ascend"
+          maxCardsPerPod: 8
+          nodeSelector:
+            "e2e.argus.io/fake-device": "ascend950"
+        - name: "E2E NVIDIA GPU"
+          platform: "amd64"
+          resourceName: "nvidia.com/gpu"
+          type: "nvidia"
+          maxCardsPerPod: 8
+          nodeSelector:
+            "e2e.argus.io/fake-device": "nvidia-gpu"
+
+    helm:
+      enabled: true
+      inferenceNamespace: "genet-infer"
+      timeoutSec: 300
+      cacheTTLSec: 60
+      chartRepo:
+        # 本地假 ChartMuseum（静态 nginx，见 scripts/e2e/pool-e2e/scripts/03-chartrepo.ps1）
+        type: "harbor-chartmuseum"
+        url: "http://genet-chartrepo"
+        projects:
+          - charts
+        username: ""
+        password: ""
+        insecure: true
+      ucPackages:
+        stack:
+          chart: "charts/unified-cache-stack"
+          version: "3.0.0"
+          modelTemplatesPath: "models"
+        pd:
+          chart: "charts/unified-cache-pd"
+          version: "0.0.1"
+          modelTemplatesPath: "models"
+      presets:
+        configMapName: "genet-helm-presets"
+        namespace: ""
+
+    cluster:
+      name: "argus-pool-e2e"
+      server: "https://kubernetes.default.svc:443"
+      caData: ""
+
+# 前端镜像在上游内网仓库，本地不拉
+frontend:
+  replicas: 0
+# webshell 网关依赖 Redis，本地不用
+webshellGateway:
+  replicas: 0
+volcanoDiagnoser:
+  replicas: 0
+  affinity: {}
+
+# kind 没有 ingress controller，但必须打开 ingress.enabled + certManager.enabled：
+# chart 的 cert-manager 三件套（selfsigned ClusterIssuer → genet-ca 证书 → genet-ca-issuer）
+# 只在此时渲染；webhook 的 Certificate 引用 genet-ca-issuer。tls 关掉以免再要一张 Ingress 证书。
+ingress:
+  enabled: true
+  tls:
+    enabled: false
+  certManager:
+    enabled: true
+
+imageCleanup:
+  enabled: false
+pvcCleanup:
+  enabled: false
+# cleanup CronJob 在 chart 里无条件渲染：挪到永远不会到来的 2 月 31 日等价于关闭
+cleanup:
+  schedule: "0 0 31 2 *"
+  image:
+    repository: genet-backend
+    tag: pool-e2e
+  affinity: {}
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: genet.io/non-shared-pool
+      operator: Exists
+      effect: NoSchedule
+regcred:
+  enabled: false

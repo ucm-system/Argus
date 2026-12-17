@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,6 +143,90 @@ func TestObserve_WiredPassthrough(t *testing.T) {
 	}
 	if d0["schedulable"] != float64(56) {
 		t.Fatalf("schedulable = %v", d0["schedulable"])
+	}
+}
+
+// issue #383：节点卡字段走 HTTP 契约透传（snake_case、独占整卡计数、NUMA 未知），
+// 不出现共享池的 Pod 槽位字段。
+func TestObserve_PoolNodeCardsContract(t *testing.T) {
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	p := &fakeObserveProvider{}
+	p.pool = observe.PoolResponse{
+		GeneratedAt: at,
+		Pool: observe.Pool{
+			Type: "exclusive",
+			Nodes: observe.PoolNodes{Total: 1, Ready: 1, ObservedAt: &at, Items: []observe.NodeResourceView{{
+				Name: "npu-1", Ready: true, IP: "10.0.0.11",
+				PoolLabels: map[string]string{"genet.io/pool-type": "exclusive"},
+				Resources: []observe.NodeResourceValue{{
+					Type: "huawei.com/Ascend910", Group: "accelerator", Unit: "count", Total: 8, Used: 1, Available: 7,
+				}},
+				Accelerators: []observe.NodeAcceleratorView{{
+					Type: "huawei.com/Ascend910", Short: "Ascend910", Total: 8, Idle: 7, Allocated: 1, Unavailable: 0,
+					CardDetailsReported: false,
+					Holders:             []observe.NodeAcceleratorHolder{{Namespace: "genet-xl", Pod: "qwen-0", Service: "qwen", Requested: 1}},
+				}},
+				Hugepages: []observe.NodeHugePageView{{Size: "2Mi", Total: 4 << 30, Used: 1 << 30, Available: 3 << 30, Unit: "bytes"}},
+				NUMA:      observe.NodeNumaView{Reported: false, Zones: []observe.NodeNumaZoneView{}},
+				Pods: []observe.NodePodView{{
+					Namespace: "genet-xl", Name: "qwen-0", Phase: "Running", Ready: true,
+					Release: "qwen", Requests: map[string]int64{"huawei.com/Ascend910": 1},
+				}},
+			}}},
+		},
+	}
+	srv := observeTestServer(t, p)
+	code, body := getObserve(t, srv, "/api/v1/pool")
+	if code != http.StatusOK {
+		t.Fatalf("code = %d", code)
+	}
+	pool := body["pool"].(map[string]any)
+	nodes := pool["nodes"].(map[string]any)
+	if nodes["observed_at"] == nil {
+		t.Fatal("pool.nodes.observed_at 应透传")
+	}
+	items := nodes["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items = %v", items)
+	}
+	item := items[0].(map[string]any)
+	if item["ip"] != "10.0.0.11" || item["ready"] != true {
+		t.Fatalf("节点身份字段错误: %+v", item)
+	}
+	if labels := item["pool_labels"].(map[string]any); labels["genet.io/pool-type"] != "exclusive" {
+		t.Fatalf("pool_labels = %v", labels)
+	}
+	accs := item["accelerators"].([]any)
+	acc := accs[0].(map[string]any)
+	if acc["idle"] != float64(7) || acc["allocated"] != float64(1) || acc["unavailable"] != float64(0) ||
+		acc["card_details_reported"] != false {
+		t.Fatalf("accelerators 独占卡字段错误: %+v", acc)
+	}
+	holders := acc["holders"].([]any)
+	holder := holders[0].(map[string]any)
+	if holder["pod"] != "qwen-0" || holder["service"] != "qwen" || holder["requested"] != float64(1) {
+		t.Fatalf("holders = %+v", holder)
+	}
+	hp := item["hugepages"].([]any)[0].(map[string]any)
+	if hp["size"] != "2Mi" || hp["unit"] != "bytes" || hp["available"] != float64(3<<30) {
+		t.Fatalf("hugepages = %+v", hp)
+	}
+	numa := item["numa"].(map[string]any)
+	if numa["reported"] != false {
+		t.Fatalf("numa 未知语义错误: %+v", numa)
+	}
+	if zones, ok := numa["zones"].([]any); !ok || len(zones) != 0 {
+		t.Fatalf("numa.zones 应为空数组: %+v", numa["zones"])
+	}
+	pods := item["pods"].([]any)
+	if len(pods) != 1 || pods[0].(map[string]any)["name"] != "qwen-0" {
+		t.Fatalf("pods = %+v", pods)
+	}
+	raw, _ := json.Marshal(item)
+	for _, banned := range []string{"share_slot", "pod_slot", "pod_slots", "max_share", "max_pods", "slots"} {
+		if strings.Contains(string(raw), `"`+banned+`"`) {
+			t.Fatalf("独占池节点响应不应出现共享槽位字段 %q: %s", banned, raw)
+		}
 	}
 }
 

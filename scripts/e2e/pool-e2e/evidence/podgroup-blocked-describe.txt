@@ -1,0 +1,32 @@
+Name:         e2e-a950-blocked-pg
+Namespace:    genet-infer
+Labels:       app.kubernetes.io/instance=e2e-a950-blocked
+              app.kubernetes.io/managed-by=Helm
+              app.kubernetes.io/name=unified-cache-stack
+              helm-release-name=e2e-a950-blocked
+Annotations:  meta.helm.sh/release-name: e2e-a950-blocked
+              meta.helm.sh/release-namespace: genet-infer
+API Version:  scheduling.volcano.sh/v1beta1
+Kind:         PodGroup
+Metadata:
+  Creation Timestamp:  2026-12-17T04:43:55Z
+  Generation:          3
+  Resource Version:    5387
+  UID:                 1557078f-b00b-405a-8e73-fe3b53272e6c
+Spec:
+  Min Member:           1
+  Priority Class Name:  genet-queue-normal
+  Queue:                genet-exclusive
+Status:
+  Conditions:
+    Last Transition Time:  2026-12-17T04:43:56Z
+    Message:               1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable
+    Reason:                NotEnoughResources
+    Status:                True
+    Transition ID:         9479123d-9ac7-44b7-9630-06dcf28645cc
+    Type:                  Unschedulable
+  Phase:                   Inqueue
+Events:
+  Type     Reason         Age                      From     Message
+  ----     ------         ----                     ----     -------
+  Warning  Unschedulable  3m37s (x7785 over 133m)  volcano  1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable

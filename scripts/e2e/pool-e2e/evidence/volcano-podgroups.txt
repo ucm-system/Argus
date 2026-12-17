@@ -1,0 +1,7 @@
+NAME                  PHASE     QUEUE             MIN   RUNNING
+e2e-a910-v1-pg        Running   genet-exclusive   2     2
+e2e-a910-v2-pg        Running   genet-exclusive   1     1
+e2e-a910c-v1-pg       Running   genet-exclusive   1     1
+e2e-a950-blocked-pg   Inqueue   genet-exclusive   1     <none>
+e2e-a950-v1-pg        Running   genet-exclusive   1     1
+e2e-gpu-v1-pg         Running   genet-exclusive   2     2

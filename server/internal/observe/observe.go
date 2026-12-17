@@ -19,6 +19,7 @@ import (
 
 	"github.com/ucm-system/testplane/server/internal/genet"
 	"github.com/ucm-system/testplane/server/internal/k8s"
+	klabels "k8s.io/apimachinery/pkg/labels"
 )
 
 // ErrNotFound 表示观测层确认对象不存在（genet 可用且返回 404、且没有失败记录）。
@@ -90,17 +91,28 @@ type PoolNodes struct {
 	// 物理量与可调度余量随之偏大（现网踩过：8 卡的池显示成 48，还多出一种 GPU）。
 	SelectorWarning string   `json:"selector_warning,omitempty"`
 	Names           []string `json:"names"` // 最多 10 个（自证 selector 是否圈对了节点）
+	// ObservedAt 是节点数据所属 K8s 快照的采集时间（ks.At）。K8s 不可用时缺省；
+	// 前端据它展示「节点快照更新于」并配合 sources.k8s.stale 提示非实时。
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
 	// Items 是每个池节点的分资源水位（CPU/内存/加速卡）；判断单节点能否放下部署
 	// 时只看这里的同一行，不能把集群总量当成单节点余量。
 	Items []NodeResourceView `json:"items,omitempty"`
 }
 
-// NodeResourceView 是一个池节点上各类可调度资源的独立水位。
+// NodeResourceView 是一个池节点上各类可调度资源的独立水位与节点卡展示数据。
+// 数据源：K8s Node（identity/IP/labels/resources/hugepages）+ K8s Pod（requests/owners/pods），
+// 快照时间见 PoolNodes.ObservedAt；NUMA 目前没有采集源，恒为 reported=false（不造 0）。
 type NodeResourceView struct {
-	Name      string              `json:"name"`
-	Ready     bool                `json:"ready"`
-	Taints    []string            `json:"taints,omitempty"`
-	Resources []NodeResourceValue `json:"resources"`
+	Name         string                `json:"name"`
+	Ready        bool                  `json:"ready"`
+	IP           string                `json:"ip,omitempty"`
+	PoolLabels   map[string]string     `json:"pool_labels,omitempty"`
+	Taints       []string              `json:"taints,omitempty"`
+	Resources    []NodeResourceValue   `json:"resources"`
+	Accelerators []NodeAcceleratorView `json:"accelerators"`
+	Hugepages    []NodeHugePageView    `json:"hugepages"`
+	NUMA         NodeNumaView          `json:"numa"`
+	Pods         []NodePodView         `json:"pods,omitempty"`
 }
 
 // NodeResourceValue 是某节点上一类资源的物理量、已请求量与单节点可用量。
@@ -112,6 +124,65 @@ type NodeResourceValue struct {
 	Total     int64  `json:"total"`
 	Used      int64  `json:"used"`
 	Available int64  `json:"available"`
+}
+
+// NodeAcceleratorView 是独占池语义下单个节点上一种加速卡的水位与归属。
+// 整卡分配、不共享：total/idle/allocated/unavailable 都是「卡数」，不是 Pod 槽位。
+// 逐卡→Pod 归属依赖设备插件或 node agent 上报；当前 K8s 口径拿不到，
+// CardDetailsReported 恒为 false（前端必须标注「卡级明细待上报」）；Holders 是
+// 节点级持有者（按该节点上仍占资源的 Pod requests 汇总），不是逐卡映射。
+type NodeAcceleratorView struct {
+	Type                string                  `json:"type"`
+	Short               string                  `json:"short"`
+	Total               int64                   `json:"total"`
+	Idle                int64                   `json:"idle"`
+	Allocated           int64                   `json:"allocated"`
+	Unavailable         int64                   `json:"unavailable"`
+	CardDetailsReported bool                    `json:"card_details_reported"`
+	Holders             []NodeAcceleratorHolder `json:"holders,omitempty"`
+}
+
+// NodeAcceleratorHolder 是该节点上一张/多张加速卡的持有 Pod（按 requests 请求卡数汇总）。
+type NodeAcceleratorHolder struct {
+	Namespace string `json:"namespace"`
+	Pod       string `json:"pod"`
+	Service   string `json:"service,omitempty"` // Pod 的 release 标签（Genet 服务名），没有则缺省
+	Requested int64  `json:"requested"`         // 该 Pod 为这类加速卡请求的卡数
+}
+
+// NodeHugePageView 是节点上一种大页规格的水位（单位 bytes）。只列节点上报了容量的规格；
+// used/available 为 -1 表示 Pod 请求量未知（不冒充 0）。
+type NodeHugePageView struct {
+	Size      string `json:"size"` // 64Ki / 2Mi / 32Mi / 1Gi / 其它节点上报规格
+	Total     int64  `json:"total"`
+	Used      int64  `json:"used"`
+	Available int64  `json:"available"`
+	Unit      string `json:"unit"`
+}
+
+// NodeNumaView 是节点 NUMA 余量。Argus 当前没有 NUMA 采集源：Reported=false、Zones 为空数组，
+// 前端明确展示「NUMA 余量待上报」，不得渲染成 0。后续接入 node agent 时按 zone 填 resources。
+type NodeNumaView struct {
+	Reported bool               `json:"reported"`
+	Zones    []NodeNumaZoneView `json:"zones"`
+}
+
+// NodeNumaZoneView 是一个 NUMA zone 的分资源余量（结构预留，当前无数据源）。
+type NodeNumaZoneView struct {
+	Name      string              `json:"name"`
+	Resources []NodeResourceValue `json:"resources"`
+}
+
+// NodePodView 是节点详情里展示的该节点非终态 Pod（K8s Pod 快照投影）。
+type NodePodView struct {
+	Namespace     string           `json:"namespace"`
+	Name          string           `json:"name"`
+	Phase         string           `json:"phase"`
+	Ready         bool             `json:"ready"`
+	Release       string           `json:"release,omitempty"` // app.kubernetes.io/instance / release 标签
+	Restarts      int32            `json:"restarts"`
+	WaitingReason string           `json:"waiting_reason,omitempty"`
+	Requests      map[string]int64 `json:"requests,omitempty"`
 }
 
 // PoolSelectorAutoDetectWarning 是未配置 AG_K8S_POOL_NODE_SELECTOR 时 PoolNodes.selector_warning
@@ -416,6 +487,10 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 	}
 	pool.Nodes.Names = append([]string{}, pool.Nodes.Names...)
 	pool.Nodes.Items = buildNodeResourceViews(ks, reserve)
+	if !ks.At.IsZero() {
+		at := ks.At.UTC()
+		pool.Nodes.ObservedAt = &at
+	}
 
 	// K8s 侧每个键的物理总量与"是否有节点带该键"。
 	k8sPhysical := map[string]int64{}
@@ -468,7 +543,7 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 		}
 		if dv.Sources.Physical == SourceGenetQueue && k8sHasKey[d.Type] {
 			// 两边都有物理口径：不等 → mismatch，两个数都保留（§3.3 / 验收 7.2-6）。
-			if d.Physical != k8sPhysical[d.Type] {
+			if !physicalCountsAgree(d.Type, int64(d.Physical), k8sPhysical[d.Type]) {
 				dv.Mismatch = true
 			}
 		}
@@ -569,33 +644,54 @@ func BuildPool(g genet.Snapshot, ks k8s.ObserveSnapshot, reserve float64, now ti
 	return resp
 }
 
-// buildNodeResourceViews 计算每个节点的分资源水位：
+// buildNodeResourceViews 计算每个节点的分资源水位与节点卡数据：
 //   - Total = 节点 allocatable；
 //   - Used  = 已调度到该节点、仍占资源的 Pod requests 之和（终态 Pod 不计）；
-//   - Available = max(0, Total − Used − floor(Total×reserve))。
+//   - Available = max(0, Total − Used − floor(Total×reserve))；
+//   - 加速卡按独占池语义另给 idle/allocated/unavailable（整卡计数，不含任何共享槽位）；
+//   - 大页只列节点上报的规格；NUMA 无采集源，恒 reported=false。
 //
 // 关键：这里按 node 单独计算，绝不把集群总可用量摊到每个节点。这样即使
 // Σ 可用量足够，也能一眼看到「没有任何一个节点同时有足够 CPU + 内存 + 卡」。
-// Pod 列表整体采集失败（ClusterRequests=nil）时 Used/Available 保持 -1，不伪装 0。
+// Pod 列表整体采集失败（ClusterRequests=nil）时 Used/Available 与卡计数保持 -1，不伪装 0。
 func buildNodeResourceViews(ks k8s.ObserveSnapshot, reserve float64) []NodeResourceView {
 	if len(ks.Nodes) == 0 {
 		return nil
 	}
+	requestsKnown := ks.ClusterRequests != nil
 	usedByNode := map[string]map[string]int64{}
-	if ks.ClusterRequests != nil {
-		for i := range ks.Pods {
-			p := ks.Pods[i]
-			if p.NodeName == "" || p.Phase == "Succeeded" || p.Phase == "Failed" {
+	holdersByNode := map[string]map[string][]NodeAcceleratorHolder{}
+	podsByNode := map[string][]k8s.PodInfo{}
+	for i := range ks.Pods {
+		p := ks.Pods[i]
+		if p.NodeName == "" || p.Phase == "Succeeded" || p.Phase == "Failed" {
+			continue
+		}
+		podsByNode[p.NodeName] = append(podsByNode[p.NodeName], p)
+		if !requestsKnown {
+			continue
+		}
+		for key, value := range p.Requests {
+			if value <= 0 || k8s.IsShareResourceKey(key) {
 				continue
 			}
-			for key, value := range p.Requests {
-				if !k8s.IsSchedulingResourceKey(key) || k8s.IsShareResourceKey(key) {
-					continue
+			if !k8s.IsSchedulingResourceKey(key) && !k8s.IsHugePageResourceKey(key) {
+				continue
+			}
+			if usedByNode[p.NodeName] == nil {
+				usedByNode[p.NodeName] = map[string]int64{}
+			}
+			usedByNode[p.NodeName][key] += value
+			if k8s.IsAcceleratorResourceKey(key) {
+				if holdersByNode[p.NodeName] == nil {
+					holdersByNode[p.NodeName] = map[string][]NodeAcceleratorHolder{}
 				}
-				if usedByNode[p.NodeName] == nil {
-					usedByNode[p.NodeName] = map[string]int64{}
-				}
-				usedByNode[p.NodeName][key] += value
+				holdersByNode[p.NodeName][key] = append(holdersByNode[p.NodeName][key], NodeAcceleratorHolder{
+					Namespace: p.Namespace,
+					Pod:       p.Name,
+					Service:   p.Release,
+					Requested: value,
+				})
 			}
 		}
 	}
@@ -603,10 +699,16 @@ func buildNodeResourceViews(ks k8s.ObserveSnapshot, reserve float64) []NodeResou
 	for i := range ks.Nodes {
 		node := ks.Nodes[i]
 		view := NodeResourceView{
-			Name:      node.Name,
-			Ready:     node.Ready,
-			Taints:    append([]string{}, node.Taints...),
-			Resources: []NodeResourceValue{},
+			Name:         node.Name,
+			Ready:        node.Ready,
+			IP:           node.IP,
+			PoolLabels:   poolLabelsOf(node.Labels, ks.Selector),
+			Taints:       append([]string{}, node.Taints...),
+			Resources:    []NodeResourceValue{},
+			Accelerators: []NodeAcceleratorView{},
+			Hugepages:    []NodeHugePageView{},
+			// Argus 当前没有 NUMA 采集源：明确 unknown，绝不渲染成 0。
+			NUMA: NodeNumaView{Reported: false, Zones: []NodeNumaZoneView{}},
 		}
 		keys := make([]string, 0, len(node.Allocatable))
 		for key, value := range node.Allocatable {
@@ -624,24 +726,215 @@ func buildNodeResourceViews(ks k8s.ObserveSnapshot, reserve float64) []NodeResou
 		for _, key := range keys {
 			total := node.Allocatable[key]
 			used, available := int64(-1), int64(-1)
-			if ks.ClusterRequests != nil {
+			if requestsKnown {
 				used = 0
 				if m := usedByNode[node.Name]; m != nil {
 					used = m[key]
 				}
-				available = total - used - int64(float64(total)*reserve)
-				if available < 0 {
-					available = 0
-				}
+				available = availableAfterReserve(total, used, reserve)
 			}
 			view.Resources = append(view.Resources, NodeResourceValue{
 				Type: key, Group: genet.ResourceGroup(key), Unit: genet.ResourceUnit(key),
 				Total: total, Used: used, Available: available,
 			})
+			if !k8s.IsAcceleratorResourceKey(key) {
+				continue
+			}
+			acc := NodeAcceleratorView{
+				Type: key, Short: genet.ResourceShort(key), Total: total,
+				Idle: -1, Allocated: -1, Unavailable: -1,
+				// 逐卡→Pod 归属不在 K8s Node/DevicePlugin 的标准信息里；要等 node agent 或
+				// 设备插件上报真实卡位映射后才能置 true（当前不编造）。
+				CardDetailsReported: false,
+			}
+			if requestsKnown {
+				allocated := used
+				if allocated < 0 {
+					allocated = 0
+				}
+				if allocated > total {
+					allocated = total
+				}
+				idle := available
+				if !node.Ready {
+					// 未就绪节点上的卡不可用：不能画成空闲。
+					idle = 0
+				}
+				if maxIdle := total - allocated; idle > maxIdle {
+					idle = maxIdle
+				}
+				if idle < 0 {
+					idle = 0
+				}
+				acc.Idle = idle
+				acc.Allocated = allocated
+				acc.Unavailable = total - allocated - idle
+				if acc.Unavailable < 0 {
+					acc.Unavailable = 0
+				}
+				if m := holdersByNode[node.Name]; m != nil {
+					acc.Holders = sortedAcceleratorHolders(m[key])
+				}
+			}
+			view.Accelerators = append(view.Accelerators, acc)
+		}
+
+		// 大页：K8s Node allocatable 的 hugepages-* 键，单位 bytes；只列节点上报的规格。
+		hpKeys := make([]string, 0)
+		for key, value := range node.Allocatable {
+			if value > 0 && k8s.IsHugePageResourceKey(key) {
+				hpKeys = append(hpKeys, key)
+			}
+		}
+		sort.SliceStable(hpKeys, func(i, j int) bool {
+			si, sj := hugePageSize(hpKeys[i]), hugePageSize(hpKeys[j])
+			ri, rj := hugePageRank(si), hugePageRank(sj)
+			if ri != rj {
+				return ri < rj
+			}
+			if node.Allocatable[hpKeys[i]] != node.Allocatable[hpKeys[j]] {
+				return node.Allocatable[hpKeys[i]] < node.Allocatable[hpKeys[j]]
+			}
+			return si < sj
+		})
+		for _, key := range hpKeys {
+			total := node.Allocatable[key]
+			used, available := int64(-1), int64(-1)
+			if requestsKnown {
+				used = 0
+				if m := usedByNode[node.Name]; m != nil {
+					used = m[key]
+				}
+				available = availableAfterReserve(total, used, reserve)
+			}
+			view.Hugepages = append(view.Hugepages, NodeHugePageView{
+				Size: hugePageSize(key), Total: total, Used: used, Available: available, Unit: "bytes",
+			})
+		}
+
+		if pods := podsByNode[node.Name]; len(pods) > 0 {
+			view.Pods = buildNodePods(pods)
 		}
 		items = append(items, view)
 	}
 	return items
+}
+
+func availableAfterReserve(total, used int64, reserve float64) int64 {
+	available := total - used - int64(float64(total)*reserve)
+	if available < 0 {
+		return 0
+	}
+	return available
+}
+
+// hugePageSize / hugePageRank 用于大页规格的展示与排序。
+func hugePageSize(key string) string {
+	const prefix = "hugepages-"
+	if len(key) > len(prefix) && strings.EqualFold(key[:len(prefix)], prefix) {
+		return key[len(prefix):]
+	}
+	return key
+}
+
+func hugePageRank(size string) int {
+	switch size {
+	case "64Ki":
+		return 0
+	case "2Mi":
+		return 1
+	case "32Mi":
+		return 2
+	case "1Gi":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func sortedAcceleratorHolders(in []NodeAcceleratorHolder) []NodeAcceleratorHolder {
+	if len(in) == 0 {
+		return nil
+	}
+	out := append([]NodeAcceleratorHolder{}, in...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Pod < out[j].Pod
+	})
+	return out
+}
+
+func buildNodePods(pods []k8s.PodInfo) []NodePodView {
+	out := make([]NodePodView, 0, len(pods))
+	for i := range pods {
+		p := pods[i]
+		view := NodePodView{
+			Namespace:     p.Namespace,
+			Name:          p.Name,
+			Phase:         p.Phase,
+			Ready:         podReady(p),
+			Release:       p.Release,
+			Restarts:      p.Restarts,
+			WaitingReason: p.WaitingReason,
+		}
+		if len(p.Requests) > 0 {
+			view.Requests = make(map[string]int64, len(p.Requests))
+			for k, v := range p.Requests {
+				view.Requests[k] = v
+			}
+		}
+		out = append(out, view)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+func podReady(p k8s.PodInfo) bool {
+	for i := range p.Conditions {
+		if p.Conditions[i].Type == "Ready" {
+			return p.Conditions[i].Status == "True"
+		}
+	}
+	return false
+}
+
+// poolLabelsOf 只保留与池身份相关的节点标签，避免把整张 K8s 标签表搬进响应：
+//   - 显式 pool selector 引用的键（例如 genet.io/pool-type）；
+//   - 键名包含 pool 的标签（节点池/池类型）；
+//   - genet.io/ 域下的标签（Genet 管理的池相关标记）。
+func poolLabelsOf(nodeLabels map[string]string, selector string) map[string]string {
+	if len(nodeLabels) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	if sel := strings.TrimSpace(selector); sel != "" {
+		if parsed, err := klabels.Parse(sel); err == nil {
+			if reqs, ok := parsed.Requirements(); ok {
+				for _, req := range reqs {
+					if v, exists := nodeLabels[req.Key()]; exists {
+						out[req.Key()] = v
+					}
+				}
+			}
+		}
+	}
+	for k, v := range nodeLabels {
+		lk := strings.ToLower(k)
+		if strings.Contains(lk, "pool") || strings.HasPrefix(lk, "genet.io/") {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func nodeResourceGroupRank(group string) int {
@@ -681,6 +974,17 @@ func sourceOrUnknown(ok bool, src string) string {
 		return src
 	}
 	return SourceUnknown
+}
+
+// physicalCountsAgree 比较 Genet physicalCapacity 与 K8s Σ allocatable。
+// 新版 Genet 的 physicalCapacity.memory 是整数 GiB（向下取整，见
+// genet.ParsePhysicalResourceQuantity），K8s allocatable 是精确 bytes；按 GiB 粒度比较，
+// 避免把「源头只给整 GiB」误报成来源不一致。其它资源仍要求精确相等。
+func physicalCountsAgree(resourceType string, genetValue, k8sValue int64) bool {
+	if strings.EqualFold(resourceType, "memory") {
+		return genetValue>>30 == k8sValue>>30
+	}
+	return genetValue == k8sValue
 }
 
 func queueOf(g genet.Snapshot) *genet.Queue {

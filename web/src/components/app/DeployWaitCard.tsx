@@ -119,7 +119,7 @@ export function DeployWaitCard({
     ? '当前快照暂无 Pod'
     : `共 ${summary.total} 个 · 已就绪 ${summary.ready} · 已调度未就绪 ${summary.scheduled}` +
       (fineParts.length > 0 ? `（${fineParts.join(' · ')}）` : '') +
-      ` · 尚未调度 ${summary.unscheduled} · 节点未上报 ${summary.unknown}`
+      ` · 尚未调度 ${summary.unscheduled} · 节点未知 ${summary.unknown}`
 
   return (
     <section

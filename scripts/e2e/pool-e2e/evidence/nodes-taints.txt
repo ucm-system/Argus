@@ -1,0 +1,8 @@
+NAME                           TAINTS
+argus-pool-e2e-control-plane   node-role.kubernetes.io/control-plane
+argus-pool-e2e-worker          genet.io/non-shared-pool
+argus-pool-e2e-worker2         genet.io/non-shared-pool
+argus-pool-e2e-worker3         genet.io/non-shared-pool
+argus-pool-e2e-worker4         genet.io/non-shared-pool
+argus-pool-e2e-worker5         genet.io/non-shared-pool
+argus-pool-e2e-worker6         genet.io/non-shared-pool

@@ -29,8 +29,8 @@ const VARIANTS: Record<Variant, string> = {
   primary:
     'border border-primary bg-primary text-primary-fg shadow-xs hover:bg-primary/90 hover:border-primary/90 active:bg-primary/80 active:border-primary/80',
   secondary:
-    'border border-line bg-surface text-fg-2 shadow-xs hover:bg-line-soft hover:text-fg active:bg-surface-3',
-  ghost: 'border border-transparent text-fg-2 hover:bg-line-soft hover:text-fg active:bg-surface-3',
+    'border border-line bg-surface text-fg-2 shadow-xs hover:border-line-strong hover:bg-surface-2 hover:text-fg active:bg-surface-3',
+  ghost: 'border border-transparent text-fg-2 hover:bg-surface-2 hover:text-fg active:bg-surface-3',
   danger: 'border border-danger bg-danger text-danger-fg shadow-xs hover:bg-danger/90 active:bg-danger/80',
   // 红描边：破坏性但需要先确认的动作（取消 Task）——要像按钮，但不是一屏里那个实心主按钮
   dangerOutline: 'border border-danger/40 bg-surface text-danger-text shadow-xs hover:border-danger/60 hover:bg-danger-weak active:border-danger active:bg-danger-chip',
@@ -53,12 +53,12 @@ export function buttonClassName({
   className?: string
 }): string {
   return cn(
-    'inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-md font-medium',
+    'inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-md font-medium tracking-[-0.003em]',
     /* 只过渡颜色：`transition-all` 会连 width/height/transform 一起过渡，
        一旦调用点改了尺寸类，按钮会"抽一下"（动效纪律：≤200ms 且只动合成属性）。 */
     'outline-none transition-colors duration-150 ease-out',
     'focus-visible:outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
-    'disabled:pointer-events-none disabled:opacity-50',
+    'disabled:pointer-events-none disabled:opacity-50 disabled:shadow-none',
     '[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*="size-"])]:size-4',
     VARIANTS[variant],
     SIZES[size],

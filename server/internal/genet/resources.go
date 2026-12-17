@@ -110,6 +110,29 @@ func ParseResourceQuantity(key, raw string) (int64, bool) {
 	return v, true
 }
 
+// ParsePhysicalResourceQuantity 解析 Genet physicalCapacity 表的值。
+//
+// 新版本 Genet（v3）的 physicalCapacity.memory 是「整数 GiB」而不是 K8s Quantity
+// （见上游 PoolPhysicalCapacities：FormatInt(q.Value()/GiB)），例如 "92" 表示 92 GiB；
+// 旧版本则可能是带单位的 Quantity（"1536Gi"）。两种都接受：无单位的内存数字按 GiB 换算为 bytes，
+// 带单位/其它资源沿用 ParseResourceQuantity。CPU 的 physicalCapacity 是整数核（ParseResourceQuantity
+// 已把 "168" 当 168 核 → 168000m），加速卡是整数张，行为保持不变。
+func ParsePhysicalResourceQuantity(key, raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	if ResourceGroup(key) == "memory" {
+		if n, ok := parseCount64(s); ok {
+			if n < 0 || n > maxMemoryBytes>>30 {
+				return 0, false
+			}
+			return n << 30, true
+		}
+	}
+	return ParseResourceQuantity(key, raw)
+}
+
 func parseCount64(s string) (int64, bool) {
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return n, true
@@ -186,10 +209,24 @@ func ResourcesFromQueue(q *Queue) ([]ResourceCount, bool) {
 			Unit:      ResourceUnit(k),
 			IsShare:   group == "share",
 			Quota:     parseResourceCount(q.Capability, k),
-			Physical:  parseResourceCount(q.PhysicalCapacity, k),
+			Physical:  parsePhysicalResourceCount(q.PhysicalCapacity, k),
 			Allocated: parseResourceCount(q.Allocated, k),
 		})
 	}
 	SortResources(out)
 	return out, true
+}
+
+func parsePhysicalResourceCount(m map[string]string, key string) int64 {
+	if m == nil {
+		return -1
+	}
+	raw, ok := m[key]
+	if !ok {
+		return -1
+	}
+	if v, ok := ParsePhysicalResourceQuantity(key, raw); ok {
+		return v
+	}
+	return -1
 }

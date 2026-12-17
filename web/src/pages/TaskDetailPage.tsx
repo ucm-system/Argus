@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { api, writeBlockedReason } from '@/api'
@@ -23,6 +23,14 @@ import { isTerminalTask } from '@/lib/status'
 import { cn, formatDateTime, formatDuration, runDuration } from '@/lib/utils'
 
 const VIEWS: WorkspaceView[] = ['result', 'logs', 'files', 'info']
+
+/**
+ * 阻塞诊断只在有部署的运行中 Task 上按需加载（独立 chunk），不拖慢 Task 详情首屏，
+ * 也避免对没有部署的 Task 发无用请求。
+ */
+const TaskBlockedPanel = lazy(() =>
+  import('@/components/app/TaskBlockedPanel').then((m) => ({ default: m.TaskBlockedPanel })),
+)
 
 function runnerDefaultView(runner: RunnerExecution | null): WorkspaceView {
   return runner && ['running', 'preparing', 'failed'].includes(runner.status) ? 'logs' : 'result'
@@ -198,6 +206,11 @@ export function TaskDetailPage() {
       {/* 刷新失败：页面与事件流继续可用，只提示这次没拉到最新（`useAsync` 出错保留旧数据） */}
       {task.error && detail ? <ErrorState error={task.error} onRetry={task.reload} compact /> : null}
       {task.loading && !detail ? <Card><CardBody className="flex flex-col gap-3"><Skeleton className="h-3 w-1/3" /><Skeleton className="h-3 w-2/3" /><Skeleton className="h-3 w-1/2" /></CardBody></Card> : null}
+      {detail && detail.deploy && !terminal ? (
+        <Suspense fallback={null}>
+          <TaskBlockedPanel taskId={taskId} detail={detail} version={version} />
+        </Suspense>
+      ) : null}
       {detail ? (
         <TaskWorkspace
           task={detail} selectedSeq={selectedSeq} view={view}

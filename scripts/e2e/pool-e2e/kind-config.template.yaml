@@ -1,0 +1,85 @@
+# Argus · 多节点池 E2E kind 集群模板（1 control-plane + 6 workers）
+#
+# 由 scripts/e2e/pool-e2e/scripts/00-cluster.ps1 渲染：把 __STORAGE_HOST_PATH__ 替换为宿主存储目录
+# （正斜杠路径），产物写 .data/pool-e2e/kind-config.yaml，再用 kind create cluster --config 应用。
+#
+# 不变量：
+# - 集群名 argus-pool-e2e（context kind-argus-pool-e2e），与日常 argus 集群完全隔离。
+# - 每个节点挂同一宿主目录到 /storage-root，使 hostPath PV 在任意 worker 上都存在。
+# - 只有 worker 打池标签：
+#     genet.io/pool-type=exclusive   Argus 池节点 selector（AG_K8S_POOL_NODE_SELECTOR）
+#     genet.io/node-pool=non-shared  Genet 独占池绑定（会由 Genet 打 non-shared 污点）
+#     e2e.argus.io/fake-device=<type> 假设备类型（DaemonSet nodeSelector 用）
+# - control-plane 不打池标签，避免被计入池；kind 默认给控制面 taint，应用 Pod 不会落上去。
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: argus-pool-e2e
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.33.1
+    extraMounts:
+      - hostPath: __STORAGE_HOST_PATH__
+        containerPath: /storage-root
+        readOnly: false
+    labels:
+      ingress-ready: "true"
+  - role: worker
+    image: kindest/node:v1.33.1
+    labels:
+      genet.io/pool-type: exclusive
+      genet.io/node-pool: non-shared
+      e2e.argus.io/fake-device: ascend910
+    extraMounts:
+      - hostPath: __STORAGE_HOST_PATH__
+        containerPath: /storage-root
+        readOnly: false
+  - role: worker
+    image: kindest/node:v1.33.1
+    labels:
+      genet.io/pool-type: exclusive
+      genet.io/node-pool: non-shared
+      e2e.argus.io/fake-device: ascend910
+    extraMounts:
+      - hostPath: __STORAGE_HOST_PATH__
+        containerPath: /storage-root
+        readOnly: false
+  - role: worker
+    image: kindest/node:v1.33.1
+    labels:
+      genet.io/pool-type: exclusive
+      genet.io/node-pool: non-shared
+      e2e.argus.io/fake-device: ascend910
+    extraMounts:
+      - hostPath: __STORAGE_HOST_PATH__
+        containerPath: /storage-root
+        readOnly: false
+  - role: worker
+    image: kindest/node:v1.33.1
+    labels:
+      genet.io/pool-type: exclusive
+      genet.io/node-pool: non-shared
+      e2e.argus.io/fake-device: ascend910c
+    extraMounts:
+      - hostPath: __STORAGE_HOST_PATH__
+        containerPath: /storage-root
+        readOnly: false
+  - role: worker
+    image: kindest/node:v1.33.1
+    labels:
+      genet.io/pool-type: exclusive
+      genet.io/node-pool: non-shared
+      e2e.argus.io/fake-device: ascend950
+    extraMounts:
+      - hostPath: __STORAGE_HOST_PATH__
+        containerPath: /storage-root
+        readOnly: false
+  - role: worker
+    image: kindest/node:v1.33.1
+    labels:
+      genet.io/pool-type: exclusive
+      genet.io/node-pool: non-shared
+      e2e.argus.io/fake-device: nvidia-gpu
+    extraMounts:
+      - hostPath: __STORAGE_HOST_PATH__
+        containerPath: /storage-root
+        readOnly: false

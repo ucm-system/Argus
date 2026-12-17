@@ -1,0 +1,30 @@
+{{- /*
+Volcano PodGroup：一个 release 一个，minMember = 所有 role 的 replicas 之和。
+- queue 取 Genet 注入的 environment.queue（独占池 → genet-exclusive）
+- Pod 通过 scheduling.volcano.sh/queue-name 与 scheduling.k8s.io/group-name 注解关联本 PodGroup
+- priorityClassName 仅在 Genet 为队列优先级设置时渲染（保持一致以免 admission 拒绝）
+*/ -}}
+{{- $root := . -}}
+{{- $env := default dict .Values.environment -}}
+{{- $pt := default dict (default dict $env.podTemplate).spec -}}
+{{- $queue := default "genet-exclusive" $env.queue -}}
+{{- $total := 0 -}}
+{{- range $role := .Values.roles -}}
+{{- $total = add $total (int (default 1 $role.replicas)) -}}
+{{- end -}}
+apiVersion: scheduling.volcano.sh/v1beta1
+kind: PodGroup
+metadata:
+  name: {{ printf "%s-pg" .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: unified-cache-stack
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    helm-release-name: {{ .Release.Name }}
+spec:
+  minMember: {{ $total }}
+  queue: {{ $queue | quote }}
+{{- if $pt.priorityClassName }}
+  priorityClassName: {{ $pt.priorityClassName }}
+{{- end }}

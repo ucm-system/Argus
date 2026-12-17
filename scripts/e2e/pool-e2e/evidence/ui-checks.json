@@ -1,0 +1,115 @@
+{
+  "url": "http://127.0.0.1:18080/clusters",
+  "title": "Argus",
+  "apiCalls": [
+    "200 GET /api/v1/meta",
+    "200 GET /api/v1/me",
+    "200 GET /api/v1/users",
+    "200 GET /api/v1/clusters?limit=200",
+    "200 GET /api/v1/queue-status",
+    "200 GET /api/v1/pool",
+    "200 GET /api/v1/services"
+  ],
+  "apiNon200": [],
+  "requestFailures": [],
+  "consoleErrors": [],
+  "dom": {
+    "nodeCardNames": [
+      "argus-pool-e2e-worker",
+      "argus-pool-e2e-worker2",
+      "argus-pool-e2e-worker3",
+      "argus-pool-e2e-worker4",
+      "argus-pool-e2e-worker5",
+      "argus-pool-e2e-worker6"
+    ],
+    "nodeCardCount": 6,
+    "nodeGridColumns": 4,
+    "nodeCardRects": [
+      {
+        "w": 299,
+        "h": 221,
+        "top": 370
+      },
+      {
+        "w": 299,
+        "h": 221,
+        "top": 370
+      },
+      {
+        "w": 299,
+        "h": 221,
+        "top": 370
+      },
+      {
+        "w": 299,
+        "h": 221,
+        "top": 370
+      },
+      {
+        "w": 299,
+        "h": 237,
+        "top": 603
+      },
+      {
+        "w": 299,
+        "h": 237,
+        "top": 603
+      }
+    ],
+    "serviceCardNames": [
+      "e2e-gpu-v1",
+      "e2e-a950-v1",
+      "e2e-a910c-v1",
+      "e2e-a910-v2",
+      "e2e-a910-v1",
+      "e2e-a950-blocked"
+    ],
+    "serviceCardCount": 6,
+    "serviceGridColumns": 2,
+    "poolBeforeCluster": true,
+    "nodesBeforeServices": true,
+    "servicesBeforeCluster": true,
+    "accBlocksCount": 5,
+    "accBlockSegments": 22,
+    "blockedBadges": 1,
+    "hugepagesBlocks": 0,
+    "numaBlocks": 0,
+    "blockedServiceHasUsageBlock": false,
+    "nodeCardsWithShortNames": 6,
+    "nodeCardsWithLongResourceName": 0,
+    "clusterPanelText": "集群\n\n更新于 14:56:01 · 1 个\n\n刷新\n名称\tAPI Server\t说明\t连通性\t最近检查\ncluster-01\thttps://kubernetes.default.svc\t默认集群\t\n未检查\t—\n平台并发\n当前没有排队 · 已使用 0/20 个平台并发名额\n活跃\n0\n并发上限\n20\n剩余名额\n20\n服务占用\n0\n正在被 Task 使用的服务地址\n活跃 / 上限\n0/20\n排队中的 Runner\n共 0 个\n\n暂无排队。",
+    "clusterPanelHasCluster": true,
+    "clusterPanelHasConcurrency": true,
+    "clusterPanelHasWaitingRunners": true,
+    "clusterPanelHasVolcanoQueue": false,
+    "scroll": {
+      "scrollHeight": 2028,
+      "clientHeight": 1144
+    },
+    "serviceNodesMentioned": [
+      "argus-pool-e2e-worker",
+      "argus-pool-e2e-worker2",
+      "argus-pool-e2e-worker3",
+      "argus-pool-e2e-worker4",
+      "argus-pool-e2e-worker5",
+      "argus-pool-e2e-worker6"
+    ]
+  },
+  "forbiddenPresent": [],
+  "requiredMissing": [],
+  "assertions": {
+    "api 全部 200 且无 console error / request failure": true,
+    "6 个池节点卡且均为 worker（无 control-plane）": true,
+    "节点网格 1600px 视口为 4 列": true,
+    "6 个服务卡": true,
+    "资源池卡在集群卡之前、池节点在服务之前、服务在集群卡之前": true,
+    "服务卡有加速卡块与阻塞徽标": true,
+    "e2e-a950-blocked 卡显示阻塞徽标且不渲染空用量块（ui-deslop 移除未匹配占位）": true,
+    "ui-deslop：节点卡均显示 CPU/内存/加速卡短名，不显示 huawei.com/ 长资源名": true,
+    "ui-deslop：无大页/NUMA 数据时不渲染空块": true,
+    "集群卡包含集群列表 + 平台并发 + 排队中的 Runner，且无 Volcano 队列": true,
+    "已移除：ui-deslop 占位/解释文案 + 设备水位/调度队列/Volcano/总体水位/资源状态/genet-exclusive/内部池污点与标签": true,
+    "保留必要文案": true
+  },
+  "passed": true
+}

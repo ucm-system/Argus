@@ -1,0 +1,84 @@
+# Argus · pool-e2e 控制面 overlay（只读引用仓库通用清单，不改它们；差异全在本 overlay）
+#
+#   kubectl --context kind-argus-pool-e2e apply -k scripts/e2e/pool-e2e/kustomize/overlay
+#
+# 与 deploy/overlays/with-control-plane 的差异：
+# - 观测/部署接真 Genet：AG_GENET_BASE_URL + AG_GENET_URL 指向 http://genet-backend.genet.svc:8080；
+#   AG_GENET_API_KEY 由控制面 Deployment 从 Secret argus-genet(api-key) 注入（overlay 不写 key）
+# - dev 鉴权（AG_ENV=dev + AG_AUTH_MODE=dev），本地 UI/API 用 Authorization: Bearer dev
+# - 观测池：AG_K8S_POOL_NODE_SELECTOR=genet.io/pool-type=exclusive（6 worker），
+#   AG_K8S_OBSERVE_NAMESPACES=argus-svc,genet-infer（Genet v3 Stack release 落在 genet-infer）
+# - argusd / migrate Job pin 到 control-plane：六个 worker 会被 Genet 打上
+#   genet.io/non-shared-pool:NoSchedule 独占池污点，控制面不参与池容量统计
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../../../deploy/overlays/with-control-plane
+
+patches:
+  - target:
+      kind: ConfigMap
+      name: argus-config
+    patch: |-
+      - op: replace
+        path: /data/AG_ENV
+        value: dev
+      - op: replace
+        path: /data/AG_AUTH_MODE
+        value: dev
+      - op: replace
+        path: /data/AG_GENET_BASE_URL
+        value: http://genet-backend.genet.svc:8080
+      - op: add
+        path: /data/AG_GENET_URL
+        value: http://genet-backend.genet.svc:8080
+      - op: add
+        path: /data/AG_OBSERVE_ENABLED
+        value: "true"
+      - op: add
+        path: /data/AG_K8S_OBSERVE_NAMESPACES
+        value: "argus-svc,genet-infer"
+      - op: add
+        path: /data/AG_K8S_POOL_NODE_SELECTOR
+        value: "genet.io/pool-type=exclusive"
+      - op: add
+        path: /data/AG_K8S_RESERVE_RATIO
+        value: "0"
+      - op: add
+        path: /data/AG_OBSERVE_EVENT_WINDOW
+        value: "30m"
+  - target:
+      kind: Deployment
+      name: argusd
+    patch: |-
+      - op: add
+        path: /spec/template/spec/nodeSelector
+        value:
+          node-role.kubernetes.io/control-plane: ""
+      - op: add
+        path: /spec/template/spec/tolerations
+        value:
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+            effect: NoSchedule
+          - key: genet.io/non-shared-pool
+            operator: Exists
+            effect: NoSchedule
+  - target:
+      kind: Job
+      name: argusd-migrate
+    patch: |-
+      - op: add
+        path: /spec/template/spec/nodeSelector
+        value:
+          node-role.kubernetes.io/control-plane: ""
+      - op: add
+        path: /spec/template/spec/tolerations
+        value:
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+            effect: NoSchedule
+          - key: genet.io/non-shared-pool
+            operator: Exists
+            effect: NoSchedule

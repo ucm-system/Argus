@@ -124,3 +124,40 @@ test('⑤ 深色档关键文字在各自底面上 ≥ 4.5:1', async ({ page }) =
     expect(ratio, `${fgToken} 在 ${surfaceToken} 上（深色档）`).toBeGreaterThanOrEqual(4.5)
   }
 })
+
+test('⑥ 模态遮罩两档主题都压暗：深色档不会因 foreground 翻白而变成一层白雾', async ({ page }) => {
+  // 遮罩用独立的 `--color-scrim`（两档都是深色）。以前写的是 bg-foreground/55：
+  // 深色档 foreground 是浅色，命令面板/弹窗/抽屉一打开，背景整页被 55% 的白盖住。
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme })
+    await page.goto('/')
+    await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 20_000 })
+    await page.keyboard.press('Control+k')
+    await expect(page.locator('[data-command-menu]')).toBeVisible()
+
+    const overlay = await page.evaluate(() => {
+      // Radix Portal 把遮罩与面板渲染成兄弟节点：面板的前一个兄弟就是 Overlay
+      const node = document.querySelector('[data-command-menu]')?.previousElementSibling
+      if (!(node instanceof HTMLElement)) return null
+      // 画到 canvas 上再读像素：oklch / alpha 都能换算成真实 sRGB（与 resolveToken 同一手法）
+      const canvas = document.createElement('canvas')
+      canvas.width = 1
+      canvas.height = 1
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('拿不到 2d 上下文')
+      ctx.fillStyle = getComputedStyle(node).backgroundColor
+      ctx.fillRect(0, 0, 1, 1)
+      const [r, g, b, a] = Array.from(ctx.getImageData(0, 0, 1, 1).data)
+      return { r: r ?? 0, g: g ?? 0, b: b ?? 0, a: a ?? 0 }
+    })
+    expect(overlay, '命令面板的遮罩应紧挨在面板前面').not.toBeNull()
+    expect(
+      Math.max(overlay!.r, overlay!.g, overlay!.b),
+      `${scheme} 下遮罩 rgb(${overlay!.r},${overlay!.g},${overlay!.b}) 应该足够暗`,
+    ).toBeLessThan(80)
+    expect(overlay!.a, `${scheme} 下遮罩要有可见的不透明度`).toBeGreaterThan(90)
+
+    await page.keyboard.press('Escape')
+    await expect(page.locator('[data-command-menu]')).toHaveCount(0)
+  }
+})

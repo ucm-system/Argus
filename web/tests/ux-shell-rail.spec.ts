@@ -89,7 +89,7 @@ test('B 运行中的 Run：事件就在执行细节里（无独立页签）', as
 test('C Runner 目录按 name 聚合：一行一个名字，历史版本折叠可展开', async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
   await page.goto('/testers')
-  await expect(page.getByText('已注册 Runner')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Runner 目录' })).toBeVisible()
 
   const rows = page.locator('tbody tr')
   await expect(rows.first()).toBeVisible({ timeout: 15_000 })

@@ -1,0 +1,4 @@
+NAME                                   READY   STATUS    RESTARTS   AGE    IP           NODE                     NOMINATED NODE   READINESS GATES
+volcano-admission-5d767c69c4-9fnqw     1/1     Running   0          137m   10.244.2.7   argus-pool-e2e-worker5   <none>           <none>
+volcano-controllers-7499964767-87d4j   1/1     Running   0          137m   10.244.5.7   argus-pool-e2e-worker3   <none>           <none>
+volcano-scheduler-5555947b76-w4h2l     1/1     Running   0          137m   10.244.1.6   argus-pool-e2e-worker4   <none>           <none>

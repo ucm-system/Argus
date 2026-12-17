@@ -72,13 +72,27 @@ export function AppShell() {
                    chunk 到了以后内容是"落进"原位，而不是从一行字跳成整页。 */
                 fallback={
                   <div className="flex flex-col gap-5" role="status" aria-label="页面加载中">
-                    <Skeleton className="h-7 w-56" />
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    {/* 形似通用页面：标题区（标题 + 说明 + 两个动作位）→ 指标卡 → 表格卡 */}
+                    <div className="flex flex-wrap items-start gap-x-5 gap-y-3 pb-1">
+                      <div className="min-w-0 flex-1">
+                        <Skeleton className="h-7 w-40" />
+                        <Skeleton className="mt-2.5 h-4 w-72 max-w-full" />
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Skeleton className="h-9 w-20 rounded-md" />
+                        <Skeleton className="h-9 w-24 rounded-md" />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-4">
                       {Array.from({ length: 4 }).map((_, index) => (
                         <KpiSkeleton key={index} />
                       ))}
                     </div>
-                    <div className="rounded-xl border border-line bg-surface shadow-xs">
+                    <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-xs">
+                      <div className="flex h-14 items-center justify-between gap-3 border-b border-line-soft px-5">
+                        <Skeleton className="h-4 w-24" />
+                        <Skeleton className="h-8 w-44 max-w-[50%] rounded-md" />
+                      </div>
                       <TableSkeleton rows={6} cols={5} />
                     </div>
                   </div>

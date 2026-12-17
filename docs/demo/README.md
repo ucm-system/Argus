@@ -34,7 +34,7 @@
 | `22-ux-detail-failed.png` | Task 详情 · 失败 | 结论卡（失败：阶段 / 影响 / 下一步）+「打包下载」「修改并重新提交」；默认选中失败的 runner，日志面板直接可见 |
 | `23-ux-detail-exec.png` | Task 详情 · 执行信息（深链 `?runner=&view=info`） | 选中 runner 的执行信息视图；失败任务默认选中失败的 runner → 日志面板在同屏 |
 | `24-ux-runners.png` | Runner 目录 | 名称格 = 显示名主行 + mono 名副行，整格可点开抽屉；版本号是属性不是按钮（键盘只有名称一个入口） |
-| `25-ux-clusters.png` | 集群与队列 | 平台槽位四瓦片 + 用量条 + 「更新于」与刷新 |
+| `25-ux-clusters.png` | 集群概览 | 资源池卡（池节点 → 服务）+ 集群卡（集群连接 / 平台并发 / 排队 Runner） |
 | `26-ux-submit.png` | 提交 Task | ① 服务来源 ② 测试配置（原始 JSONL 默认 / 结构化可选）③ 高级配置（折叠）+ sticky 提交检查 |
 | `27-ux-runner-input-compact.png` | 完整 Runner 输入卡片 | 普通参数两列、字段名与控件同行，object/array 两行 JSON 编辑区；问号说明与可选字段删除 |
 | `28-ux-runner-input-expanded.png` | Runner 输入展开弹窗 | 一条记录一行、参数逐列、列宽下限与横向滚动；可切原始 JSONL，编辑同步同一提交原文 |

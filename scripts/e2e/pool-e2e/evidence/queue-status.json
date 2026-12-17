@@ -1,0 +1,102 @@
+{
+  "generated_at": "2026-12-17T06:57:32.878566969Z",
+  "slots": {
+    "active": 0,
+    "available": 20,
+    "concurrency_max": 20,
+    "endpoints": []
+  },
+  "volcano": {
+    "available": true,
+    "detail": null,
+    "queues": [
+      {
+        "name": "cluster-01/default",
+        "state": "Open",
+        "capability": {},
+        "allocated": {
+          "cpu": "0",
+          "memory": "0"
+        },
+        "pending_jobs": 0,
+        "longest_wait_seconds": 0,
+        "reason": null
+      },
+      {
+        "name": "cluster-01/genet-baremetal",
+        "state": "Open",
+        "capability": {},
+        "allocated": {
+          "cpu": "0",
+          "memory": "0"
+        },
+        "pending_jobs": 0,
+        "longest_wait_seconds": 0,
+        "reason": null
+      },
+      {
+        "name": "cluster-01/genet-exclusive",
+        "state": "Open",
+        "capability": {
+          "huawei.com/Ascend910": "24",
+          "huawei.com/Ascend910C": "8",
+          "huawei.com/Ascend950": "8",
+          "nvidia.com/gpu": "8"
+        },
+        "allocated": {
+          "cpu": "700m",
+          "huawei.com/Ascend910": "10",
+          "huawei.com/Ascend910C": "4",
+          "huawei.com/Ascend950": "4",
+          "memory": "896Mi",
+          "nvidia.com/gpu": "4",
+          "pods": "7"
+        },
+        "pending_jobs": 0,
+        "longest_wait_seconds": 0,
+        "reason": null
+      },
+      {
+        "name": "cluster-01/genet-shared",
+        "state": "Open",
+        "capability": {},
+        "allocated": {
+          "cpu": "0",
+          "memory": "0"
+        },
+        "pending_jobs": 0,
+        "longest_wait_seconds": 0,
+        "reason": null
+      },
+      {
+        "name": "cluster-01/root",
+        "state": "Open",
+        "capability": {},
+        "allocated": {
+          "cpu": "700m",
+          "huawei.com/Ascend910": "10",
+          "huawei.com/Ascend910C": "4",
+          "huawei.com/Ascend950": "4",
+          "memory": "896Mi",
+          "nvidia.com/gpu": "4",
+          "pods": "7"
+        },
+        "pending_jobs": 0,
+        "longest_wait_seconds": 0,
+        "reason": null
+      }
+    ]
+  },
+  "waiting": {
+    "by_reason": {
+      "gang_pending": 0,
+      "global_limit": 0,
+      "insufficient_resources": 0,
+      "queue_full": 0,
+      "slot_waiting": 0
+    },
+    "detail": "waiting.runners 是等待调度（queued）执行记录的 DB 明细（最多 50 条）；这些记录还没有 Job（Claim 时才创建），因此没有 PodGroup 关联——不造数（C-4.8.4 #4）",
+    "runners": [],
+    "total": 0
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "runningServices": 5,
+  "queuedServices": 1,
+  "enabled": true,
+  "schedulerName": "volcano",
+  "metricsAvailable": false,
+  "poolType": "exclusive",
+  "queueName": "genet-exclusive",
+  "queue": {
+    "name": "genet-exclusive",
+    "state": "Open",
+    "weight": 4,
+    "reclaimable": false,
+    "managed": true,
+    "poolType": "exclusive",
+    "guarantee": {
+      "huawei.com/Ascend910": "24",
+      "huawei.com/Ascend910C": "8",
+      "huawei.com/Ascend950": "8",
+      "nvidia.com/gpu": "8"
+    },
+    "capability": {
+      "huawei.com/Ascend910": "24",
+      "huawei.com/Ascend910C": "8",
+      "huawei.com/Ascend950": "8",
+      "nvidia.com/gpu": "8"
+    },
+    "allocated": {
+      "cpu": "700m",
+      "huawei.com/Ascend910": "10",
+      "huawei.com/Ascend910C": "4",
+      "huawei.com/Ascend950": "4",
+      "memory": "896Mi",
+      "nvidia.com/gpu": "4",
+      "pods": "7"
+    },
+    "physicalCapacity": {
+      "cpu": "168",
+      "huawei.com/Ascend910": "24",
+      "huawei.com/Ascend910C": "8",
+      "huawei.com/Ascend950": "8",
+      "memory": "92",
+      "nvidia.com/gpu": "8"
+    },
+    "running": 0,
+    "pending": 0,
+    "inqueue": 0,
+    "unknown": 0,
+    "completed": 0
+  }
+}
