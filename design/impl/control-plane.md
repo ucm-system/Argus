@@ -952,7 +952,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
    - 任意 runner 的 exports（`succeeded` 且词法合格才收割，C-5.4）；
    - Task 级 `env`（明文）与 `secrets`（`secret_env` 引用注入，不落 exports）。
 2. **冲突处理**：组合期已拒绝重复 key（C-5.1 第 8 条）；运行期同一 key 后到者不覆盖先到者（管道序即优先级），并记 `detail.export_override_rejected` 事件告警（正常不应发生）。
-3. **凭据不进 exports**（§5.12 / §12.4）：收割时若值命中 Task 级 secret 引用的明文，拒绝该行并告警（平台已知明文仅此一处比对，不做日志脱敏——K-5）。
+3. **凭据不进 exports**（§5.12 / §12.4）：收割时若导出值命中 Task 级 `env` 的明文，拒绝该行并告警（平台已知明文仅此一处比对，不做日志脱敏——K-5）。判据以该 Runner `runner.yaml` 的 `env` 声明为准：显式 `secret: false` 的公开参数（如 deploy 的 `AG_ENDPOINT_URL` / `AG_ENDPOINT_MODEL`）同值导出是正常路径，须豁免；`secret: true` 或未声明的 Task env 同值仍拒绝；平台保留公共参数名单仅作旧 Runner 兜底（issue #171）。
 4. **元信息 env**：`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` 每 Job 恒注入（附录 B）。
 5. **`endpoint_key` 规范化（仅外接模式租约用）**：`net/url` 解析 `service.url`；无 scheme 补 `http`；host 小写；端口补默认（80/443）；key = `scheme://host:port`；解析失败时用 `raw:<sha256>`（仍保证同一字符串互斥）。
 
