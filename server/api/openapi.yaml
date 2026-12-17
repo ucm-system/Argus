@@ -3856,13 +3856,13 @@ components:
 
     ValidationIssue:
       type: object
-      description: "提交校验的字段级问题；`path` 用 `runners[2].input` 形式（jsonl 问题另带 `line` 与 `field`），供 UI 定位"
+      description: "提交校验的字段级问题；`path` 用 `runners[2].input` / `task.deploy.input` / `task.precheck.input` 形式（jsonl 问题另带 `line` 与 `field`），供 UI 定位"
       required: [path, code, message]
       additionalProperties: true
       properties:
         path:
           type: string
-          description: 字段路径，JSON Pointer 风格（`runners[2].input`）
+          description: 字段路径，JSON Pointer 风格（`runners[2].input`；平台注入行用 `task.deploy.input` / `task.precheck.input`）
           example: runners[0].input
         code:
           type: string
@@ -5256,7 +5256,7 @@ components:
           $ref: '#/components/schemas/ExecutionSpec'
         input:
           type: string
-          description: "输入原文（语义同 `runners[].input`）"
+          description: "输入原文（语义同 `runners[].input`：按该 Runner 的 `input_format` / `parameters` / `input_cardinality` 做提交校验，issue `path=task.precheck.input`）"
         on_failure:
           $ref: '#/components/schemas/OnFailure'
         timeout_seconds:
@@ -5287,8 +5287,10 @@ components:
           type: string
           description: |
             该 Runner 的输入原文（YAML / JSONL 按 `runner.yaml.input_format`）：平台只做语法 / 结构校验，
-            语义归 Runner。`genet-deploy` 用 YAML（Genet 部署描述）；`exist-deploy` / `mock-deploy` 用单行
-            JSONL（`url` / `model_name` / `model_path` / `ready_timeout_seconds`，mock 可整行留空）。
+            语义归 Runner。与 `runners[].input` 走同一套 `input_format` / `parameters` / `input_cardinality`
+            校验（`input_cardinality: single` 时第二条有效记录报 `TOO_MANY_RECORDS`，issue `path=task.deploy.input`）；
+            `dry_run` 与正式提交共用同一校验结果。`genet-deploy` 用 YAML（Genet 部署描述）；`exist-deploy` /
+            `mock-deploy` 用单行 JSONL（`url` / `model_name` / `model_path` / `ready_timeout_seconds`，mock 可整行留空）。
           example: |
             model: Qwen3-32B
             replicas: 1
