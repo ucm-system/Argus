@@ -2,6 +2,12 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.0.24（2026-12-17）
+
+- 跟随平台 `argus-dataset` 卷的新挂载布局：卷由 NFS 导出根 `/private` 挂到容器内 `/mnt/private`，原先 `/data` 下的语料位于卷内 `dataset/` 子目录，即 `/mnt/private/dataset`。
+- `dataset_dir` 的相对数据集名改为相对 `/mnt/private/dataset` 解析（如 `"cc-traces"` → `/mnt/private/dataset/cc-traces`）；以 `/` 开头的绝对路径仍原样使用，旧的 `/data/...` 绝对路径需改成新路径。
+- `runner.yaml` 参数说明、README 与 `run-local.sh` 的示例同步；版本升至 1.0.24，新镜像由下一次 Runner 发布流水线构建。
+
 ## 1.0.23（2026-12-17）
 
 - 多行 JSONL 改为**每行一条独立实验记录**（组号从 1 开始，按输入顺序逐组执行），不再用后行覆盖/合并前行。

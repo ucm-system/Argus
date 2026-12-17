@@ -1,10 +1,10 @@
 name: aisbench-perf
-version: 3.0.2
+version: 3.0.3
 display_name: AISBench 性能与 UCM 前缀命中率
 description: |
   用 AISBench 量已在线的 OpenAI 兼容推理服务的性能，并支持 UCM 前缀缓存命中率场景。`mode: perf`（默认）对输入中的每个数据集运行 `ais_bench --mode perf --summarizer default_perf`，输出 TTFT/TPOT/E2E 与吞吐；`mode: prefix` 生成纯随机 token 前缀数据集，经 warmup → full 两阶段压测，并按目标 `/metrics` 计数器差分给出命中率。
 
-  输入为 JSONL：每个非空行是一条独立实验记录（`#` 开头的注释行和空行跳过，行号按原文件计数），每条记录独立套用默认值并校验、互不覆盖；所有记录先全部校验通过再执行，任一记录非法以退出码 2 报 `VALIDATION_ERROR`，错误信息带输入行号、组号与字段名。每行可写 `mode=perf` 或 `mode=prefix`，不同记录可以用不同模式；`--mode` 可覆盖所有组的模式。`mode=perf` 时 `datasets` 必填（ais_bench 数据集配置名，对应 `<datasets_dir>/**/<名字>.py`，如 `gsm8k_gen_0_shot_cot_str`）；`mode=prefix` 时 `rounds` 必填（数组，每项可覆盖 `input_len`/`output_len`/`data_num`/`concurrency`/`request_rate`/`prefix_num`/`repeat_rate`/`dp`/`seed`/`test_name`，缺省继承默认值）。`datasets_dir` 默认 `/data/aisbench_configs/datasets`，需由共享存储挂载。性能测试通常设 `ignore_eos: true`、`summarizer: default_perf`，并按需设置 `max_out_len`、`batch_size`、`num_prompts`、`request_rate`、`run_timeout`。示例：`{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str"],"ignore_eos":true}`。
+  输入为 JSONL：每个非空行是一条独立实验记录（`#` 开头的注释行和空行跳过，行号按原文件计数），每条记录独立套用默认值并校验、互不覆盖；所有记录先全部校验通过再执行，任一记录非法以退出码 2 报 `VALIDATION_ERROR`，错误信息带输入行号、组号与字段名。每行可写 `mode=perf` 或 `mode=prefix`，不同记录可以用不同模式；`--mode` 可覆盖所有组的模式。`mode=perf` 时 `datasets` 必填（ais_bench 数据集配置名，对应 `<datasets_dir>/**/<名字>.py`，如 `gsm8k_gen_0_shot_cot_str`）；`mode=prefix` 时 `rounds` 必填（数组，每项可覆盖 `input_len`/`output_len`/`data_num`/`concurrency`/`request_rate`/`prefix_num`/`repeat_rate`/`dp`/`seed`/`test_name`，缺省继承默认值）。`datasets_dir` 默认 `/mnt/private/dataset/aisbench_configs/datasets`，需由共享存储挂载。性能测试通常设 `ignore_eos: true`、`summarizer: default_perf`，并按需设置 `max_out_len`、`batch_size`、`num_prompts`、`request_rate`、`run_timeout`。示例：`{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str"],"ignore_eos":true}`。
 
   前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`；`AG_MODEL_PATH` 必须是可用的 tokenizer 路径，否则开跑前报 `VALIDATION_ERROR`。鉴权用 `ENDPOINT_API_KEY`。产物写入 `AG_OUTPUT_DIR`：`result.json`、聚合长表 `result.csv`（带 `group` 列，可直接在结果页预览）、各模式明细（perf 为 `aisbench_result.csv`，prefix 为 `prefix_bench_result.csv`/`.jsonl`，均带组号）、`perf_out/` 或 `prefix_out/`、`logs/`；多组时每组产物分别落在 `perf_out/g<N>/`、`prefix_out/g<N>/`、`logs/g<N>/`，单组沿用原路径，prefix 的 `work_path` 在多组时也按组分子目录。只报告指标，不判定达标；某组或单个数据集失败会记入 `notes` 并继续其余组，至少一组出数则整体成功。PD 分离可设 `pods` 指定采集 `/metrics` 的地址。
 
@@ -21,7 +21,7 @@ input_format: jsonl
 # 按 ais_bench 官方 ubuntu Dockerfile 的思路自打：python:3.10-slim（多架构）+ CPU torch
 # + pip `ais-bench-benchmark==3.1.20260630`。官方 ghcr 镜像是单架构 tag，过不了发版的
 # 双架构清单校验；而本 Runner 只走 API 路径（HTTP 打被测服务），不需要 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-perf:3.0.2
+image: ghcr.io/ucm-system/argus-runner-aisbench-perf:3.0.3
 
 resources:
   cpu: "4"
@@ -37,8 +37,9 @@ concurrency:
 # 数据集与权重都不由平台托管（§10.4）：路径是不透明字符串，需要哪个共享存储由
 # Execution Profile 决定，所以这里不声明 mounts（写死 mount_path 等于把某个 Profile
 # 的目录布局钉进契约）。约定容器内路径：
-#   aisbench 数据集配置目录：/data/aisbench_configs/datasets（chart 默认把 dataset 卷挂到
-#     /data；可被参数覆盖。旧平台的 /benchmark/ais_bench/datasets 仍兼容）
+#   aisbench 数据集配置目录：/mnt/private/dataset/aisbench_configs/datasets（chart 默认把
+#     argus-dataset 卷挂到 /mnt/private，原 /data 内容位于卷内 dataset/ 子目录；可被参数
+#     覆盖。旧挂载 /data 与旧平台 /benchmark/ais_bench/datasets 仍可显式指定）
 #   model_path：走 AG_MODEL_PATH（D-63 统一共享挂载，如 /models/Qwen3-32B）
 mounts: []
 
@@ -71,10 +72,10 @@ parameters:
   - name: datasets_dir
     type: string
     required: false
-    default: /data/aisbench_configs/datasets
+    default: /mnt/private/dataset/aisbench_configs/datasets
     description: |
-      ais_bench 数据集配置目录（容器内绝对路径）。默认 /data/aisbench_configs/datasets，需要由共享存储挂载并提供含 *.py 的配置文件；/benchmark/ais_bench/datasets 仅在集群按兼容布局挂载时使用。Runner 会预检目录存在且含 *.py，且 datasets 中每个名字都能找到对应 <名字>.py。
-    example: /data/aisbench_configs/datasets
+      ais_bench 数据集配置目录（容器内绝对路径）。默认 /mnt/private/dataset/aisbench_configs/datasets（跟随 chart 的 /mnt/private 共享挂载，原 /data 内容位于卷内 dataset/ 子目录），需要由共享存储挂载并提供含 *.py 的配置文件；旧的 /data/aisbench_configs/datasets 与 /benchmark/ais_bench/datasets 仅在按旧布局挂载时显式指定。Runner 会预检目录存在且含 *.py，且 datasets 中每个名字都能找到对应 <名字>.py。
+    example: /mnt/private/dataset/aisbench_configs/datasets
 
   - name: max_out_len
     type: integer

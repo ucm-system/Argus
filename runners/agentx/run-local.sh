@@ -21,8 +21,8 @@
 #
 # 环境变量：IMAGE / MODEL_PATH / AG_OUTPUT_DIR / ENDPOINT_API_KEY / HF_TOKEN / HF_ENDPOINT /
 #           AG_TASK_ID 等
-# 语料：把下载好的 HF 仓库目录用 DATASET_DIR 传进来（挂到 /data/cc-traces，**可写**：
-#   Runner 要在它下面建 .agentx-split/ 拆行并复用），参数文件里写 {"dataset_dir":"/data/cc-traces"}；
+# 语料：把下载好的 HF 仓库目录用 DATASET_DIR 传进来（挂到 /mnt/private/dataset/cc-traces，**可写**：
+#   Runner 要在它下面建 .agentx-split/ 拆行并复用），参数文件里写 {"dataset_dir":"/mnt/private/dataset/cc-traces"}；
 #   不传就回落到 --public-dataset（需外网）。
 #   缓存：重建缓存默认挂 ${HOME}/.cache/agentx/mmap 并设 AIPERF_DATASET_MMAP_CACHE_DIR
 #   （MMAP_CACHE_DIR 可换；参数文件里的 mmap_cache_dir 优先于这个环境变量）；
@@ -80,14 +80,14 @@ fi
 
 # 本地数据集目录（可选，但推荐：不挂就只能回落到 HuggingFace 下载，需要外网）。
 #   DATASET_DIR=~/code/cc-traces-weka-062126 ./run-local.sh ...
-# 参数文件里仍需写 {"dataset_dir":"/data/cc-traces"}。
+# 参数文件里仍需写 {"dataset_dir":"/mnt/private/dataset/cc-traces"}。
 if [ -n "${DATASET_DIR:-}" ]; then
   if [ ! -d "${DATASET_DIR}" ]; then
     echo "DATASET_DIR 不是目录：${DATASET_DIR}" >&2
     exit 2
   fi
-  echo "==> 挂载本地数据集 ${DATASET_DIR} -> /data/cc-traces（可写，用于 .agentx-split）"
-  MOUNTS+=(-v "${DATASET_DIR}:/data/cc-traces")
+  echo "==> 挂载本地数据集 ${DATASET_DIR} -> /mnt/private/dataset/cc-traces（可写，用于 .agentx-split）"
+  MOUNTS+=(-v "${DATASET_DIR}:/mnt/private/dataset/cc-traces")
   if [ -f "${PARAMS_SRC}" ] && ! grep -Eq '"dataset_dir"[[:space:]]*:' "${PARAMS_SRC}"; then
     echo "!! 参数文件里没有 dataset_dir：本次会回落到 --public-dataset（需要外网）" >&2
   fi

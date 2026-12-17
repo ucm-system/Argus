@@ -5,8 +5,10 @@ ais_bench 在根后面拼 `ais_bench/datasets/<name>`，根里不能再含这两
 （不是 /benchmark/ais_bench —— 那样会得到
  /benchmark/ais_bench/ais_bench/datasets/gsm8k 并 FileExistsError）。
 
-#298：chart 默认布局是配置在 /data/aisbench_configs/datasets、数据在
-/data/ais_bench/datasets；配置目录的上一级是 /data/aisbench_configs，不能直接当根。
+#298 起配置在 <数据根>/aisbench_configs/datasets、数据在 <数据根>/ais_bench/datasets；
+#配置目录的上一级是 <数据根>/aisbench_configs，不能直接当根。
+#当前 chart 的 dataset 卷挂到 /mnt/private，原 /data 内容位于卷内 dataset/ 子目录，
+#所以数据根是 /mnt/private/dataset；旧 /data 路径仍按同一规则兼容。
 """
 import os
 import sys
@@ -24,6 +26,11 @@ CASES = [
     ("/data/aisbench_configs/datasets/", "/data"),
     ("/data/configs/datasets", "/data/configs"),
     ("/data/mydatasets", "/data"),
+    ("/mnt/private/dataset/ais_bench/datasets", "/mnt/private/dataset"),
+    ("/mnt/private/dataset/aisbench_configs/datasets", "/mnt/private/dataset"),
+    ("/mnt/private/dataset/aisbench_configs/datasets/", "/mnt/private/dataset"),
+    ("/mnt/private/dataset/configs/datasets", "/mnt/private/dataset/configs"),
+    ("/mnt/private/dataset/mydatasets", "/mnt/private/dataset"),
 ]
 
 fails = []
@@ -34,9 +41,9 @@ for src, want in CASES:
     if got != want:
         fails.append("%s -> %s，期望 %s" % (src, got, want))
 
-# 默认值必须跟随 chart 的 /data 挂载（#298）。
-if run_acc.DEFAULT_DATASETS_DIR != "/data/aisbench_configs/datasets":
-    fails.append("DEFAULT_DATASETS_DIR = %r，期望 /data/aisbench_configs/datasets"
+# 默认值必须跟随 chart 的 /mnt/private 挂载（原 /data 内容位于卷内 dataset/ 子目录）。
+if run_acc.DEFAULT_DATASETS_DIR != "/mnt/private/dataset/aisbench_configs/datasets":
+    fails.append("DEFAULT_DATASETS_DIR = %r，期望 /mnt/private/dataset/aisbench_configs/datasets"
                  % run_acc.DEFAULT_DATASETS_DIR)
 
 print()

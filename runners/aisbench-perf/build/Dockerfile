@@ -67,7 +67,7 @@ RUN apt-get update \
 
 # 非 root（§13.2：平台按 10001:10001 + fsGroup 挂产物卷；PSA restricted 要求 runAsNonRoot）。
 # /models 建出来只是给 D-63 的统一共享挂载一个落脚处（内容由 PVC 提供）。
-# /benchmark/ais_bench/datasets 是旧平台兼容路径（默认配置目录走 /data，见 runner.yaml）。
+# /benchmark/ais_bench/datasets 是旧平台兼容路径（默认配置目录走 /mnt/private/dataset，见 runner.yaml）。
 RUN groupadd -g ${RUNNER_GID} runner \
  && useradd -u ${RUNNER_UID} -g ${RUNNER_GID} -M -d /tmp -s /bin/bash runner \
  && mkdir -p /runner /models /workspace/output /benchmark/ais_bench/datasets \

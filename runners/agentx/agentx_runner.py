@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 RUNNER_NAME = "agentx"
-RUNNER_VERSION = "1.0.23"
+RUNNER_VERSION = "1.0.24"
 
 OUT = Path(os.environ.get("AG_OUTPUT_DIR") or "/workspace/output")
 LOGS = OUT / "logs"
@@ -266,8 +266,9 @@ def validate(params: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
-# 平台把语料根目录挂在容器内的 /data；dataset_dir 只写数据集名，例如 "cc-traces-weka-062126-256k"。
-DATASET_ROOT = Path("/data")
+# 平台把 argus-dataset 卷挂到容器内的 /mnt/private；原先挂在 /data 的内容位于卷内
+# dataset/ 子目录。dataset_dir 只写数据集名，例如 "cc-traces-weka-062126-256k"。
+DATASET_ROOT = Path("/mnt/private/dataset")
 # 语料文件名；拆好的结果放在 dataset_dir 下的隐藏子目录里（不污染语料目录，也不会被
 # weka_trace loader 的顶层 `*.json` glob 误读）。
 DATASET_JSONL_NAME = "traces.jsonl"
@@ -288,11 +289,12 @@ def _split_cache_key(path: Path) -> dict[str, Any]:
 
 
 def resolve_dataset_dir(value: str) -> Path:
-    """dataset_dir 的取值：数据集名（相对 /data）或绝对路径。
+    """dataset_dir 的取值：数据集名（相对 /mnt/private/dataset）或绝对路径。
 
-    平台把语料根挂到 /data，用户只写名字（如 cc-traces-weka-062126-256k），
-    对应 /data/cc-traces-weka-062126-256k/traces.jsonl；以 / 开头的仍按绝对路径处理
-    （本地调试方便）。
+    平台把 argus-dataset 卷挂到 /mnt/private，原先 /data 下的语料位于卷内 dataset/
+    子目录，所以用户只写名字（如 cc-traces-weka-062126-256k）时对应
+    /mnt/private/dataset/cc-traces-weka-062126-256k/traces.jsonl；以 / 开头的仍按
+    绝对路径处理（本地调试方便，旧的 /data/... 绝对路径需改为新路径）。
     """
     if value.startswith("/"):
         return Path(value)
