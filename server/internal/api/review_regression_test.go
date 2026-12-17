@@ -191,6 +191,9 @@ func TestReview348ImageTagsHarborClassification(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/v2.0/projects/private/repositories/repo/artifacts":
 					w.WriteHeader(http.StatusForbidden)
+				case "/api/v2.0/projects/private/repositories/repo":
+					// 仓库元数据存在：403 是真正的无权限，不能因探测失败误判成仓库不存在。
+					_, _ = w.Write([]byte(`{"name":"private/repo"}`))
 				case "/api/v2.0/projects/private":
 					_, _ = w.Write([]byte(`{"name":"private"}`))
 				default:
