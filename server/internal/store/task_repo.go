@@ -50,9 +50,9 @@ type TaskFilter struct {
 	Runners    []string
 	Submitters []string
 	// Query 是名称 / Task ID / 提交者的子串匹配（不区分大小写，issue #118）。
-	Query      string
-	Cursor     string
-	Limit      int
+	Query  string
+	Cursor string
+	Limit  int
 }
 
 // taskFilterConds 把 TaskFilter 的三个过滤维度编译成 WHERE 片段与参数。

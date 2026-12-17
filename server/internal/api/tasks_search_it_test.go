@@ -104,7 +104,7 @@ func TestIT_TaskListSearchAcrossPages(t *testing.T) {
 	if totalOf(combined) != 2 {
 		t.Fatalf("q+submitter 组合应命中两条: total=%v", combined["total"])
 	}
-	none := get("/api/v1/tasks?page=1&page_size=10&q=" + url.QueryEscape(nonce) + "&submitter=" + url.QueryEscape("user:nobody-" + nonce))
+	none := get("/api/v1/tasks?page=1&page_size=10&q=" + url.QueryEscape(nonce) + "&submitter=" + url.QueryEscape("user:nobody-"+nonce))
 	if totalOf(none) != 0 {
 		t.Fatalf("q+不匹配 submitter 应为 0: total=%v", none["total"])
 	}
