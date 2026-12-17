@@ -141,6 +141,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
   const submitterRaw = params.get('submitter')
   const runnerRaw = params.get('runner')
   const search = params.get('q') ?? ''
+  const effectiveSearch = search.trim()
 
   /**
    * 查找框的本地草稿：URL 是真源，但 URL 更新走的是 transition（低优先级），
@@ -150,6 +151,12 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
   const [searchDraft, setSearchDraft] = useState(search)
   useEffect(() => {
     setSearchDraft(search)
+  }, [search])
+  // 连续输入只在停顿后请求服务端（250ms），避免每个按键都打一次列表 + facets。
+  const [debouncedSearch, setDebouncedSearch] = useState(search)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 250)
+    return () => window.clearTimeout(timer)
   }, [search])
 
   const filters = useMemo(
@@ -193,9 +200,9 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
       status: filters.status.join(',') || undefined,
       submitter: filters.submitter.join(',') || undefined,
       runner: filters.runner.join(',') || undefined,
-      q: search.trim() || undefined,
+      q: debouncedSearch.trim() || undefined,
     }),
-    [filters, search],
+    [filters, debouncedSearch],
   )
 
   // 列表：page / page_size / 过滤条件 / 页头刷新信号任何一个变都重拉
@@ -259,7 +266,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
   const activeChips = (Object.keys(filters) as FacetKey[]).flatMap((key) =>
     filters[key].map((value) => ({ key, value })),
   )
-  const anyFilter = activeChips.length > 0 || Boolean(search)
+  const anyFilter = activeChips.length > 0 || Boolean(effectiveSearch)
 
   const columns = useMemo<ColumnDef<Task, unknown>[]>(
     () => [
@@ -425,14 +432,14 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                 <X className="size-3" aria-hidden />
               </button>
             ))}
-            {search ? (
+            {effectiveSearch ? (
               <button
                 type="button"
-                onClick={() => updateQuery({ q: null })}
+                onClick={() => updateQuery({ q: null }, { resetPage: true })}
                 aria-label="清除搜索"
                 className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-xs text-fg-2 shadow-xs transition-colors duration-150 hover:border-line-strong hover:bg-surface-2 hover:text-fg"
               >
-                <span>搜索：{search}</span>
+                <span>搜索：{effectiveSearch}</span>
                 <X className="size-3" aria-hidden />
               </button>
             ) : null}
@@ -488,10 +495,10 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
               empty={
                 /** 空态按条件组合分文案：搜索覆盖全部分页，不再是页内查找（#118）。 */
                 <div className="flex flex-col items-center gap-2 py-4" data-testid="tasks-empty">
-                  {search ? (
-                    <>
-                      <span className="text-sm font-medium text-fg-2">
-                        没有匹配「{search}」的 Task
+      {effectiveSearch ? (
+        <>
+          <span className="text-sm font-medium text-fg-2">
+            没有匹配「{effectiveSearch}」的 Task
                       </span>
                       <span className="max-w-md text-2xs leading-[18px] text-fg-3" data-testid="empty-search-scope">
                         已跨全部分页搜索 Task ID、名称与提交人；{activeChips.length > 0 ? '也可放宽列筛选。' : '可换个关键字或清除搜索。'}
@@ -513,12 +520,12 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                       data-testid="empty-clear-filters"
                       onClick={() =>
                         updateQuery(
-                          search ? { q: null } : { status: null, submitter: null, runner: null },
+              effectiveSearch ? { q: null } : { status: null, submitter: null, runner: null },
                           { resetPage: true },
                         )
                       }
                     >
-                      {search ? '清除搜索' : '清除过滤'}
+          {effectiveSearch ? '清除搜索' : '清除过滤'}
                     </Button>
                   ) : null}
                 </div>
@@ -537,9 +544,9 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
           </>
         )}
 
-        {search && items.length > 0 ? (
+        {effectiveSearch && items.length > 0 ? (
           <div className="border-t border-line-soft px-5 py-2 text-2xs text-fg-3" data-testid="search-scope-note">
-            搜索「{search}」跨全部分页共命中 {total} 条
+            搜索「{effectiveSearch}」跨全部分页共命中 {total} 条
           </div>
         ) : null}
 

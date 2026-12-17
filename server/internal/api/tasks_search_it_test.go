@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,6 +108,24 @@ func TestIT_TaskListSearchAcrossPages(t *testing.T) {
 	none := get("/api/v1/tasks?page=1&page_size=10&q=" + url.QueryEscape(nonce) + "&submitter=" + url.QueryEscape("user:nobody-"+nonce))
 	if totalOf(none) != 0 {
 		t.Fatalf("q+不匹配 submitter 应为 0: total=%v", none["total"])
+	}
+	// q 是字面子串：% / _ 不作通配符；首尾空白忽略；与 runner 过滤正交。
+	if esc := get("/api/v1/tasks?page=1&page_size=10&q=" + url.QueryEscape(nonce+"%")); totalOf(esc) != 0 {
+		t.Fatalf("q 中的 %% 应按字面匹配，不应命中: total=%v", esc["total"])
+	}
+	if ws := get("/api/v1/tasks?page=1&page_size=10&q=" + url.QueryEscape("  "+nonce+"  ")); totalOf(ws) != 2 {
+		t.Fatalf("q 首尾空白应忽略: total=%v", ws["total"])
+	}
+	if byRunner := get("/api/v1/tasks?page=1&page_size=10&q=" + url.QueryEscape(nonce) + "&runner=" + url.QueryEscape(runnerName)); totalOf(byRunner) != 2 {
+		t.Fatalf("q+runner 组合应命中两条: total=%v", byRunner["total"])
+	}
+	if noRunner := get("/api/v1/tasks?page=1&page_size=10&q=" + url.QueryEscape(nonce) + "&runner=no-such-runner"); totalOf(noRunner) != 0 {
+		t.Fatalf("q+不匹配 runner 应为 0: total=%v", noRunner["total"])
+	}
+	// 长度上限 200 字符：超限 400 VALIDATION_ERROR。
+	tooLong := srv.do(t, http.MethodGet, "/api/v1/tasks?q="+strings.Repeat("x", 210), "")
+	if tooLong.Code != http.StatusBadRequest {
+		t.Fatalf("q 超过 200 字符应 400，实际 %d %s", tooLong.Code, tooLong.Body.String())
 	}
 	// facets 与列表同口径：q 也约束 facets 的计数（这里用 runner 维度验证命中 2 条）。
 	facets := get("/api/v1/tasks/facets?q=" + url.QueryEscape(nonce))

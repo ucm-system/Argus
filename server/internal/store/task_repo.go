@@ -55,7 +55,7 @@ type TaskFilter struct {
 	Limit  int
 }
 
-// taskFilterConds 把 TaskFilter 的三个过滤维度编译成 WHERE 片段与参数。
+// taskFilterConds 把 TaskFilter 的状态 / 提交人 / Runner / 关键字过滤编译成 WHERE 片段与参数。
 // exclude 指定"本次不计入"的维度（facets 按维度独立计数：其它维度生效、自己不生效），
 // 取值 "" | "status" | "submitter" | "runner"。
 //
@@ -133,9 +133,9 @@ func (r *TaskRepo) List(ctx context.Context, tx pgx.Tx, f TaskFilter) ([]Task, s
 	return out, next, nil
 }
 
-// Count 用与 List 完全相同的过滤口径做 SELECT count(*)（offset 分页的 total，D-61）。
+// Count 用与 List 完全相同的过滤条件（含 q）做 SELECT count(*)（offset 分页的 total，D-61）。
 // f.Cursor 不参与计数：total 是"满足过滤条件的总条数"，与游标翻页无关。
-// 软删除/状态口径与 taskFilterConds（即 List）完全一致。
+// 软删除/状态/关键字匹配规则与 taskFilterConds（即 List）完全一致。
 func (r *TaskRepo) Count(ctx context.Context, tx pgx.Tx, f TaskFilter) (int, error) {
 	where, args := taskFilterConds(f, "")
 	q := `SELECT count(*) FROM tasks t`
