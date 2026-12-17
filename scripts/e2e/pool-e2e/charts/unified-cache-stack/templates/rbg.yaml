@@ -1,0 +1,35 @@
+{{- /*
+RoleBasedGroup（workloads.x-k8s.io/v1alpha2，sgl-project/rbg）声明：
+- 最新 Genet（Stack v3）的 endpoint 就绪判定除了 API Service Ready Endpoints，还要求同名
+  RoleBasedGroup 的 status.observedGeneration >= metadata.generation 且 Ready=True。
+- 本 E2E 里真实工作负载由上面的 Deployment 承载（我们不是在测 RBG 控制器），所以 RBG 对象只做
+  契约声明：metadata.name = release 名、spec.roles 与 Deployment 同构，并带同一份 Pod 模板
+  （Genet post-renderer 会校验 RBG 里每个 role 的 pod 模板与独占池放置规则）。
+- RBG CRD 由 scripts/e2e/pool-e2e/scripts/05-rbg-crd.ps1 安装；不装 RBG 控制器时对象保持 inert，
+  由 06-fake-rbg-status.ps1 在 Pod Ready 后回填 status（等价于最小 readiness shim）。
+*/ -}}
+{{- $root := . -}}
+apiVersion: workloads.x-k8s.io/v1alpha2
+kind: RoleBasedGroup
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: unified-cache-stack
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    helm-release-name: {{ .Release.Name }}
+spec:
+  roles:
+{{- range $role := .Values.roles }}
+    # replicas: 0 —— 真实工作负载已由上面的 Deployment 承载。RBG 只用于满足 Genet 的 endpoint
+    # readiness 契约（同名 RBG + Ready 条件）。若这里用非 0 replicas，Genet 的
+    # MeasureQueueResources 会把 RBG 模板里的 Pod/加速卡再计一遍（与 Deployment 重复），
+    # 导致 QueueService 的 reservedGPUs/reservedPods 翻倍、release 永久停在 queued。
+    # RBG CRD 的 replicas minimum 为 0；副本为 0 的模板仍会经过 Genet post-renderer 的放置校验。
+    - name: {{ $role.name }}
+      replicas: 0
+      standalonePattern:
+        template:
+{{ include "pool-e2e.podTemplate" (dict "root" $root "role" $role) | nindent 10 }}
+{{- end }}

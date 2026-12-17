@@ -1,0 +1,7 @@
+NAME               GENERATION   OBSERVED   READY
+e2e-a910-v1        2            2          True
+e2e-a910-v2        2            2          True
+e2e-a910c-v1       2            2          True
+e2e-a950-blocked   1            <none>     <none>
+e2e-a950-v1        2            2          True
+e2e-gpu-v1         2            2          True

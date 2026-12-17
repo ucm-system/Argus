@@ -1,0 +1,18 @@
+# e2e release values（通过最新 Genet OpenAPI POST /api/open/helm/uc-packages/stack/releases 提交）
+roles:
+  - name: api
+    replicas: 2
+    podsPerInstance: 1
+    image: e2e-nginx:1.0
+    containerPort: 80
+    acceleratorResource: huawei.com/Ascend910
+    acceleratorCount: 3
+    nodeSelector:
+      e2e.argus.io/fake-device: ascend910
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi

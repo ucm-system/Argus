@@ -1,0 +1,178 @@
+# Argus · 多节点池 E2E 的假加速卡设备插件（4 个 DaemonSet，每个 worker 只跑一种卡型）
+#
+# 部署（镜像构建并导入新 kind 后）：
+#   kubectl --context kind-argus-pool-e2e apply -f scripts/e2e/pool-e2e/fake-device-plugin/manifests/fake-device-plugin.yaml
+#
+# 设计：
+# - 每个 DaemonSet 用 nodeSelector e2e.argus.io/fake-device=<type> 固定到对应 worker；
+#   一个节点只运行一种卡型的插件（kubelet 不允许两个插件广告同名资源）。
+# - 插件以 root 运行，只挂 hostPath /var/lib/kubelet/device-plugins（unix socket 目录），
+#   非 privileged、无 API 权限（不挂 SA token）。
+# - 插件启动后向 kubelet.sock 注册 v1beta1，随后 ListAndWatch 广告 8 个健康设备。
+# - 资源规格与 kind-config.template.yaml 的节点标签一一对应。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fake-device
+  labels:
+    app.kubernetes.io/part-of: argus-pool-e2e
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fake-device-ascend910
+  namespace: fake-device
+  labels: { app: fake-device-ascend910 }
+spec:
+  selector:
+    matchLabels: { app: fake-device-ascend910 }
+  template:
+    metadata:
+      labels: { app: fake-device-ascend910 }
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        e2e.argus.io/fake-device: ascend910
+      tolerations:
+        - key: genet.io/non-shared-pool
+          operator: Exists
+      containers:
+        - name: plugin
+          image: argus-fake-device-plugin:dev
+          imagePullPolicy: IfNotPresent
+          args: ["--resource=huawei.com/Ascend910", "--device-type=ascend910", "--count=8"]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+      volumes:
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fake-device-ascend910c
+  namespace: fake-device
+  labels: { app: fake-device-ascend910c }
+spec:
+  selector:
+    matchLabels: { app: fake-device-ascend910c }
+  template:
+    metadata:
+      labels: { app: fake-device-ascend910c }
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        e2e.argus.io/fake-device: ascend910c
+      tolerations:
+        - key: genet.io/non-shared-pool
+          operator: Exists
+      containers:
+        - name: plugin
+          image: argus-fake-device-plugin:dev
+          imagePullPolicy: IfNotPresent
+          args: ["--resource=huawei.com/Ascend910C", "--device-type=ascend910c", "--count=8"]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+      volumes:
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fake-device-ascend950
+  namespace: fake-device
+  labels: { app: fake-device-ascend950 }
+spec:
+  selector:
+    matchLabels: { app: fake-device-ascend950 }
+  template:
+    metadata:
+      labels: { app: fake-device-ascend950 }
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        e2e.argus.io/fake-device: ascend950
+      tolerations:
+        - key: genet.io/non-shared-pool
+          operator: Exists
+      containers:
+        - name: plugin
+          image: argus-fake-device-plugin:dev
+          imagePullPolicy: IfNotPresent
+          args: ["--resource=huawei.com/Ascend950", "--device-type=ascend950", "--count=8"]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+      volumes:
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fake-device-nvidia-gpu
+  namespace: fake-device
+  labels: { app: fake-device-nvidia-gpu }
+spec:
+  selector:
+    matchLabels: { app: fake-device-nvidia-gpu }
+  template:
+    metadata:
+      labels: { app: fake-device-nvidia-gpu }
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        e2e.argus.io/fake-device: nvidia-gpu
+      tolerations:
+        - key: genet.io/non-shared-pool
+          operator: Exists
+      containers:
+        - name: plugin
+          image: argus-fake-device-plugin:dev
+          imagePullPolicy: IfNotPresent
+          args: ["--resource=nvidia.com/gpu", "--device-type=nvidia-gpu", "--count=8"]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+      volumes:
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory

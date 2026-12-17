@@ -293,7 +293,7 @@ test('未知阶段兜底：缺 phase / waiting / node 时保留粗粒度文案�
   await expect(card.getByTestId('deploy-wait-title')).toHaveText('Pod 已创建，等待调度', { timeout: 15_000 })
   await expect(card.getByTestId('deploy-wait-pod-row')).toHaveAttribute('data-pod-state', 'unknown')
   await expect(card.getByTestId('deploy-wait-pod-row')).toContainText('尚未就绪，节点尚未上报')
-  await expect(card.getByTestId('deploy-wait-pod-summary')).toContainText('节点未上报 1')
+  await expect(card.getByTestId('deploy-wait-pod-summary')).toContainText('节点未知 1')
   await expect(card).not.toContainText('拉取镜像')
   await expect(card).not.toContainText('加载模型')
 

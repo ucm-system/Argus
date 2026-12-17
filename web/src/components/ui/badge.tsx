@@ -25,8 +25,9 @@ const DOT: Record<Tone, string> = {
 }
 
 const ATTENTION: Record<'warn' | 'err', { icon: typeof X; className: string }> = {
-  warn: { icon: Clock3, className: 'border-warn/20 bg-warn-chip text-warn-text' },
-  err: { icon: X, className: 'border-danger/20 bg-danger-chip text-danger-text' },
+  // 注意态用最浅的一档语义底（weak）+ 同色发丝描边：比 100 号色块轻，仍然一眼能认出"要看一眼"
+  warn: { icon: Clock3, className: 'border-warn/25 bg-warn-weak text-warn-text' },
+  err: { icon: X, className: 'border-danger/25 bg-danger-weak text-danger-text' },
 }
 
 export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
@@ -55,7 +56,7 @@ export function Badge({ tone = 'muted', className, children, ...rest }: BadgePro
   }
   return (
     <span
-      className={cn('inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-fg', className)}
+      className={cn('inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs leading-5 text-fg', className)}
       data-tone={tone}
       {...rest}
     >
@@ -81,7 +82,7 @@ export function Tag({ mono = false, className, children, ...rest }: TagProps) {
     <span
       className={cn(
         'inline-flex h-5 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-sm px-1.5 text-2xs leading-none text-fg-3',
-        'border border-line/70 bg-surface-2',
+        'border border-line-soft bg-surface-2',
         mono && 'font-mono',
         className,
       )}

@@ -2,8 +2,6 @@ import { Link, useLocation } from 'react-router-dom'
 import { ChevronRight, Search } from 'lucide-react'
 import { useCommandMenu } from '@/components/app/CommandMenu'
 import { UserMenu } from '@/components/app/UserMenu'
-import { Wordmark } from '@/components/app/Wordmark'
-import { Separator } from '@/components/ui/shadcn/separator'
 import { SidebarTrigger } from '@/components/ui/shadcn/sidebar'
 import { cn } from '@/lib/utils'
 
@@ -35,36 +33,25 @@ function titleFor(pathname: string): { title: string; sub: string } {
 }
 
 /**
- * 站点页头（shadcn `dashboard-01` 的 SiteHeader）：`sticky top-0`、h-14、`border-b border-border/60`。
+ * 站点页头（quiet precision 版，仍沿用 shadcn `dashboard-01` 的 SiteHeader 骨架）：
+ * `sticky top-0`、h-14、发丝下边界。它 `main` 的兄弟，常驻；`sticky` 只是兜底。
  *
- * 它是 `main`（全页唯一的滚动容器）的**兄弟节点**，页头在滚动容器之外，本来就常驻——`sticky top-0 z-20`
- * 是**兜底**（#263 B）：万一将来又有哪个子孙把祖先滚起来（外壳现在是 `overflow-clip`，滚不动），
- * 页头仍然钉在最近滚动视口的顶部，不会像 v0.11.4 那样永久消失、只能刷新。
- * 今天它是惰性的（没有可滚祖先），不影响任何布局。
- *
- * 左起：侧栏折叠按钮（移动端就是汉堡，点开 sheet）→ 面包屑（当前页名）；**不显示页面副标题**（用户 2026-11-09：
- * "集群忙不忙、谁在排队……"这类副标题是自说自话，删掉；面包屑本身就够说明在哪一页）；
- * 右端：命令面板入口（Ctrl/⌘+K，窄屏只留图标）→「新建 Task」（概览 / 提交 / Task 详情页不放，这些页自己有主行动）→ 用户菜单
- * （角色徽章 / 刷新登录状态 / dev 身份切换都还在 UserMenu 里）。
- * 折叠按钮的 `aria-label` 与移动端 sheet 的标题/描述由 sidebar 组件自己兜住。
+ * 左起：侧栏折叠按钮（移动端就是汉堡，点开 sheet）→ 面包屑（`Argus › 当前页`，唯一的 h1）。
+ * 移动端不再塞品牌字标：品牌在侧栏抽屉里，面包屑的当前页名因此有完整宽度（此前 390px 宽时
+ * 标题会被字标挤没）。右端：命令面板入口（lg 起是一枚带「搜索 + Ctrl K」的输入框样式按钮，
+ * 更窄时收成 32px 图标）→ 用户菜单。「新建 Task」不在顶栏（页面自己的主操作不被抢）。
  */
 export function SiteHeader() {
   const { pathname } = useLocation()
   const { title } = titleFor(pathname)
   const commandMenu = useCommandMenu()
   return (
-    <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2.5 border-b border-border/60 bg-background px-4">
-      <SidebarTrigger />
-      {/* 移动端侧栏在 sheet 里，页头留一个品牌入口（≥md 时品牌在侧栏顶部，这里隐藏） */}
-      <Link to="/" aria-label="Argus 首页" className="flex shrink-0 items-center md:hidden">
-        <Wordmark height={20} />
-      </Link>
-      <Separator orientation="vertical" className="hidden h-4 md:block" />
-
-      <nav aria-label="面包屑" className="min-w-0">
+    <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b border-line-soft bg-background px-3 sm:gap-2.5 sm:px-4">
+      <SidebarTrigger className="-ml-0.5" />
+      <nav aria-label="面包屑" className="min-w-0 flex-1">
         <ol className="flex min-w-0 items-center gap-1.5 text-sm">
           <li className="hidden shrink-0 sm:block">
-            <Link to="/" className="text-fg-3 transition-colors hover:text-fg">
+            <Link to="/" className="rounded-sm text-fg-3 transition-colors duration-150 hover:text-fg">
               Argus
             </Link>
           </li>
@@ -73,17 +60,16 @@ export function SiteHeader() {
           </li>
           <li className="min-w-0">
             {/* 页头保留唯一的 h1（当前页名）：面包屑的最后一段就是页面标题 */}
-            <h1 aria-current="page" className="truncate text-sm font-medium text-fg">
+            <h1 aria-current="page" className="truncate text-sm font-medium leading-5 text-fg">
               {title}
             </h1>
           </li>
         </ol>
       </nav>
 
-      <div className="ml-auto flex shrink-0 items-center gap-2">
-        {/* 命令面板（Ctrl/⌘+K）：图标按钮 + aria-label；不放第二颗「新建 Task」——
-            侧栏「提交 Task」与命令面板已经覆盖，顶栏的蓝色按钮会在管理台 / Runner 目录这些页
-            抢走页内自己的主操作（识图审计：一屏两颗实心蓝）。 */}
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {/* 命令面板（Ctrl/⌘+K）：宽屏显示出搜索框的样子（可发现），窄屏收成图标；aria-label 不变。
+            不放第二颗「新建 Task」——顶栏的蓝色按钮会在管理台 / Runner 目录这些页抢走页内主操作。 */}
         <button
           type="button"
           data-testid="command-menu-trigger"
@@ -91,12 +77,18 @@ export function SiteHeader() {
           title="命令面板（Ctrl+K）"
           onClick={() => commandMenu?.open()}
           className={cn(
-            'inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-fg-3 shadow-xs',
-            'transition-colors duration-150 hover:bg-line-soft hover:text-fg',
+            'inline-flex h-8 w-8 shrink-0 items-center justify-center gap-2 rounded-md border border-line bg-surface text-fg-3 shadow-xs',
+            /* 展开成输入框样式只在 ≥1024：更窄时右侧还有用户菜单，展开会把面包屑挤没 */
+            'lg:w-56 lg:justify-start lg:px-2.5 xl:w-64',
+            'transition-colors duration-150 hover:border-line-strong hover:bg-surface-2 hover:text-fg',
             'outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
           )}
         >
-          <Search className="size-4" aria-hidden />
+          <Search className="size-4 shrink-0" aria-hidden />
+          <span className="hidden text-xs lg:inline">搜索</span>
+          <kbd className="ml-auto hidden h-5 items-center rounded-sm border border-line-soft bg-surface-2 px-1.5 font-mono text-2xs leading-none text-fg-3 lg:inline-flex">
+            Ctrl K
+          </kbd>
         </button>
         <UserMenu />
       </div>

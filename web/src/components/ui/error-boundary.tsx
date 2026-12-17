@@ -47,7 +47,7 @@ export class ErrorBoundary extends Component<
       <div
         role="alert"
         data-testid="render-error-boundary"
-        className="flex flex-col gap-3 rounded-lg border border-danger/25 bg-danger-weak px-5 py-4"
+        className="flex flex-col gap-3 rounded-xl border border-danger/25 bg-danger-weak px-5 py-4"
       >
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-medium text-fg">页面渲染出错</span>

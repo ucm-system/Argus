@@ -16,9 +16,9 @@ import { cn } from '@/lib/utils'
  *  - 焦点 `border-ring + ring-[3px] ring-ring/50`；禁用 `opacity-50`；无效 `border-danger + ring-danger/20`。
  */
 const FIELD =
-  'w-full min-w-0 rounded-md border border-line bg-transparent px-3 py-1 text-sm text-fg shadow-xs ' +
+  'w-full min-w-0 rounded-md border border-line bg-transparent px-3 py-1 text-sm text-fg caret-primary shadow-xs ' +
   'placeholder:text-fg-3 transition-[color,box-shadow,border-color] duration-150 ease-out ' +
-  'outline-none hover:border-line-strong ' +
+  'outline-none hover:border-line-strong focus-visible:hover:border-ring ' +
   'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ' +
   'disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 ' +
   'aria-[invalid=true]:border-danger aria-[invalid=true]:ring-[3px] aria-[invalid=true]:ring-danger/20'
@@ -46,7 +46,7 @@ export function Select({ className, children, ...rest }: SelectHTMLAttributes<HT
 
 export function Label({ className, children, ...rest }: LabelHTMLAttributes<HTMLLabelElement>) {
   return (
-    <label className={cn('block text-xs font-medium text-fg-2', className)} {...rest}>
+    <label className={cn('block text-xs font-medium leading-5 text-fg-2', className)} {...rest}>
       {children}
     </label>
   )

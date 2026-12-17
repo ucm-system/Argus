@@ -1,0 +1,236 @@
+跳到主内容
+Task
+Task 列表
+集群概览
+提交 Task
+能力
+Runner 目录
+部署 YAML 库
+管理
+管理台
+文档
+API
+GitHub
+切换侧栏
+Argus
+集群概览
+搜索
+Ctrl K
+dev
+admin
+资源池
+
+Genet正常
+集群正常
+
+更新于 14:56:01
+池节点
+独占池
+6/6 就绪
+卡片
+矩阵
+搜索节点
+就绪状态
+全部状态
+已就绪
+未就绪
+排序
+名称
+利用率从高到低
+空闲卡从少到多
+空闲卡从多到少
+显示 6 / 6 个节点
+空闲
+已占用
+不可用
+argus-pool-e2e-worker
+已就绪
+172.18.0.3
+独占池
+50%
+CPU
+27.9 核已用 0.1 核 / 28 核
+内存
+15.3 GiB已用 128 MiB / 15.4 GiB
+Ascend910
+持有者
+genet-infer/e2e-a910-v2-api-7d569777bd-7zt4x
+×4
+argus-pool-e2e-worker2
+已就绪
+172.18.0.9
+独占池
+38%
+CPU
+27.9 核已用 0.1 核 / 28 核
+内存
+15.3 GiB已用 128 MiB / 15.4 GiB
+Ascend910
+持有者
+genet-infer/e2e-a910-v1-api-6997bb4d58-w99sc
+×3
+argus-pool-e2e-worker3
+已就绪
+172.18.0.2
+独占池
+38%
+CPU
+27.9 核已用 0.1 核 / 28 核
+内存
+15.3 GiB已用 128 MiB / 15.4 GiB
+Ascend910
+持有者
+genet-infer/e2e-a910-v1-api-6997bb4d58-9wbpm
+×3
+argus-pool-e2e-worker4
+已就绪
+172.18.0.4
+独占池
+50%
+CPU
+27.9 核已用 0.1 核 / 28 核
+内存
+15.3 GiB已用 128 MiB / 15.4 GiB
+Ascend910C
+持有者
+genet-infer/e2e-a910c-v1-api-68f4748d7d-dk8qz
+×4
+argus-pool-e2e-worker5
+已就绪
+172.18.0.7
+独占池
+50%
+CPU
+27.9 核已用 0.1 核 / 28 核
+内存
+15.3 GiB已用 128 MiB / 15.4 GiB
+Ascend950
+持有者
+genet-infer/e2e-a950-v1-api-694566dc9d-nx7jv
+×4
+argus-pool-e2e-worker6
+已就绪
+172.18.0.8
+独占池
+50%
+CPU
+27.8 核已用 0.2 核 / 28 核
+内存
+15.2 GiB已用 256 MiB / 15.4 GiB
+gpu
+持有者
+genet-infer/e2e-gpu-v1-api-8c59d9c58-6hrtj
+×2
+genet-infer/e2e-gpu-v1-api-8c59d9c58-jr2m7
+×2
+服务
+共 6 个 · 就绪 6 · 阻塞 1
+e2e-gpu-v1
+genet-infer
+外部
+deployed
+—
+Pod 2/2
+CPU
+0.2 核 / 168 核0%
+内存
+256 MiB / 92.6 GiB0%
+gpu
+×4 卡
+节点
+argus-pool-e2e-worker6
+2 个 Pod · 2 就绪 · 1 个节点
+e2e-a950-v1
+genet-infer
+外部
+deployed
+—
+Pod 1/1
+CPU
+0.1 核 / 168 核0%
+内存
+128 MiB / 92.6 GiB0%
+Ascend950
+×4 卡
+节点
+argus-pool-e2e-worker5
+1 个 Pod · 1 就绪 · 1 个节点
+e2e-a910c-v1
+genet-infer
+外部
+deployed
+—
+Pod 1/1
+CPU
+0.1 核 / 168 核0%
+内存
+128 MiB / 92.6 GiB0%
+Ascend910C
+×4 卡
+节点
+argus-pool-e2e-worker4
+1 个 Pod · 1 就绪 · 1 个节点
+e2e-a910-v2
+genet-infer
+外部
+deployed
+—
+Pod 1/1
+CPU
+0.1 核 / 168 核0%
+内存
+128 MiB / 92.6 GiB0%
+Ascend910
+×4 卡
+节点
+argus-pool-e2e-worker
+1 个 Pod · 1 就绪 · 1 个节点
+e2e-a910-v1
+genet-infer
+外部
+deployed
+—
+Pod 2/2
+CPU
+0.2 核 / 168 核0%
+内存
+256 MiB / 92.6 GiB0%
+Ascend910
+×6 卡
+节点
+argus-pool-e2e-worker2
+argus-pool-e2e-worker3
+2 个 Pod · 2 就绪 · 2 个节点
+e2e-a950-blocked
+genet-infer
+外部
+deployed
+—
+Pod 0/1
+未分类
+1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable
+集群
+
+更新于 14:56:01 · 1 个
+
+刷新
+名称	API Server	说明	连通性	最近检查
+cluster-01	https://kubernetes.default.svc	默认集群	
+未检查	—
+平台并发
+当前没有排队 · 已使用 0/20 个平台并发名额
+活跃
+0
+并发上限
+20
+剩余名额
+20
+服务占用
+0
+正在被 Task 使用的服务地址
+活跃 / 上限
+0/20
+排队中的 Runner
+共 0 个
+
+暂无排队。

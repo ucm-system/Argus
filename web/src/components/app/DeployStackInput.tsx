@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { Library, Maximize2, Minimize2, Wand2 } from 'lucide-react'
+import { Library, Maximize2, Minimize2 } from 'lucide-react'
 import type { Runner } from '@/api/types'
 import { DeployYamlInput } from '@/components/app/DeployYamlInput'
 import { DeployYamlLibraryPicker } from '@/components/app/DeployYamlLibraryPicker'
@@ -20,9 +20,10 @@ export type StackInputMode = 'structured' | 'raw'
  * 切换有解析护栏（原文解析失败 / 顶层不是映射 / `roles` 不是具名映射列表时禁止切入并提示），
  * 两种模式读写的是同一个 `deploy.input` 原文。
  *
- * 三个"从哪来"的入口都在工具栏上（不让人凭空手写）：
+ * "从哪来"的入口（不让人凭空手写）：
  *   - **从部署 YAML 库选择**（D-89）：平台沉淀的、已跑通的部署描述；
- *   - **填入示例**：`runner.yaml` 的 `placeholder`（实测跑通的那份 values）；
+ *   - **填入示例**：`runner.yaml` 的 `placeholder`（实测跑通的那份 values）——按钮由提交页的
+ *     服务来源行统一提供（只出现一次，不在编辑器工具栏里重复）；
  *   - 结构化模式里的「怎么填」面板 + 字段示例值：同样来自 `runner.yaml` 的 `description` / `placeholder`。
  *
  * 展开时只保留弹窗内一份编辑器（工具栏也搬进弹窗，否则会被遮罩挡住点不到）。
@@ -73,20 +74,6 @@ export function DeployStackInput({
     setMode(next)
   }
 
-  const fillExample = () => {
-    const placeholder = runner?.placeholder
-    if (!placeholder) return
-    const previous = value
-    onChange(placeholder)
-    toast({
-      title: '已填入示例',
-      description: '来自 runner.yaml 的实测 values，可继续修改',
-      tone: 'ok',
-      durationMs: 7000,
-      action: previous.trim() ? { label: '撤销', onClick: () => onChange(previous) } : undefined,
-    })
-  }
-
   const closeDialog = () => {
     setExpanded(false)
     window.requestAnimationFrame(() => {
@@ -118,17 +105,6 @@ export function DeployStackInput({
         >
           从部署 YAML 库选择
         </Button>
-        {runner?.placeholder ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<Wand2 className="size-3" aria-hidden />}
-            data-testid={`${prefix}deploy-stack-fill-example`}
-            onClick={fillExample}
-          >
-            填入示例
-          </Button>
-        ) : null}
         {mode === 'structured' ? (
           <Button
             size="sm"

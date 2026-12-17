@@ -8,34 +8,24 @@ import { WaitingReasonTag } from '@/components/app/StatusBadge'
 import { runnerStatusMeta } from '@/lib/status'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardBody, CardHeader } from '@/components/ui/card'
+import { Card, CardHeader } from '@/components/ui/card'
 import { TableSkeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { useAsync } from '@/hooks/useAsync'
 import { useInterval } from '@/hooks/useInterval'
-import { cn, formatClock, formatDuration, formatRelative } from '@/lib/utils'
+import { cn, formatClock, formatRelative } from '@/lib/utils'
 
 /**
- * 集群与队列：只回答「卡在队列还是卡在平台槽位」（design/impl/web-and-delivery §2.2，viewer 可读）。
+ * 集群概览：资源池（池节点 → 服务）在上，集群连通性与平台并发在下。
  *
- * 页顶先给一行**结论**（由 queue 数据推导：有排队 → 排队原因 + 槽位余量；无排队 → 水位正常），
- * 再按"从集群到单个 runner"给四段证据：集群连通性 → 平台槽位 → Volcano 队列 → 排队中的 runner。
- * 整页是水位快照，每 30 秒自动重拉（页面不可见时不打），页头能手动刷新。
- * 只读 / 只读快照这类模式声明不说——viewer 本来就只能看，说了也指不了哪里。
+ * 资源池的调度队列、设备水位与阻塞不再出现在本页（阻塞下沉到服务抽屉 / Task 详情）。
+ * 「集群」一张卡内按顺序给出：集群连通性 → 平台并发名额（活跃 / 上限 / 剩余 / 服务占用 + 服务地址）
+ * → 排队中的 Runner。调度队列（Volcano）不再展示；queue-status 只用于并发名额与排队 Runner。
+ * 整页是水位快照，每 30 秒自动重拉（页面不可见时不打），卡头的「刷新」同时刷新资源池与本卡。
  */
 
 const POLL_MS = 30_000
-
-function volcanoUnavailableText(detail: string | null | undefined): string {
-  switch (detail) {
-    case 'crd_missing': return '集群未安装或未启用 Volcano，无法查看调度队列。'
-    case 'rbac_forbidden': return '当前账号没有读取 Volcano 队列的权限，请联系管理员开通。'
-    case 'scheduler_unavailable': return 'Volcano 调度器暂时不可用，请稍后刷新。'
-    case 'disabled': return '当前环境未启用 Volcano 队列观测。'
-    default: return '暂时无法读取 Volcano 队列，请稍后刷新。'
-  }
-}
 
 function UsageBar({ used, total }: { used: number; total: number }) {
   const ratio = total > 0 ? Math.min(1, used / total) : 0
@@ -94,8 +84,8 @@ export function ClustersPage() {
     const [clusters, queue] = await Promise.all([api.listClusters(), api.getQueueStatus()])
     return { clusters, queue }
   }, [])
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
   const [poolRefreshKey, setPoolRefreshKey] = useState(0)
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
 
   useEffect(() => {
     if (data.data) setUpdatedAt(new Date())
@@ -112,9 +102,8 @@ export function ClustersPage() {
   const queue: QueueStatus | null = data.data?.queue ?? null
   const slots = queue?.slots
   const waiting = queue?.waiting
-  const volcano = queue?.volcano
 
-  /* 页顶结论：一句话回答"卡在哪"——这是这一页存在的目的（§2.2） */
+  /* 集群卡里的结论：一句话回答「卡在排队还是卡在并发名额」——不再在页顶重复一遍 */
   const waitingTotal = waiting?.total ?? 0
   const slotsFull = slots != null && slots.available === 0
   const verdictLine =
@@ -124,34 +113,33 @@ export function ClustersPage() {
         ? `当前没有排队 · 已使用 ${slots.active}/${slots.concurrency_max} 个平台并发名额`
         : null
   const verdictTone: 'warn' | 'ok' | null = waitingTotal > 0 ? 'warn' : slots ? 'ok' : null
+  const waitingRunners = waiting?.runners ?? []
 
   return (
     <>
       {data.error ? <ErrorState error={data.error} onRetry={data.reload} /> : null}
 
-      {/* 资源池：CPU / 内存 / 加速卡、Volcano 队列、服务与阻塞；独立页面展开查看，不折叠。 */}
+      {/* 资源池：池节点 → 服务；重组件（节点详情 / 矩阵 / 服务详情）按需懒加载。 */}
       <PoolPanel refreshKey={poolRefreshKey} />
 
-      {/* 结论行：色点 + 一句话 + 去排队列表的链接；不染底不描边 */}
-      {verdictLine && verdictTone ? (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-l-[3px] py-0.5 pl-3" data-testid="queue-verdict">
-          <span
-            className={cn(
-              'inline-flex items-center gap-1.5 text-sm font-medium',
-              verdictTone === 'warn' ? 'text-warn-text' : 'text-success-text',
-            )}
-          >
-            <span className={cn('size-1.5 rounded-full', verdictTone === 'warn' ? 'bg-warn' : 'bg-success')} aria-hidden />
-            {verdictLine}
-          </span>
-        </div>
-      ) : null}
-      {updatedAt ? (
-        <p className="-mt-2 text-right text-2xs tabular-nums text-fg-3">更新于 {formatClock(updatedAt.toISOString())}</p>
-      ) : null}
+      <Card data-testid="cluster-panel">
+        <CardHeader
+          title="集群"
+          sub={updatedAt ? `更新于 ${formatClock(updatedAt.toISOString())} · ${clusters.length} 个` : `${clusters.length} 个`}
+          actions={
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<RefreshCw className="size-3.5" aria-hidden />}
+              aria-label="刷新集群与排队"
+              data-testid="clusters-refresh"
+              onClick={refreshAll}
+            >
+              刷新
+            </Button>
+          }
+        />
 
-      <Card>
-        <CardHeader title="集群" sub={`${clusters.length} 个`} />
         {data.loading && clusters.length === 0 ? (
           <TableSkeleton rows={2} cols={5} />
         ) : clusters.length === 0 ? (
@@ -193,25 +181,29 @@ export function ClustersPage() {
             </Table>
           </TableWrap>
         )}
-      </Card>
 
-      <Card>
-        <CardHeader
-          title="平台并发名额"
-          actions={
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<RefreshCw className="size-3.5" aria-hidden />}
-              aria-label="刷新集群与队列"
-              data-testid="clusters-refresh"
-              onClick={refreshAll}
-            >
-              刷新
-            </Button>
-          }
-        />
-        <CardBody className="flex flex-col gap-4">
+        {/* 平台并发：与集群连通性同一张卡；Volcano 队列不再展示（queue-status 的 volcano 字段忽略）。 */}
+        <section
+          aria-label="平台并发"
+          data-testid="platform-concurrency"
+          className="flex flex-col gap-4 border-t border-line-soft px-5 py-5 sm:px-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+            <h3 className="text-sm font-semibold text-fg">平台并发</h3>
+            {verdictLine && verdictTone ? (
+              <span
+                data-testid="queue-verdict"
+                className={cn(
+                  'inline-flex items-center gap-1.5 text-xs font-medium',
+                  verdictTone === 'warn' ? 'text-warn-text' : 'text-success-text',
+                )}
+              >
+                <span className={cn('size-1.5 shrink-0 rounded-full', verdictTone === 'warn' ? 'bg-warn' : 'bg-success')} aria-hidden />
+                {verdictLine}
+              </span>
+            ) : null}
+          </div>
+
           {data.loading && !slots ? (
             <TableSkeleton rows={1} cols={4} />
           ) : slots ? (
@@ -262,72 +254,23 @@ export function ClustersPage() {
               </Table>
             </TableWrap>
           ) : null}
-        </CardBody>
-      </Card>
+        </section>
 
-      <Card>
-        <CardHeader
-          title="调度队列（Volcano）"
-          sub={volcano?.available ? undefined : '暂时无法读取队列数据'}
-          actions={volcano?.stale ? <Badge tone="warn">不是最新数据</Badge> : null}
-        />
-        {!volcano ? null : !volcano.available ? (
-          // 契约：available=false 时 queues 恒为 []，平台不回放历史数字 ——
-          // 所以这里**不能**渲染成「0 排队 / 无排队」，只给降级说明。
-          <CardBody className="flex flex-col gap-2">
-            <p className="text-xs leading-5 text-fg-2">{volcanoUnavailableText(volcano.detail)}</p>
-            {volcano.detail ? (
-              <details>
-                <summary className="w-fit cursor-pointer text-2xs text-fg-3 hover:text-fg-2">查看诊断信息</summary>
-                <p className="mt-1 font-mono text-2xs text-fg-3">诊断代码：{volcano.detail}</p>
-              </details>
-            ) : null}
-          </CardBody>
-        ) : (volcano.queues ?? []).length === 0 ? (
-          <EmptyState title="已成功读取，但没有登记任何队列" description="集群里还没有登记 Volcano 队列。" />
-        ) : (
-          <TableWrap>
-            <Table>
-              <THead>
-                <TR className="hover:bg-transparent">
-                  <TH>队列</TH>
-                  <TH>状态</TH>
-                  <TH>排队作业数</TH>
-                  <TH>最长等待</TH>
-                  <TH>主要原因</TH>
-                </TR>
-              </THead>
-              <TBody>
-                {(volcano.queues ?? []).map((item) => (
-                  <TR key={item.name}>
-                    <TD className="font-mono text-xs text-fg">{item.name}</TD>
-                    <TD>
-                      <Badge tone={item.state === 'Open' ? 'ok' : 'muted'}>{item.state ?? '—'}</Badge>
-                    </TD>
-                    <TD className="tabular-nums">{item.pending_jobs ?? 0}</TD>
-                    <TD className="whitespace-nowrap tabular-nums">{formatDuration(item.longest_wait_seconds)}</TD>
-                    <TD className="max-w-[26rem]">
-                      {/* 契约：reason 是 PodGroup conditions[-1].message 原文，不是枚举 —— 原样渲染，不翻译 */}
-                      {item.reason ? (
-                        <span className="block break-all font-mono text-xs leading-5 text-fg-2" title={item.reason}>
-                          {item.reason}
-                        </span>
-                      ) : (
-                        <span className="text-fg-3">—</span>
-                      )}
-                    </TD>
-                  </TR>
-                ))}
-              </TBody>
-            </Table>
-          </TableWrap>
-        )}
-      </Card>
-
-      <Card>
-        <CardHeader title="排队中的 Runner" sub={waiting ? `共 ${waiting.total} 个` : undefined} />
-        <CardBody className="flex flex-col gap-3">
-          {(waiting?.runners ?? []).length === 0 ? (
+        {/* 排队中的 Runner：并入集群卡；不显示 seq，等待原因用统一中文标签。 */}
+        <section
+          aria-label="排队中的 Runner"
+          data-testid="waiting-runners"
+          className="flex flex-col gap-3 border-t border-line-soft px-5 py-5 sm:px-6"
+        >
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h3 className="text-sm font-semibold text-fg">排队中的 Runner</h3>
+            {waiting ? <span className="text-xs tabular-nums text-fg-3">共 {waiting.total} 个</span> : null}
+          </div>
+          {data.loading && !waiting ? (
+            <TableSkeleton rows={1} cols={4} />
+          ) : !waiting ? (
+            <p className="text-xs text-fg-3">暂无排队数据。</p>
+          ) : waitingRunners.length === 0 ? (
             <p className="text-xs text-fg-3">暂无排队。</p>
           ) : (
             <TableWrap>
@@ -341,7 +284,7 @@ export function ClustersPage() {
                   </TR>
                 </THead>
                 <TBody>
-                  {(waiting?.runners ?? []).map((runner) => (
+                  {waitingRunners.map((runner) => (
                     <TR key={`${runner.task_id}:${runner.attempt_no}:${runner.seq}`}>
                       <TD className="text-fg">{runner.name}</TD>
                       <TD className="font-mono text-xs">
@@ -359,7 +302,7 @@ export function ClustersPage() {
               </Table>
             </TableWrap>
           )}
-        </CardBody>
+        </section>
       </Card>
     </>
   )

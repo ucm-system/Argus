@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, Search } from 'lucide-react'
 import { api } from '@/api'
 import type { Runner, RunnerRole } from '@/api/types'
 import { RunnerDrawer } from '@/components/app/RunnerDrawer'
+import { PageHeader } from '@/components/app/PageHeader'
 import { RUNNER_FAILURE_LABEL, RUNNER_ROLE_LABEL } from '@/lib/roles'
-import { Badge } from '@/components/ui/badge'
-import { Card, CardHeader } from '@/components/ui/card'
+import { Badge, Tag } from '@/components/ui/badge'
+import { Card } from '@/components/ui/card'
 import { Segmented } from '@/components/ui/segmented'
 import { TableSkeleton } from '@/components/ui/skeleton'
 import { Input } from '@/components/ui/input'
@@ -28,14 +29,14 @@ function compareVersion(a: string, b: string): number {
 }
 
 /**
- * 角色徽章配色（用户 2026-11-11：deploy 也是 runner，目录里按角色一眼分清）：
- * deploy=info（服务来源卡的可选项）、clean=warn（自动注入）、pre_check=primary、test=muted。
+ * 角色是元信息（不是状态）：用弱底 Tag + 一颗语义色点，而不是状态徽章。
+ * 颜色只承担扫读锚点：deploy=蓝（服务来源）、clean=琥珀（自动注入）、pre_check=深蓝、test=中性。
  */
-const ROLE_TONE: Record<RunnerRole, 'primary' | 'info' | 'warn' | 'muted'> = {
-  deploy: 'info',
-  clean: 'warn',
-  pre_check: 'primary',
-  test: 'muted',
+const ROLE_DOT: Record<RunnerRole, string> = {
+  deploy: 'bg-primary',
+  clean: 'bg-warn',
+  pre_check: 'bg-primary',
+  test: 'bg-fg-4',
 }
 
 const ROLE_FILTERS: Array<{ value: 'all' | RunnerRole; label: string }> = [
@@ -110,31 +111,55 @@ export function RunnersPage() {
     )
   }, [allGroups, roleFilter, query])
   const retiredCount = allGroups.filter((group) => group.latest.retired).length
+  const availableCount = allGroups.length - retiredCount
+  const filtered = roleFilter !== 'all' || query.trim() !== ''
 
   return (
     <>
+      <PageHeader
+        title="Runner 目录"
+        meta={
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="runner-available-count"
+              className="inline-flex h-7 items-center gap-2 rounded-full border border-line bg-surface px-2.5 text-2xs text-fg-2 shadow-xs"
+            >
+              <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
+              <span className="tabular-nums">{filtered ? `${groups.length} 个匹配` : `${availableCount} 个可用`}</span>
+            </span>
+            {filtered ? (
+              <span className="text-2xs tabular-nums text-fg-3">共 {availableCount} 个可用</span>
+            ) : null}
+            {retiredCount > 0 ? (
+              <span className="text-2xs tabular-nums text-fg-3">{retiredCount} 个已退役</span>
+            ) : null}
+          </div>
+        }
+      />
       <Card>
-        <CardHeader
-          tone="primary"
-          title="已注册 Runner"
-          sub={
-            roleFilter !== 'all' || query
-              ? `${groups.length} 个匹配`
-              : `${allGroups.length - retiredCount} 个可用${retiredCount > 0 ? ` · ${retiredCount} 个已退役` : ''}`
-          }
-          actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <Input aria-label="搜索 Runner" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称或说明" className="w-48" />
-              <Segmented<'all' | RunnerRole>
-              ariaLabel="按角色筛选"
-              testId="runner-role-filter"
-              value={roleFilter}
-              onChange={setRoleFilter}
-              options={ROLE_FILTERS}
+        <div className="flex flex-col gap-2.5 border-b border-line-soft px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:px-5">
+          <div className="relative w-full min-w-0 sm:w-60">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-fg-3"
+              aria-hidden
             />
-            </div>
-          }
-        />
+            <Input
+              aria-label="搜索 Runner"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索名称或说明"
+              className="h-9 w-full pl-8"
+            />
+          </div>
+          <Segmented<'all' | RunnerRole>
+            ariaLabel="按角色筛选"
+            testId="runner-role-filter"
+            value={roleFilter}
+            onChange={setRoleFilter}
+            options={ROLE_FILTERS}
+          />
+          <span className="ml-auto hidden text-2xs text-fg-3 md:inline">按名称排序</span>
+        </div>
         {/* 刷新失败：保留已有列表，只加一条错误条（`useAsync` 出错不再清空 data） */}
         {runners.error ? (
           <div className="p-4">
@@ -158,7 +183,7 @@ export function RunnersPage() {
           )
         ) : (
           <TableWrap>
-            <Table>
+            <Table className="min-w-[56rem]">
               <THead>
                 <TR className="hover:bg-transparent">
                   <TH>Runner</TH>
@@ -194,7 +219,7 @@ export function RunnersPage() {
                           onClick={() => setOpenName(group.name)}
                           aria-label={`查看 ${runner.display_name || group.name} 详情`}
                           title={`查看 ${runner.display_name || group.name} 的参数与详情`}
-                          className="group block max-w-[18rem] text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                          className="group block max-w-[18rem] rounded-md text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                         >
                           <span className="flex items-center gap-1.5">
                             <span className="truncate text-sm font-medium leading-5 text-fg group-hover:text-primary-text group-hover:underline">
@@ -207,12 +232,12 @@ export function RunnersPage() {
                           </span>
                         </button>
                       </TD>
-                      <TD>
+                      <TD className="whitespace-nowrap">
                         {/* 版本号只是这一行的属性：不再做成按钮（键盘已有名称入口，行热区覆盖鼠标），
                             免得每行多一个 Tab 站；点它仍然冒泡到整行热区打开抽屉 */}
                         <span
                           data-testid="runner-version"
-                          className="inline-flex h-8 items-center font-mono text-xs text-fg-2"
+                          className="inline-flex h-8 items-center font-mono text-xs tabular-nums text-fg-2"
                         >
                           {runner.version}
                         </span>
@@ -233,11 +258,12 @@ export function RunnersPage() {
                         ) : null}
                       </TD>
                       <TD>
-                        <Badge tone={ROLE_TONE[runner.role]} data-testid="runner-role">
+                        <Tag data-testid="runner-role" className="gap-1.5 text-fg-2">
+                          <span className={cn('size-1.5 shrink-0 rounded-full', ROLE_DOT[runner.role])} aria-hidden />
                           {RUNNER_ROLE_LABEL[runner.role]}
-                        </Badge>
+                        </Tag>
                         {runner.clean_runner ? (
-                          <span className="ml-2 text-2xs text-fg-3" data-testid="runner-clean-pair">
+                          <span className="ml-2 whitespace-nowrap text-2xs text-fg-3" data-testid="runner-clean-pair">
                             clean: {runner.clean_runner}
                           </span>
                         ) : null}
@@ -264,7 +290,10 @@ export function RunnersPage() {
                               {old.retired ? <span className="ml-1.5 text-2xs text-warn-text">已退役</span> : null}
                             </TD>
                             <TD>
-                              <Badge tone={ROLE_TONE[old.role]}>{RUNNER_ROLE_LABEL[old.role]}</Badge>
+                              <Tag className="gap-1.5 text-fg-3">
+                                <span className={cn('size-1.5 shrink-0 rounded-full opacity-70', ROLE_DOT[old.role])} aria-hidden />
+                                {RUNNER_ROLE_LABEL[old.role]}
+                              </Tag>
                             </TD>
                             <TD className="text-xs text-fg-2">{RUNNER_FAILURE_LABEL[old.on_failure]}</TD>
                             <TD className="text-xs text-fg-2">{old.input_format}</TD>

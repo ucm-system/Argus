@@ -4,8 +4,9 @@ import { cn } from '@/lib/utils'
 /**
  * 表格（对齐 shadcn Table，见 docs/research/shadcn-visual-specs.md §2.3）：
  *  - 表头**不染底色**，靠 `h-10` 的高度与 `border-b` 分隔（原来那层灰底是"糙"的来源之一）；
- *  - 单元格 `px-3 py-2`（12/8），行高由 `text-sm` 撑到 ~40px；
- *  - 行 hover 用半透明的 `bg-muted/60`，深浅不跳；末行不画 border。
+ *  - 单元格 `px-4 py-2`（16/8），行高由 `text-sm` 撑到 ~40px（密集数据表不靠加高行距换"精致"）；
+ *  - 行 hover 用半透明的 `bg-surface-2/60`，深浅不跳；末行不画 border；
+ *  - 行分隔是 `line-soft` 发丝线，表头分隔用 `line` 重半档：表头与数据行的层级一眼可辨。
  * 偏离一处（有意）：表头字号用 `text-xs`(12) 而不是 shadcn 的 14——我们是 6+ 列的密集数据表，
  * 12px 表头 + 14px 正文的对比更清楚。见报告里的"没做到的部分"。
  */
@@ -29,7 +30,7 @@ export function TR({ className, ...rest }: HTMLAttributes<HTMLTableRowElement>) 
   return (
     <tr
       className={cn(
-        'border-b border-line-soft transition-colors duration-150 hover:bg-muted/60',
+        'border-b border-line-soft transition-colors duration-150 hover:bg-surface-2/60',
         className,
       )}
       {...rest}
@@ -42,7 +43,7 @@ export function TH({ className, ...rest }: ThHTMLAttributes<HTMLTableCellElement
     <th
       scope="col"
       className={cn(
-        'h-10 whitespace-nowrap px-4 text-left align-middle text-2xs font-medium text-fg-3',
+        'h-10 whitespace-nowrap px-4 text-left align-middle text-2xs font-medium tracking-[0.01em] text-fg-3',
         className,
       )}
       {...rest}
@@ -51,7 +52,7 @@ export function TH({ className, ...rest }: ThHTMLAttributes<HTMLTableCellElement
 }
 
 export function TD({ className, ...rest }: TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn('px-4 py-2 align-middle text-sm text-fg-2', className)} {...rest} />
+  return <td className={cn('px-4 py-2 align-middle text-sm tabular-nums text-fg-2', className)} {...rest} />
 }
 
 /** 空表提示（列表空态）：表格内一行占满宽度。 */

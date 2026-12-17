@@ -247,7 +247,7 @@ export function Combobox({
             if (anchorRef.current?.contains(event.target as Node)) event.preventDefault()
           }}
           className={cn(
-            'z-50 overflow-hidden rounded-md border border-line bg-surface text-fg shadow-overlay',
+            'z-50 overflow-hidden rounded-lg border border-line bg-surface text-fg shadow-overlay',
             'w-[var(--radix-popover-trigger-width)] min-w-[16rem] max-w-[calc(100vw-2rem)]',
             'data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
           )}
@@ -275,7 +275,7 @@ export function Combobox({
                   onMouseEnter={() => setActive(index)}
                   onClick={() => choose(option)}
                   className={cn(
-                    'flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-xs',
+                    'flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors duration-150',
                     index === active ? 'bg-surface-2 text-fg' : 'text-fg-2',
                   )}
                 >

@@ -120,3 +120,48 @@ func TestResourcesFromQueueAutoRecognizesAcceleratorModels(t *testing.T) {
 		}
 	}
 }
+
+// 新版 Genet physicalCapacity.memory 是整数 GiB（如 "92" 表示 92Gi），旧版是带单位的 Quantity；
+// 两种都必须换算成 bytes，不能把 "92" 当 92 字节（E2E 真实 Genet 回归）。
+func TestParsePhysicalResourceQuantityMemoryUnits(t *testing.T) {
+	cases := []struct {
+		key, raw string
+		want     int64
+		ok       bool
+	}{
+		{"memory", "92", 92 << 30, true},
+		{"memory", "1536Gi", 1536 << 30, true},
+		{"memory", "0", 0, true},
+		{"memory", "abc", 0, false},
+		{"memory", "-5", 0, false},
+		{"cpu", "168", 168000, true},
+		{"nvidia.com/gpu", "8", 8, true},
+	}
+	for _, c := range cases {
+		got, ok := ParsePhysicalResourceQuantity(c.key, c.raw)
+		if ok != c.ok || (ok && got != c.want) {
+			t.Errorf("ParsePhysicalResourceQuantity(%q, %q) = (%d, %v)，期望 (%d, %v)", c.key, c.raw, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestResourcesFromQueuePhysicalMemoryGiLabels(t *testing.T) {
+	q := &Queue{
+		PhysicalCapacity: QuantityMap{"cpu": "168", "memory": "92", "nvidia.com/gpu": "8"},
+		Allocated:        QuantityMap{"cpu": "700m", "memory": "896Mi", "nvidia.com/gpu": "4"},
+	}
+	rs, known := ResourcesFromQueue(q)
+	if !known || len(rs) != 3 {
+		t.Fatalf("ResourcesFromQueue = (%+v,%v)", rs, known)
+	}
+	byType := map[string]ResourceCount{}
+	for _, r := range rs {
+		byType[r.Type] = r
+	}
+	if mem := byType["memory"]; mem.Physical != 92<<30 || mem.Allocated != 896<<20 {
+		t.Fatalf("memory physical 应为 92GiB bytes、allocated 为 896MiB: %+v", mem)
+	}
+	if cpu := byType["cpu"]; cpu.Physical != 168000 || cpu.Allocated != 700 {
+		t.Fatalf("cpu physical 168 核应为 168000m、allocated 700m: %+v", cpu)
+	}
+}

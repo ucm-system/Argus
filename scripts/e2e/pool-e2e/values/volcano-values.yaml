@@ -1,0 +1,11 @@
+# Argus pool-e2e · Volcano Helm values overlay
+# 池 worker 会被 Genet 打上 genet.io/non-shared-pool:NoSchedule（独占池污点），
+# 控制面有 kind 默认的 node-role control-plane:NoSchedule；Volcano 自身组件需要容忍它们，
+# 否则 Pod 重建后会 Pending。
+default_tolerations:
+  - key: genet.io/non-shared-pool
+    operator: Exists
+    effect: NoSchedule
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule

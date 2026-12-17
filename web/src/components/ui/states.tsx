@@ -20,12 +20,17 @@ export function EmptyState({ title, description, action, icon, className, ...res
   return (
     <div className={cn('flex flex-col items-center justify-center gap-2 px-6 py-12 text-center', className)} {...rest}>
       {icon ? (
-        <span className="grid size-10 place-items-center rounded-full bg-surface-3 text-fg-3" aria-hidden>{icon}</span>
+        <span
+          className="mb-1 grid size-10 place-items-center rounded-xl border border-line-soft bg-surface-2 text-fg-3 [&_svg]:size-5"
+          aria-hidden
+        >
+          {icon}
+        </span>
       ) : (
         <img src="/argus-assistant.webp" alt="" aria-hidden className="mb-1 size-20 select-none object-contain" draggable={false} />
       )}
       <p className="text-sm font-medium text-fg-2">{title}</p>
-      {description ? <p className="max-w-md text-xs leading-[16px] text-fg-3">{description}</p> : null}
+      {description ? <p className="max-w-md text-xs leading-[19px] text-fg-3">{description}</p> : null}
       {action ? <div className="mt-2">{action}</div> : null}
     </div>
   )
@@ -55,7 +60,7 @@ export function ErrorState({ error, onRetry, className, compact = false }: Error
     <div
       role="alert"
       className={cn(
-        'flex flex-col gap-2 rounded-lg border px-4 py-3',
+        'flex flex-col gap-2 rounded-xl border px-4 py-3',
         forbidden ? 'border-warn/30 bg-warn-weak' : 'border-danger/25 bg-danger-weak',
         compact ? 'text-xs' : 'text-sm',
         className,
@@ -85,7 +90,7 @@ export function ErrorState({ error, onRetry, className, compact = false }: Error
       {detail && !compact ? (
         <details className="group">
           <summary className="cursor-pointer text-xs text-fg-3 hover:text-fg-2">查看 detail</summary>
-          <pre className="mt-1 max-h-48 overflow-auto rounded-sm bg-surface px-2 py-1.5 font-mono text-2xs leading-[16px] text-fg-2">
+          <pre className="mt-1.5 max-h-48 overflow-auto rounded-md border border-line-soft bg-surface px-2.5 py-2 font-mono text-2xs leading-[18px] text-fg-2">
             {detail}
           </pre>
         </details>

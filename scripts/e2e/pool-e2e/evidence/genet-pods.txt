@@ -1,0 +1,9 @@
+NAME                                  READY   STATUS    RESTARTS   AGE    IP            NODE                           NOMINATED NODE   READINESS GATES
+pod/genet-backend-7d6f4c4fcc-r598c    1/1     Running   0          125m   10.244.0.15   argus-pool-e2e-control-plane   <none>           <none>
+pod/genet-chartrepo-f84bc75cc-nrz78   1/1     Running   0          125m   10.244.0.14   argus-pool-e2e-control-plane   <none>           <none>
+
+NAME                                     READY   UP-TO-DATE   AVAILABLE   AGE    CONTAINERS         IMAGES                                                     SELECTOR
+deployment.apps/genet-backend            1/1     1            1           145m   backend            genet-backend:pool-e2e                                     app=genet-backend
+deployment.apps/genet-chartrepo          1/1     1            1           143m   nginx              nginx:alpine                                               app=genet-chartrepo
+deployment.apps/genet-frontend           0/0     0            0           145m   frontend           registry.dev.huawei.com/flash_stor/genet-frontend:0.6.17   app=genet-frontend
+deployment.apps/genet-webshell-gateway   0/0     0            0           145m   webshell-gateway   registry.dev.huawei.com/flash_stor/genet-backend:0.6.17    app=genet-webshell-gateway

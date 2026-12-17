@@ -1,0 +1,7 @@
+NAME                           READY   STATUS    RESTARTS   AGE    IP           NODE                     NOMINATED NODE   READINESS GATES
+fake-device-ascend910-27hwt    1/1     Running   0          149m   10.244.5.4   argus-pool-e2e-worker3   <none>           <none>
+fake-device-ascend910-9xnjz    1/1     Running   0          149m   10.244.6.4   argus-pool-e2e-worker2   <none>           <none>
+fake-device-ascend910-bj589    1/1     Running   0          149m   10.244.3.4   argus-pool-e2e-worker    <none>           <none>
+fake-device-ascend910c-5nhbn   1/1     Running   0          149m   10.244.1.4   argus-pool-e2e-worker4   <none>           <none>
+fake-device-ascend950-5hdb4    1/1     Running   0          149m   10.244.2.4   argus-pool-e2e-worker5   <none>           <none>
+fake-device-nvidia-gpu-cmqmj   1/1     Running   0          149m   10.244.4.4   argus-pool-e2e-worker6   <none>           <none>

@@ -106,8 +106,8 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
           className={cn(
             // 表头漏斗：命中区 24 → 28，外层再用 -m-1 p-1 把可点区域补到 32（不动表头行高）。
             // 默认色比装饰点深一档：它是控件不是点缀，静置态也要能认出来。
-            'ml-1 inline-flex size-8 shrink-0 items-center justify-center rounded-sm align-middle',
-            'outline-none transition-colors duration-150 hover:bg-line-soft',
+            'ml-1 inline-flex size-8 shrink-0 items-center justify-center rounded-md align-middle',
+            'outline-none transition-colors duration-150 hover:bg-surface-2',
             'focus-visible:ring-[3px] focus-visible:ring-ring/50',
             active ? 'text-primary' : 'text-fg-2',
           )}
@@ -127,7 +127,7 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
           sideOffset={4}
           align="start"
           className={cn(
-            'z-50 flex w-64 flex-col overflow-hidden rounded-md border border-line bg-surface text-fg shadow-overlay',
+            'z-50 flex w-64 flex-col overflow-hidden rounded-lg border border-line bg-surface text-fg shadow-overlay',
             'data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
             widthClass,
           )}
@@ -162,7 +162,7 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
                   <li key={bucket.value}>
                     <label
                       data-testid={`facet-option-${label}-${bucket.value}`}
-                      className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-xs hover:bg-line-soft"
+                      className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors duration-150 hover:bg-surface-2"
                     >
                       <input
                         type="checkbox"

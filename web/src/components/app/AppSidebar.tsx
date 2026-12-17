@@ -13,6 +13,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarSeparator,
   useSidebar,
 } from '@/components/ui/shadcn/sidebar'
 import { useIdentity } from '@/hooks/useIdentity'
@@ -121,15 +122,18 @@ export function AppSidebar() {
       <SidebarContent>
         <nav aria-label="主导航" className="flex min-h-0 flex-1 flex-col">
           {groups.map((group) => (
-            <SidebarGroup key={group.title}>
-              <SidebarGroupLabel>{group.title}</SidebarGroupLabel>
+            /* 分组之间一条发丝线 + 统一的组标签节奏：层级靠留白与线，不靠色块 */
+            <SidebarGroup key={group.title} className="border-t border-line-soft first:border-t-0">
+              <SidebarGroupLabel className="text-2xs font-medium tracking-[0.04em] text-fg-3">
+                {group.title}
+              </SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
                   {group.items.map((item) => {
                     const active = isItemActive(pathname, item)
                     return (
                       <SidebarMenuItem key={item.to}>
-                        <SidebarMenuButton asChild isActive={active} tooltip={item.label}>
+                        <SidebarMenuButton asChild isActive={active} tooltip={item.label} className="text-fg-2">
                           <Link to={item.to} aria-current={active ? 'page' : undefined}>
                             <item.icon aria-hidden />
                             <span>{item.label}</span>
@@ -145,6 +149,7 @@ export function AppSidebar() {
         </nav>
       </SidebarContent>
 
+      <SidebarSeparator className="mx-4 w-auto bg-line-soft" />
       <SidebarFooter>
         {/*
           底部入口（shadcn dashboard-01 侧栏 footer 的那种小字链接）：

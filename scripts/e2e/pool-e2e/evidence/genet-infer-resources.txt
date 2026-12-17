@@ -1,0 +1,50 @@
+Warning: v1 Endpoints is deprecated in v1.33+; use discovery.k8s.io/v1 EndpointSlice
+NAME                                        READY   STATUS    RESTARTS   AGE    IP           NODE                     NOMINATED NODE   READINESS GATES
+pod/e2e-a910-v1-api-6997bb4d58-9wbpm        1/1     Running   0          128m   10.244.5.8   argus-pool-e2e-worker3   <none>           <none>
+pod/e2e-a910-v1-api-6997bb4d58-w99sc        1/1     Running   0          128m   10.244.6.7   argus-pool-e2e-worker2   <none>           <none>
+pod/e2e-a910-v2-api-7d569777bd-7zt4x        1/1     Running   0          133m   10.244.3.7   argus-pool-e2e-worker    <none>           <none>
+pod/e2e-a910c-v1-api-68f4748d7d-dk8qz       1/1     Running   0          133m   10.244.1.7   argus-pool-e2e-worker4   <none>           <none>
+pod/e2e-a950-blocked-api-54bbb84f6b-296g6   0/1     Pending   0          133m   <none>       <none>                   <none>           <none>
+pod/e2e-a950-v1-api-694566dc9d-nx7jv        1/1     Running   0          133m   10.244.2.8   argus-pool-e2e-worker5   <none>           <none>
+pod/e2e-gpu-v1-api-8c59d9c58-6hrtj          1/1     Running   0          133m   10.244.4.8   argus-pool-e2e-worker6   <none>           <none>
+pod/e2e-gpu-v1-api-8c59d9c58-jr2m7          1/1     Running   0          133m   10.244.4.7   argus-pool-e2e-worker6   <none>           <none>
+
+NAME                                   READY   UP-TO-DATE   AVAILABLE   AGE    CONTAINERS   IMAGES          SELECTOR
+deployment.apps/e2e-a910-v1-api        2/2     2            2           135m   app          e2e-nginx:1.0   app.kubernetes.io/instance=e2e-a910-v1,uc-stack.io/service-role=api
+deployment.apps/e2e-a910-v2-api        1/1     1            1           133m   app          e2e-nginx:1.0   app.kubernetes.io/instance=e2e-a910-v2,uc-stack.io/service-role=api
+deployment.apps/e2e-a910c-v1-api       1/1     1            1           133m   app          e2e-nginx:1.0   app.kubernetes.io/instance=e2e-a910c-v1,uc-stack.io/service-role=api
+deployment.apps/e2e-a950-blocked-api   0/1     1            0           133m   app          e2e-nginx:1.0   app.kubernetes.io/instance=e2e-a950-blocked,uc-stack.io/service-role=api
+deployment.apps/e2e-a950-v1-api        1/1     1            1           133m   app          e2e-nginx:1.0   app.kubernetes.io/instance=e2e-a950-v1,uc-stack.io/service-role=api
+deployment.apps/e2e-gpu-v1-api         2/2     2            2           133m   app          e2e-nginx:1.0   app.kubernetes.io/instance=e2e-gpu-v1,uc-stack.io/service-role=api
+
+NAME                           TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)     AGE    SELECTOR
+service/e2e-a910-v1-api        ClusterIP   10.96.23.115    <none>        18080/TCP   135m   app.kubernetes.io/instance=e2e-a910-v1,uc-stack.io/service-role=api
+service/e2e-a910-v2-api        ClusterIP   10.96.201.161   <none>        18080/TCP   133m   app.kubernetes.io/instance=e2e-a910-v2,uc-stack.io/service-role=api
+service/e2e-a910c-v1-api       ClusterIP   10.96.121.100   <none>        18080/TCP   133m   app.kubernetes.io/instance=e2e-a910c-v1,uc-stack.io/service-role=api
+service/e2e-a950-blocked-api   ClusterIP   10.96.121.65    <none>        18080/TCP   133m   app.kubernetes.io/instance=e2e-a950-blocked,uc-stack.io/service-role=api
+service/e2e-a950-v1-api        ClusterIP   10.96.195.96    <none>        18080/TCP   133m   app.kubernetes.io/instance=e2e-a950-v1,uc-stack.io/service-role=api
+service/e2e-gpu-v1-api         ClusterIP   10.96.196.124   <none>        18080/TCP   133m   app.kubernetes.io/instance=e2e-gpu-v1,uc-stack.io/service-role=api
+
+NAME                             ENDPOINTS                     AGE
+endpoints/e2e-a910-v1-api        10.244.5.8:80,10.244.6.7:80   135m
+endpoints/e2e-a910-v2-api        10.244.3.7:80                 133m
+endpoints/e2e-a910c-v1-api       10.244.1.7:80                 133m
+endpoints/e2e-a950-blocked-api   <none>                        133m
+endpoints/e2e-a950-v1-api        10.244.2.8:80                 133m
+endpoints/e2e-gpu-v1-api         10.244.4.7:80,10.244.4.8:80   133m
+
+NAME                                                 STATUS    MINMEMBER   RUNNINGS   AGE    QUEUE
+podgroup.scheduling.volcano.sh/e2e-a910-v1-pg        Running   2           2          135m   genet-exclusive
+podgroup.scheduling.volcano.sh/e2e-a910-v2-pg        Running   1           1          133m   genet-exclusive
+podgroup.scheduling.volcano.sh/e2e-a910c-v1-pg       Running   1           1          133m   genet-exclusive
+podgroup.scheduling.volcano.sh/e2e-a950-blocked-pg   Inqueue   1                      133m   genet-exclusive
+podgroup.scheduling.volcano.sh/e2e-a950-v1-pg        Running   1           1          133m   genet-exclusive
+podgroup.scheduling.volcano.sh/e2e-gpu-v1-pg         Running   2           2          133m   genet-exclusive
+
+NAME                                                 READY   DEGRADED   PROGRESSING   AGE
+rolebasedgroup.workloads.x-k8s.io/e2e-a910-v1        True                             128m
+rolebasedgroup.workloads.x-k8s.io/e2e-a910-v2        True                             128m
+rolebasedgroup.workloads.x-k8s.io/e2e-a910c-v1       True                             128m
+rolebasedgroup.workloads.x-k8s.io/e2e-a950-blocked                                    128m
+rolebasedgroup.workloads.x-k8s.io/e2e-a950-v1        True                             128m
+rolebasedgroup.workloads.x-k8s.io/e2e-gpu-v1         True                             128m

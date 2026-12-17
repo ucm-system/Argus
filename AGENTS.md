@@ -16,6 +16,12 @@ Argus：面向 LLM 服务的云原生测试编排平台。控制面、Web、CLI/
 - 改动后运行与变更面相匹配的检查；OpenAPI 至少跑契约工具与 lint，前端至少跑构建，脚本至少做语法检查。
 - 通用 README、runbook 与技能写可复现步骤，不记录个人绝对路径、临时 Task ID、密钥 preview、固定事故现场或某台机器的私有工具配置。历史证据只留在明确标注的 release/research/验收快照中。
 
+## 前端 UI 变更（ui-deslop）
+
+- 新增或修改用户可见的前端界面前，先按 [`oxmumu3/ui-deslop`](https://github.com/oxmumu3/ui-deslop/blob/main/skills/ui-deslop/SKILL.md) 的 `skills/ui-deslop/SKILL.md` 做只读 UI 体检：扫描实际入口（样式、组件、文案；跳过 `node_modules/dist/build/tests` 等），按 `S1–S8` / `C1–C3` 输出带 `file:line` 的编号发现与豁免项；除非用户明确要求直接修改，先等用户选择要修的条目，再只对批准项做最小化、可回滚的修改。
+- 核心规则是 **Every Pixel Earns Its Keep**：每个边框、渐变、徽章、图标、动画、标签和说明句都必须用于定位、表达真实状态变化或减少操作成本。删掉自我证明式装饰、PRD/内部实现话术、空洞文案、复读提示、AI 风格解释句，以及「未上报 / 待上报」这类占位；未知值用 `—` 或直接不显示该项，不造 0，不把“数据源没给”写成说明文字。
+- 不破坏应用逻辑、无障碍属性、键盘导航、既有 `testid` 和既定设计系统；改后至少跑前端 typecheck、build、文案质量检查和相关 Playwright，并复核浅色/深色与窄屏。
+
 ## Issue tracker
 
 Issues 位于 **GitHub `ucm-system/Argus`**，通用读写路径使用 `gh` CLI，详见 [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md)。
