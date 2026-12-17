@@ -698,6 +698,24 @@ func TestRenderShm(t *testing.T) {
 	if _, err := Render(spec3); !errors.Is(err, ErrSpecInvalid) {
 		t.Fatalf("shm bad quantity err = %v, want ErrSpecInvalid", err)
 	}
+	// 零/负的 cpu / memory / shm 不得渲染进 Job（无效 requests/limits 或负 sizeLimit）。
+	for _, raw := range []string{"0", "-1Gi"} {
+		badCPU := sampleSpec()
+		badCPU.Resources.CPU = raw
+		if _, err := Render(badCPU); !errors.Is(err, ErrSpecInvalid) {
+			t.Fatalf("cpu=%q err = %v, want ErrSpecInvalid", raw, err)
+		}
+		badMem := sampleSpec()
+		badMem.Resources.Memory = raw
+		if _, err := Render(badMem); !errors.Is(err, ErrSpecInvalid) {
+			t.Fatalf("memory=%q err = %v, want ErrSpecInvalid", raw, err)
+		}
+		badShm := sampleSpec()
+		badShm.Resources.Shm = raw
+		if _, err := Render(badShm); !errors.Is(err, ErrSpecInvalid) {
+			t.Fatalf("shm=%q err = %v, want ErrSpecInvalid", raw, err)
+		}
+	}
 }
 
 // issue #310/#334 跟进：片段非空 → Job 名带用户片段（放在任务号前面）；空 → 旧格式。
