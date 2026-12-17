@@ -1,6 +1,8 @@
-import { cloneElement, forwardRef, isValidElement, useId } from 'react'
+import { cloneElement, forwardRef, isValidElement, useCallback, useId, useLayoutEffect, useRef } from 'react'
 import type {
+  ChangeEvent,
   InputHTMLAttributes,
+  KeyboardEvent,
   LabelHTMLAttributes,
   ReactElement,
   ReactNode,
@@ -33,6 +35,68 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
   function Textarea({ className, ...rest }, ref) {
     return <textarea ref={ref} className={cn(FIELD, 'py-2 leading-[16px]', className)} {...rest} />
+  },
+)
+
+/**
+ * 可拖拽高度 + 自动长高的多行输入（D-91 元数据编辑体验）：
+ *  - `resize-y` 给浏览器原生的右下角拖拽把手，用户可以随时把框拉大（max-h 由样式兜底）；
+ *  - 内容超过当前高度时自动长高（只长不自动缩，绝不重置用户拖过的尺寸）；
+ *  - `singleLine` 用于本来就是单行语义的元数据（标题 / owner / 版本范围 / YAML 库的四个元数据）：
+ *    Enter 不插入换行、粘贴进来的换行归一为空格——框可以换行显示长文本，但值保持单行，
+ *    不会因为多行输入意外触发后端「不能含控制字符」的校验失败。
+ */
+export interface AutoGrowTextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
+  singleLine?: boolean
+}
+
+export const AutoGrowTextarea = forwardRef<HTMLTextAreaElement, AutoGrowTextareaProps>(
+  function AutoGrowTextarea(
+    { className, value, defaultValue, onChange, onKeyDown, singleLine = false, rows = 1, ...rest },
+    forwardedRef,
+  ) {
+    const innerRef = useRef<HTMLTextAreaElement | null>(null)
+    const setRef = useCallback(
+      (node: HTMLTextAreaElement | null) => {
+        innerRef.current = node
+        if (typeof forwardedRef === 'function') forwardedRef(node)
+        else if (forwardedRef) forwardedRef.current = node
+      },
+      [forwardedRef],
+    )
+    const grow = useCallback(() => {
+      const el = innerRef.current
+      if (!el) return
+      if (el.scrollHeight > el.clientHeight + 1) {
+        const border = el.offsetHeight - el.clientHeight
+        const viewportCap = Math.max(el.offsetHeight, Math.round(window.innerHeight * 0.65))
+        el.style.height = `${Math.min(el.scrollHeight + border, viewportCap)}px`
+      }
+    }, [])
+    useLayoutEffect(() => {
+      grow()
+    }, [value, defaultValue, grow])
+    return (
+      <Textarea
+        {...rest}
+        ref={setRef}
+        rows={rows}
+        value={value}
+        defaultValue={defaultValue}
+        className={cn('resize-y overflow-y-auto', className)}
+        onChange={(e: ChangeEvent<HTMLTextAreaElement>) => {
+          if (singleLine && /[\r\n]/.test(e.target.value)) {
+            e.target.value = e.target.value.replace(/[\r\n]+/g, ' ')
+          }
+          grow()
+          onChange?.(e)
+        }}
+        onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
+          if (singleLine && e.key === 'Enter') e.preventDefault()
+          onKeyDown?.(e)
+        }}
+      />
+    )
   },
 )
 

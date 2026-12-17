@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
 import { Drawer } from '@/components/ui/drawer'
-import { Field, Input } from '@/components/ui/input'
+import { AutoGrowTextarea, Field, Input } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
 import { TableSkeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
@@ -433,7 +433,9 @@ export function DeployYamlLibraryPage() {
               required
               error={fieldErrors[field.key]}
             >
-              <Input
+              <AutoGrowTextarea
+                singleLine
+                rows={1}
                 value={createMeta[field.key]}
                 placeholder={field.placeholder}
                 onChange={(e) => setCreateMeta({ ...createMeta, [field.key]: e.target.value })}
@@ -444,7 +446,13 @@ export function DeployYamlLibraryPage() {
         </div>
         <div className="mt-4">
           <Field label="版本备注" hint="可空；只增不改的版本历史里，方便认出这一版">
-            <Input value={createNote} onChange={(e) => setCreateNote(e.target.value)} data-testid="deploy-yaml-create-note" />
+            <AutoGrowTextarea
+              singleLine
+              rows={1}
+              value={createNote}
+              onChange={(e) => setCreateNote(e.target.value)}
+              data-testid="deploy-yaml-create-note"
+            />
           </Field>
         </div>
         <div className="mt-4">
@@ -496,7 +504,9 @@ export function DeployYamlLibraryPage() {
               required
               error={fieldErrors[field.key]}
             >
-              <Input
+              <AutoGrowTextarea
+                singleLine
+                rows={1}
                 value={editMeta[field.key]}
                 placeholder={field.placeholder}
                 onChange={(e) => setEditMeta({ ...editMeta, [field.key]: e.target.value })}
@@ -526,7 +536,13 @@ export function DeployYamlLibraryPage() {
       >
         {dialogError ? <ErrorState error={dialogError} compact className="mb-3" /> : null}
         <Field label="版本备注" hint="这一版改了什么（可空）">
-          <Input value={versionNote} onChange={(e) => setVersionNote(e.target.value)} data-testid="deploy-yaml-version-note" />
+          <AutoGrowTextarea
+            singleLine
+            rows={1}
+            value={versionNote}
+            onChange={(e) => setVersionNote(e.target.value)}
+            data-testid="deploy-yaml-version-note"
+          />
         </Field>
         <div className="mt-4">
           <YamlEditor

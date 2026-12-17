@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
 import { Drawer } from '@/components/ui/drawer'
-import { Field, Input, Select, Textarea } from '@/components/ui/input'
+import { AutoGrowTextarea, Field, Input, Select } from '@/components/ui/input'
 import { MarkdownView } from '@/components/ui/markdown-view'
 import { TableSkeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
@@ -669,7 +669,9 @@ export function SkillLibraryPage() {
         />
         <div className="mt-4">
           <Field label="变更说明" hint="可空；写清这一版改了什么，方便评审与回滚" error={fieldErrors.note}>
-            <Input
+            <AutoGrowTextarea
+              singleLine
+              rows={1}
               value={appendVersion.note}
               onChange={(e) => setAppendVersion({ ...appendVersion, note: e.target.value })}
               data-testid="skill-version-note"
@@ -784,7 +786,9 @@ function MetaFields({
           </Field>
         ) : null}
         <Field label="标题" required error={errors.title}>
-          <Input
+          <AutoGrowTextarea
+            singleLine
+            rows={1}
             value={draft.title}
             placeholder="如 genet-deploy 部署指南"
             onChange={(e) => onChange({ ...draft, title: e.target.value })}
@@ -805,7 +809,9 @@ function MetaFields({
           </Select>
         </Field>
         <Field label="责任人 / 团队" required error={errors.owner}>
-          <Input
+          <AutoGrowTextarea
+            singleLine
+            rows={1}
             value={draft.owner}
             placeholder="如 平台组"
             onChange={(e) => onChange({ ...draft, owner: e.target.value })}
@@ -817,7 +823,8 @@ function MetaFields({
           hint="逗号分隔；留空 = 通用（不绑定具体 Runner）。发布后按 Runner 检索靠它命中。"
           error={errors.runners}
         >
-          <Input
+          <AutoGrowTextarea
+            rows={2}
             value={draft.runnersText}
             placeholder="genet-deploy, aisbench-acc"
             onChange={(e) => onChange({ ...draft, runnersText: e.target.value })}
@@ -829,7 +836,9 @@ function MetaFields({
           hint="可空 = 任意版本；如 >=1.0.0 <2.0.0（空格或逗号分隔即 AND，不支持 || / ^ / ~）"
           error={errors.runner_version_range}
         >
-          <Input
+          <AutoGrowTextarea
+            singleLine
+            rows={1}
             value={draft.range}
             placeholder=">=1.0.0 <2.0.0"
             onChange={(e) => onChange({ ...draft, range: e.target.value })}
@@ -837,7 +846,8 @@ function MetaFields({
           />
         </Field>
         <Field label="标签" hint="逗号分隔的场景 / 主题词" error={errors.tags}>
-          <Input
+          <AutoGrowTextarea
+            rows={2}
             value={draft.tagsText}
             placeholder="deploy, troubleshooting"
             onChange={(e) => onChange({ ...draft, tagsText: e.target.value })}
@@ -846,7 +856,7 @@ function MetaFields({
         </Field>
       </div>
       <Field label="摘要" required error={errors.summary} hint="一两句话说明这份指南解决什么问题（≤500 字节）">
-        <Textarea
+        <AutoGrowTextarea
           rows={2}
           value={draft.summary}
           onChange={(e) => onChange({ ...draft, summary: e.target.value })}
@@ -873,11 +883,11 @@ function VersionFields({
   return (
     <div className="flex flex-col gap-4">
       <Field label="正文（Markdown）" required error={errors.content} hint="原样保存；平台不解析正文语义，也不作为校验器">
-        <Textarea
+        <AutoGrowTextarea
           rows={14}
           value={draft.content}
           onChange={(e) => onChange({ ...draft, content: e.target.value })}
-          className="font-mono text-xs leading-5"
+          className="max-h-[60vh] font-mono text-xs leading-5"
           placeholder={'# 标题\n\n## 检查清单\n- …'}
           data-testid={contentTestId}
         />
@@ -887,7 +897,7 @@ function VersionFields({
         error={errors.refs}
         hint="每行一条：类型 | 引用 | 标签（标签可省略）。类型：deploy_yaml / runner / issue / profile / dataset / url；不校验引用是否存在"
       >
-        <Textarea
+        <AutoGrowTextarea
           rows={3}
           value={draft.refsText}
           onChange={(e) => onChange({ ...draft, refsText: e.target.value })}
