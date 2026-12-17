@@ -49,18 +49,20 @@ PAT 走 Bearer 鉴权，不需要 CSRF 头。401 时检查地址、令牌是否�
 
 ## Deploy YAML library（可选）
 
-平台内建一份「序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml」的部署描述库（`genet-deploy` 的 `deploy.input` 原文）。读 `viewer+`、写 `operator+`：
+平台内建一份「序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml」的部署描述库（`genet-deploy` 的 `deploy.input` 原文）。读 `viewer+`、写 `operator+`。D-92 起与 Skill 库对齐：**新建条目与追加版本只是未发布候选**，显式发布后才对 Agent / 提交页生效；条目带 `published_version` / `published_by` / `published_at`（最后操作人见 `updated_by` / `updated_at`）。
 
 ```bash
-# 列表（未归档条目，按序号升序）
+# 列表（未归档条目，按序号升序；每条带 latest_version / published_version / updated_by）
 curl -sS "$AG_BASE_URL/api/v1/deploy-yamls" -H "Authorization: Bearer $AG_TOKEN"
 # 条目 + 全部版本元数据（sha256 / size_bytes，不含正文）
 curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>" -H "Authorization: Bearer $AG_TOKEN"
-# 某个版本的 yaml 全文 —— 可直接作为 task.deploy.input 提交
+# 已发布版本的 yaml 全文 —— 可直接作为 task.deploy.input 提交（未发布 / 归档 → 404）
+curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>/published" -H "Authorization: Bearer $AG_TOKEN"
+# 管理面预览任意版本（可含未发布草稿）
 curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>/versions/1" -H "Authorization: Bearer $AG_TOKEN"
 ```
 
-写操作（`operator+`）：`POST /api/v1/deploy-yamls`（建条目 + 首版 yaml）、`PATCH /api/v1/deploy-yamls/{entry_id}`（只改元数据）、`POST /api/v1/deploy-yamls/{entry_id}/versions`（追加新版本）、`DELETE /api/v1/deploy-yamls/{entry_id}`（归档）。版本**追加式不可变**：没有改写或删除已有版本的端点；条目归档后列表不再返回。yaml 原文平台不解析语义（只做语法校验 + 100 KiB 上限），语义归 Runner 与 Genet——照抄进 Manifest 前仍按 Runner 的 `description` 自检。
+写操作（`operator+`）：`POST /api/v1/deploy-yamls`（建条目 + 首版 yaml，未发布候选）、`PATCH /api/v1/deploy-yamls/{entry_id}`（只改元数据）、`POST /api/v1/deploy-yamls/{entry_id}/versions`（追加新版本，未发布候选）、`POST /api/v1/deploy-yamls/{entry_id}/publish {"version":N}`（显式发布，可回滚旧版本）、`DELETE /api/v1/deploy-yamls/{entry_id}`（归档）。版本**追加式不可变**：没有改写或删除已有版本的端点；条目归档后列表不再返回。yaml 原文平台不解析语义（只做语法校验 + 100 KiB 上限），语义归 Runner 与 Genet——照抄进 Manifest 前仍按 Runner 的 `description` 自检。
 
 ## Skill library
 

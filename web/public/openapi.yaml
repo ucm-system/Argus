@@ -2691,7 +2691,9 @@ paths:
       summary: 部署 YAML 条目列表（viewer+）
       description: |
         未归档条目，按稳定序号 `seq` 升序；每条带 `latest_version` /
-        `version_count`（版本只增不删，二者恒相等）。不分页——库是低频配置资源，页面端搜索过滤。
+        `version_count`（版本只增不删，二者恒相等）与 `published_version` /
+        `published_by` / `published_at`（D-92：当前对 Agent / 提交页生效的版本；未发布过为 null）。
+        追加版本不会自动改 `published_version`。不分页——库是低频配置资源，页面端搜索过滤。
       tags: [deploy-yamls]
       responses:
         '200':
@@ -2709,7 +2711,7 @@ paths:
       operationId: createDeployYaml
       summary: 新建部署 YAML 条目（operator+，含首版 yaml）
       description: |
-        必须带 `yaml`（创建时成为版本 1）。yaml 原文对平台不透明：只做语法级校验 + 100 KiB 上限，语义归 Runner 与 Genet。校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`model`, `framework`, `ucm`, `machine_type`, `yaml`, `note`}。`seq` 取当前最大序号 +1（稳定，归档不回收）。写审计 `deploy_yaml_created`（`object_type=deploy_yaml_entry`）。
+        必须带 `yaml`（创建时成为版本 1）。**首版只是未发布候选**（D-92：`published_version` 为 null），需显式 `POST /deploy-yamls/{entry_id}/publish` 才对 Agent / 提交页生效。yaml 原文对平台不透明：只做语法级校验 + 100 KiB 上限，语义归 Runner 与 Genet。校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`model`, `framework`, `ucm`, `machine_type`, `yaml`, `note`}。`seq` 取当前最大序号 +1（稳定，归档不回收）。写审计 `deploy_yaml_created`（`object_type=deploy_yaml_entry`）。
       tags: [deploy-yamls]
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -2721,7 +2723,7 @@ paths:
               $ref: '#/components/schemas/DeployYamlCreateRequest'
       responses:
         '201':
-          description: 已创建（`latest_version` = 1）
+          description: 已创建（`latest_version` = 1；未发布，`published_version` = null）
           headers:
             X-Request-Id:
               $ref: '#/components/headers/X-Request-Id'
@@ -2747,8 +2749,10 @@ paths:
       operationId: getDeployYaml
       summary: 部署 YAML 条目详情（viewer+）
       description: |
-        条目 + 全部版本**元数据**（不含 yaml 正文，带 `sha256` / `size_bytes`）；
-        取原文用单版本端点。条目不存在或已归档 → 404 `NOT_FOUND`。
+        条目（含 `published_version` / `published_by` / `published_at` 与最后操作人 `updated_by` / `updated_at`）
+        + 全部版本**元数据**（不含 yaml 正文，带 `sha256` / `size_bytes` / `created_by` / `created_at`）；
+        取原文：Agent / 提交页用 `/deploy-yamls/{entry_id}/published`，管理面预览任意版本用单版本端点。
+        条目不存在或已归档 → 404 `NOT_FOUND`。
       tags: [deploy-yamls]
       parameters:
         - name: entry_id
@@ -2852,6 +2856,7 @@ paths:
       summary: 追加一个不可变的新版本（operator+）
       description: |
         版本号 = 条目 `latest_version` + 1（同事务回写）；已存在的版本**没有任何**改写或删除端点。
+        新版只是**未发布候选**（D-92）：`published_version` 保持不变，需 `POST /deploy-yamls/{entry_id}/publish` 才生效。
         校验同建条目（yaml 非空、≤100 KiB、语法可解析；note ≤500 字节）。
         写审计 `deploy_yaml_version_added`。
       tags: [deploy-yamls]
@@ -2899,7 +2904,9 @@ paths:
       operationId: getDeployYamlVersion
       summary: 读取单个版本的 yaml 全文（viewer+）
       description: |
-        `yaml` 原文可直接作为 `task.deploy.input` 提交（genet-deploy 的 `input_format: yaml`）。
+        管理面预览任意版本（**可读未发布草稿**）；`yaml` 原文可直接作为 `task.deploy.input` 提交
+        （genet-deploy 的 `input_format: yaml`）。Agent / 提交页应优先使用
+        `GET /deploy-yamls/{entry_id}/published`（只回已发布版本）。
         条目已归档或版本不存在 → 404 `NOT_FOUND`；`version` 非 ≥1 的整数 → 400。
       tags: [deploy-yamls]
       parameters:
@@ -2932,6 +2939,87 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /api/v1/deploy-yamls/{entry_id}/published:
+    get:
+      operationId: getPublishedDeployYaml
+      summary: 读取条目的已发布版本 yaml 全文（viewer+；Agent / 提交页的只读入口）
+      description: |
+        D-92：只返回 `published_version` 的 yaml 原文（带 `version` / `sha256` / `size_bytes` /
+        `created_by` / `created_at`），可直接作为 `task.deploy.input`。未发布过（`published_version` 为 null）、
+        条目已归档或不存在 → 404 `NOT_FOUND`。管理面预览未发布条目 / 草稿版本走
+        `/deploy-yamls/{entry_id}/versions/{version}`。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 条目 ID（`dye_…`，不透明）
+      responses:
+        '200':
+          description: 已发布版本（含 yaml 原文）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/deploy-yamls/{entry_id}/publish:
+    post:
+      operationId: publishDeployYaml
+      summary: 发布某个已存在版本（operator+，D-92）
+      description: |
+        `{version}` 必须是该条目已存在的版本（1..latest_version），否则 404 `NOT_FOUND`。
+        把 `published_version` 钉到该版本（可发布旧版本 / 回滚），同时刷新 `published_by` /
+        `published_at` 与 `updated_by` / `updated_at`。发布日期/发布人写入条目；版本内容不可变。
+        条目不存在或已归档 → 404 `NOT_FOUND`；写审计 `deploy_yaml_published`（带 version / previous_version）。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 条目 ID（`dye_…`，不透明）
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeployYamlPublishRequest'
+      responses:
+        '200':
+          description: 已发布（返回条目）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   # ======================================================================
   # Skill 库（D-91；views/07 §5.10）
@@ -6957,6 +7045,8 @@ components:
         部署 YAML 库的一条条目：序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml。
         `seq` 是稳定序号（创建时取当前最大值 +1，归档不重排、不复用）；
         `version_count` 与 `latest_version` 恒相等（版本只增不删）。
+        D-92：`published_version` 是当前对 Agent / 提交页生效的版本（从未发布 / 仅草稿为 null）；
+        `latest_version > published_version` 或 `published_version` 为 null 时表示有未发布候选。
       required: [id, seq, model, framework, ucm, machine_type, latest_version, version_count,
                  created_by, created_at, updated_by, updated_at]
       additionalProperties: true
@@ -6989,13 +7079,26 @@ components:
           type: integer
           minimum: 0
           description: 条目内的版本数（版本只增不删，恒等于 `latest_version`）
+        published_version:
+          type: [integer, 'null']
+          minimum: 1
+          description: D-92 当前已发布版本（Agent / 提交页默认读取的版本）；null = 尚未发布
+        published_by:
+          type: [string, 'null']
+          description: 最近一次发布的操作人
+        published_at:
+          type: [string, 'null']
+          format: date-time
+          description: 最近一次发布时间（UTC）
         created_by:
           type: string
+          description: 创建人（最后操作人见 updated_by）
         created_at:
           type: string
           format: date-time
         updated_by:
           type: string
+          description: 最后操作人（改元数据 / 追加版本 / 发布 / 归档都会刷新）
         updated_at:
           type: string
           format: date-time
@@ -7112,6 +7215,17 @@ components:
         note:
           type: [string, 'null']
           description: 版本备注（≤500 字节）
+
+    DeployYamlPublishRequest:
+      type: object
+      description: 发布请求体（D-92）：把某个已存在版本设为 published_version
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          description: 要发布的版本号（必须已存在）
 
     # ------------------------------------------------------------------
     # Skill 库（D-91；views/07 §5.10）

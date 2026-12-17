@@ -776,8 +776,13 @@ export interface DeployYamlEntry {
   /** 已追加的最大版本号（版本只增不删，与 `version_count` 恒相等）。 */
   latest_version: number
   version_count: number
+  /** D-92 当前已发布版本（Agent / 提交页默认读取）；null = 尚未发布，见 published_by/at。 */
+  published_version?: number | null
+  published_by?: string | null
+  published_at?: Timestamp | null
   created_by: string
   created_at: Timestamp
+  /** 最后操作人（改元数据 / 追加版本 / 发布 / 归档都会刷新）。 */
   updated_by: string
   updated_at: Timestamp
 }
@@ -819,6 +824,11 @@ export type DeployYamlUpdateRequest = Partial<Pick<DeployYamlEntry, 'model' | 'f
 export interface DeployYamlVersionCreateRequest {
   yaml: string
   note?: string | null
+}
+
+/** `DeployYamlPublishRequest` schema：发布某个已存在版本为 published_version（D-92）。 */
+export interface DeployYamlPublishRequest {
+  version: number
 }
 
 /* ================================================================ Skill 库（D-91 / 07 §5.10） */

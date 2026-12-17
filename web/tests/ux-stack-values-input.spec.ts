@@ -200,6 +200,7 @@ test('从部署 YAML 库选择：按模型分组 + 四维筛选 + 多关键字�
           machine_type: string
           yaml: string
         }) => Promise<unknown>
+        publishDeployYaml: (entryId: string, body: { version: number }) => Promise<unknown>
       }
     }
     const rows = [
@@ -208,13 +209,15 @@ test('从部署 YAML 库选择：按模型分组 + 四维筛选 + 多关键字�
       ['Qwen3-32B', 'vllm', 'v0.20.0', 'A3 单机'],
     ] as const
     for (const [model, framework, ucm, machine_type] of rows) {
-      await mod.mockApi.createDeployYaml({
+      const created = (await mod.mockApi.createDeployYaml({
         model,
         framework,
         ucm,
         machine_type,
         yaml: `# ${model}-${framework}-${ucm}\nservice:\n  role: engine\n`,
-      })
+      })) as { id: string }
+      // D-92：新建条目只是未发布候选；选择器只列已发布条目，所以这里显式发布 v1。
+      await mod.mockApi.publishDeployYaml(created.id, { version: 1 })
     }
   })
 

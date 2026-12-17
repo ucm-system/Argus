@@ -35,7 +35,7 @@ async function spyWrites(page: import('@playwright/test').Page) {
         return original.call(mod.mockApi, a, b)
       }
     }
-    for (const name of ['createDeployYaml', 'updateDeployYaml', 'createDeployYamlVersion', 'archiveDeployYaml']) {
+    for (const name of ['createDeployYaml', 'updateDeployYaml', 'createDeployYamlVersion', 'publishDeployYaml', 'archiveDeployYaml']) {
       record(name)
     }
   })
@@ -157,4 +157,68 @@ test('⑥ viewer 只读：能看能开抽屉，写按钮全部置灰且不发请
   await row.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
   await expect(page.getByTestId('deploy-yaml-view')).toContainText('role: engine')
   expect(await writes(page)).toEqual([])
+})
+
+test('⑦ D-92：新建 / 追加版本先成未发布候选，显式发布后才对提交页生效', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/deploy-yamls')
+  await expect(page.getByTestId('deploy-yaml-row').first()).toBeVisible({ timeout: 20_000 })
+
+  // 新建条目：只是草稿候选；新版本 v1 不自动发布。
+  await page.getByTestId('deploy-yaml-create').click()
+  await page.getByTestId('deploy-yaml-create-model').fill('DraftModel')
+  await page.getByTestId('deploy-yaml-create-framework').fill('vllm-ascend')
+  await page.getByTestId('deploy-yaml-create-ucm').fill('v0.20.0')
+  await page.getByTestId('deploy-yaml-create-machine_type').fill('A2 单机 8 卡')
+  await fillYaml(page, 'deploy-yaml-create-yaml', V1)
+  await page.getByTestId('deploy-yaml-create-save').click()
+  await expect(page.getByTestId('deploy-yaml-create-save')).toHaveCount(0)
+
+  const row = page.getByTestId('deploy-yaml-row').filter({ hasText: 'DraftModel' })
+  await expect(row).toHaveCount(1)
+  await expect(row.getByTestId('deploy-yaml-unpublished')).toBeVisible()
+  await expect(row).not.toContainText('已发布 v')
+
+  // 抽屉默认看候选 v1；审计行展示最后操作人；未发布版本不能提交 Task。
+  await row.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer.getByTestId('deploy-yaml-view')).toContainText('role: engine')
+  await expect(drawer.getByTestId('deploy-yaml-publish-state')).toHaveText('尚未发布')
+  await expect(drawer.getByTestId('deploy-yaml-last-operator')).toContainText('最后操作')
+  await expect(drawer.getByTestId('deploy-yaml-version-meta')).toContainText('dev')
+  await expect(drawer.getByTestId('deploy-yaml-submit-task')).toBeDisabled()
+  await expect(drawer.getByTestId('deploy-yaml-publish')).toBeVisible()
+
+  // 显式发布 v1 → 状态变为已发布，提交按钮放开。
+  await drawer.getByTestId('deploy-yaml-publish').click()
+  await page.getByTestId('deploy-yaml-publish-confirm').click()
+  await expect(page.getByTestId('deploy-yaml-publish-confirm')).toHaveCount(0)
+  await expect(drawer.getByTestId('deploy-yaml-publish-state')).toHaveText('已发布 v1')
+  await expect(drawer.getByTestId('deploy-yaml-published-mark')).toBeVisible()
+  await expect(drawer.getByTestId('deploy-yaml-submit-task')).toBeEnabled()
+  await expect(row.getByTestId('deploy-yaml-published-version')).toContainText('已发布 v1')
+
+  // 关闭抽屉，追加 v2：v2 是未发布候选，行仍显示已发布 v1 + 有未发布候选。
+  await drawer.getByRole('button', { name: '关闭' }).click()
+  await row.getByRole('button', { name: '新增版本' }).click()
+  await fillYaml(page, 'deploy-yaml-version-yaml', V2)
+  await page.getByTestId('deploy-yaml-version-save').click()
+  await expect(page.getByTestId('deploy-yaml-version-save')).toHaveCount(0)
+  await expect(row.getByTestId('deploy-yaml-published-version')).toContainText('已发布 v1')
+  await expect(row).toContainText('有未发布候选')
+
+  // 重新打开抽屉：默认仍选中已发布 v1（不是最新的未发布候选）。
+  await row.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
+  const drawer2 = page.getByRole('dialog')
+  await expect(drawer2.getByTestId('deploy-yaml-view')).toContainText('port: 80')
+  await expect(drawer2.getByTestId('deploy-yaml-published-mark')).toBeVisible()
+  // 切到候选 v2：可预览，但提交按钮置灰；发布 v2 后生效。
+  await drawer2.getByTestId('deploy-yaml-version-picker').getByRole('button', { name: 'v2' }).click()
+  await expect(drawer2.getByTestId('deploy-yaml-view')).toContainText('port: 8080')
+  await expect(drawer2.getByTestId('deploy-yaml-submit-task')).toBeDisabled()
+  await drawer2.getByTestId('deploy-yaml-publish').click()
+  await page.getByTestId('deploy-yaml-publish-confirm').click()
+  await expect(page.getByTestId('deploy-yaml-publish-confirm')).toHaveCount(0)
+  await expect(drawer2.getByTestId('deploy-yaml-publish-state')).toHaveText('已发布 v2')
+  await expect(drawer2.getByTestId('deploy-yaml-submit-task')).toBeEnabled()
 })

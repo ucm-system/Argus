@@ -166,7 +166,9 @@ erDiagram
 | `deploy_yaml_entries.seq` | int | 否 | 创建 | **稳定序号**：创建时取 `MAX(seq)+1`（事务级 advisory lock 串行化），归档不重排、不复用；UNIQUE |
 | `model` / `framework` / `ucm` / `machine_type` | text | 否 | 创建 / PATCH | 展示与检索用的自由文本（各 ≤200 字节、非空）；不做枚举字典 |
 | `latest_version` | int | 否 | 追加版本 | 条目内已追加的最大版本号；与版本表同事务回写；**只增不减** |
-| `created_by` / `created_at` / `updated_by` / `updated_at` | text / timestamptz | 否 | 创建 / 每次写 | `updated_*` 在改元数据与追加版本时刷新 |
+| `published_version` | int | 是 | publish（D-92） | 当前对 Agent / 提交页生效的版本；新建条目 / 追加版本都不会自动改它；从未发布过 = NULL；复合外键 `(id, published_version) → deploy_yaml_versions(entry_id, version)` 保证目标版本存在 |
+| `published_by` / `published_at` | text / timestamptz | 是 | publish（D-92） | 最近一次发布的操作人 / 时间 |
+| `created_by` / `created_at` / `updated_by` / `updated_at` | text / timestamptz | 否 | 创建 / 每次写 | `updated_by` / `updated_at` 是最后操作人 / 时间，改元数据、追加版本、发布、归档都会刷新 |
 | `archived_at` | timestamptz | 是 | 归档 | 置位即从列表消失；**行与全部版本保留**（软删，无物理删除端点） |
 | `deploy_yaml_versions.entry_id` + `version` | text + int | 否 | 追加 | `PRIMARY KEY (entry_id, version)`；版本号从 1 起递增 |
 | `deploy_yaml_versions.yaml` | text | 否 | 追加 | 部署描述原文（≤100 KiB，对齐 runner 侧 values 上限）；平台不解析语义 |
@@ -510,6 +512,16 @@ CREATE TABLE deploy_yaml_versions (
   CONSTRAINT deploy_yaml_versions_note_ck    CHECK (note IS NULL OR length(note) <= 500)
 );
 
+-- 发布态（D-92；迁移 0015 对既有表 ALTER 并把存量条目的 published_version 回填为 latest_version）
+ALTER TABLE deploy_yaml_entries
+  ADD COLUMN published_version int,
+  ADD COLUMN published_by      text,
+  ADD COLUMN published_at      timestamptz,
+  ADD CONSTRAINT deploy_yaml_entries_published_version_ck
+    CHECK (published_version IS NULL OR published_version >= 1),
+  ADD CONSTRAINT deploy_yaml_entries_published_version_fk
+    FOREIGN KEY (id, published_version) REFERENCES deploy_yaml_versions (entry_id, version);
+
 -- Skill 库（D-91）：条目元数据 + 追加式不可变的多版本 Markdown 知识
 CREATE TABLE skills (
   id                   text PRIMARY KEY,                     -- sk_<unixNano>_<12hex>
@@ -619,6 +631,7 @@ CREATE INDEX audit_object_idx ON audit_log (object_type, object_id);
 | `deploy_yaml_created` / `deploy_yaml_updated` | 新建 / 改元数据（07 §5.8 / D-89；失败也记 `rejected`） | `deploy_yaml_entry` |
 | `deploy_yaml_version_added` | 追加一个不可变版本（失败也记 `rejected`） | `deploy_yaml_entry` |
 | `deploy_yaml_archived` | 归档条目（软删；失败也记 `rejected`） | `deploy_yaml_entry` |
+| `deploy_yaml_published` | 发布：把 `published_version` 钉到某个已存在版本（D-92；带 version / previous_version；失败也记 `rejected`） | `deploy_yaml_entry` |
 | `skill_created` / `skill_updated` | 新建 Skill（含首版 v1）/ 改元数据（07 §5.10 / D-91；失败也记 `rejected`） | `skill` |
 | `skill_version_added` | 追加一个不可变版本（带真实 version / sha256；失败也记 `rejected`） | `skill` |
 | `skill_published` | 发布：把 `published_version` 钉到某个已存在版本（带 version / previous_version；失败也记 `rejected`） | `skill` |
@@ -938,7 +951,7 @@ expand/contract 两段式：先建新表双写，历史数据迁移脚本批量�
 | `artifacts` | 可重建 | Task 删除时按 `task_id` 清索引；文件由 retention sweeper 删目录 |
 | `audit_log` | 365 天（合规） | 定时归档，不随 Task 删除 |
 | `runners` | 永久 | 不删；`orphaned` 标记（`registry.Store.MarkRunnerOrphaned` 落库，重启不丢，§5.6.1） |
-| `deploy_yaml_entries` / `deploy_yaml_versions` | 永久 | 不物理删除：条目只归档（`archived_at`），版本只增不改（D-89） |
+| `deploy_yaml_entries` / `deploy_yaml_versions` | 永久 | 不物理删除：条目只归档（`archived_at`），版本只增不改（D-89）；发布态（D-92）只改 `published_version` 指针，历史版本与审计保留 |
 | `skills` / `skill_versions` | 永久 | 不物理删除：只有状态标记（draft / published / deprecated），版本只增不改（D-91） |
 
 容量估算（P0，日 100 Task、单 Task 5 runner、attempt 均值 1.2）：
@@ -961,7 +974,7 @@ expand/contract 两段式：先建新表双写，历史数据迁移脚本批量�
 | Runners | 镜像内 `/app/runners` | 启动扫描 + 校验（只认根目录 `runner.yaml`，§5.5）；有错拒绝启动（K-3）；同版本内容变化拒绝启动（`RUNNER_VERSION_PINNED`）；目录消失的版本标 `orphaned`（`registry.Store.MarkRunnerOrphaned`） |
 | 内置 service-deploy / service-clean / endpoint-probe | 随平台发版 | 不接受运行时上传（§12.1） |
 | Clusters / Profiles | Helm values 首次 seed + admin API 维护 | values 只做首次插入，之后以库为准（开发/验收环境种子：`cluster-01` + `k8s-npu`，D-42） |
-| 试点 Skill（D-91） | 二进制内嵌 `seeds/skills/*.md` | `skills` 表为空时播种两份**已发布** Skill：`genet-deploy`、`aisbench-acc-perf-sla`；部署 YAML 库为空时同时补一份最小 values 模板 `dye_seed_genet_minimal`（供 Skill 的 `deploy_yaml` ref 引用）；表非空不覆盖 |
+| 试点 Skill（D-91） | 二进制内嵌 `seeds/skills/*.md` | `skills` 表为空时播种两份**已发布** Skill：`genet-deploy`、`aisbench-acc-perf-sla`；部署 YAML 库为空时同时补一份最小 values 模板 `dye_seed_genet_minimal`（供 Skill 的 `deploy_yaml` ref 引用；D-92 起播种时显式发布 v1）；表非空不覆盖 |
 | Secret 引用 | admin API 登记 | 只存 `namespace/name/key`，不存值 |
 | 平台配置 | 环境变量 / ConfigMap（`AG_*`） | 不落库；见 05 §4 |
 

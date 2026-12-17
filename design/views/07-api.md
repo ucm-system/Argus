@@ -119,7 +119,7 @@ Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作�
 | `POST /tasks`、`POST /tasks/{id}/cancel`、`POST /tasks/{id}/retry`、`POST /tasks/{id}/clean`、`POST /tasks/{id}/runners/{seq}/skip` | — | ✅ | ✅ |
 | `GET /secrets` | — | ✅ | ✅ |
 | `GET /deploy-yamls*`（部署 YAML 库读，D-89） | ✅ | ✅ | ✅ |
-| `POST /deploy-yamls`、`PATCH /deploy-yamls/{entry_id}`、`POST /deploy-yamls/{entry_id}/versions`、`DELETE /deploy-yamls/{entry_id}` | — | ✅ | ✅ |
+| `POST /deploy-yamls`、`PATCH /deploy-yamls/{entry_id}`、`POST /deploy-yamls/{entry_id}/versions`、`POST /deploy-yamls/{entry_id}/publish`、`DELETE /deploy-yamls/{entry_id}` | — | ✅ | ✅ |
 | `GET /skills*`、`GET /skills/published*`（Skill 库读，D-91） | ✅ | ✅ | ✅ |
 | `POST /skills`、`PATCH /skills/{skill_id}`、`POST /skills/{skill_id}/versions`、`POST /skills/{skill_id}/publish`、`POST /skills/{skill_id}/deprecate` | — | ✅ | ✅ |
 | `/tokens*`（自己的 PAT，D-83） | ✅ | ✅ | ✅ |
@@ -598,21 +598,32 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 - 范围：**只展示 Genet Deploy 使用资源池的服务**（Helm release 的 Pod），不包含 Argus Task 的
   Runner Pod（它们没有 Genet release，属于执行器观测范围）。
 
-### 5.8 部署 YAML 库（D-89）
+### 5.8 部署 YAML 库（D-89；D-92 补齐发布态）
 
 一条条目 = 一组元数据（序号 / 模型 / 框架 / UCM / 机型）+ **多版本** yaml。yaml 原文对平台**不透明**
 （与 `deploy.input` 透传口径一致）：只做语法级校验与 100 KiB 上限，语义归 Runner 与 Genet。
 版本**追加式不可变**（只能追加，不能改写或删除已存在的版本），条目删除是**归档**（软删，行与版本保留）。
 写操作与 `audit_log` 同事务提交（`object_type = deploy_yaml_entry`）。
 
+**发布态（D-92，与 Skill 库对齐）**：新建条目与追加版本都只是**未发布候选**（`latest_version` 前进，
+`published_version` 不动 / 为 null）；`POST /deploy-yamls/{entry_id}/publish {version}` 才把
+`published_version` 钉到某个已存在版本（可发布旧版本 / 回滚），同时刷新 `published_by` / `published_at` /
+`updated_by` / `updated_at` 并写审计 `deploy_yaml_published`。`GET /deploy-yamls/{entry_id}/published`
+是 Agent / 提交页的只读入口（只回已发布版本；未发布过 / 归档 → 404）；管理面仍可用
+`/deploy-yamls/{entry_id}/versions/{version}` 预览任意版本。存量条目在迁移 `0015` 里回填
+`published_version = latest_version`。`updated_by` / `updated_at` 是最后操作人 / 时间，`published_by` /
+`published_at` 是最近发布人 / 时间。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/deploy-yamls` | 条目列表（未归档，按序号升序；每条带 `latest_version` / `version_count`） |
+| `GET` | `/deploy-yamls` | 条目列表（未归档，按序号升序；每条带 `latest_version` / `version_count` 与 `published_version` / `published_by` / `published_at`、`updated_by` / `updated_at`） |
 | `GET` | `/deploy-yamls/{entry_id}` | 条目 + 全部版本元数据（不含 yaml 正文，带 `sha256` / `size_bytes`） |
-| `GET` | `/deploy-yamls/{entry_id}/versions/{version}` | 单版本全文（含 `yaml`，可直接当 `deploy.input` 用） |
-| `POST` | `/deploy-yamls` | 建条目并写入首版 yaml（v1） |
+| `GET` | `/deploy-yamls/{entry_id}/published` | **已发布版本**的 yaml 全文（Agent / 提交页默认入口；未发布 / 归档 → 404） |
+| `GET` | `/deploy-yamls/{entry_id}/versions/{version}` | 单版本全文（管理面预览任意版本，可含草稿；含 `yaml`，可直接当 `deploy.input` 用） |
+| `POST` | `/deploy-yamls` | 建条目并写入首版 yaml（v1，未发布候选：`published_version=null`） |
 | `PATCH` | `/deploy-yamls/{entry_id}` | 只改元数据（省略的字段保留旧值；请求体带 `yaml` / `note` / `version` 一律 400，不静默忽略） |
-| `POST` | `/deploy-yamls/{entry_id}/versions` | 追加一个不可变的新版本 |
+| `POST` | `/deploy-yamls/{entry_id}/versions` | 追加一个不可变的新版本（未发布候选，不自动上线） |
+| `POST` | `/deploy-yamls/{entry_id}/publish` | `{version}` 必须已存在；把 `published_version` 钉到它（可回滚旧版本） |
 | `DELETE` | `/deploy-yamls/{entry_id}` | 归档（软删）：列表不再返回，行与全部版本保留 |
 
 校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`model`, `framework`, `ucm`,

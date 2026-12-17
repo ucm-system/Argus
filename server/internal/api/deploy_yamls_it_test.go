@@ -42,6 +42,9 @@ func TestDeployYamls_LifecycleAndAudit(t *testing.T) {
 	if created["latest_version"] != float64(1) || created["version_count"] != float64(1) {
 		t.Fatalf("首版应为 v1: %v", created)
 	}
+	if created["published_version"] != nil {
+		t.Fatalf("新建条目只是未发布候选（D-92）：published_version 应为 null: %v", created)
+	}
 	seq := created["seq"].(float64)
 	if seq < 1 {
 		t.Fatalf("seq 应 ≥1: %v", created)
@@ -86,6 +89,9 @@ func TestDeployYamls_LifecycleAndAudit(t *testing.T) {
 	if v1["yaml"] != deployYamlV1 {
 		t.Fatalf("v1 原文不对: %v", v1["yaml"])
 	}
+	// 未发布条目没有「已发布版本」可读（Agent / 提交页的默认入口 404）。
+	requireError(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/published", "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
 
 	// 追加 v2（不可变：v1 原文不变、版本号递增）。
 	rec = e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id+"/versions",
@@ -102,6 +108,39 @@ func TestDeployYamls_LifecycleAndAudit(t *testing.T) {
 	rec = e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/versions/3", "", "viewer")
 	requireError(t, rec, http.StatusNotFound, "NOT_FOUND")
 
+	// 追加 v2 不会自动上线（D-92）：published_version 仍是 null，published 端点 404。
+	detailBeforePublish := requireStatus(t,
+		e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id, "", "viewer"), http.StatusOK)["entry"].(map[string]any)
+	if detailBeforePublish["published_version"] != nil || detailBeforePublish["latest_version"] != float64(2) {
+		t.Fatalf("追加版本不应自动发布: %v", detailBeforePublish)
+	}
+	requireError(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/published", "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
+
+	// 显式发布 v2 → published 端点返回 v2 原文；可以发布旧版本 v1（回滚）。
+	rec = e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id+"/publish", `{"version":2}`, "ops")
+	published := requireStatus(t, rec, http.StatusOK)
+	if published["published_version"] != float64(2) || published["published_by"] == nil || published["published_at"] == nil {
+		t.Fatalf("发布 v2 后 published_* 不对: %v", published)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/published", "", "viewer")
+	pubV := requireStatus(t, rec, http.StatusOK)
+	if pubV["version"] != float64(2) || pubV["yaml"] != deployYamlV2 {
+		t.Fatalf("published 端点应回 v2 原文: %v", pubV)
+	}
+	rec = e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id+"/publish", `{"version":1}`, "ops")
+	if got := requireStatus(t, rec, http.StatusOK)["published_version"]; got != float64(1) {
+		t.Fatalf("发布旧版本 v1 应回滚 published_version 到 1: %v", got)
+	}
+	rec = e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/published", "", "viewer")
+	if got := requireStatus(t, rec, http.StatusOK)["yaml"]; got != deployYamlV1 {
+		t.Fatalf("回滚后 published 端点应回 v1 原文: %v", got)
+	}
+	rec = e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id+"/publish", `{"version":2}`, "ops")
+	if got := requireStatus(t, rec, http.StatusOK)["published_version"]; got != float64(2) {
+		t.Fatalf("再次发布 v2 应生效: %v", got)
+	}
+
 	// 改元数据（yaml 不可改）。
 	rec = e.do(http.MethodPatch, "/api/v1/deploy-yamls/"+id,
 		`{"machine_type":"A2 单机 8 卡","ucm":"v0.21.0"}`, "ops")
@@ -111,6 +150,9 @@ func TestDeployYamls_LifecycleAndAudit(t *testing.T) {
 	}
 	if updated["latest_version"] != float64(2) {
 		t.Fatalf("PATCH 不应动版本: %v", updated)
+	}
+	if updated["published_version"] != float64(2) {
+		t.Fatalf("PATCH 不应动已发布版本: %v", updated)
 	}
 
 	// 归档：列表不再返回，详情与版本 404，再归档 404。
@@ -129,6 +171,8 @@ func TestDeployYamls_LifecycleAndAudit(t *testing.T) {
 	rec = e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id, "", "viewer")
 	requireError(t, rec, http.StatusNotFound, "NOT_FOUND")
 	rec = e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/versions/1", "", "viewer")
+	requireError(t, rec, http.StatusNotFound, "NOT_FOUND")
+	rec = e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/published", "", "viewer")
 	requireError(t, rec, http.StatusNotFound, "NOT_FOUND")
 	rec = e.do(http.MethodDelete, "/api/v1/deploy-yamls/"+id, "", "ops")
 	requireError(t, rec, http.StatusNotFound, "NOT_FOUND")
@@ -156,7 +200,7 @@ func TestDeployYamls_LifecycleAndAudit(t *testing.T) {
 	joined := strings.Join(actions, ",")
 	for _, want := range []string{
 		actionDeployYamlCreated, actionDeployYamlVersionAdded,
-		actionDeployYamlUpdated, actionDeployYamlArchived,
+		actionDeployYamlPublished, actionDeployYamlUpdated, actionDeployYamlArchived,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("审计缺 %s（实际 %s）", want, joined)
@@ -229,6 +273,13 @@ func TestDeployYamls_Validation(t *testing.T) {
 	// 路径参数非法。
 	rec = e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/versions/abc", "", "ops")
 	requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	// 发布错误路径：版本不存在 / version 非法 / 条目不存在 / 已归档不可发布（见生命周期用例）。
+	requireError(t, e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id+"/publish", `{"version":99}`, "ops"),
+		http.StatusNotFound, "NOT_FOUND")
+	requireError(t, e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id+"/publish", `{"version":0}`, "ops"),
+		http.StatusBadRequest, "VALIDATION_ERROR")
+	requireError(t, e.do(http.MethodPost, "/api/v1/deploy-yamls/dye_missing/publish", `{"version":1}`, "ops"),
+		http.StatusNotFound, "NOT_FOUND")
 
 	// PATCH 只改元数据：请求体带 yaml / note / version 一律 400（不能静默忽略后回 200）。
 	for _, body := range []string{`{"yaml":"service: {role: engine}"}`, `{"note":"x"}`, `{"version":2}`} {
@@ -294,6 +345,7 @@ func TestDeployYamls_RBAC(t *testing.T) {
 		{http.MethodPost, "/api/v1/deploy-yamls", deployYamlCreateBody("rbac-m", deployYamlV1, "")},
 		{http.MethodPatch, "/api/v1/deploy-yamls/dye_x", `{"model":"x"}`},
 		{http.MethodPost, "/api/v1/deploy-yamls/dye_x/versions", fmt.Sprintf(`{"yaml":%q}`, deployYamlV1)},
+		{http.MethodPost, "/api/v1/deploy-yamls/dye_x/publish", `{"version":1}`},
 		{http.MethodDelete, "/api/v1/deploy-yamls/dye_x", ""},
 	}
 	for _, c := range writeCases {
@@ -313,6 +365,15 @@ func TestDeployYamls_RBAC(t *testing.T) {
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == "" {
 		t.Fatalf("解析创建响应失败: %v body=%s", err, rec.Body.String())
+	}
+	// operator 可发布；viewer 从只读 published 端点读到已发布原文。
+	rec = do(http.MethodPost, "/api/v1/deploy-yamls/"+created.ID+"/publish", `{"version":1}`, operator)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("operator publish 应 200，得到 %d\nbody=%s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodGet, "/api/v1/deploy-yamls/"+created.ID+"/published", "", viewer)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "role: engine") {
+		t.Fatalf("viewer GET 已发布版本应 200 且含 yaml，得到 %d\nbody=%s", rec.Code, rec.Body.String())
 	}
 	rec = do(http.MethodGet, "/api/v1/deploy-yamls/"+created.ID+"/versions/1", "", viewer)
 	if rec.Code != http.StatusOK {

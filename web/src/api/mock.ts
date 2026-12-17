@@ -42,6 +42,7 @@ import type {
   DeployYamlCreateRequest,
   DeployYamlDetail,
   DeployYamlEntry,
+  DeployYamlPublishRequest,
   DeployYamlUpdateRequest,
   DeployYamlVersion,
   DeployYamlVersionCreateRequest,
@@ -287,6 +288,9 @@ function seedDeployYamls(): MockDeployYaml[] {
     machine_type: 'A2 双机混部',
     latest_version: 1,
     version_count: 1,
+    published_version: 1,
+    published_by: 'user:mock',
+    published_at: now,
     created_by: 'user:mock',
     created_at: now,
     updated_by: 'user:mock',
@@ -4601,6 +4605,24 @@ export const mockApi: Api = {
     return clone(found)
   },
 
+  /** D-92：只读已发布版本的 yaml 全文（未发布 / 已归档 → 404）。 */
+  async getPublishedDeployYaml(entryId: string): Promise<DeployYamlVersion> {
+    await delay(90)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    if (item.entry.published_version == null) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: '该部署 YAML 条目还没有已发布版本',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const found = item.versions.find((v) => v.version === item.entry.published_version)
+    if (!found) notFound(`部署 YAML 版本 ${entryId}@${item.entry.published_version}`)
+    return clone(found)
+  },
+
   async createDeployYaml(body: DeployYamlCreateRequest): Promise<DeployYamlEntry> {
     await delay(160)
     const issues = validateDeployYamlWrite(body, body.yaml ?? '', body.note)
@@ -4619,6 +4641,9 @@ export const mockApi: Api = {
       machine_type: body.machine_type.trim(),
       latest_version: 1,
       version_count: 1,
+      published_version: null,
+      published_by: null,
+      published_at: null,
       created_by: actor,
       created_at: now,
       updated_by: actor,
@@ -4689,6 +4714,26 @@ export const mockApi: Api = {
     item.entry.updated_by = version.created_by
     item.entry.updated_at = now
     return clone(version)
+  },
+
+  /** D-92：发布某个已存在版本（可发布旧版本 / 回滚）；追加版本不会自动发布。 */
+  async publishDeployYaml(entryId: string, body: DeployYamlPublishRequest): Promise<DeployYamlEntry> {
+    await delay(140)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    if (!item.versions.some((v) => v.version === body.version)) {
+      notFound(`部署 YAML 版本 ${entryId}@${body.version}`)
+    }
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(item.entry, {
+      published_version: body.version,
+      published_by: actor,
+      published_at: now,
+      updated_by: actor,
+      updated_at: now,
+    })
+    return clone(item.entry)
   },
 
   async archiveDeployYaml(entryId: string): Promise<void> {

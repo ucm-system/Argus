@@ -27,6 +27,7 @@ import type {
   DeployYamlCreateRequest,
   DeployYamlDetail,
   DeployYamlEntry,
+  DeployYamlPublishRequest,
   DeployYamlUpdateRequest,
   DeployYamlVersion,
   DeployYamlVersionCreateRequest,
@@ -461,6 +462,11 @@ export const realApi: Api = {
     return request<DeployYamlVersion>(`/deploy-yamls/${encodeURIComponent(entryId)}/versions/${version}`)
   },
 
+  /** `GET /deploy-yamls/{entry_id}/published`：只读已发布版本的 yaml 全文（D-92） */
+  getPublishedDeployYaml(entryId: string): Promise<DeployYamlVersion> {
+    return request<DeployYamlVersion>(`/deploy-yamls/${encodeURIComponent(entryId)}/published`)
+  },
+
   createDeployYaml(body: DeployYamlCreateRequest): Promise<DeployYamlEntry> {
     return request<DeployYamlEntry>('/deploy-yamls', { method: 'POST', body: JSON.stringify(body) })
   },
@@ -475,6 +481,13 @@ export const realApi: Api = {
 
   createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
     return request<DeployYamlVersion>(`/deploy-yamls/${encodeURIComponent(entryId)}/versions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  publishDeployYaml(entryId: string, body: DeployYamlPublishRequest): Promise<DeployYamlEntry> {
+    return request<DeployYamlEntry>(`/deploy-yamls/${encodeURIComponent(entryId)}/publish`, {
       method: 'POST',
       body: JSON.stringify(body),
     })

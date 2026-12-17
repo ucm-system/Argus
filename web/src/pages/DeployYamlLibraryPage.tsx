@@ -8,7 +8,7 @@ import { RelatedSkills } from '@/components/app/RelatedSkills'
 import { useIdentity } from '@/hooks/useIdentity'
 import { useAsync } from '@/hooks/useAsync'
 import { PageHeader } from '@/components/app/PageHeader'
-import { Tag } from '@/components/ui/badge'
+import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
@@ -90,6 +90,12 @@ export function DeployYamlLibraryPage() {
 
   const [query, setQuery] = useState('')
   const entries = useAsync(() => api.listDeployYamls(), [])
+  /** 写操作后同时刷新抽屉详情（发布 / 追加版本不刷新列表就看不到最新状态）。 */
+  const [refreshKey, setRefreshKey] = useState(0)
+  const reload = () => {
+    entries.reload()
+    setRefreshKey((n) => n + 1)
+  }
   const list: DeployYamlEntry[] = entries.data ?? []
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase()
@@ -113,6 +119,7 @@ export function DeployYamlLibraryPage() {
   const [versionNote, setVersionNote] = useState('')
 
   const [archiveTarget, setArchiveTarget] = useState<DeployYamlEntry | null>(null)
+  const [publishTarget, setPublishTarget] = useState<{ entry: DeployYamlEntry; version: number } | null>(null)
 
   const [saving, setSaving] = useState(false)
   const [dialogError, setDialogError] = useState<ApiErrorBody | null>(null)
@@ -143,12 +150,12 @@ export function DeployYamlLibraryPage() {
         yaml: createYaml,
         note: createNote.trim() ? createNote : null,
       })
-      toast({ title: `已新建条目 #${created.seq}`, description: `${created.model} · v1`, tone: 'ok' })
+      toast({ title: `已新建条目 #${created.seq}`, description: `${created.model} · v1（未发布）`, tone: 'ok' })
       setCreateOpen(false)
       setCreateMeta(EMPTY_META)
       setCreateYaml('')
       setCreateNote('')
-      entries.reload()
+      reload()
     } catch (e) {
       setDialogError(toApiError(e))
     } finally {
@@ -167,7 +174,7 @@ export function DeployYamlLibraryPage() {
       await api.updateDeployYaml(editing.id, editMeta)
       toast({ title: '已保存元数据', tone: 'ok' })
       setEditing(null)
-      entries.reload()
+      reload()
     } catch (e) {
       setDialogError(toApiError(e))
     } finally {
@@ -187,11 +194,15 @@ export function DeployYamlLibraryPage() {
         yaml: versionYaml,
         note: versionNote.trim() ? versionNote : null,
       })
-      toast({ title: `已追加 v${created.version}`, description: '历史版本保持不变', tone: 'ok' })
+      toast({
+        title: `已追加 v${created.version}`,
+        description: '未发布候选；发布后 Agent 与提交页才会读取它',
+        tone: 'ok',
+      })
       setVersionTarget(null)
       setVersionYaml('')
       setVersionNote('')
-      entries.reload()
+      reload()
     } catch (e) {
       setDialogError(toApiError(e))
     } finally {
@@ -208,7 +219,27 @@ export function DeployYamlLibraryPage() {
       toast({ title: `已归档 #${archiveTarget.seq}`, description: '行与全部版本仍保留在库里', tone: 'ok' })
       if (openId === archiveTarget.id) setOpenId(null)
       setArchiveTarget(null)
-      entries.reload()
+      reload()
+    } catch (e) {
+      setDialogError(toApiError(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const submitPublish = async () => {
+    if (!publishTarget) return
+    setSaving(true)
+    setDialogError(null)
+    try {
+      const updated = await api.publishDeployYaml(publishTarget.entry.id, { version: publishTarget.version })
+      toast({
+        title: `已发布 v${publishTarget.version}`,
+        description: `${updated.model} · Agent 与提交页会读取这一版`,
+        tone: 'ok',
+      })
+      setPublishTarget(null)
+      reload()
     } catch (e) {
       setDialogError(toApiError(e))
     } finally {
@@ -339,6 +370,18 @@ export function DeployYamlLibraryPage() {
                       <Tag mono data-testid="deploy-yaml-version" className="text-fg-2">
                         v{entry.latest_version}
                       </Tag>
+                      {entry.published_version != null ? (
+                        <span className="ml-2 text-2xs text-fg-3" data-testid="deploy-yaml-published-version">
+                          已发布 v{entry.published_version}
+                        </span>
+                      ) : (
+                        <Badge tone="warn" className="ml-2" data-testid="deploy-yaml-unpublished">
+                          未发布
+                        </Badge>
+                      )}
+                      {entry.published_version != null && entry.latest_version > entry.published_version ? (
+                        <span className="ml-2 text-2xs text-fg-3">有未发布候选</span>
+                      ) : null}
                       {entry.version_count > 1 ? (
                         <span className="ml-2 text-2xs text-fg-3">共 {entry.version_count} 版</span>
                       ) : null}
@@ -396,7 +439,13 @@ export function DeployYamlLibraryPage() {
       <DeployYamlDrawer
         key={openId ?? 'closed'}
         entryId={openId}
+        refreshKey={refreshKey}
+        blocked={blocked}
         onClose={() => setOpenId(null)}
+        onPublish={(entry, version) => {
+          resetDialog()
+          setPublishTarget({ entry, version })
+        }}
         onSubmitTask={(entryId, version) =>
           navigate(`/submit?deploy_yaml_entry=${encodeURIComponent(entryId)}&deploy_yaml_version=${version}`)
         }
@@ -591,6 +640,41 @@ export function DeployYamlLibraryPage() {
           </p>
         ) : null}
       </Dialog>
+
+      {/* 发布确认（D-92：追加版本不会自动上线，显式发布后才对 Agent / 提交页生效） */}
+      <Dialog
+        open={publishTarget !== null}
+        onClose={() => setPublishTarget(null)}
+        title={publishTarget ? `发布 v${publishTarget.version}？` : '发布部署 YAML 版本'}
+        description="发布后，Agent 与提交页会默认读取这个版本；版本内容本身不变。"
+        footer={
+          <>
+            <Button onClick={() => setPublishTarget(null)}>取消</Button>
+            <Button
+              variant="primary"
+              loading={saving}
+              data-testid="deploy-yaml-publish-confirm"
+              onClick={() => void submitPublish()}
+            >
+              确认发布
+            </Button>
+          </>
+        }
+      >
+        {dialogError ? <ErrorState error={dialogError} compact className="mb-3" /> : null}
+        {publishTarget ? (
+          <p className="text-xs leading-5 text-fg-2">
+            将发布：<span className="font-mono text-fg">#{publishTarget.entry.seq}</span> ·{' '}
+            {publishTarget.entry.model} · v{publishTarget.version}
+            {publishTarget.entry.published_version != null &&
+            publishTarget.entry.published_version !== publishTarget.version ? (
+              <span className="mt-1 block text-fg-3">
+                当前已发布 v{publishTarget.entry.published_version}，确认后切换为 v{publishTarget.version}。
+              </span>
+            ) : null}
+          </p>
+        ) : null}
+      </Dialog>
     </>
   )
 }
@@ -601,14 +685,20 @@ export function DeployYamlLibraryPage() {
  */
 function DeployYamlDrawer({
   entryId,
+  refreshKey,
+  blocked,
   onClose,
+  onPublish,
   onSubmitTask,
 }: {
   entryId: string | null
+  refreshKey: number
+  blocked: string | null
   onClose: () => void
+  onPublish: (entry: DeployYamlEntry, version: number) => void
   onSubmitTask: (entryId: string, version: number) => void
 }) {
-  const detail = useAsync(() => (entryId ? api.getDeployYaml(entryId) : Promise.resolve(null)), [entryId])
+  const detail = useAsync(() => (entryId ? api.getDeployYaml(entryId) : Promise.resolve(null)), [entryId, refreshKey])
   const [version, setVersion] = useState<number | null>(null)
   const [versionData, setVersionData] = useState<DeployYamlVersion | null>(null)
   const [versionError, setVersionError] = useState<ApiErrorBody | null>(null)
@@ -620,7 +710,7 @@ function DeployYamlDrawer({
   const versions = detail.data?.versions ?? []
   const entry = detail.data?.entry ?? null
 
-  // 目录到达后默认看最新版；条目换了就重新选最新版。
+  // 目录到达后默认看已发布版本（没有已发布则看最新候选）；条目换了就重新选。
   useEffect(() => {
     setVersion(null)
     setVersionData(null)
@@ -632,8 +722,8 @@ function DeployYamlDrawer({
   useEffect(() => {
     if (!entry) return
     if (version !== null) return
-    const latest = entry.latest_version
-    if (latest >= 1) setVersion(latest)
+    const initial = entry.published_version ?? entry.latest_version
+    if (initial >= 1) setVersion(initial)
   }, [entry, version])
 
   useEffect(() => {
@@ -660,10 +750,15 @@ function DeployYamlDrawer({
   }, [entryId, version])
 
   const versionOptions = useMemo(
-    () => versions.map((v) => ({ value: String(v.version), label: `v${v.version}` })),
-    [versions],
+    () =>
+      versions.map((v) => ({
+        value: String(v.version),
+        label: v.version === entry?.published_version ? `v${v.version} · 已发布` : `v${v.version}`,
+      })),
+    [versions, entry?.published_version],
   )
   const currentMeta = versions.find((v) => v.version === version) ?? null
+  const isPublishedVersion = entry?.published_version === version && version !== null
 
   return (
     <Drawer
@@ -682,11 +777,17 @@ function DeployYamlDrawer({
             <Button
               variant="primary"
               data-testid="deploy-yaml-submit-task"
+              disabled={!isPublishedVersion}
+              title={isPublishedVersion ? undefined : '只有已发布版本可用于提交 Task，先发布当前版本'}
               onClick={() => onSubmitTask(entry.id, version)}
             >
               用此 YAML 提交 Task
             </Button>
-            <span className="text-2xs text-fg-3">跳到提交页并预填部署描述（可继续修改）</span>
+            <span className="text-2xs text-fg-3">
+              {isPublishedVersion
+                ? '跳到提交页并预填已发布的部署描述（可继续修改）'
+                : '当前版本未发布：先发布，Agent 与提交页才会读取它'}
+            </span>
           </div>
         ) : undefined
       }
@@ -695,6 +796,19 @@ function DeployYamlDrawer({
       {detail.loading && !detail.data ? <TableSkeleton rows={3} cols={2} /> : null}
       {entry ? (
         <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-fg-3" data-testid="deploy-yaml-entry-audit">
+            <span data-testid="deploy-yaml-publish-state">
+              {entry.published_version != null
+                ? `已发布 v${entry.published_version}`
+                : '尚未发布'}
+            </span>
+            {entry.published_by ? <span>发布人 {entry.published_by}</span> : null}
+            {entry.published_at ? <span>{formatDateTime(entry.published_at)}</span> : null}
+            <span className="text-fg-3">·</span>
+            <span data-testid="deploy-yaml-last-operator">
+              最后操作 {entry.updated_by} · {formatDateTime(entry.updated_at)}
+            </span>
+          </div>
           {versionOptions.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
               <Segmented<string>
@@ -708,7 +822,24 @@ function DeployYamlDrawer({
                 <span className="text-2xs text-fg-3" data-testid="deploy-yaml-version-meta">
                   {currentMeta.note ? `${currentMeta.note} · ` : ''}
                   {formatNumber(currentMeta.size_bytes)} B · sha256 {currentMeta.sha256.slice(0, 12)}… ·{' '}
-                  {formatDateTime(currentMeta.created_at)}
+                  {formatDateTime(currentMeta.created_at)} · {currentMeta.created_by}
+                </span>
+              ) : null}
+              {version !== null && !isPublishedVersion ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="deploy-yaml-publish"
+                  disabled={Boolean(blocked)}
+                  title={blocked ?? '把这个版本发布给 Agent 与提交页（立即生效）'}
+                  onClick={() => onPublish(entry, version)}
+                >
+                  发布此版本
+                </Button>
+              ) : null}
+              {isPublishedVersion ? (
+                <span className="text-2xs text-fg-3" data-testid="deploy-yaml-published-mark">
+                  当前查看的版本已发布
                 </span>
               ) : null}
             </div>

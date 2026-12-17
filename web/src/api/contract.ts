@@ -18,6 +18,7 @@ import type {
   DeployYamlCreateRequest,
   DeployYamlDetail,
   DeployYamlEntry,
+  DeployYamlPublishRequest,
   DeployYamlUpdateRequest,
   DeployYamlVersion,
   DeployYamlVersionCreateRequest,
@@ -234,12 +235,16 @@ export interface Api {
   getDeployYaml(entryId: string): Promise<DeployYamlDetail>
   /** `GET /deploy-yamls/{entry_id}/versions/{version}`：单版本全文（`yaml` 可直接当 `deploy.input`） */
   getDeployYamlVersion(entryId: string, version: number): Promise<DeployYamlVersion>
+  /** `GET /deploy-yamls/{entry_id}/published`：只读已发布版本的 yaml 全文（未发布 / 归档 → 404） */
+  getPublishedDeployYaml(entryId: string): Promise<DeployYamlVersion>
   /** `POST /deploy-yamls`：建条目并写入首版 yaml（v1） */
   createDeployYaml(body: DeployYamlCreateRequest): Promise<DeployYamlEntry>
   /** `PATCH /deploy-yamls/{entry_id}`：只改元数据 */
   updateDeployYaml(entryId: string, body: DeployYamlUpdateRequest): Promise<DeployYamlEntry>
   /** `POST /deploy-yamls/{entry_id}/versions`：追加一个不可变的新版本 */
   createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion>
+  /** `POST /deploy-yamls/{entry_id}/publish`：把某个已存在版本设为 published_version（D-92） */
+  publishDeployYaml(entryId: string, body: DeployYamlPublishRequest): Promise<DeployYamlEntry>
   /** `DELETE /deploy-yamls/{entry_id}`：归档（204；行与全部版本保留） */
   archiveDeployYaml(entryId: string): Promise<void>
 

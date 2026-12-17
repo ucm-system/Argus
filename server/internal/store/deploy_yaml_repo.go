@@ -37,11 +37,16 @@ type DeployYamlEntry struct {
 	UCM           string
 	MachineType   string
 	LatestVersion int
-	CreatedBy     string
-	CreatedAt     time.Time
-	UpdatedBy     string
-	UpdatedAt     time.Time
-	ArchivedAt    *time.Time
+	// D-92 发布态（与 Skill 库对齐）：published_version 指向对 Agent / 提交页生效的版本；
+	// 从未发布过 / 仅草稿为 nil。追加版本只推进 LatestVersion，不自动改这里。
+	PublishedVersion *int
+	PublishedBy      *string
+	PublishedAt      *time.Time
+	CreatedBy        string
+	CreatedAt        time.Time
+	UpdatedBy        string
+	UpdatedAt        time.Time
+	ArchivedAt       *time.Time
 }
 
 // DeployYamlVersion 是 deploy_yaml_versions 的一行。
@@ -58,6 +63,7 @@ type DeployYamlVersion struct {
 }
 
 const deployYamlEntryCols = `id, seq, model, framework, ucm, machine_type, latest_version,
+	published_version, published_by, published_at,
 	created_by, created_at, updated_by, updated_at, archived_at`
 
 const deployYamlVersionMetaCols = `entry_id, version, note, sha256, octet_length(yaml), created_by, created_at`
@@ -67,7 +73,8 @@ const deployYamlVersionCols = `entry_id, version, yaml, note, sha256, octet_leng
 func scanDeployYamlEntry(row interface{ Scan(...any) error }) (*DeployYamlEntry, error) {
 	var e DeployYamlEntry
 	if err := row.Scan(&e.ID, &e.Seq, &e.Model, &e.Framework, &e.UCM, &e.MachineType,
-		&e.LatestVersion, &e.CreatedBy, &e.CreatedAt, &e.UpdatedBy, &e.UpdatedAt, &e.ArchivedAt); err != nil {
+		&e.LatestVersion, &e.PublishedVersion, &e.PublishedBy, &e.PublishedAt,
+		&e.CreatedBy, &e.CreatedAt, &e.UpdatedBy, &e.UpdatedAt, &e.ArchivedAt); err != nil {
 		return nil, err
 	}
 	e.CreatedAt = e.CreatedAt.UTC()
@@ -75,6 +82,10 @@ func scanDeployYamlEntry(row interface{ Scan(...any) error }) (*DeployYamlEntry,
 	if e.ArchivedAt != nil {
 		utc := e.ArchivedAt.UTC()
 		e.ArchivedAt = &utc
+	}
+	if e.PublishedAt != nil {
+		utc := e.PublishedAt.UTC()
+		e.PublishedAt = &utc
 	}
 	return &e, nil
 }
@@ -230,6 +241,30 @@ func (r *DeployYamlRepo) AppendVersion(ctx context.Context, tx pgx.Tx, v *Deploy
 	v.CreatedAt = now
 	v.CreatedBy = actorOf(v.CreatedBy)
 	v.SizeBytes = len(v.Yaml)
+	return nil
+}
+
+// Publish 把 published_version 钉到一个已存在的版本（D-92）：
+// 新建条目 / 追加版本都是未发布候选；可发布旧版本（回滚）；归档条目不可发布。
+// 条目不存在或已归档 → ErrNotFound；目标版本不存在由复合外键兜底（同样映射 ErrNotFound）。
+func (r *DeployYamlRepo) Publish(ctx context.Context, tx pgx.Tx, id string, version int, actor string) error {
+	now := r.s.now()
+	var publishedVersion *int
+	err := r.s.db(tx).QueryRow(ctx, `
+		UPDATE deploy_yaml_entries
+		   SET published_version = $2, published_by = $3, published_at = $4,
+		       updated_by = $3, updated_at = $4
+		 WHERE id = $1 AND archived_at IS NULL
+		 RETURNING published_version`, id, version, actorOf(actor), now).Scan(&publishedVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("store: deploy yaml entry %s: %w", id, domain.ErrNotFound)
+	}
+	if err != nil {
+		if isForeignKeyViolation(err) {
+			return fmt.Errorf("store: deploy yaml version %s@%d: %w", id, version, domain.ErrNotFound)
+		}
+		return fmt.Errorf("store: publish deploy yaml version %s@%d: %w", id, version, err)
+	}
 	return nil
 }
 

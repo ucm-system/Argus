@@ -33,6 +33,7 @@ const (
 	actionDeployYamlCreated      = "deploy_yaml_created"
 	actionDeployYamlUpdated      = "deploy_yaml_updated"
 	actionDeployYamlVersionAdded = "deploy_yaml_version_added"
+	actionDeployYamlPublished    = "deploy_yaml_published"
 	actionDeployYamlArchived     = "deploy_yaml_archived"
 	objectTypeDeployYamlEntry    = "deploy_yaml_entry"
 
@@ -50,18 +51,22 @@ var yamlErrLineRe = regexp.MustCompile(`line (\d+)`)
 // ---- DTO ------------------------------------------------------------------
 
 type deployYamlEntryDTO struct {
-	ID            string    `json:"id"`
-	Seq           int       `json:"seq"`
-	Model         string    `json:"model"`
-	Framework     string    `json:"framework"`
-	UCM           string    `json:"ucm"`
-	MachineType   string    `json:"machine_type"`
-	LatestVersion int       `json:"latest_version"`
-	VersionCount  int       `json:"version_count"`
-	CreatedBy     string    `json:"created_by"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedBy     string    `json:"updated_by"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID            string `json:"id"`
+	Seq           int    `json:"seq"`
+	Model         string `json:"model"`
+	Framework     string `json:"framework"`
+	UCM           string `json:"ucm"`
+	MachineType   string `json:"machine_type"`
+	LatestVersion int    `json:"latest_version"`
+	VersionCount  int    `json:"version_count"`
+	// D-92：当前对 Agent / 提交页生效的版本；未发布过为 null。
+	PublishedVersion *int       `json:"published_version"`
+	PublishedBy      *string    `json:"published_by"`
+	PublishedAt      *time.Time `json:"published_at"`
+	CreatedBy        string     `json:"created_by"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedBy        string     `json:"updated_by"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 type deployYamlVersionDTO struct {
@@ -87,8 +92,9 @@ func toDeployYamlEntryDTO(e *store.DeployYamlEntry) deployYamlEntryDTO {
 		ID: e.ID, Seq: e.Seq, Model: e.Model, Framework: e.Framework, UCM: e.UCM,
 		MachineType: e.MachineType, LatestVersion: e.LatestVersion,
 		// 版本只增不删：条目内的版本数恒等于 latest_version。
-		VersionCount: e.LatestVersion,
-		CreatedBy:    e.CreatedBy, CreatedAt: e.CreatedAt,
+		VersionCount:     e.LatestVersion,
+		PublishedVersion: e.PublishedVersion, PublishedBy: e.PublishedBy, PublishedAt: e.PublishedAt,
+		CreatedBy: e.CreatedBy, CreatedAt: e.CreatedAt,
 		UpdatedBy: e.UpdatedBy, UpdatedAt: e.UpdatedAt,
 	}
 }
@@ -128,6 +134,10 @@ type deployYamlUpdateRequest struct {
 type deployYamlVersionCreateRequest struct {
 	Yaml string  `json:"yaml"`
 	Note *string `json:"note"`
+}
+
+type deployYamlPublishRequest struct {
+	Version int `json:"version"`
 }
 
 // ---- 校验 -----------------------------------------------------------------
@@ -283,10 +293,40 @@ func (s *Server) handleGetDeployYamlVersion(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, toDeployYamlVersionDTO(v, true))
 }
 
+// handleGetPublishedDeployYaml 是 GET /api/v1/deploy-yamls/{entry_id}/published（viewer+）：
+// Agent / 提交页的只读默认入口——只返回 published_version 的 yaml 全文（D-92）。
+// 从未发布过（published_version IS NULL）、条目已归档或不存在 → 404 NOT_FOUND。
+func (s *Server) handleGetPublishedDeployYaml(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := deployYamlEntryID(r)
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 entry_id 非法",
+			map[string]any{"param": "entry_id"}, false)
+		return
+	}
+	entry, err := s.st.DeployYamls.Get(ctx, nil, id)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	if entry.PublishedVersion == nil {
+		fail(w, r, http.StatusNotFound, domain.CodeNotFound, "该部署 YAML 条目还没有已发布版本",
+			map[string]any{"entry_id": id}, false)
+		return
+	}
+	v, err := s.st.DeployYamls.GetVersion(ctx, nil, id, *entry.PublishedVersion)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toDeployYamlVersionDTO(v, true))
+}
+
 // ---- 写（operator+） ------------------------------------------------------
 
 // handleCreateDeployYaml 是 POST /api/v1/deploy-yamls（operator+，201）：
-// 建条目并写入首版 yaml（v1）。
+// 建条目并写入首版 yaml（v1）；首版只是**未发布候选**（D-92：published_version 为 null），
+// 需显式 POST .../publish 才对 Agent / 提交页生效。
 func (s *Server) handleCreateDeployYaml(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req deployYamlCreateRequest
@@ -401,13 +441,15 @@ func (s *Server) handleUpdateDeployYaml(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	next.Seq, next.LatestVersion = cur.Seq, cur.LatestVersion
+	next.PublishedVersion, next.PublishedBy, next.PublishedAt = cur.PublishedVersion, cur.PublishedBy, cur.PublishedAt
 	next.CreatedBy, next.CreatedAt = cur.CreatedBy, cur.CreatedAt
 	s.logger.Info("deploy yaml entry updated", "id", id, "model", next.Model)
 	writeJSON(w, http.StatusOK, toDeployYamlEntryDTO(next))
 }
 
 // handleCreateDeployYamlVersion 是 POST /api/v1/deploy-yamls/{entry_id}/versions（operator+，201）：
-// 追加一个不可变的新版本。
+// 追加一个不可变的新版本；新版只是**未发布候选**（D-92）：published_version 不变，
+// 需显式 POST /deploy-yamls/{entry_id}/publish 才生效。
 func (s *Server) handleCreateDeployYamlVersion(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, ok := deployYamlEntryID(r)
@@ -448,6 +490,71 @@ func (s *Server) handleCreateDeployYamlVersion(w http.ResponseWriter, r *http.Re
 	s.logger.Info("deploy yaml version appended", "id", id, "version", version.Version,
 		"sha256", version.SHA256)
 	writeJSON(w, http.StatusCreated, toDeployYamlVersionDTO(version, true))
+}
+
+// handlePublishDeployYaml 是 POST /api/v1/deploy-yamls/{entry_id}/publish（operator+，200）：
+// 把 {version}（必须已存在）设为对 Agent / 提交页生效的 published_version（D-92）。
+// 可发布旧版本（回滚）；版本内容不可变；写审计 deploy_yaml_published。
+func (s *Server) handlePublishDeployYaml(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := deployYamlEntryID(r)
+	if !ok {
+		s.rejectValidation(w, r, actionDeployYamlPublished, objectTypeDeployYamlEntry, "",
+			"路径里的 entry_id 非法", map[string]any{"param": "entry_id"})
+		return
+	}
+	var req deployYamlPublishRequest
+	if !s.decodeAdminJSON(w, r, &req) {
+		return
+	}
+	if req.Version < 1 {
+		s.rejectValidation(w, r, actionDeployYamlPublished, objectTypeDeployYamlEntry, id,
+			"部署 YAML 发布校验失败", map[string]any{"issues": []map[string]any{{
+				"path": "version", "code": domain.IssueCodeRequired, "message": "version 必须是 ≥1 的整数",
+			}}})
+		return
+	}
+	cur, err := s.st.DeployYamls.Get(ctx, nil, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionDeployYamlPublished, objectTypeDeployYamlEntry, id,
+				http.StatusNotFound, domain.CodeNotFound, "部署 YAML 条目不存在或已归档",
+				map[string]any{"entry_id": id}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if _, err := s.st.DeployYamls.GetVersion(ctx, nil, id, req.Version); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionDeployYamlPublished, objectTypeDeployYamlEntry, id,
+				http.StatusNotFound, domain.CodeNotFound, "部署 YAML 版本不存在",
+				map[string]any{"entry_id": id, "version": req.Version}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	prev := any(nil)
+	if cur.PublishedVersion != nil {
+		prev = *cur.PublishedVersion
+	}
+	err = s.st.InAuditedTx(ctx, s.auditEntry(r, actionDeployYamlPublished, objectTypeDeployYamlEntry, id,
+		map[string]any{"model": cur.Model, "version": req.Version, "previous_version": prev}),
+		func(tx pgx.Tx) error {
+			return s.st.DeployYamls.Publish(ctx, tx, id, req.Version, Actor(ctx))
+		})
+	if err != nil {
+		s.failDeployYamlWrite(w, r, actionDeployYamlPublished, id, err)
+		return
+	}
+	next, err := s.st.DeployYamls.Get(ctx, nil, id)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	s.logger.Info("deploy yaml version published", "id", id, "version", req.Version, "previous_version", prev)
+	writeJSON(w, http.StatusOK, toDeployYamlEntryDTO(next))
 }
 
 // handleArchiveDeployYaml 是 DELETE /api/v1/deploy-yamls/{entry_id}（operator+，204）：

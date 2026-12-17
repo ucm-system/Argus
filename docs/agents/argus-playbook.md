@@ -140,20 +140,27 @@ task:
 `input` 是**输入原文**：jsonl 按 Runner 的 `parameters` 逐行校验（类型 + required，带行号，D-67），
 单条 ≤64 KiB；`on_failure` 只能取更严者（pre_check 必须 `abort_task`）。
 
-### 2.1 部署 YAML 库：别每次重写 values（D-89）
+### 2.1 部署 YAML 库：别每次重写 values（D-89；D-92 发布态）
 
 `genet-deploy` 的 `deploy.input` 是一整份 values，平台内建了一份可复用的库（条目 = 序号 / 模型 / 框架 /
 UCM / 机型 + 多版本 yaml）。要提交已知形态时，先取原文再塞进 `deploy.input`，别凭记忆重写：
 
 ```bash
-# 列表（未归档，按序号升序；每条带 latest_version / version_count）
+# 列表（未归档，按序号升序；每条带 latest_version / version_count / published_version / updated_by）
 curl -sS "$API/api/v1/deploy-yamls" -H "Authorization: Bearer $TOKEN"
-# 取某个版本的 yaml 全文（版本追加式不可变：同一 entry_id + version 永远是同一份原文）
+# 取已发布版本的 yaml 全文（Agent / 提交页的只读入口；未发布 / 归档 → 404）
+curl -sS "$API/api/v1/deploy-yamls/<entry_id>/published" -H "Authorization: Bearer $TOKEN" | jq -r .yaml
+# 管理面预览任意版本（可含未发布草稿）
 curl -sS "$API/api/v1/deploy-yamls/<entry_id>/versions/<n>" -H "Authorization: Bearer $TOKEN" | jq -r .yaml
 ```
 
 - 读 `viewer+`；写（建条目 `POST /deploy-yamls`、改元数据 `PATCH /deploy-yamls/{entry_id}`、追加版本
-  `POST /deploy-yamls/{entry_id}/versions`、归档 `DELETE /deploy-yamls/{entry_id}`）要 `operator+`。
+  `POST /deploy-yamls/{entry_id}/versions`、发布 `POST /deploy-yamls/{entry_id}/publish`、归档
+  `DELETE /deploy-yamls/{entry_id}`）要 `operator+`。
+- **新建条目 / 追加版本不会自动上线（D-92）**：它们只是未发布候选（`latest_version` 前进，
+  `published_version` 不动 / 为 null）。要发布 `POST /deploy-yamls/{entry_id}/publish {"version":N}`
+  （可发布旧版本 / 回滚）；Agent 与提交页只读 `published_version`。`updated_by` / `updated_at`
+  是最后操作人 / 时间，`published_by` / `published_at` 是最近发布人 / 时间。
 - 平台**不解析** yaml 语义（只做语法校验 + 100 KiB 上限）：取出来的原文仍要对照 Runner 的
   `description`（`GET /api/v1/runners/genet-deploy`）自检，缺 `service.role` / `roles[].http.ports`
   会被 runner 的 values 预检告警（1.0.12 起恒为 warn-only：只 WARN 继续部署，由 endpoint

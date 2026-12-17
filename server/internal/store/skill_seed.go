@@ -122,6 +122,10 @@ func (s *Store) seedSkillLibrary(ctx context.Context, tx pgx.Tx) error {
 		if err := s.DeployYamls.AppendVersion(ctx, tx, version); err != nil {
 			return fmt.Errorf("store: seed: append deploy yaml template: %w", err)
 		}
+		// D-92：新建条目只是未发布候选，种子模板需要显式发布后才对 Agent / 提交页可见。
+		if err := s.DeployYamls.Publish(ctx, tx, entry.ID, version.Version, seedActor); err != nil {
+			return fmt.Errorf("store: seed: publish deploy yaml template: %w", err)
+		}
 		hasSeedYAML = true
 	} else {
 		// 表非空：如果固定 ID 的模板恰好已存在（例如上一次种子部分环境），仍允许引用。

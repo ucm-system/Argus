@@ -217,6 +217,7 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/deploy-yamls", s.handleCreateDeployYaml)
 			r.Patch("/deploy-yamls/{entry_id}", s.handleUpdateDeployYaml)
 			r.Post("/deploy-yamls/{entry_id}/versions", s.handleCreateDeployYamlVersion)
+			r.Post("/deploy-yamls/{entry_id}/publish", s.handlePublishDeployYaml)
 			r.Delete("/deploy-yamls/{entry_id}", s.handleArchiveDeployYaml)
 			// Skill 库写操作（D-91，07 §5.10）：元数据可改、版本只增不改、发布 = 钉版本、废弃 = 生命周期终态。
 			r.Post("/skills", s.handleCreateSkill)
@@ -297,6 +298,7 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/deploy-yamls", s.handleListDeployYamls)
 		r.Get("/deploy-yamls/{entry_id}", s.handleGetDeployYaml)
 		r.Get("/deploy-yamls/{entry_id}/versions/{version}", s.handleGetDeployYamlVersion)
+		r.Get("/deploy-yamls/{entry_id}/published", s.handleGetPublishedDeployYaml)
 		// Skill 库（D-91，07 §5.10）：管理面可读全部状态；/skills/published* 是 Agent 只读面（只回已发布版本）。
 		r.Get("/skills", s.handleListSkills)
 		r.Get("/skills/published", s.handleListPublishedSkills)
