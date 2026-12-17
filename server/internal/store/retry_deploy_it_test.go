@@ -61,7 +61,8 @@ func TestIT_RetryTaskRefreshesDeployReleaseName(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	if _, err := s.FinishRunnerRun(ctx, RunnerFinish{
-		Key: k, Succeeded: true, ExitCode: ptrInt(0), Phase: "succeeded", FinishedAt: now,
+		// finished_at 约束为 >= submitted_at；用当前时间，避免测试的 now 早于提交落库时刻。
+		Key: k, Succeeded: true, ExitCode: ptrInt(0), Phase: "succeeded", FinishedAt: time.Now(),
 	}); err != nil {
 		t.Fatalf("FinishRunnerRun: %v", err)
 	}
