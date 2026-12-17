@@ -488,7 +488,7 @@ docker volume rm argus-pg-data        # 连数据一起删；只想清集群就�
 
 | 端点 | 回答什么 |
 |---|---|
-| `GET /api/v1/pool` | 池里有多少卡：配额（capability）/ 物理（physicalCapacity，缺省回退 K8s Σ allocatable）/ **实际可调度**（allocatable − 全集群 Pod 请求 − 预留）三个数分开；`workloads` 两列并排（Genet 队列口径 vs 按池队列过滤的 PodGroup 口径） |
+| `GET /api/v1/pool` | 池里有多少卡：配额（capability）/ 物理（physicalCapacity，缺省回退 K8s Σ allocatable）/ **实际可调度**（allocatable − 全集群 Pod 请求 − 预留）三个数分开；`workloads` 两列并排（Genet 队列口径 vs 按池队列过滤的 PodGroup 口径）；`pool.nodes.items[]` 提供节点卡数据（IP/池标签、独占池整卡空闲/已用/不可用计数、节点级 Pod 持有者、大页、NUMA 待上报、节点 Pods），采集时间见 `pool.nodes.observed_at` |
 | `GET /api/v1/podgroups` | 池内 PodGroup（双源并集，`reason` 原文） |
 | `GET /api/v1/services` | 正在运行的服务（Genet release + K8s Pod/事件合并，`scheduled` = 任一 Pod 有 nodeName） |
 | `GET /api/v1/services/{release}` | 服务详情（Genet 原始 JSON 内联 + PodGroup conditions + K8s 事件 + `failure_message`） |

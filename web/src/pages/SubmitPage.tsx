@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { CheckCircle2, ChevronDown, Circle, Link2, Play, Plus, Server, Trash2, Wand2 } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Circle, Link2, Play, Plus, Server, Trash2, Wand2 } from 'lucide-react'
 import { parse as parseYaml } from 'yaml'
 import { api, writeBlockedReason } from '@/api'
 import { toApiError } from '@/api/client'
@@ -12,7 +12,7 @@ import { RunnerParamForm, type ParamFieldCopy } from '@/components/app/RunnerPar
 import { RunnerInputEditor, type RunnerInputMode } from '@/components/app/RunnerInputEditor'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardBody, CardHeader } from '@/components/ui/card'
+import { Card, CardBody } from '@/components/ui/card'
 import { Combobox } from '@/components/ui/combobox'
 import { Field, Input, Select } from '@/components/ui/input'
 import type { YamlEditorError } from '@/components/ui/yaml-editor'
@@ -139,6 +139,28 @@ function parseDeployInput(text: string): { error: string | null; pos: YamlEditor
       pos: first ? { line: first.line, col: first.col } : { line: 1, col: 1 },
     }
   }
+}
+
+/**
+ * 主列卡片的统一分段标题：小号等宽序号 + 标题 + 一句说明。
+ * 旧版把「01 · 选择服务来源」整串塞进卡头标题（字重和正文一样粗），章节像贴上去的标签；
+ * 现在序号收进一个 24px 的浅描边圆点，标题与说明各归其位。
+ */
+function SectionHeader({ step, title, description }: { step: string; title: string; description?: string }) {
+  return (
+    <header className="flex flex-wrap items-start gap-3 border-b border-line-soft px-5 py-4">
+      <span
+        aria-hidden
+        className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border border-line bg-surface-2 font-mono text-2xs font-medium leading-none tabular-nums text-fg-3"
+      >
+        {step}
+      </span>
+      <div className="min-w-0 flex-1">
+        <h2 className="text-base font-semibold leading-6 tracking-[-0.012em] text-fg">{title}</h2>
+        {description ? <p className="mt-0.5 text-xs leading-[19px] text-fg-3">{description}</p> : null}
+      </div>
+    </header>
+  )
 }
 
 export function SubmitPage() {
@@ -676,8 +698,20 @@ export function SubmitPage() {
     },
   ].map((item) => (
     <div key={item.id} data-testid={`submit-check-${item.id}`} className="flex items-start gap-2.5">
-      {item.done ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success-text" aria-hidden /> : <Circle className="mt-0.5 size-4 shrink-0 text-fg-3" aria-hidden />}
-      <div><p className="text-xs font-medium text-fg">{item.title}</p><p className="mt-0.5 text-2xs text-fg-3">{item.detail}</p></div>
+      {item.done ? (
+        <span
+          className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-success-weak text-success-text"
+          aria-hidden
+        >
+          <Check className="size-2.5" strokeWidth={2.75} />
+        </span>
+      ) : (
+        <Circle className="mt-0.5 size-4 shrink-0 text-fg-4" aria-hidden />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-medium leading-5 text-fg">{item.title}</p>
+        <p className="mt-0.5 text-2xs leading-[18px] text-fg-3">{item.detail}</p>
+      </div>
     </div>
   ))
 
@@ -1054,15 +1088,18 @@ export function SubmitPage() {
 
       {!error && issues.length === 0 && dryRunOk === true ? <Banner tone="info" title="配置校验通过" /> : null}
 
-      <PageHeader title="提交 Task" />
+      <PageHeader
+        title="提交 Task"
+      />
       <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_310px]">
         <div className="flex min-w-0 flex-col gap-5">
 
       {/* ① 服务来源：平台部署 XOR 已有服务（互斥由提交校验把关，§10.1）；切换保留各自草稿 */}
       <Card data-testid="submit-source-card">
-        <CardHeader
-          tone="primary"
-          title="01 · 选择服务来源"
+        <SectionHeader
+          step="1"
+          title="选择服务来源"
+          description="由平台部署并管理服务，或接入一个已经运行的服务；两种形态的草稿各自保留。"
         />
         <CardBody className="flex flex-col gap-3">
           {/* 窄屏单列：两枚卡片各 ~150px 时标题与说明会折成 4 行，390px 下改成上下排 */}
@@ -1080,13 +1117,39 @@ export function SubmitPage() {
                   aria-pressed={active}
                   onClick={() => switchSourceMode(option.mode)}
                   className={cn(
-                    'flex items-start gap-3 rounded-lg border px-4 py-3.5 text-left transition-colors',
-                    active ? 'border-primary bg-surface text-fg shadow-xs' : 'border-line bg-surface hover:border-line-strong hover:bg-surface-2',
+                    'group flex min-w-0 items-start gap-3 rounded-xl border px-4 py-3.5 text-left outline-none transition-colors duration-150',
+                    'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                    active
+                      ? 'border-primary/60 bg-primary-weak/60 shadow-xs'
+                      : 'border-line bg-surface hover:border-line-strong hover:bg-surface-2/60',
                   )}
                 >
-                  <Icon className={cn('mt-0.5 size-4 shrink-0', active ? 'text-primary-text' : 'text-fg-3')} aria-hidden />
-                  <span><span className="block text-sm font-medium">{option.title}</span><span className="mt-0.5 block text-2xs text-fg-3">{option.description}</span></span>
-                  {active ? <CheckCircle2 className="ml-auto size-4 shrink-0 text-primary-text" aria-hidden /> : null}
+                  <span
+                    className={cn(
+                      'grid size-8 shrink-0 place-items-center rounded-lg border transition-colors duration-150',
+                      active
+                        ? 'border-primary/15 bg-surface text-primary-text'
+                        : 'border-line-soft bg-surface-2 text-fg-3 group-hover:text-fg-2',
+                    )}
+                    aria-hidden
+                  >
+                    <Icon className="size-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className={cn('block text-sm font-medium leading-5', active ? 'text-fg' : 'text-fg-2 group-hover:text-fg')}>
+                      {option.title}
+                    </span>
+                    <span className="mt-0.5 block text-2xs leading-[18px] text-fg-3">{option.description}</span>
+                  </span>
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'mt-1 grid size-4 shrink-0 place-items-center rounded-full border transition-colors duration-150',
+                      active ? 'border-primary bg-primary text-primary-fg' : 'border-line-strong bg-surface',
+                    )}
+                  >
+                    {active ? <Check className="size-2.5" strokeWidth={3} /> : null}
+                  </span>
                 </button>
               )
             })}
@@ -1094,7 +1157,7 @@ export function SubmitPage() {
 
           <section
             data-testid="source-block"
-            className="flex flex-col gap-4"
+            className="flex flex-col gap-4 rounded-xl border border-line-soft bg-surface-2/40 p-4"
             aria-label="服务来源"
           >
             {deployRunnerName ? (
@@ -1106,6 +1169,7 @@ export function SubmitPage() {
                       data-testid="service-exist-runner"
                       className="flex flex-wrap items-center gap-2 text-xs text-fg-2"
                     >
+                      <span className="text-2xs text-fg-3">接入参数</span>
                       <span className="ml-auto flex items-center gap-1">
                         {deployRunnerObj?.placeholder ? (
                           <Button
@@ -1139,7 +1203,7 @@ export function SubmitPage() {
                       data-testid="deploy-runner"
                       value={deployRunnerName ?? ''}
                       onChange={(e) => setDeployRunnerName(e.target.value)}
-                      className="h-10 w-full text-sm"
+                      className="w-full bg-surface"
                     >
                       {runners.loading && platformDeployRunners.length === 0 ? <option value="">（Runner 目录加载中…）</option> : null}
                       {/* #162：选项不带版本号——下拉里每个 name 只出现最新版本（D-60），版本号是冗余信息，只会让人以为要自己挑版本 */}
@@ -1189,11 +1253,11 @@ export function SubmitPage() {
                   )}
                 </div>
 
-                {deployZeroInput ? (
-                  <div
-                    data-testid="deploy-zero-input"
-                    className="rounded-md border border-line bg-surface-2 px-3 py-2 text-xs leading-[20px] text-fg-2"
-                  >
+                  {deployZeroInput ? (
+                    <div
+                      data-testid="deploy-zero-input"
+                      className="rounded-lg border border-line-soft bg-surface px-3.5 py-2.5 text-xs leading-5 text-fg-2"
+                    >
                     内置 <code className="font-mono">mock-llm</code>，无需填写部署描述 · 指向别的服务？填{' '}
                     <code className="font-mono">url</code> 或设 Task env <code className="font-mono">AG_ENDPOINT_URL</code>
                   </div>
@@ -1315,11 +1379,12 @@ export function SubmitPage() {
         precheck / 执行环境 / env / 凭据归入③高级配置，不与主路径抢注意力。
       */}
       <Card data-testid="submit-runners-card">
-        <CardHeader
-          tone="primary"
-          title="02 · 配置测试"
+        <SectionHeader
+          step="2"
+          title="配置测试"
+          description="Task 名称可选；每个测试步骤各写一份输入，可添加多个 Runner 按顺序执行。"
         />
-        <CardBody className="flex flex-col gap-3">
+        <CardBody className="flex flex-col gap-4">
           {/*
             C8：maxlength=200（后端 D-58，按 rune 上限）+ 实时计数。
             粘贴可以绕过 maxlength，所以超限时这里也会立刻报红并把「提交」置灰（不等后端 400）。
@@ -1399,21 +1464,21 @@ export function SubmitPage() {
                 key={draft.key}
                 data-testid={`runner-row-${index + 1}`}
                 className={cn(
-                  'rounded-md border p-3 transition-colors duration-150',
-                  activeDraft?.key === draft.key ? 'border-line-strong' : 'border-line-soft',
+                  'overflow-hidden rounded-xl border bg-surface transition-colors duration-150',
+                  activeDraft?.key === draft.key ? 'border-line-strong shadow-xs' : 'border-line',
                 )}
                 onClick={() => setActiveKey(draft.key)}
                 onFocusCapture={() => setActiveKey(draft.key)}
               >
-                <div className="mb-3 flex items-center gap-2">
-                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-2 text-2xs text-fg-3">{index + 1}</span>
+                <div className="flex flex-wrap items-center gap-2 border-b border-line-soft bg-surface-2/40 px-3.5 py-1.5">
+                  <span className="grid size-5 shrink-0 place-items-center rounded-md border border-line bg-surface font-mono text-2xs font-medium leading-none tabular-nums text-fg-3">{index + 1}</span>
                   <span className="text-xs font-medium text-fg-2">Runner {index + 1}</span>
                   {issues.some((issue) => issue.path.startsWith(`task.runners[${index}]`)) ? <Badge tone="err">有校验问题</Badge> : null}
                   {collapsible ? (
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="-my-1"
+                      className="-my-1 ml-auto"
                       aria-expanded={!collapsed}
                       aria-controls={bodyId}
                       aria-label={`${collapsed ? '展开' : '收起'} runner ${index + 1} 行`}
@@ -1429,11 +1494,11 @@ export function SubmitPage() {
                       {collapsed ? '展开' : '收起'}
                     </Button>
                   ) : null}
-                  <Button size="sm" variant="ghost" className="ml-auto -my-1" aria-label={`移除 runner ${index + 1}`} data-testid={`remove-runner-${index + 1}`} onClick={() => removeRunner(index)}>移除</Button>
+                  <Button size="sm" variant="ghost" className={cn('-my-1', collapsible ? '' : 'ml-auto')} aria-label={`移除 runner ${index + 1}`} data-testid={`remove-runner-${index + 1}`} onClick={() => removeRunner(index)}>移除</Button>
                 </div>
                 {/* 收起态：一行摘要——名称 / 所选 Runner / 输入是否已填（"有校验问题"徽标仍在行首） */}
                 {collapsed ? (
-                  <p className="text-xs text-fg-3" data-testid={`runner-summary-${index + 1}`}>
+                  <p className="px-3.5 py-2.5 text-xs text-fg-3" data-testid={`runner-summary-${index + 1}`}>
                     <span className="text-fg-2">{draft.name.trim() || '未命名'}</span>
                     {' · '}
                     {draft.runner || defaultRunner || '未选 Runner'}
@@ -1442,7 +1507,7 @@ export function SubmitPage() {
                   </p>
                 ) : null}
                 {/* 折叠只藏不卸：内容、校验状态与字段引用都留着（错误摘要的"定位"仍能跳到这一行） */}
-                <div id={bodyId} hidden={collapsed}>
+                <div id={bodyId} hidden={collapsed} className="flex flex-col gap-3 p-4">
                 <div className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                   <Field label="Runner 名称">
                     <Input
@@ -1484,13 +1549,12 @@ export function SubmitPage() {
                   </p>
                 ) : null}
                 {nameIssue ? (
-                  <p data-testid={`runner-name-error-${index + 1}`} role="alert" className="mt-1.5 text-2xs text-danger-text">
+                  <p data-testid={`runner-name-error-${index + 1}`} role="alert" className="text-2xs text-danger-text">
                     {nameIssue}
                   </p>
                 ) : null}
                 {resolvedRunner ? (
                   <Field
-                    className="mt-2"
                     error={issueFor(`task.runners[${index}].input`) ?? issueFor(`task.runners[${index}].runner`)}
                   >
                     <RunnerInputEditor
@@ -1518,7 +1582,7 @@ export function SubmitPage() {
           <Button
             variant="secondary"
             data-testid="add-runner"
-            className="mt-1 w-full border-dashed bg-surface-2/60 py-5 text-fg-3 hover:text-fg"
+            className="h-11 w-full border-dashed border-line-strong bg-transparent text-xs text-fg-3 shadow-none hover:border-primary/40 hover:bg-primary-weak/40 hover:text-primary-text"
             icon={<Plus className="size-4" aria-hidden />}
             onClick={addRunner}
           >
@@ -1534,18 +1598,19 @@ export function SubmitPage() {
       */}
       <Card data-testid="submit-advanced-card">
         <CardBody className="p-0">
-          <details ref={advancedRef} onToggle={() => (advancedTouched.current = true)} data-testid="advanced-section">
-            <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-5 py-4 text-sm font-medium text-fg-2 [&::-webkit-details-marker]:hidden">
-              <span className="text-fg-3 transition-transform" aria-hidden>▸</span>
-              高级配置
+          <details ref={advancedRef} onToggle={() => (advancedTouched.current = true)} data-testid="advanced-section" className="group">
+            <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2.5 px-5 py-4 text-sm font-medium text-fg outline-none transition-colors duration-150 hover:text-fg-2 focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="size-4 shrink-0 text-fg-3 transition-transform duration-150 group-open:rotate-90" aria-hidden />
+              <span>高级配置</span>
+              <span className="text-2xs font-normal text-fg-3">环境变量、凭据、就绪检查与执行环境</span>
               {envRows.length + secretRows.length > 0 ? <Badge tone="muted">已填 {envRows.length + secretRows.length} 项</Badge> : null}
             </summary>
 
-            <div className="flex flex-col gap-5 border-t border-line-soft px-5 py-5">
+            <div className="flex flex-col gap-6 border-t border-line-soft px-5 py-5">
               {/* 环境变量与凭据：Task 粒度，注入该 Task 下全部 runner（§12.4） */}
-              <section className="flex flex-col gap-2" aria-label="环境变量与凭据">
+              <section className="flex flex-col gap-3 rounded-xl border border-line-soft bg-surface-2/40 p-4" aria-label="环境变量与凭据">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-fg">环境变量与凭据</h3>
+                  <h3 className="text-sm font-semibold tracking-[-0.01em] text-fg">环境变量与凭据</h3>
                   <span className="ml-auto flex items-center gap-2">
                     <Button
                       size="sm"
@@ -1622,14 +1687,17 @@ export function SubmitPage() {
               </section>
 
               {/* precheck 与执行环境（原卡头散件归拢到这里） */}
-              <section className="flex flex-col gap-2" aria-label="precheck 与执行环境">
-                <h3 className="text-sm font-semibold text-fg">就绪检查与执行环境</h3>
-                <p className="text-xs leading-5 text-fg-3">auto 会先确认服务可用，再执行测试；off 会跳过检查并直接测试。</p>
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="flex items-center gap-2">
-                    <span className="text-xs text-fg-3">precheck</span>
+              <section className="flex flex-col gap-4 rounded-xl border border-line-soft bg-surface-2/40 p-4" aria-label="precheck 与执行环境">
+                <div className="flex flex-col gap-1">
+                  <h3 className="text-sm font-semibold tracking-[-0.01em] text-fg">就绪检查与执行环境</h3>
+                  <p className="text-xs leading-5 text-fg-3">auto 会先确认服务可用，再执行测试；off 会跳过检查并直接测试。</p>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <span className="text-xs font-medium text-fg-2">precheck</span>
                     <Segmented<PrecheckMode>
                       ariaLabel="precheck 模式"
+                      className="self-start"
                       value={precheck}
                       onChange={setPrecheck}
                       options={[
@@ -1637,9 +1705,9 @@ export function SubmitPage() {
                         { value: 'off', label: 'off' },
                       ]}
                     />
-                  </span>
-                  <span className="flex items-center gap-2">
-                    <span className="text-xs text-fg-3">执行环境</span>
+                  </div>
+                  <label className="flex min-w-0 flex-col gap-1.5">
+                    <span className="text-xs font-medium text-fg-2">执行环境</span>
                     <Input
                       ref={registerField('task.runners[0].execution.profile')}
                       value={profile}
@@ -1648,39 +1716,40 @@ export function SubmitPage() {
                       aria-invalid={Boolean(issueFor('task.runners[0].execution.profile'))}
                       title={issueFor('task.runners[0].execution.profile') ?? undefined}
                       placeholder="k8s-npu"
-                      className="h-9 w-40 font-mono text-xs"
+                      className="w-full bg-surface font-mono text-xs"
                     />
-                  </span>
-                </div>
-                {/* runner 超时（#160）：留空 = 平台默认；hint 把默认值与上界都写明，超时失败时
-                    报错也会带上「到点的时限」——用户据此分清是自己设的还是平台默认的 */}
-                <div className="flex flex-wrap items-center gap-2" data-testid="timeout-field">
-                  <span className="text-xs text-fg-3">runner 超时</span>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={86400}
-                    value={timeoutSeconds}
-                    onChange={(e) => setTimeoutSeconds(e.target.value)}
-                    aria-label="runner 超时（秒）"
-                    aria-invalid={Boolean(issueFor('task.runners[0].timeout_seconds'))}
-                    title={issueFor('task.runners[0].timeout_seconds') ?? undefined}
-                    placeholder="留空 = 4h"
-                    className="h-9 w-44 font-mono text-xs"
-                  />
-                  {timeoutSeconds.trim() ? (
-                    <span className="text-2xs text-fg-3">≈ <span className="font-mono">{humanSeconds(Number(timeoutSeconds)) ?? '—'}</span></span>
-                  ) : null}
+                  </label>
+                  {/* runner 超时（#160）：留空 = 平台默认；hint 把默认值与上界都写明，超时失败时
+                      报错也会带上「到点的时限」——用户据此分清是自己设的还是平台默认的 */}
+                  <div className="flex min-w-0 flex-col gap-1.5" data-testid="timeout-field">
+                    <span className="text-xs font-medium text-fg-2">runner 超时</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={86400}
+                        value={timeoutSeconds}
+                        onChange={(e) => setTimeoutSeconds(e.target.value)}
+                        aria-label="runner 超时（秒）"
+                        aria-invalid={Boolean(issueFor('task.runners[0].timeout_seconds'))}
+                        title={issueFor('task.runners[0].timeout_seconds') ?? undefined}
+                        placeholder="留空 = 4h"
+                        className="min-w-0 flex-1 bg-surface font-mono text-xs"
+                      />
+                      {timeoutSeconds.trim() ? (
+                        <span className="shrink-0 text-2xs text-fg-3">≈ <span className="font-mono">{humanSeconds(Number(timeoutSeconds)) ?? '—'}</span></span>
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
                 {precheck === 'auto' && precheckRunner ? (
-                  <div className="flex items-center gap-2 text-xs text-fg-3">
+                  <div className="flex flex-wrap items-center gap-2 text-2xs text-fg-3">
                     <span>就绪探测用 <Tag mono className="align-middle">{precheckRunner.name}</Tag></span>
                     <Button
                       size="sm"
                       variant="ghost"
                       data-testid="precheck-detail"
                       aria-label="查看 precheck 的 Runner 详情"
-                      className="-my-1"
                       onClick={() => setDetailRunner(precheckRunner.name)}
                     >
                       详情
@@ -1700,13 +1769,29 @@ export function SubmitPage() {
           className="max-xl:sticky max-xl:bottom-0 max-xl:z-10 max-xl:shadow-overlay xl:sticky xl:top-4"
         >
           {/* 窄屏由下面的 <summary> 承担标题行，卡头收起（省 ~50px 贴底高度） */}
-          <CardHeader className="max-xl:hidden" title="03 · 提交检查" sub={`已完成 ${readyCount}/3 项`} />
+          <header className="hidden items-center gap-3 border-b border-line-soft px-5 py-4 xl:flex">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-base font-semibold leading-6 tracking-[-0.012em] text-fg">提交检查</h2>
+              <p className="mt-0.5 text-xs leading-[19px] text-fg-3">已完成 {readyCount}/3 项</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1" aria-hidden>
+              {[0, 1, 2].map((step) => (
+                <span
+                  key={step}
+                  className={cn(
+                    'h-1 w-6 rounded-full transition-colors duration-150',
+                    step < readyCount ? 'bg-primary' : 'bg-surface-3',
+                  )}
+                />
+              ))}
+            </div>
+          </header>
           <CardBody className="flex flex-col gap-4 max-xl:gap-3 max-xl:px-4 max-xl:py-3">
             {narrowRail ? (
               <details className="group rounded-lg border border-line-soft px-3 py-2">
                 <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium text-fg [&::-webkit-details-marker]:hidden">
                   <ChevronDown className="size-4 shrink-0 text-fg-3 transition-transform group-open:rotate-180" aria-hidden />
-                  03 · 提交检查
+                  提交检查
                   <span className="ml-auto text-2xs font-normal text-fg-3">已完成 {readyCount}/3 项</span>
                 </summary>
                 <div className="mt-3 flex flex-col gap-4">{checkItems}</div>

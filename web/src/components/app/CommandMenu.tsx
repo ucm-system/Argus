@@ -26,7 +26,7 @@ import { cn } from '@/lib/utils'
  *
  * 无障碍：`role="dialog"` + 焦点陷阱（Radix）、输入框是 `combobox`、列表是 `listbox`，
  * ↑↓ 移动 `aria-activedescendant`、Enter 执行、Esc 关闭并把焦点还回打开前的位置。
- * 背景遮罩 55% + 轻微 blur：面板开着时背景的主按钮不该还在抢焦点（识图审计）。
+ * 遮罩用 ``--color-scrim``（两档主题都压暗；深色档不再是一层白雾）。
  */
 
 interface CommandMenuApi {
@@ -296,7 +296,7 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
         <RadixDialog.Portal forceMount>
           <RadixDialog.Overlay
             forceMount
-            className="fixed inset-0 z-50 bg-foreground/55 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+            className="fixed inset-0 z-50 bg-scrim data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
           />
           <RadixDialog.Content
             forceMount
@@ -352,7 +352,7 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
           <div id="command-menu-listbox" role="listbox" aria-label="命令列表" className="max-h-[24rem] overflow-y-auto p-2">
             {groups.map((group) => (
               <div key={group.label} role="group" aria-label={group.label}>
-                <div className="px-2 pb-1 pt-2 text-2xs font-medium text-fg-3">{group.label}</div>
+                <div className="px-2.5 pb-1 pt-2.5 text-2xs font-medium leading-4 tracking-[0.04em] text-fg-3">{group.label}</div>
                 <div className={cn(group.dense && 'grid grid-cols-2 gap-x-2')}>
                   {group.items.map((item) => {
                     const index = flat.indexOf(item)
@@ -367,7 +367,7 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
                         onMouseEnter={() => setActive(index)}
                         onClick={() => run(index)}
                         className={cn(
-                          'flex h-9 cursor-pointer items-center gap-3 rounded-md px-2 text-sm',
+                          'flex h-9 cursor-pointer items-center gap-3 rounded-md px-2.5 text-sm transition-colors duration-150',
                           index === active
                             ? 'bg-surface-2 text-fg shadow-[inset_2px_0_0_var(--color-primary)]'
                             : 'text-fg-2',

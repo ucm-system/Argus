@@ -59,6 +59,9 @@ import type {
   PGSummary,
   PodGroupsStatus,
   PoolStatus,
+  NodeAcceleratorHolder,
+  NodePodView,
+  NodeResourceView,
   PrecheckSpec,
   ProfileWrite,
   QueueStatus,
@@ -2365,38 +2368,212 @@ function mockPoolStatus(): PoolStatus {
       },
     ]
   } // empty → devices 保持 []
-  // 每个节点独立水位：CPU/内存每台一样；GPU 只在 gpu-1，Ascend910 只在 npu-1..8，
-  // 910C/950 又只分别出现在 npu-1 / npu-2（演示「总量够但单节点凑不齐」的差异）。
+  // 每个节点只有一种加速卡（真实机器不会混插多种计算卡）：gpu-1 = NVIDIA GPU；
+  // npu-1 = Ascend910C；npu-2 = Ascend950；npu-3..10 = Ascend910（8 台 × 8 = 64）。
+  // 每个部署也只落到一种卡型上：llm-train→gpu-1；deepseek-c→npu-1；glm→npu-2；
+  // qwen3-32b→npu-3..10（未出现在服务清单中的 release 也能在节点上看到）。
+  // 池级总量保持 88 张（空闲 63 / 已用 25）。节点卡数据（IP/池标签/独占卡计数/节点级持有者/
+  // 大页/NUMA 待上报/Pods）与 resources 同源，Pods 的 requests 之和与 used 对齐：
+  //   gpu-1    CPU 32k、内存 96GiB、GPU 8（1 Pod）
+  //   npu-1    CPU 44k、内存 76.5GiB、Ascend910C 3（deepseek-c-0/1/2 各 1 卡）
+  //   npu-2    CPU 52k、内存 80.5GiB、Ascend950 6（glm-0 2 + glm-1 3 + glm-2 1）
+  //   npu-3..10 CPU 20k、内存 40.5GiB、Ascend910 1。npu-8 带 taint 且未上报大页规格。
+  const MiB = 1024 ** 2
+  const huge = (size: string, total: number, used: number): NodeResourceView['hugepages'][number] => ({
+    size,
+    total,
+    used,
+    available: total - used,
+    unit: 'bytes',
+  })
+  const hugepagesFor = (name: string): NodeResourceView['hugepages'] => {
+    if (name === 'npu-8') return [] // 未上报大页规格 → 前端显示「未上报大页规格」，不造 0
+    if (name === 'npu-1') {
+      return [
+        huge('64Ki', 256 * MiB, 64 * MiB),
+        huge('2Mi', 4 * GiB, 512 * MiB),
+        huge('32Mi', 8 * GiB, 2 * GiB),
+        huge('1Gi', 16 * GiB, 3 * GiB),
+      ]
+    }
+    if (name === 'gpu-1') return [huge('2Mi', 4 * GiB, 256 * MiB)]
+    if (name === 'npu-2') return [huge('2Mi', 4 * GiB, 512 * MiB), huge('1Gi', 16 * GiB, 3 * GiB)]
+    return [huge('2Mi', 4 * GiB, 512 * MiB), huge('1Gi', 16 * GiB, 1 * GiB)]
+  }
+  const baseNpuPod = (index: number, acceleratorType: string): NodePodView => ({
+    namespace: 'genet-xl',
+    name: `qwen3-32b-prod-pod-${index}`,
+    phase: 'Running',
+    ready: true,
+    release: 'qwen3-32b-prod',
+    restarts: 0,
+    requests: {
+      cpu: 20_000,
+      memory: 40.5 * GiB,
+      [acceleratorType]: 1,
+      'hugepages-2Mi': 512 * MiB,
+      'hugepages-1Gi': GiB,
+    },
+  })
   const nodeItems: NonNullable<PoolStatus['pool']['nodes']['items']> =
     scenario === 'empty'
       ? []
-      : Array.from({ length: 9 }, (_, index) => {
+      : Array.from({ length: 11 }, (_, index): NodeResourceView => {
           const name = index === 0 ? 'gpu-1' : `npu-${index}`
+          const ip = index === 0 ? '10.0.0.10' : `10.0.0.${10 + index}`
+          // 独占池节点：既是 pool-type=exclusive，也带 node-pool=non-shared（Genet v3 语义）；
+          // 同时都会被 Genet 打上内部污点 genet.io/non-shared-pool=true:NoSchedule（部署器自动容忍）。
+          // 页面只展示「独占池」，内部 node-pool 标签与内部污点不暴露给用户。
+          const pool_labels = {
+            'genet.io/pool-type': 'exclusive',
+            'genet.io/node-pool': 'non-shared',
+            'genet.io/pool': 'genet-exclusive',
+          }
+          const exclusiveTaint = 'genet.io/non-shared-pool=true:NoSchedule'
+          const numa = { reported: false, zones: [] }
           if (name === 'gpu-1') {
             return {
               name,
               ready: true,
+              ip,
+              pool_labels,
+              taints: [exclusiveTaint],
               resources: [
-                { type: 'cpu', group: 'cpu' as const, unit: 'millicores' as const, total: 64_000, used: 32_000, available: 32_000 },
-                { type: 'memory', group: 'memory' as const, unit: 'bytes' as const, total: 128 * GiB, used: 96 * GiB, available: 32 * GiB },
-                { type: 'nvidia.com/gpu', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 8, available: 0 },
+                { type: 'cpu', group: 'cpu', unit: 'millicores', total: 64_000, used: 32_000, available: 32_000 },
+                { type: 'memory', group: 'memory', unit: 'bytes', total: 128 * GiB, used: 96 * GiB, available: 32 * GiB },
+                { type: 'nvidia.com/gpu', group: 'accelerator', unit: 'count', total: 8, used: 8, available: 0 },
+              ],
+              accelerators: [
+                {
+                  type: 'nvidia.com/gpu',
+                  short: 'gpu',
+                  total: 8,
+                  idle: 0,
+                  allocated: 8,
+                  unavailable: 0,
+                  card_details_reported: false,
+                  holders: [{ namespace: 'ai-training', pod: 'llm-train-0', service: 'llm-train', requested: 8 }],
+                },
+              ],
+              hugepages: hugepagesFor(name),
+              numa,
+              pods: [
+                {
+                  namespace: 'ai-training',
+                  name: 'llm-train-0',
+                  phase: 'Running',
+                  ready: true,
+                  release: 'llm-train',
+                  restarts: 0,
+                  requests: {
+                    cpu: 32_000,
+                    memory: 96 * GiB,
+                    'nvidia.com/gpu': 8,
+                    'hugepages-2Mi': 256 * MiB,
+                  },
+                },
               ],
             }
+          }
+          const isNpu1 = name === 'npu-1'
+          const isNpu2 = name === 'npu-2'
+          const acceleratorType = isNpu1 ? 'huawei.com/Ascend910C' : isNpu2 ? 'huawei.com/Ascend950' : 'huawei.com/Ascend910'
+          const acceleratorShort = isNpu1 ? 'Ascend910C' : isNpu2 ? 'Ascend950' : 'Ascend910'
+          const allocated = isNpu1 ? 3 : isNpu2 ? 6 : 1
+          const idle = 8 - allocated
+          const cpuUsed = isNpu1 ? 44_000 : isNpu2 ? 52_000 : 20_000
+          const memUsed = isNpu1 ? 76.5 * GiB : isNpu2 ? 80.5 * GiB : 40.5 * GiB
+          const pods: NodePodView[] = []
+          const holders: NodeAcceleratorHolder[] = []
+          if (isNpu1) {
+            pods.push(
+              {
+                namespace: 'genet-xl',
+                name: 'deepseek-c-0',
+                phase: 'Running',
+                ready: true,
+                release: 'deepseek-c',
+                restarts: 0,
+                requests: { cpu: 16_000, memory: 24 * GiB, 'huawei.com/Ascend910C': 1, 'hugepages-1Gi': GiB },
+              },
+              {
+                namespace: 'genet-xl',
+                name: 'deepseek-c-1',
+                phase: 'Pending',
+                ready: false,
+                release: 'deepseek-c',
+                restarts: 0,
+                waiting_reason: 'ContainerCreating',
+                requests: { cpu: 8_000, memory: 12 * GiB, 'huawei.com/Ascend910C': 1, 'hugepages-1Gi': GiB },
+              },
+              { ...baseNpuPod(index, acceleratorType), name: 'deepseek-c-2', release: 'deepseek-c' },
+            )
+            holders.push(
+              { namespace: 'genet-xl', pod: 'deepseek-c-0', service: 'deepseek-c', requested: 1 },
+              { namespace: 'genet-xl', pod: 'deepseek-c-1', service: 'deepseek-c', requested: 1 },
+              { namespace: 'genet-xl', pod: 'deepseek-c-2', service: 'deepseek-c', requested: 1 },
+            )
+          }
+          else if (isNpu2) {
+            pods.push(
+              {
+                namespace: 'genet-xl',
+                name: 'glm-0',
+                phase: 'Running',
+                ready: true,
+                release: 'glm',
+                restarts: 0,
+                requests: { cpu: 16_000, memory: 20 * GiB, 'huawei.com/Ascend950': 2, 'hugepages-1Gi': GiB },
+              },
+              {
+                namespace: 'genet-xl',
+                name: 'glm-1',
+                phase: 'Running',
+                ready: true,
+                release: 'glm',
+                restarts: 1,
+                requests: { cpu: 16_000, memory: 20 * GiB, 'huawei.com/Ascend950': 3, 'hugepages-1Gi': GiB },
+              },
+              { ...baseNpuPod(index, acceleratorType), name: 'glm-2', release: 'glm' },
+            )
+            holders.push(
+              { namespace: 'genet-xl', pod: 'glm-0', service: 'glm', requested: 2 },
+              { namespace: 'genet-xl', pod: 'glm-1', service: 'glm', requested: 3 },
+              { namespace: 'genet-xl', pod: 'glm-2', service: 'glm', requested: 1 },
+            )
+          }
+          else {
+            // qwen3-32b-prod 只落到 Ascend910 节点（npu-3..10），不跨卡型。
+            pods.push(baseNpuPod(index, acceleratorType))
+            holders.push({ namespace: 'genet-xl', pod: `qwen3-32b-prod-pod-${index}`, service: 'qwen3-32b-prod', requested: 1 })
           }
           return {
             name,
             ready: true,
+            ip,
+            pool_labels,
+            // npu-8 另有一条普通运维污点（仍应展示「污点 1」）；内部独占池污点在 UI 上过滤。
+            taints: name === 'npu-8' ? ['node.kubernetes.io/unschedulable:NoSchedule', exclusiveTaint] : [exclusiveTaint],
             resources: [
-              { type: 'cpu', group: 'cpu' as const, unit: 'millicores' as const, total: 64_000, used: 20_000, available: 44_000 },
-              { type: 'memory', group: 'memory' as const, unit: 'bytes' as const, total: 128 * GiB, used: 40.5 * GiB, available: 87.5 * GiB },
-              { type: 'huawei.com/Ascend910', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 1, available: 7 },
-              ...(name === 'npu-1'
-                ? [{ type: 'huawei.com/Ascend910C', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 3, available: 5 }]
-                : []),
-              ...(name === 'npu-2'
-                ? [{ type: 'huawei.com/Ascend950', group: 'accelerator' as const, unit: 'count' as const, total: 8, used: 6, available: 2 }]
-                : []),
+              { type: 'cpu', group: 'cpu', unit: 'millicores', total: 64_000, used: cpuUsed, available: 64_000 - cpuUsed },
+              { type: 'memory', group: 'memory', unit: 'bytes', total: 128 * GiB, used: memUsed, available: 128 * GiB - memUsed },
+              { type: acceleratorType, group: 'accelerator', unit: 'count', total: 8, used: allocated, available: idle },
             ],
+            accelerators: [
+              {
+                type: acceleratorType,
+                short: acceleratorShort,
+                total: 8,
+                idle,
+                allocated,
+                unavailable: 0,
+                card_details_reported: false,
+                holders,
+              },
+            ],
+            hugepages: hugepagesFor(name),
+            numa,
+            pods,
           }
         })
   const genetCounts = genetDown
@@ -2417,7 +2594,14 @@ function mockPoolStatus(): PoolStatus {
       nodes:
         scenario === 'empty'
           ? { total: 0, ready: 0, selector: '', names: [], items: [] }
-          : { total: 9, ready: 9, selector: '', names: ['gpu-1', 'npu-1', 'npu-2', 'npu-3', 'npu-4', 'npu-5', 'npu-6', 'npu-7', 'npu-8'], items: nodeItems },
+          : {
+              total: 11,
+              ready: 11,
+              selector: '',
+              names: ['gpu-1', 'npu-1', 'npu-2', 'npu-3', 'npu-4', 'npu-5', 'npu-6', 'npu-7', 'npu-8', 'npu-9'],
+              observed_at: nowIso(),
+              items: nodeItems,
+            },
       devices,
       devices_known: devices.length > 0,
       workloads: {
@@ -2476,6 +2660,18 @@ function mockPodGroups(): PodGroupsStatus {
 function mockServices(): ServicesStatus {
   const scenario = mockPoolScenario()
   const genetDown = scenario === 'tls_error'
+  const qwenProdPods: ServiceItem['pods'] = Array.from({ length: 8 }, (_, offset) => {
+    const index = offset + 3
+    return {
+      name: `qwen3-32b-prod-pod-${index}`,
+      namespace: 'genet-xl',
+      node: `npu-${index}`,
+      ready: true,
+      phase: 'Running',
+      restarts: 0,
+      scheduled: true,
+    }
+  })
   const items: ServiceItem[] =
     scenario === 'empty' || genetDown
       ? []
@@ -2506,15 +2702,34 @@ function mockServices(): ServicesStatus {
             attribution: 'podgroup',
           },
           {
-            name: 'llama-8b-eval',
+            name: 'deepseek-c',
             namespace: 'genet-xl',
             status: 'deployed',
-            model: 'llama-3.1-8b',
+            model: 'deepseek-c',
             description: '',
-            endpoint: { status: 'ready', url: 'http://10.0.0.21:8000/v1', message: '' },
+            endpoint: { status: 'ready', url: 'http://10.0.1.21:8000/v1', message: '' },
             pods: [
               {
-                name: 'llama-8b-eval-engine-0',
+                name: 'deepseek-c-0',
+                namespace: 'genet-xl',
+                node: 'npu-1',
+                ready: true,
+                phase: 'Running',
+                restarts: 0,
+                scheduled: true,
+              },
+              {
+                name: 'deepseek-c-1',
+                namespace: 'genet-xl',
+                node: 'npu-1',
+                ready: false,
+                phase: 'Pending',
+                restarts: 0,
+                waiting_reason: 'ContainerCreating',
+                scheduled: true,
+              },
+              {
+                name: 'deepseek-c-2',
                 namespace: 'genet-xl',
                 node: 'npu-1',
                 ready: true,
@@ -2524,8 +2739,64 @@ function mockServices(): ServicesStatus {
               },
             ],
             scheduled: true,
-            owned_by: 'argus',
-            task_id: 't-20261201-0002',
+            owned_by: 'external',
+            task_id: '',
+            blocked: null,
+            attribution: 'none',
+          },
+          {
+            name: 'glm',
+            namespace: 'genet-xl',
+            status: 'deployed',
+            model: 'glm',
+            description: '',
+            endpoint: { status: 'ready', url: 'http://10.0.1.23:8000/v1', message: '' },
+            pods: [
+              {
+                name: 'glm-0',
+                namespace: 'genet-xl',
+                node: 'npu-2',
+                ready: true,
+                phase: 'Running',
+                restarts: 0,
+                scheduled: true,
+              },
+              {
+                name: 'glm-1',
+                namespace: 'genet-xl',
+                node: 'npu-2',
+                ready: true,
+                phase: 'Running',
+                restarts: 1,
+                scheduled: true,
+              },
+              {
+                name: 'glm-2',
+                namespace: 'genet-xl',
+                node: 'npu-2',
+                ready: true,
+                phase: 'Running',
+                restarts: 0,
+                scheduled: true,
+              },
+            ],
+            scheduled: true,
+            owned_by: 'external',
+            task_id: '',
+            blocked: null,
+            attribution: 'none',
+          },
+          {
+            name: 'qwen3-32b-prod',
+            namespace: 'genet-xl',
+            status: 'deployed',
+            model: 'qwen3-32b',
+            description: '',
+            endpoint: { status: 'ready', url: 'http://10.0.1.22:8000/v1', message: '' },
+            pods: qwenProdPods,
+            scheduled: true,
+            owned_by: 'external',
+            task_id: '',
             blocked: null,
             attribution: 'none',
           },
@@ -2572,6 +2843,37 @@ function mockBlocked(): BlockedStatus {
       namespace: 'genet-xl',
       task_id: '',
       blocked: blockedDiagnosis('qwen3-32b-abc12'),
+    },
+    {
+      // Task 详情阻塞 fixture：t-20261105-0005（qwen3-32b-canary）的 release 名为 arg-mock0001。
+      // 只有该 Task 命中 owner（task_id 优先于 release）；不再进入 /clusters 的 UI。
+      layer: 'node_resource',
+      kind: 'insufficient_device',
+      subject: 'arg-mock0001',
+      namespace: 'argus',
+      task_id: 't-20261105-0005',
+      blocked: {
+        layer: 'node_resource',
+        kind: 'insufficient_device',
+        reason: '0/11 nodes are available: 11 Insufficient huawei.com/Ascend910.',
+        source: 'k8s_event',
+        since: iso(16),
+        hint: '需要 8 张 Ascend910，当前没有节点能一次提供 8 张空闲卡',
+        evidence: [
+          {
+            source: 'k8s_event',
+            at: iso(16),
+            text: '0/11 nodes are available: 11 Insufficient huawei.com/Ascend910. (pod arg-mock0001-engine-0)',
+          },
+          {
+            source: 'podgroup',
+            at: iso(16),
+            text: 'Unschedulable: 0/11 nodes are available: 11 Insufficient huawei.com/Ascend910.',
+          },
+          { source: 'genet_release', at: iso(16), text: 'deploy-state phase=queued，等待调度反馈' },
+        ],
+        attribution: 'podgroup',
+      },
     },
   ]
   // 排序口径与后端一致：layer 排名 genet_release(2) < node_resource(4)，同层保持原序

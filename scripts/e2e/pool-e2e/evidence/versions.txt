@@ -1,0 +1,22 @@
+date_utc=2026-12-17T14:57:30.7048820+08:00
+argus_commit=e6c4bb65b35de7a13f3ba93b05b6d640650fb4fb
+argus_dirty_files=70 (worktree includes in-progress SPA + Genet compatibility changes; no commit made)
+genet_commit=163922b48deb8ad4674f03e6c2cf40729645b620 (ucm-system/genet main, 2026-12-14)
+kind=kind v0.29.0 go1.24.2 windows/amd64
+
+kubectl=Client Version: v1.36.1
+helm=v3.16.4+g7877b45
+volcano_chart=1.16.1
+cert_manager=v1.16.3
+rbg_crd=sgl-project/rbg main workloads.x-k8s.io_rolebasedgroups.yaml (v1alpha2; only CRD installed, no RBG controller)
+
+=== docker images (host) ===
+argus-server:dev 4c1313c1fa75 98MB
+e2e-nginx:1.0 14013b409162 102MB
+argus-fake-device-plugin:dev 6db9852a26f1 29.4MB
+genet-backend:pool-e2e 5869751c150e 634MB
+ghcr.io/ucm-system/argus-server:dev 6b60ca01bc27 301MB
+
+=== running pod images ===
+argus-server:dev sha256:e5e985f2dcb8b7b41b5856e56d539efcc6ef3779648194e2c5055ab2b9cda9ee  (argusd)
+genet-backend:pool-e2e sha256:c0b6a724c36b6e5a57d578e5190ba599f2660ea1cb1dc0b391451b6e20d2738b  (genet-backend)

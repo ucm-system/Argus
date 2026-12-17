@@ -2222,6 +2222,8 @@ paths:
       summary: "资源池视图：配额、物理容量与实际可调度卡数分开呈现，并给出队列水位。"
       description: |
         回答「池里有多少卡」：配额（`capability`）、物理容量（`physicalCapacity`，缺省回退为 K8s `Σ allocatable`）与**实际可调度**（`allocatable − 全集群 Pod 请求 − 预留`，下限 0）三个数分开呈现。`workloads` 两列并排：`genet` 是队列整体计数（`queue.*`），`k8s` 是本池 PodGroup 计数（按池队列过滤）——两个数不得合并。`mismatch=true` 表示 Genet 与 K8s 的物理容量不一致，两个数都保留，不自动选择。份额键（`genet.io/share-*`）单独展示，不计入卡数。池为空时 Genet 可能省略 `capability` / `physicalCapacity` / `overused`，缺字段表示未知（`-1`），不是 0。
+
+        `pool.nodes.items[]` 是节点卡/节点矩阵的共同数据源（K8s Node + Pod 快照，采集时间见 `pool.nodes.observed_at`）：除既有 CPU/内存/加速卡水位外，还给出节点 IP、池标签、独占池加速卡计数（`idle` / `allocated` / `unavailable`，整卡计数、**不含共享池的 Pod 数量字段**）、节点级持有者（`holders`，按该节点 Pod 请求汇总，不是逐卡映射；逐卡→Pod 归属未上报时 `card_details_reported=false`）、节点上报的大页规格（`hugepages[]`，单位 bytes）、NUMA 状态（当前无采集源，恒 `reported=false`、`zones=[]`，前端显示「待上报」而不是 0）以及节点上的非终态 Pod（`pods[]`）。节点卡/矩阵/详情使用同一份 `nodes.items[]`，不另造数据。
       tags: [observe]
       responses:
         '200':
@@ -6825,34 +6827,218 @@ components:
           description: 节点名（最多 10 个，自证 selector 是否圈对了节点）
           items:
             type: string
+        observed_at:
+          type: string
+          format: date-time
+          description: |
+            节点数据所属 K8s 快照的采集时间。K8s 不可用时缺省；配合 `sources.k8s.stale`
+            提示数据是否非实时。前端在节点卡区域展示「节点快照更新于」。
         items:
           type: array
           description: |
-            每个池节点的分资源水位（CPU、内存、GPU/NPU）。Available 按节点单独计算：
+            每个池节点的分资源水位（CPU、内存、GPU/NPU）与节点卡展示数据。Available 按节点单独计算：
             `max(0, total − 该节点仍占资源的 Pod requests − floor(total×reserve))`；
             不是把集群总余量平均/摊分。某资源键不在该节点上时，该节点不包含该项（前端按 0 展示）。
-            Pod 请求量整体未知时 used/available 为 -1，不冒充 0。
+            Pod 请求量整体未知时 used/available 为 -1，不冒充 0。加速卡按独占池语义给整卡计数
+            （空闲/已占用/不可用），不包含「可分配 Pod 数 / 每卡最多 N Pod」等共享池字段。
           items:
             $ref: '#/components/schemas/NodeResourceView'
 
     NodeResourceView:
       type: object
-      description: 单个池节点的分资源水位；同一行同时展示 CPU、内存、加速卡，用于判断单节点能否放下一个部署。
-      required: [name, ready, resources]
+      description: |
+        单个池节点的分资源水位与节点卡数据（来源：K8s Node + Pod 快照，采集时间见 `PoolNodes.observed_at`）。
+        同一行同时展示 CPU、内存、加速卡，用于判断单节点能否放下一个部署。节点卡、矩阵、详情共用此结构。
+        加速卡是独占池整卡语义：`accelerators[].total/idle/allocated/unavailable` 都是卡数，不是 Pod 数。
+        `numa.reported=false` 表示没有 NUMA 数据源（待上报），不得渲染成 0。
+      required: [name, ready, resources, accelerators, hugepages, numa]
       additionalProperties: true
       properties:
         name:
           type: string
         ready:
           type: boolean
+        ip:
+          type: string
+          description: 节点 IP（K8s `status.addresses` 中 InternalIP 优先，其次 ExternalIP）；未上报时缺省，不伪造。
+        pool_labels:
+          type: object
+          additionalProperties:
+            type: string
+          description: |
+            与池身份相关的节点标签：显式 pool selector 引用的键、键名包含 `pool` 的标签、
+            以及 `genet.io/` 域标签（如 `genet.io/pool-type=exclusive`）。不是整张 K8s 标签表。
         taints:
           type: array
           items:
             type: string
         resources:
           type: array
+          description: |
+            CPU / 内存 / 加速卡的节点水位（`cpu=millicores`、`memory=bytes`、加速卡=count）。
+            大页不在这里，见 `hugepages[]`。
           items:
             $ref: '#/components/schemas/NodeResourceValue'
+        accelerators:
+          type: array
+          description: |
+            该节点每种加速卡一项（独占池语义，整卡计数）。空闲卡数取 `max(0, total − allocated − floor(total×reserve))`，
+            未就绪节点 `idle=0`；`unavailable = total − allocated − idle`（含未就绪与预留）。
+            请求量未知时 idle/allocated/unavailable 均为 -1。`card_details_reported=false` 表示逐卡→Pod
+            归属未上报（前端显示「卡级明细待上报」）；`holders` 只是节点级持有者汇总。
+          items:
+            $ref: '#/components/schemas/NodeAcceleratorView'
+        hugepages:
+          type: array
+          description: |
+            节点上报的大页规格水位（K8s Node allocatable 的 `hugepages-*`，单位 bytes）。
+            只列节点上报了容量的规格（64Ki / 2Mi / 32Mi / 1Gi 等），按容量升序；空数组 = 未上报大页规格。
+            `used/available=-1` 表示 Pod 请求量未知。
+          items:
+            $ref: '#/components/schemas/NodeHugePageView'
+        numa:
+          $ref: '#/components/schemas/NodeNumaView'
+        pods:
+          type: array
+          description: |
+            调度到该节点的非终态 Pod（Phase 非 Succeeded/Failed），按 namespace、name 排序；
+            用于节点详情，不另造 Pod 计数或共享数量。
+          items:
+            $ref: '#/components/schemas/NodePodView'
+
+    NodeAcceleratorView:
+      type: object
+      description: |
+        独占池语义下单个节点上一种加速卡的水位与归属。整卡计数，**不包含**共享池的
+        「可分配 Pod 数 / 每卡最多 N Pod / 已占 X/Y」字段。
+      required: [type, short, total, idle, allocated, unavailable, card_details_reported]
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          description: 资源键，如 `huawei.com/Ascend910`
+        short:
+          type: string
+          description: 展示短名，如 `Ascend910`
+        total:
+          type: integer
+          description: 节点 allocatable 卡数
+        idle:
+          type: integer
+          description: 空闲可用卡数（已扣预留；未就绪节点为 0）；-1 = 请求量未知
+        allocated:
+          type: integer
+          description: 已分配给 Pod 的卡数（按该节点非终态 Pod requests 汇总，上限 total）；-1 = 未知
+        unavailable:
+          type: integer
+          description: 不可用卡数 = total − allocated − idle（含未就绪与预留）；-1 = 未知
+        card_details_reported:
+          type: boolean
+          description: |
+            是否上报了逐卡→Pod 的归属（卡位映射）。当前 K8s Node/DevicePlugin 数据拿不到，恒为 false；
+            false 时前端必须标注「卡级明细待上报」，不能用 holders 冒充逐卡归属。
+        holders:
+          type: array
+          description: 节点级持有者（该节点上仍占资源、且为此类加速卡请求 >0 的 Pod），按 namespace/name 排序；不是逐卡映射。
+          items:
+            $ref: '#/components/schemas/NodeAcceleratorHolder'
+
+    NodeAcceleratorHolder:
+      type: object
+      description: 节点上一个持有加速卡的 Pod（按 Pod requests 汇总的请求卡数）。
+      required: [namespace, pod, requested]
+      additionalProperties: true
+      properties:
+        namespace:
+          type: string
+        pod:
+          type: string
+        service:
+          type: string
+          description: Pod 的 release 标签（`app.kubernetes.io/instance` 或 `release`），没有则缺省
+        requested:
+          type: integer
+          description: 该 Pod 为这类加速卡请求的卡数
+
+    NodeHugePageView:
+      type: object
+      description: 节点一种大页规格的水位（单位 bytes）；只列节点上报了容量的规格。
+      required: [size, total, used, available, unit]
+      additionalProperties: true
+      properties:
+        size:
+          type: string
+          description: 大页规格，如 `64Ki`、`2Mi`、`32Mi`、`1Gi`
+        total:
+          type: integer
+          description: 节点 allocatable 大页容量（bytes）
+        used:
+          type: integer
+          description: 该节点 Pod 大页请求量（bytes）；-1 = 未知
+        available:
+          type: integer
+          description: 剩余可申请量 max(0, total − used − floor(total×reserve))（bytes）；-1 = 未知
+        unit:
+          type: string
+          enum: [bytes]
+
+    NodeNumaView:
+      type: object
+      description: |
+        节点 NUMA 余量。Argus 当前没有 NUMA 采集源：`reported=false`、`zones=[]`；
+        前端必须显示「NUMA 余量待上报」，绝不显示 0。后续接入 node agent 后按 zone 填 resources。
+      required: [reported, zones]
+      additionalProperties: true
+      properties:
+        reported:
+          type: boolean
+        zones:
+          type: array
+          items:
+            $ref: '#/components/schemas/NodeNumaZoneView'
+
+    NodeNumaZoneView:
+      type: object
+      description: 一个 NUMA zone 的分资源余量（结构预留，当前无数据源）。
+      required: [name, resources]
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/NodeResourceValue'
+
+    NodePodView:
+      type: object
+      description: 节点详情中该节点上的非终态 Pod（K8s Pod 快照投影）。
+      required: [namespace, name, phase, ready, restarts]
+      additionalProperties: true
+      properties:
+        namespace:
+          type: string
+        name:
+          type: string
+        phase:
+          type: string
+          description: K8s Pod phase 原文（Running/Pending/…）
+        ready:
+          type: boolean
+          description: Pod Ready condition 是否为 True
+        release:
+          type: string
+          description: Pod 的 release 标签（`app.kubernetes.io/instance` 或 `release`），用于关联 Genet 服务
+        restarts:
+          type: integer
+        waiting_reason:
+          type: string
+          description: 容器 waiting reason（如有）
+        requests:
+          type: object
+          additionalProperties:
+            type: integer
+          description: Pod 的调度资源请求（CPU=millicores、内存/大页=bytes、加速卡=count）
 
     NodeResourceValue:
       type: object
@@ -6907,7 +7093,10 @@ components:
           description: 配额（Genet capability；CPU=millicores、内存=bytes、其余按 unit）；-1 = 未知或极大哨兵值
         physical:
           type: integer
-          description: 物理/池容量（Genet physicalCapacity，缺省回退 K8s Σ allocatable；按 unit）；-1 = 未知
+          description: |
+            物理/池容量（Genet physicalCapacity，缺省回退 K8s Σ allocatable；按 unit）；-1 = 未知。
+            新版 Genet 的 physicalCapacity.memory 是整数 GiB（如 `"92"`）而不是 Quantity；Argus 会换算为
+            bytes，并以 GiB 粒度与 K8s Σ allocatable 比较（避免把源头向下取整误报为 mismatch）。
         allocated:
           type: integer
           description: 已用（Genet allocated；缺键回退 K8s Σ requests 并标注来源；按 unit）；-1 = 未知

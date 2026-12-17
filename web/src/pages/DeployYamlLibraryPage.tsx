@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, Search } from 'lucide-react'
 import { parse as parseYaml } from 'yaml'
 import { api, toApiError, writeBlockedReason } from '@/api'
 import type { ApiErrorBody, DeployYamlEntry, DeployYamlVersion } from '@/api/types'
 import { useIdentity } from '@/hooks/useIdentity'
 import { useAsync } from '@/hooks/useAsync'
-import { Badge } from '@/components/ui/badge'
+import { PageHeader } from '@/components/app/PageHeader'
+import { Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardHeader } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
 import { Drawer } from '@/components/ui/drawer'
 import { Field, Input } from '@/components/ui/input'
@@ -38,6 +39,14 @@ interface MetaDraft {
 }
 
 const EMPTY_META: MetaDraft = { model: '', framework: '', ucm: '', machine_type: '' }
+
+/** 元数据字段的中文标签 + 原始键名（检索与契约里用的仍是键名，标签让人一眼看懂该填什么）。 */
+const META_FIELDS: Array<{ key: keyof MetaDraft; label: string; placeholder: string }> = [
+  { key: 'model', label: '模型', placeholder: '如 GLM5.3' },
+  { key: 'framework', label: '框架', placeholder: '如 vllm-ascend' },
+  { key: 'ucm', label: 'UCM', placeholder: '如 v0.20.0' },
+  { key: 'machine_type', label: '机型', placeholder: '如 A2 双机混部' },
+]
 
 /** yaml 语法校验（与提交页同一口径：只保证能解析，语义归 Runner）。 */
 function checkYaml(text: string): { error: string | null; pos: YamlEditorError | null } {
@@ -226,44 +235,49 @@ export function DeployYamlLibraryPage() {
 
   return (
     <>
+      <PageHeader
+        title="部署 YAML 库"
+        description={
+          query.trim()
+            ? `${rows.length} 个匹配 · 共 ${list.length} 条条目`
+            : `${list.length} 条条目`
+        }
+      />
       <Card>
-        <CardHeader
-          tone="primary"
-          title="部署 YAML 库"
-          sub={
-            query
-              ? `${rows.length} 个匹配`
-              : `${list.length} 条条目 · 每个条目的 yaml 多版本、只增不改`
-          }
-          actions={
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                aria-label="搜索部署 YAML 条目"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="搜索模型 / 框架 / UCM / 机型"
-                className="w-56"
-              />
-              <Button
-                variant="primary"
-                data-testid="deploy-yaml-create"
-                disabled={Boolean(blocked)}
-                title={blocked ?? '新建条目（含首版 yaml）'}
-                onClick={() => {
-                  resetDialog()
-                  setCreateMeta(EMPTY_META)
-                  setCreateYaml('')
-                  setCreateNote('')
-                  setCreateOpen(true)
-                }}
-              >
-                新建条目
-              </Button>
-              {/* 禁用时 title 读不到：把原因显示出来 */}
-              {blocked ? <span className="text-2xs text-fg-3">{blocked}</span> : null}
-            </div>
-          }
-        />
+        <div className="flex flex-col gap-2.5 border-b border-line-soft px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:px-5">
+          <div className="relative w-full min-w-0 sm:w-64">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-fg-3"
+              aria-hidden
+            />
+            <Input
+              aria-label="搜索部署 YAML 条目"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索模型 / 框架 / UCM / 机型"
+              className="h-9 w-full pl-8"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            {/* 禁用时 title 读不到：把原因显示出来 */}
+            {blocked ? <span className="text-2xs text-fg-3">{blocked}</span> : null}
+            <Button
+              variant="primary"
+              data-testid="deploy-yaml-create"
+              disabled={Boolean(blocked)}
+              title={blocked ?? '新建条目（含首版 yaml）'}
+              onClick={() => {
+                resetDialog()
+                setCreateMeta(EMPTY_META)
+                setCreateYaml('')
+                setCreateNote('')
+                setCreateOpen(true)
+              }}
+            >
+              新建条目
+            </Button>
+          </div>
+        </div>
         {entries.error ? (
           <div className="p-4">
             <ErrorState error={entries.error} onRetry={entries.reload} />
@@ -280,7 +294,7 @@ export function DeployYamlLibraryPage() {
           )
         ) : (
           <TableWrap>
-            <Table>
+            <Table className="min-w-[48rem]">
               <THead>
                 <TR className="hover:bg-transparent">
                   <TH>序号</TH>
@@ -304,13 +318,13 @@ export function DeployYamlLibraryPage() {
                       setOpenId(entry.id)
                     }}
                   >
-                    <TD className="tabular-nums text-xs text-fg-3">{entry.seq}</TD>
+                    <TD className="font-mono text-xs tabular-nums text-fg-3">{entry.seq}</TD>
                     <TD>
                       <button
                         type="button"
                         onClick={() => setOpenId(entry.id)}
                         aria-label={`查看 ${entry.model} 的部署 yaml`}
-                        className="group flex min-h-8 w-full items-center text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                        className="group flex min-h-8 w-full items-center rounded-md text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                       >
                         <span className="text-sm font-medium text-fg group-hover:text-primary-text group-hover:underline">
                           {entry.model}
@@ -321,15 +335,15 @@ export function DeployYamlLibraryPage() {
                     <TD className="font-mono text-xs text-fg-2">{entry.ucm}</TD>
                     <TD className="text-xs text-fg-2">{entry.machine_type}</TD>
                     <TD>
-                      <Badge tone="muted" data-testid="deploy-yaml-version">
+                      <Tag mono data-testid="deploy-yaml-version" className="text-fg-2">
                         v{entry.latest_version}
-                      </Badge>
+                      </Tag>
                       {entry.version_count > 1 ? (
                         <span className="ml-2 text-2xs text-fg-3">共 {entry.version_count} 版</span>
                       ) : null}
                     </TD>
                     <TD className="text-right">
-                      <div className="inline-flex items-center gap-1">
+                      <div className="inline-flex items-center gap-0.5 whitespace-nowrap">
                         <Button
                           size="sm"
                           variant="ghost"
@@ -393,7 +407,7 @@ export function DeployYamlLibraryPage() {
         onClose={() => setCreateOpen(false)}
         title="新建部署 YAML 条目"
         description="元数据用于检索；YAML 保存后只能追加新版本。"
-        size="xl"
+        size="lg"
         initialFocus="field"
         footer={
           <>
@@ -405,23 +419,34 @@ export function DeployYamlLibraryPage() {
         }
       >
         {dialogError ? <ErrorState error={dialogError} compact className="mb-3" /> : null}
-        <div className="grid gap-3 sm:grid-cols-2">
-          {(['model', 'framework', 'ucm', 'machine_type'] as const).map((key) => (
-            <Field key={key} label={key} required error={fieldErrors[key]}>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {META_FIELDS.map((field) => (
+            <Field
+              key={field.key}
+              label={
+                <span className="inline-flex items-baseline gap-1.5">
+                  {field.label}
+                  <code className="font-mono text-2xs font-normal text-fg-3">{field.key}</code>
+                </span>
+              }
+              required
+              error={fieldErrors[field.key]}
+            >
               <Input
-                value={createMeta[key]}
-                onChange={(e) => setCreateMeta({ ...createMeta, [key]: e.target.value })}
-                data-testid={`deploy-yaml-create-${key}`}
+                value={createMeta[field.key]}
+                placeholder={field.placeholder}
+                onChange={(e) => setCreateMeta({ ...createMeta, [field.key]: e.target.value })}
+                data-testid={`deploy-yaml-create-${field.key}`}
               />
             </Field>
           ))}
         </div>
-        <div className="mt-3">
-          <Field label="note" hint="版本备注（可空）">
+        <div className="mt-4">
+          <Field label="版本备注" hint="可空；只增不改的版本历史里，方便认出这一版">
             <Input value={createNote} onChange={(e) => setCreateNote(e.target.value)} data-testid="deploy-yaml-create-note" />
           </Field>
         </div>
-        <div className="mt-3">
+        <div className="mt-4">
           <YamlEditor
             value={createYaml}
             onChange={setCreateYaml}
@@ -457,13 +482,24 @@ export function DeployYamlLibraryPage() {
         }
       >
         {dialogError ? <ErrorState error={dialogError} compact className="mb-3" /> : null}
-        <div className="grid gap-3 sm:grid-cols-2">
-          {(['model', 'framework', 'ucm', 'machine_type'] as const).map((key) => (
-            <Field key={key} label={key} required error={fieldErrors[key]}>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {META_FIELDS.map((field) => (
+            <Field
+              key={field.key}
+              label={
+                <span className="inline-flex items-baseline gap-1.5">
+                  {field.label}
+                  <code className="font-mono text-2xs font-normal text-fg-3">{field.key}</code>
+                </span>
+              }
+              required
+              error={fieldErrors[field.key]}
+            >
               <Input
-                value={editMeta[key]}
-                onChange={(e) => setEditMeta({ ...editMeta, [key]: e.target.value })}
-                data-testid={`deploy-yaml-edit-${key}`}
+                value={editMeta[field.key]}
+                placeholder={field.placeholder}
+                onChange={(e) => setEditMeta({ ...editMeta, [field.key]: e.target.value })}
+                data-testid={`deploy-yaml-edit-${field.key}`}
               />
             </Field>
           ))}
@@ -476,7 +512,7 @@ export function DeployYamlLibraryPage() {
         onClose={() => setVersionTarget(null)}
         title={versionTarget ? `新增版本：#${versionTarget.seq} ${versionTarget.model}` : '新增版本'}
         description="版本不可修改；历史版本会一直保留。"
-        size="xl"
+        size="lg"
         initialFocus="field"
         footer={
           <>
@@ -488,10 +524,10 @@ export function DeployYamlLibraryPage() {
         }
       >
         {dialogError ? <ErrorState error={dialogError} compact className="mb-3" /> : null}
-        <Field label="note" hint="这一版改了什么（可空）">
+        <Field label="版本备注" hint="这一版改了什么（可空）">
           <Input value={versionNote} onChange={(e) => setVersionNote(e.target.value)} data-testid="deploy-yaml-version-note" />
         </Field>
-        <div className="mt-3">
+        <div className="mt-4">
           <YamlEditor
             value={versionYaml}
             onChange={setVersionYaml}

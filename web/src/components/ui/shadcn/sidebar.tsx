@@ -144,7 +144,9 @@ export function SidebarProvider({
             } as React.CSSProperties
           }
           className={cn(
-            'group/sidebar-wrapper flex h-svh w-full overflow-clip has-data-[variant=inset]:bg-surface-2',
+            /* 外壳底 = 画布（与页底同一块极浅的冷灰）：白纸面（SidebarInset）从它上面浮起来。
+               浅色档白纸面更亮、深色档白纸面更亮一档——两档都靠明度差分层，不靠粗描边。 */
+            'group/sidebar-wrapper flex h-svh w-full overflow-clip has-data-[variant=inset]:bg-canvas',
             className,
           )}
           {...props}
@@ -242,7 +244,7 @@ export function Sidebar({
         <div
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
-          className="flex h-full w-full flex-col bg-surface group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-line"
+          className="flex h-full w-full flex-col bg-surface group-data-[variant=inset]:bg-transparent group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:border-line"
         >
           {children}
         </div>
@@ -304,11 +306,12 @@ export function SidebarInset({ className, ...props }: React.ComponentProps<'div'
   return (
     <div
       data-slot="sidebar-inset"
-      className={cn(
-        'relative flex h-svh w-full min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-background',
-        'md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-xs md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2',
-        className,
-      )}
+        className={cn(
+          'relative flex h-svh w-full min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-background',
+          /* ring 是 box-shadow，不占布局：main 的左/右边界仍与 inset 的 8px 页边距严格对齐（layout.spec 量它） */
+          'md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-xs md:peer-data-[variant=inset]:ring-1 md:peer-data-[variant=inset]:ring-line/80 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2',
+          className,
+        )}
       {...props}
     />
   )
@@ -446,7 +449,7 @@ export function SidebarMenuButton({
 }) {
   const { state, isMobile } = useSidebar()
   const classes = cn(
-    'peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm outline-hidden transition-[width,height,padding] hover:bg-surface-2 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50 active:bg-surface-2 disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-primary-chip data-[active=true]:font-semibold data-[active=true]:text-primary-text data-[active=true]:shadow-[inset_3px_0_0_var(--color-primary)] [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0',
+    'peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm outline-hidden transition-[width,height,padding,background-color,color] duration-150 ease-out hover:bg-surface-2 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50 active:bg-surface-2 disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-primary-weak data-[active=true]:font-medium data-[active=true]:text-primary-text data-[active=true]:shadow-[inset_2px_0_0_var(--color-primary)] [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0',
     'group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2!',
     MENU_BUTTON_VARIANTS[variant],
     MENU_BUTTON_SIZES[size],

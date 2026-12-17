@@ -1,0 +1,9 @@
+NAME                         READY   STATUS      RESTARTS   AGE     IP            NODE                           NOMINATED NODE   READINESS GATES
+pod/argusd-c7f9d6b4f-f9qdt   1/1     Running     0          6m24s   10.244.0.18   argus-pool-e2e-control-plane   <none>           <none>
+pod/argusd-migrate-jrkw8     0/1     Completed   0          136m    10.244.0.9    argus-pool-e2e-control-plane   <none>           <none>
+
+NAME                     READY   UP-TO-DATE   AVAILABLE   AGE    CONTAINERS   IMAGES             SELECTOR
+deployment.apps/argusd   1/1     1            1           136m   argusd       argus-server:dev   app.kubernetes.io/name=argusd,app.kubernetes.io/part-of=argus
+
+NAME            TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)    AGE    SELECTOR
+service/argus   ClusterIP   10.96.38.38   <none>        8080/TCP   136m   app.kubernetes.io/name=argusd,app.kubernetes.io/part-of=argus

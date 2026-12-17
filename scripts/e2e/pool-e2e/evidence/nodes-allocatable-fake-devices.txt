@@ -1,0 +1,8 @@
+NAME                           A910     A910C    A950     NVIDIAGPU   CPU   MEMORY
+argus-pool-e2e-control-plane   <none>   <none>   <none>   <none>      28    16179252Ki
+argus-pool-e2e-worker          8        <none>   <none>   <none>      28    16179252Ki
+argus-pool-e2e-worker2         8        <none>   <none>   <none>      28    16179252Ki
+argus-pool-e2e-worker3         8        <none>   <none>   <none>      28    16179252Ki
+argus-pool-e2e-worker4         <none>   8        <none>   <none>      28    16179252Ki
+argus-pool-e2e-worker5         <none>   <none>   8        <none>      28    16179252Ki
+argus-pool-e2e-worker6         <none>   <none>   <none>   8           28    16179252Ki

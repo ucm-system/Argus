@@ -103,7 +103,10 @@ test('默认原始 JSONL；切到结构化后只展开必填，可选参数、�
   await form.getByTestId('runner-structured-input-1-add-field').selectOption('limit')
   await expect(form.getByTestId('runner-structured-input-1-field-limit')).toHaveValue('')
   const optionalBox = await form.getByTestId('runner-structured-input-1-field-limit').boundingBox()
-  expect(Math.abs((optionalBox?.y ?? 0) - (inputBox?.y ?? 0))).toBeLessThanOrEqual(1)
+  // 新字段出现后「添加可选参数」下拉收起、页面高度变化：重新量必填字段再比，两者应仍在同一行
+  // （不能拿添加前的旧 viewport 坐标——那会因为滚动位置被夹紧而差出一个行高）。
+  const requiredBoxAfter = await form.getByTestId('runner-structured-input-1-field-dataset').boundingBox()
+  expect(Math.abs((optionalBox?.y ?? 0) - (requiredBoxAfter?.y ?? 0))).toBeLessThanOrEqual(1)
   await expect(raw).toHaveValue('')
   await form.getByTestId('runner-structured-input-1-field-dataset').fill('/data/a')
   await form.getByTestId('runner-structured-input-1-field-limit').fill('0')

@@ -1,0 +1,6 @@
+NAME              WEIGHT   STATE   CAPABILITY                                                                                     GUARANTEE
+default           1        Open    <none>                                                                                         map[]
+genet-baremetal   1        Open    <none>                                                                                         <none>
+genet-exclusive   4        Open    map[huawei.com/Ascend910:24 huawei.com/Ascend910C:8 huawei.com/Ascend950:8 nvidia.com/gpu:8]   map[resource:map[huawei.com/Ascend910:24 huawei.com/Ascend910C:8 huawei.com/Ascend950:8 nvidia.com/gpu:8]]
+genet-shared      5        Open    <none>                                                                                         <none>
+root              1        Open    <none>                                                                                         map[]

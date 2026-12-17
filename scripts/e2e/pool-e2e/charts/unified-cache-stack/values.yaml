@@ -1,0 +1,30 @@
+# Argus pool-e2e 最小 Stack chart 默认 values。
+#
+# 这不是上游 unified-cache-stack 的真实渲染实现，而是给最新 Genet v3 Stack 契约写的最小替身：
+# - roles[] 是 Genet v3 要求的非空列表；每个 role 渲染一个 Deployment + 一个 Service
+# - environment.queue / environment.podTemplate 由 Genet 的 StackPlacement.ApplyValues 注入
+#   （独占池标签 genet.io/node-pool=non-shared、容忍 genet.io/non-shared-pool 污点、
+#    schedulerName=volcano、队列 annotation），本 chart 的 pod 模板消费这些字段
+# - PodGroup 与 Pod 通过 scheduling.k8s.io/group-name 关联，队列取 environment.queue
+#   （genet-exclusive），使 Volcano 队列/PodGroup 状态可被 Genete/Argus 观测
+# - 容器镜像默认用已导入 kind 的 nginx（静态页面；只为占用资源，不提供真实推理服务）
+roles:
+  - name: api
+    replicas: 1
+    podsPerInstance: 1
+    image: e2e-nginx:1.0
+    containerPort: 80
+    acceleratorResource: huawei.com/Ascend910
+    acceleratorCount: 1
+    nodeSelector:
+      e2e.argus.io/fake-device: ascend910
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+
+# Genet 在部署前会写入 environment.queue 与 environment.podTemplate
+environment: {}

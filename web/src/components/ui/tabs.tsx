@@ -108,7 +108,14 @@ export function Tabs<T extends string>({ value, onChange, items, className, aria
           >
             {item.label}
             {item.count === undefined ? null : (
-              <span className="rounded-full bg-surface-3 px-1.5 text-2xs tabular-nums text-fg-3">{item.count}</span>
+              <span
+                className={cn(
+                  'rounded-md px-1.5 text-2xs tabular-nums leading-5',
+                  active ? 'bg-primary-weak text-primary-text' : 'bg-surface-2 text-fg-3',
+                )}
+              >
+                {item.count}
+              </span>
             )}
           </button>
         )
@@ -116,7 +123,7 @@ export function Tabs<T extends string>({ value, onChange, items, className, aria
       {indicator ? (
         <span
           aria-hidden
-          className="pointer-events-none absolute bottom-0 left-0 h-0.5 bg-primary transition-[transform,width] duration-150 ease-out"
+          className="pointer-events-none absolute bottom-0 left-0 h-0.5 rounded-full bg-primary transition-[transform,width] duration-150 ease-out"
           style={{ transform: `translateX(${indicator.left}px)`, width: `${indicator.width}px` }}
         />
       ) : null}

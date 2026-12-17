@@ -1,0 +1,9 @@
+Found 3 pods, using pod/fake-device-ascend910-9xnjz
+[pod/fake-device-ascend910-9xnjz/plugin] 2026/12/17 04:27:42 connected to kubelet, registering huawei.com/Ascend910 (endpoint=ascend910-huawei.com_Ascend910.sock)
+[pod/fake-device-ascend910-9xnjz/plugin] 2026/12/17 04:27:42 registered huawei.com/Ascend910 with kubelet (endpoint=ascend910-huawei.com_Ascend910.sock, devices=8)
+[pod/fake-device-ascend910-9xnjz/plugin] 2026/12/17 04:42:20 Allocate devices=[ascend910-fake-4 ascend910-fake-2 ascend910-fake-3]
+[pod/fake-device-ascend910-9xnjz/plugin] 2026/12/17 04:48:52 Allocate devices=[ascend910-fake-5 ascend910-fake-6 ascend910-fake-7]
+[pod/fake-device-nvidia-gpu-cmqmj/plugin] 2026/12/17 04:27:42 connected to kubelet, registering nvidia.com/gpu (endpoint=nvidia-gpu-nvidia.com_gpu.sock)
+[pod/fake-device-nvidia-gpu-cmqmj/plugin] 2026/12/17 04:27:42 registered nvidia.com/gpu with kubelet (endpoint=nvidia-gpu-nvidia.com_gpu.sock, devices=8)
+[pod/fake-device-nvidia-gpu-cmqmj/plugin] 2026/12/17 04:43:53 Allocate devices=[nvidia-gpu-fake-0 nvidia-gpu-fake-1]
+[pod/fake-device-nvidia-gpu-cmqmj/plugin] 2026/12/17 04:43:53 Allocate devices=[nvidia-gpu-fake-5 nvidia-gpu-fake-6]
