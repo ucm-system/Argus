@@ -74,7 +74,7 @@ export function Drawer({
         <DialogPrimitive.Portal forceMount>
           <DialogPrimitive.Overlay
             forceMount
-            className="fixed inset-0 z-50 bg-foreground/40 data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+            className="fixed inset-0 z-50 bg-scrim data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
           />
           <DialogPrimitive.Content
             forceMount
@@ -114,11 +114,11 @@ export function Drawer({
         >
           <header className="flex items-start gap-3 border-b border-line-soft px-6 py-4">
             <div className="min-w-0 flex-1">
-              <h2 id={titleId} className="text-lg font-semibold leading-none text-fg">
+              <h2 id={titleId} className="text-lg font-semibold leading-6 tracking-[-0.015em] text-fg">
                 {title}
               </h2>
               {description ? (
-                <p id={descriptionId} className="mt-2 text-sm leading-[16px] text-fg-2">
+                <p id={descriptionId} className="mt-1.5 text-sm leading-5 text-fg-2">
                   {description}
                 </p>
               ) : null}
@@ -127,13 +127,13 @@ export function Drawer({
               <button
                 type="button"
                 aria-label="关闭"
-                className="-mr-1 rounded-sm p-1 text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                className="-mr-1.5 grid size-8 shrink-0 place-items-center rounded-md text-fg-3 outline-none transition-colors duration-150 hover:bg-surface-2 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
               >
                 <X className="size-4" aria-hidden />
               </button>
             </DialogPrimitive.Close>
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">{children}</div>
           {footer ? (
             <footer className="flex flex-wrap items-center gap-2 border-t border-line-soft px-6 py-4">
               {footer}

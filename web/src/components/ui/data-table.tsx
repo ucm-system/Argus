@@ -71,7 +71,12 @@ export function DataTable<TData>({
                   <TH
                     key={header.id}
                     colSpan={header.colSpan}
-                    className={cn(meta?.align === 'right' && 'text-right', meta?.className)}
+                    className={cn(
+                      /* 卡内表格：首列与卡头标题、末列与右侧动作同一条边（px-5 = 20px） */
+                      '[&:first-child]:pl-5 [&:last-child]:pr-5',
+                      meta?.align === 'right' && 'text-right',
+                      meta?.className,
+                    )}
                   >
                     {header.isPlaceholder ? null : (
                       <span className="inline-flex items-center">
@@ -99,6 +104,7 @@ export function DataTable<TData>({
                   <TD
                     key={cell.id}
                     className={cn(
+                      '[&:first-child]:pl-5 [&:last-child]:pr-5',
                       cell.column.columnDef.meta?.align === 'right' && 'text-right',
                       cell.column.columnDef.meta?.className,
                     )}

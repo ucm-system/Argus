@@ -58,7 +58,7 @@ const PAGES: Array<{ key: string; path: string; ready: (page: Page) => Promise<v
     key: 'runners',
     path: '/runners',
     ready: async (page) => {
-      await expect(page.getByText('已注册 Runner')).toBeVisible({ timeout: 20_000 })
+      await expect(page.getByRole('heading', { name: 'Runner 目录' })).toBeVisible({ timeout: 20_000 })
       await expect(page.locator('tbody tr').first()).toBeVisible({ timeout: 20_000 })
     },
   },
@@ -66,7 +66,8 @@ const PAGES: Array<{ key: string; path: string; ready: (page: Page) => Promise<v
     key: 'clusters',
     path: '/clusters',
     ready: async (page) => {
-      await expect(page.getByRole('heading', { name: '平台并发名额' })).toBeVisible({ timeout: 20_000 })
+      await expect(page.getByTestId('pool-panel')).toBeVisible({ timeout: 20_000 })
+      await expect(page.getByTestId('platform-concurrency')).toBeVisible({ timeout: 20_000 })
       await expect(page.getByTestId('clusters-refresh')).toBeVisible({ timeout: 20_000 })
     },
   },

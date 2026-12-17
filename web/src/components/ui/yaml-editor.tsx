@@ -194,7 +194,7 @@ export function YamlEditor({
             onClick={onExpand}
             aria-label="展开 YAML 编辑器"
             data-testid="yaml-editor-expand"
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors duration-150 hover:bg-surface-3 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
           >
             <Maximize2 className="size-3.5" aria-hidden />
           </button>
@@ -203,7 +203,7 @@ export function YamlEditor({
           type="button"
           onClick={() => void copyValue()}
           aria-label={copied ? '已复制 YAML' : '复制 YAML'}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors duration-150 hover:bg-surface-3 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           {copied ? <Check className="size-3.5 text-success-text" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
         </button>

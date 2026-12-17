@@ -111,8 +111,8 @@ export function RunnerInputEditor({
 
     return (
       <div className={inDialog ? 'flex min-h-0 flex-1 flex-col gap-3 overflow-hidden' : undefined}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-2xs text-fg-3">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2">
+          <span className="text-xs font-medium text-fg-2">
             Runner 输入（{singleJsonl ? '单条 JSON' : inputFormatLabel(runner.input_format)}）{' '}
             <span className="text-danger-text">*</span>
           </span>

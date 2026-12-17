@@ -1,0 +1,6 @@
+apiVersion: v2
+name: unified-cache-stack
+description: Argus pool-e2e minimal stack chart (fake devices, Volcano queue, static nginx workload)
+type: application
+version: 3.0.0
+appVersion: "e2e-1.0"

@@ -95,6 +95,7 @@ type ConditionInfo struct {
 type NodeInfo struct {
 	Name        string            `json:"name"`
 	Ready       bool              `json:"ready"`
+	IP          string            `json:"ip,omitempty"` // InternalIP 优先，其次 ExternalIP；未上报为空
 	Allocatable map[string]int64  `json:"allocatable"`
 	Labels      map[string]string `json:"labels,omitempty"`
 	Taints      []string          `json:"taints,omitempty"`
@@ -462,6 +463,7 @@ func (o *Observer) listPoolNodes(ctx context.Context) ([]NodeInfo, error) {
 func nodeInfo(n *corev1.Node) NodeInfo {
 	info := NodeInfo{
 		Name:        n.Name,
+		IP:          nodeIP(n),
 		Allocatable: map[string]int64{},
 		Labels:      n.Labels,
 	}
@@ -483,6 +485,27 @@ func nodeInfo(n *corev1.Node) NodeInfo {
 		}
 	}
 	return info
+}
+
+// nodeIP 取节点地址：InternalIP 优先，其次 ExternalIP；都没有返回空串（不伪造）。
+func nodeIP(n *corev1.Node) string {
+	var external string
+	for i := range n.Status.Addresses {
+		a := n.Status.Addresses[i]
+		addr := strings.TrimSpace(a.Address)
+		if addr == "" {
+			continue
+		}
+		switch a.Type {
+		case corev1.NodeInternalIP:
+			return addr
+		case corev1.NodeExternalIP:
+			if external == "" {
+				external = addr
+			}
+		}
+	}
+	return external
 }
 
 // allocatableValue 统一资源值的内部单位：CPU=millicores，内存=bytes，其余=整数个。
@@ -526,6 +549,12 @@ func IsSchedulingResourceKey(k string) bool {
 	return lk == "cpu" || lk == "memory" || IsAcceleratorResourceKey(k)
 }
 
+// IsHugePageResourceKey 是 K8s 大页资源键（hugepages-2Mi / hugepages-1Gi / …）。
+// 大页单独成表展示（NodeHugePageView），不并入 CPU/内存/加速卡 resources 与池级设备水位。
+func IsHugePageResourceKey(k string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(k)), "hugepages-")
+}
+
 // podInfo 投影。Release 归属优先 label app.kubernetes.io/instance，其次 release
 // （观测指南 §3.2 行为要求 5）；都没有留空（关联阶段按名字前缀兜底）。
 func podInfo(p *corev1.Pod) PodInfo {
@@ -562,14 +591,15 @@ func podInfo(p *corev1.Pod) PodInfo {
 	return info
 }
 
-// podRequests 累加容器 requests 里的可调度资源：CPU=millicores、内存=bytes、加速卡=个数。
+// podRequests 累加容器 requests 里的可调度资源：CPU=millicores、内存=bytes、加速卡=个数、
+// 大页=bytes（hugepages-* 单独成表，但请求量要用于单节点大页余量）。
 // 只收 K8s 调度相关键；份额键是 Genet 虚拟资源，节点/Pod 上不出现。
 func podRequests(p *corev1.Pod) map[string]int64 {
 	out := map[string]int64{}
 	for i := range p.Spec.Containers {
 		for k, v := range p.Spec.Containers[i].Resources.Requests {
 			key := string(k)
-			if !IsSchedulingResourceKey(key) || IsShareResourceKey(key) {
+			if (!IsSchedulingResourceKey(key) && !IsHugePageResourceKey(key)) || IsShareResourceKey(key) {
 				continue
 			}
 			q, err := resource.ParseQuantity(v.String())

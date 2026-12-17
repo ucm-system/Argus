@@ -14,6 +14,7 @@ import type {
   SharedMountPatch,
   SharedMountWrite,
 } from '@/api/types'
+import { PageHeader } from '@/components/app/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
@@ -97,8 +98,8 @@ function ProfilesTab() {
   return (
     <Card>
       <CardHeader
-        tone="primary"
         title="执行环境"
+        sub="提交 Task 时选择的执行环境（Profile）；定义集群、命名空间、调度器与部署窗口。"
         actions={
           <Button
             size="sm"
@@ -123,7 +124,7 @@ function ProfilesTab() {
         <EmptyState title="还没有执行环境" description="提交 Task 前至少需要一个执行环境；没有可用环境时提交会被拒绝。" />
       ) : (
         <TableWrap>
-          <Table>
+          <Table className="min-w-[46rem]">
             <THead>
               <TR className="hover:bg-transparent">
                 <TH>名称</TH>
@@ -324,9 +325,8 @@ function ClustersTab() {
   return (
     <Card>
       <CardHeader
-        tone="info"
         title="集群"
-        sub="kubeconfig 存于 Secret"
+        sub="登记的 Kubernetes 集群；kubeconfig 存于 Secret，由执行环境引用。"
         actions={
           <Button
             size="sm"
@@ -361,7 +361,7 @@ function ClustersTab() {
         <EmptyState title="没有集群" description="先登记一个 K8s 集群。" />
       ) : (
         <TableWrap>
-          <Table>
+          <Table className="min-w-[52rem]">
             <THead>
               <TR className="hover:bg-transparent">
                 <TH>名称</TH>
@@ -797,7 +797,7 @@ function MountsTab() {
           />
         ) : (
           <TableWrap>
-            <Table>
+            <Table className="min-w-[58rem]">
               <THead>
                 <TR className="hover:bg-transparent">
                   <TH>启用</TH>
@@ -1035,9 +1035,8 @@ function SecretsTab() {
   return (
     <Card>
       <CardHeader
-        tone="warn"
         title="凭据引用"
-        sub="只登记引用名"
+        sub="只登记 Secret 的引用位置；凭据值不经过浏览器。"
         actions={
           <Button size="sm" variant="primary" icon={<Plus className="size-3" aria-hidden />} onClick={() => setDraft({ ...EMPTY_SECRET })}>
             登记引用
@@ -1054,7 +1053,7 @@ function SecretsTab() {
         <EmptyState title="没有登记任何 Secret 引用" description="Task 的凭据只能引用这里登记的条目。" />
       ) : (
         <TableWrap>
-          <Table>
+          <Table className="min-w-[46rem]">
             <THead>
               <TR className="hover:bg-transparent">
                 <TH>名称</TH>
@@ -1135,9 +1134,8 @@ function AuditTab() {
   return (
     <Card>
       <CardHeader
-        tone="muted"
         title="审计日志"
-        sub={`${rows.length} 条`}
+        sub={`管理台写操作记录 · ${rows.length} 条`}
         actions={
           <Select aria-label="按 action 过滤" value={action} onChange={(e) => setAction(e.target.value)} className="h-8 w-44">
             <option value="">全部动作</option>
@@ -1159,7 +1157,7 @@ function AuditTab() {
         <EmptyState title="没有审计记录" description="换个 action 过滤，或等有写操作发生。" />
       ) : (
         <TableWrap>
-          <Table>
+          <Table className="min-w-[56rem]">
             <THead>
               <TR className="hover:bg-transparent">
                 <TH>时间</TH>
@@ -1198,6 +1196,9 @@ export function AdminPage() {
   if (auth.ready && auth.role !== 'admin') {
     return (
       <>
+        <PageHeader
+          title="管理台"
+        />
         <Banner role="alert" tone="warn" title="无权限：本页仅 admin 可见">
           当前角色 {auth.role ?? '未知'}；需要 admin 角色才能使用管理台。
         </Banner>
@@ -1205,8 +1206,8 @@ export function AdminPage() {
           管理台维护 Profile、集群与 Secret 引用（凭据不经过浏览器），所有改动都会记入审计。
       </p>
 
-      <Card>
-          <CardHeader tone="muted" title="管理台" />
+        <Card>
+          <CardHeader title="管理台" sub="按角色限制访问；不会自动跳转。" />
           <CardBody>
             <p className="text-xs text-fg-2">
               不会自动跳转；换成 admin 身份后刷新即可。
@@ -1219,17 +1220,25 @@ export function AdminPage() {
 
   return (
     <>
-
-      <Tabs<TabKey>
-        ariaLabel="管理台分区"
-        idBase="admin"
-        value={tab}
-        onChange={setTab}
-        items={TAB_ITEMS}
-        className="gap-6 border-b border-line bg-transparent px-0 shadow-none"
+      <PageHeader
+        title="管理台"
       />
 
-      <section {...tabPanelProps('admin', tab)}>
+      <div
+        data-testid="admin-tabs"
+        className="overflow-hidden rounded-xl border border-line bg-surface px-2 shadow-xs"
+      >
+        <Tabs<TabKey>
+          ariaLabel="管理台分区"
+          idBase="admin"
+          value={tab}
+          onChange={setTab}
+          items={TAB_ITEMS}
+          className="gap-1"
+        />
+      </div>
+
+      <section {...tabPanelProps('admin', tab)} className="min-w-0 focus-visible:outline-none">
         {tab === 'profiles' ? <ProfilesTab /> : null}
         {tab === 'clusters' ? <ClustersTab /> : null}
         {tab === 'mounts' ? <MountsTab /> : null}

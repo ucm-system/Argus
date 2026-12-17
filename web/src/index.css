@@ -10,8 +10,14 @@
      3. 阴影只有两级：`shadow-xs`（静置面）与 `shadow-overlay`（浮层）；
      4. 焦点环统一 `ring-[3px] ring-ring/50`（组件）+ `outline` 兜底（其它可聚焦元素）。
 
+   Quiet precision（2026-12 全站视觉升级的纪律）：
+     · 内容优先：中性画布 + 一张白色纸面，没有渐变、光晕、发光描边；
+     · 色彩只做状态与强调锚点：品牌蓝 = 主要操作 / 焦点 / 活跃态；成功 / 警示 / 危险只给状态；
+     · 层次靠 1px 发丝线、统一的圆角（卡片 12 / 控件 8）与克制的阴影，不靠大色块；
+     · 数字一律 `tabular-nums`；标题字距收紧、行高精确；动效 ≤150ms 且尊重 reduced-motion。
+
    ── 旧语义名 → shadcn token 的映射（100+ 调用点不用改）────────────────────────
-     --color-canvas      → 页面底            ≈ oklch(0.985)（shadcn 的 background 更白，这里留
+     --color-canvas      → 页面底 / 外壳底    ≈ oklch(0.972)（shadcn 的 background 更白，这里留
                                               一层极浅的分隔，避免白卡与白底糊成一片）
      --color-surface     → --card            oklch(1 0 0)
      --color-surface-2   → --muted           oklch(0.97 0 0)（表头 / 代码块 / 内嵌块）
@@ -26,6 +32,7 @@
      --color-ink         → shadcn 的 --primary（近黑）。品牌蓝另走 --color-primary。
      --color-primary     → 品牌强调色（链接 / 选中 / 焦点环 / 徽标底）= blue-600
      --color-primary-*   → 弱底 / 胶囊底 / 弱底上的文字（50 / 100 / 700 三档）
+     --color-scrim       → 模态遮罩。**两档主题都是深色**（深色档误用 foreground 会变成白雾）
    ========================================================================== */
 
 @theme {
@@ -60,12 +67,12 @@
   --radius: 0.625rem; /* 10px 基准 */
   --radius-xs: calc(var(--radius) * 0.4); /* 4  */
   --radius-sm: calc(var(--radius) * 0.6); /* 6  */
-  --radius-md: calc(var(--radius) * 0.8); /* 8  */
+  --radius-md: calc(var(--radius) * 0.8); /* 8 —— 控件 */
   --radius-lg: var(--radius); /* 10 */
-  --radius-xl: calc(var(--radius) * 1.4); /* 14 */
-  --radius-2xl: calc(var(--radius) * 1.8); /* 18（shadcn 组件里偶有 rounded-2xl） */
-  --radius-3xl: calc(var(--radius) * 2.2); /* 22 */
-  --radius-4xl: calc(var(--radius) * 2.6); /* 26 */
+  --radius-xl: calc(var(--radius) + 0.125rem); /* 12 —— 卡片 / 浮层的面 */
+  --radius-2xl: calc(var(--radius) * 1.6); /* 16（shadcn 组件里偶有 rounded-2xl） */
+  --radius-3xl: calc(var(--radius) * 2); /* 20 */
+  --radius-4xl: calc(var(--radius) * 2.4); /* 24 */
 
   /* ---------- 颜色：中性阶（shadcn neutral） ---------- */
   --color-background: oklch(1 0 0);
@@ -105,7 +112,7 @@
   --color-chart-5: oklch(0.769 0.188 70.08);
 
   /* 底 / 面 / 线（旧名别名） */
-  --color-canvas: oklch(0.985 0 0); /* 页面底 */
+  --color-canvas: oklch(0.972 0.002 255); /* 页面底 / 外壳底（极浅的冷灰，白纸面从它上面浮起来） */
   --color-surface: var(--color-card); /* 卡片、页头、侧栏 */
   --color-surface-2: var(--color-muted); /* 表头、代码块、内嵌块 */
   --color-surface-3: oklch(0.955 0 0); /* 分段控件轨道、骨架 */
@@ -120,7 +127,7 @@
                                             差一点点过不了 AA；压到 0.53 → 白底 5.28 / 灰底 4.84。
                                             这一档只降 3%，肉眼几乎无差，但把"任何底面都过 AA"钉死了。 */
   --color-fg-4: oklch(0.708 0 0); /* 装饰用（点/线/图标），**不用于文字** */
-  --color-ink: oklch(0.205 0 0); /* 主按钮（shadcn 的 primary） */
+  --color-ink: oklch(0.205 0 0); /* 反色面（toast / tooltip） */
   --color-ink-fg: oklch(0.985 0 0);
 
   /* 品牌强调色（链接 / 选中 / 焦点环）= blue-600 */
@@ -130,6 +137,8 @@
   --color-primary-chip: oklch(0.932 0.032 255.585); /* blue-100 */
   --color-primary-text: oklch(0.488 0.243 264.376); /* blue-700，7.4:1 */
   --color-ring: var(--color-primary);
+  /* 模态遮罩：两档主题都压暗，不跟 foreground 翻成白色 */
+  --color-scrim: oklch(0.17 0.012 258 / 0.42);
 
   /* 语义四谱：弱底（panel）/ 胶囊底（badge）/ 弱底上的文字（700 档，保证 AA） */
   --color-info: var(--color-primary);
@@ -167,8 +176,8 @@
   /* 嵌入的第三方内容（HTML 报告 / iframe 预览）一律浅底：内容自带配色，容器不该跟着主题翻 */
   --color-embed: oklch(1 0 0);
 
-  /* ---------- 阴影：只有两级 ---------- */
-  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.05);
+  /* ---------- 阴影：只有两级（静置面 = 1px 发丝 + 一层很轻的落影） ---------- */
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.04), 0 1px 1px -1px oklch(0 0 0 / 0.03);
   --shadow-overlay: 0 10px 30px -6px oklch(0 0 0 / 0.18), 0 2px 8px -2px oklch(0 0 0 / 0.08);
 
   /* ---------- 动效：一律 150ms ease-out，不超 200ms ---------- */
@@ -307,6 +316,7 @@
   --color-sidebar-foreground: oklch(0.97 0 0);
   --color-sidebar-border: oklch(1 0 0 / 0.12);
   --color-sidebar-ring: var(--color-primary);
+  --color-scrim: oklch(0.06 0.01 258 / 0.62);
   --color-chart-1: oklch(0.707 0.165 254.624);
   --color-chart-2: oklch(0.765 0.177 163.223);
   --color-chart-3: oklch(0.828 0.189 84.429);
@@ -314,7 +324,7 @@
   --color-chart-5: oklch(0.704 0.191 22.216);
 
   /* 阴影：深色下几乎看不见，只保留"浮层与页面分离"的感觉——仍是两级，几何不变 */
-  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.4);
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.35), 0 1px 1px -1px oklch(0 0 0 / 0.25);
   --shadow-overlay:
     0 10px 30px -6px oklch(0 0 0 / 0.6),
     0 2px 8px -2px oklch(0 0 0 / 0.45);
@@ -331,6 +341,7 @@
     font-size: 16px;
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
     /* Inter 的等宽数字在小字号表格里更稳；中文由 Noto Sans SC 接管 */
     font-variant-numeric: normal;
@@ -340,6 +351,7 @@
     margin: 0;
     min-height: 100vh;
     font-size: 14px;
+    line-height: 1.5;
   }
 
   h1,
@@ -351,15 +363,27 @@
     margin: 0;
   }
 
-  /* 标题统一收字距（shadcn 的 tracking-tight = -0.025em）：
+  /* 标题统一收字距：大标题（h1/h2）收得更多，小节标题（h3/h4）轻轻收一点。
      不靠每个组件各写一遍 tracking-*，保证整站标题节奏一致。
      `text-wrap: balance` 让多行标题在中文里不出现"末行只剩一个字"的孤字。 */
   h1,
   h2,
   h3,
   h4 {
-    letter-spacing: -0.025em;
     text-wrap: balance;
+  }
+  h1,
+  h2 {
+    letter-spacing: -0.022em;
+  }
+  h3,
+  h4 {
+    letter-spacing: -0.012em;
+  }
+
+  /* 时间与数值默认等宽数字：时间戳、计数、百分比在刷新时不会左右抖动 */
+  time {
+    font-variant-numeric: tabular-nums;
   }
 
   /* 焦点环兜底：组件自己用 `focus-visible:ring-[3px]` 覆盖掉这层 outline；
@@ -384,11 +408,17 @@
     border: 2px solid transparent;
     background-clip: content-box;
   }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--color-fg-4);
+  }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
 
   @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto !important;
+    }
     *,
     *::before,
     *::after {

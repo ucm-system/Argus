@@ -184,7 +184,13 @@ export function RunnerDrawer({
               ) : null}
             </dd>
             <dt className="text-fg-3">失败策略</dt>
-            <dd className="text-fg-2">{RUNNER_FAILURE_LABEL[detail.data.on_failure] ?? detail.data.on_failure}</dd>
+            <dd className="text-fg-2">
+              {RUNNER_FAILURE_LABEL[detail.data.on_failure] ?? detail.data.on_failure}
+              {/* 原始值留给排查：清单里写的是 continue / abort_task */}
+              {RUNNER_FAILURE_LABEL[detail.data.on_failure] ? (
+                <code className="ml-1.5 font-mono text-2xs text-fg-3">{detail.data.on_failure}</code>
+              ) : null}
+            </dd>
             <dt className="text-fg-3">输入格式</dt>
             <dd>
               <Badge tone={INPUT_FORMAT_TONE[detail.data.input_format]}>

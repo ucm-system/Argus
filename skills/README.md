@@ -9,6 +9,7 @@
 | [`argus-submit-task`](argus-submit-task/SKILL.md) | 要在平台上提交/跟踪一个评测 Task（UI 或 API），分清 PAT、Runner Secret 与输入双模式 |
 | [`argus-develop-runner`](argus-develop-runner/SKILL.md) | 要开发/适配/修改一个 Runner（runner.yaml、环境变量、退出码、非空产物、版本钉死与真实测试入口） |
 | [`argus-local-dev`](argus-local-dev/SKILL.md) | 本地 kind 的 Kustomize/Helm 分路、标准重灌、条件化排障、Go/Playwright 测试 |
+| [`argus-local-multinode`](argus-local-multinode/SKILL.md) | 复现多节点 kind + 假 GPU/NPU + Volcano/Genet 独占池 E2E（异构假卡、taint、PodGroup 阻塞、资源池 UI 验收与安全停环境） |
 | [`argus-release`](argus-release/SKILL.md) | 要发一个 vX.Y.Z 版本（chart → 线性 PR → tag → 镜像 → digest → Release） |
 
 ## 使用约定

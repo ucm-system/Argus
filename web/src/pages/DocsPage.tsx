@@ -1,9 +1,40 @@
 import { useEffect, useMemo, useState } from 'react'
-import { BookOpen, ExternalLink } from 'lucide-react'
-import { Card, CardBody, CardHeader } from '@/components/ui/card'
+import { Link } from 'react-router-dom'
+import { ChevronRight, ExternalLink, Terminal } from 'lucide-react'
+import { PageHeader } from '@/components/app/PageHeader'
+import { Card } from '@/components/ui/card'
 import { MarkdownView } from '@/components/ui/markdown-view'
 import { cn } from '@/lib/utils'
 import { SPEC_META } from '@/generated/spec-meta'
+
+/**
+ * 文档正文排版：在 MarkdownView 的默认长文样式上覆盖一档更松的阅读节奏
+ * （标题段前距、正文 28px 行高、表头更轻、行内代码与代码块更安静）。
+ * 直接传给 MarkdownView（它内部用 cn 合并），所以不必改共享组件。
+ */
+const DOC_PROSE = [
+  'max-h-none overflow-visible text-sm leading-7 text-fg-2',
+  '[&>*:first-child]:mt-0',
+  '[&_h1]:mb-2 [&_h1]:mt-8 [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:tracking-tight [&_h1]:text-fg',
+  '[&_h2]:mb-2 [&_h2]:mt-8 [&_h2]:text-lg [&_h2]:font-semibold [&_h2]:tracking-tight [&_h2]:text-fg',
+  '[&_h3]:mb-2 [&_h3]:mt-7 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:tracking-tight [&_h3]:text-fg',
+  '[&_p]:my-3 [&_p]:leading-7 [&_p]:text-fg-2',
+  '[&_ul]:my-3 [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:pl-5',
+  '[&_li]:my-1.5 [&_li]:leading-7 [&_li]:text-fg-2',
+  '[&_strong]:font-semibold [&_strong]:text-fg',
+  '[&_a]:text-primary-text [&_a]:underline [&_a]:decoration-primary/30 [&_a]:underline-offset-[3px] [&_a:hover]:decoration-primary',
+  '[&_code]:rounded-[5px] [&_code]:bg-surface-2 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-2xs [&_code]:text-fg',
+  '[&_pre]:my-4 [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-line [&_pre]:bg-surface-2 [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-6 [&_pre]:text-fg-2',
+  '[&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-inherit',
+  // 表格单独成为横向滚动容器：窄屏下长表格可以在表内横滚，不会被卡片的 overflow-hidden 裁掉
+  '[&_table]:my-4 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_table]:leading-6',
+  '[&_th]:border-b [&_th]:border-line [&_th]:px-2.5 [&_th]:py-2 [&_th]:text-left [&_th]:font-medium [&_th]:text-fg-3',
+  '[&_td]:border-b [&_td]:border-line-soft [&_td]:px-2.5 [&_td]:py-2.5 [&_td]:align-top [&_td]:text-fg-2',
+  // 窄屏表格不挤压列：单元格保持单行、表内横滚；宽屏再把单元格交还给正常换行
+  '[&_th]:whitespace-nowrap [&_td]:whitespace-nowrap lg:[&_th]:whitespace-normal lg:[&_td]:whitespace-normal',
+  '[&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-3 [&_blockquote]:text-fg-3',
+  '[&_hr]:my-5 [&_hr]:border-line',
+].join(' ')
 
 /**
  * 文档页（`/docs`）。
@@ -275,69 +306,92 @@ export function DocsPage() {
   )
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]" data-testid="docs-page">
-      {/* 页内目录：窄屏收到顶部（横向滚），宽屏占左列 */}
-      <Card className="h-fit lg:sticky lg:top-4">
-        <CardHeader tone="muted" title="本页目录" />
-        <CardBody>
-          <nav aria-label="文档目录">
-            <ul className="flex flex-wrap gap-1 lg:flex-col lg:flex-nowrap">
-              {links.map((link) => (
-                <li key={link.id}>
-                  <a
-                    href={`#${link.id}`}
-                    data-testid={`doc-toc-${link.id}`}
-                    className={cn(
-                      'block rounded-md px-2 py-1.5 text-sm transition-colors',
-                      active === link.id ? 'bg-primary-chip font-medium text-primary-text' : 'text-fg-2 hover:bg-surface-2',
-                    )}
-                  >
-                    {link.title}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </nav>
-        </CardBody>
-      </Card>
+    <>
+      <PageHeader
+        title="文档"
+      />
 
-      <div className="flex min-w-0 flex-col gap-4">
-        {SECTIONS.map((section) => (
-          <Card key={section.id} id={section.id} className="scroll-mt-4">
-            <CardHeader
-              tone="primary"
-              title={
-                <span className="flex items-center gap-2">
-                  <BookOpen className="size-4 text-fg-3" aria-hidden />
-                  {section.title}
+      <div
+        className="grid gap-5 lg:grid-cols-[minmax(0,14rem)_minmax(0,1fr)] lg:items-start"
+        data-testid="docs-page"
+      >
+        {/* 页内目录：窄屏收到正文上方（换行排布，不横向溢出），宽屏占左列并吸顶 */}
+        <Card className="h-fit lg:sticky lg:top-4">
+          <div className="px-3 py-4">
+            <p className="px-2.5 text-2xs font-medium tracking-[0.06em] text-fg-3">本页目录</p>
+            <nav aria-label="文档目录" className="mt-2">
+              <ul className="flex flex-wrap gap-1 lg:flex-col lg:flex-nowrap lg:gap-0.5">
+                {links.map((link) => (
+                  <li key={link.id}>
+                    <a
+                      href={`#${link.id}`}
+                      data-testid={`doc-toc-${link.id}`}
+                      aria-current={active === link.id ? 'location' : undefined}
+                      className={cn(
+                        'block rounded-md px-2.5 py-1.5 text-xs leading-5 transition-colors duration-150 outline-none',
+                        'focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                        active === link.id
+                          ? 'bg-primary-weak font-medium text-primary-text'
+                          : 'text-fg-2 hover:bg-surface-2 hover:text-fg',
+                      )}
+                    >
+                      {link.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </nav>
+            <div className="mt-3 border-t border-line-soft px-2.5 pt-2.5">
+              <Link
+                to="/api"
+                className="inline-flex items-center gap-1.5 rounded-sm text-2xs text-fg-3 outline-none transition-colors hover:text-fg-2 focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                <Terminal className="size-3.5" aria-hidden />
+                API 参考
+              </Link>
+            </div>
+          </div>
+        </Card>
+
+        <div className="flex min-w-0 flex-col gap-4">
+          {SECTIONS.map((section, index) => (
+            <Card key={section.id} id={section.id} className="scroll-mt-4">
+              <header className="flex items-baseline gap-3 border-b border-line-soft px-5 py-4 sm:px-6">
+                <span aria-hidden className="font-mono text-2xs tabular-nums text-fg-4">
+                  {String(index + 1).padStart(2, '0')}
                 </span>
-              }
-            />
-            <CardBody>
-              {/* MarkdownView 自带 max-h + 内滚，这里要整段铺开，所以覆盖掉 */}
-              <MarkdownView
-                source={section.body}
-                data-testid={`doc-section-${section.id}`}
-                className="max-h-none overflow-visible"
-              />
-              {/* 实现细节与设计取舍不占用户主流程，默认折叠 */}
-              <details className="mt-4 border-t border-line-soft pt-2" data-testid={`doc-design-${section.id}`}>
-                <summary className="w-fit cursor-pointer text-2xs text-fg-3 hover:text-fg-2">开发与设计说明</summary>
-                <p className="mt-2 text-2xs text-fg-3">实现细节与设计取舍见仓库文档（供开发与排查参考）：</p>
-                <a
-                  href={section.design.href}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-1 inline-flex items-center gap-1 break-all text-2xs text-primary-text hover:underline"
-                >
-                  在仓库里看完整设计：{section.design.label}
-                  <ExternalLink className="size-3 shrink-0" aria-hidden />
-                </a>
-              </details>
-            </CardBody>
-          </Card>
-        ))}
+                <h2 className="min-w-0 text-lg font-semibold leading-[26px] tracking-[-0.015em] text-fg">
+                  {section.title}
+                </h2>
+              </header>
+              <div className="px-5 py-5 sm:px-6">
+                {/* MarkdownView 自带 max-h + 内滚，这里要整段铺开：覆盖成阅读版式 */}
+                <MarkdownView source={section.body} data-testid={`doc-section-${section.id}`} className={DOC_PROSE} />
+                {/* 实现细节与设计取舍不占用户主流程，默认折叠 */}
+                <details className="group mt-5 border-t border-line-soft pt-3" data-testid={`doc-design-${section.id}`}>
+                  <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm text-2xs text-fg-3 outline-none transition-colors hover:text-fg-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
+                    <ChevronRight
+                      className="size-3 shrink-0 transition-transform duration-150 group-open:rotate-90"
+                      aria-hidden
+                    />
+                    开发与设计说明
+                  </summary>
+                  <p className="mt-2 text-2xs leading-5 text-fg-3">实现细节与设计取舍见仓库文档（供开发与排查参考）：</p>
+                  <a
+                    href={section.design.href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-1 inline-flex items-center gap-1 break-all text-2xs text-primary-text hover:underline"
+                  >
+                    在仓库里看完整设计：{section.design.label}
+                    <ExternalLink className="size-3 shrink-0" aria-hidden />
+                  </a>
+                </details>
+              </div>
+            </Card>
+          ))}
+        </div>
       </div>
-    </div>
+    </>
   )
 }

@@ -1456,6 +1456,8 @@ export interface PoolNodes {
   selector_warning?: string
   /** 最多 10 个，自证 selector 是否圈对了节点 */
   names?: string[]
+  /** 节点数据所属 K8s 快照的采集时间；K8s 不可用时缺省 */
+  observed_at?: Timestamp
   /** 每个池节点的分资源水位（CPU/内存/加速卡），按节点单独计算，不是集群总量摊分 */
   items?: NodeResourceView[]
 }
@@ -1472,8 +1474,82 @@ export interface NodeResourceValue {
 export interface NodeResourceView {
   name: string
   ready: boolean
+  /** 节点 IP（K8s InternalIP 优先，其次 ExternalIP）；未上报时缺省 */
+  ip?: string
+  /** 与池身份相关的节点标签（selector 引用键 / 含 pool 的键 / genet.io 域标签） */
+  pool_labels?: Record<string, string>
   taints?: string[]
+  /** CPU / 内存 / 加速卡的节点水位；大页不在这里，见 hugepages */
   resources: NodeResourceValue[]
+  /** 独占池整卡计数；不含共享池 Pod 槽位 */
+  accelerators: NodeAcceleratorView[]
+  /** 节点上报的大页规格水位（bytes），按容量升序；空数组 = 未上报大页规格 */
+  hugepages: NodeHugePageView[]
+  /** 当前无采集源：reported=false、zones=[]；前端显示「待上报」，绝不显示 0 */
+  numa: NodeNumaView
+  /** 调度到该节点的非终态 Pod，用于节点详情 */
+  pods?: NodePodView[]
+}
+
+/** 独占池语义下单个节点上一种加速卡的水位与归属（整卡计数，不是 Pod 槽位）。 */
+export interface NodeAcceleratorView {
+  type: string
+  short: string
+  total: number
+  /** 空闲可用卡数（已扣预留；未就绪节点为 0）；-1 = 请求量未知 */
+  idle: number
+  /** 已分配给 Pod 的卡数；-1 = 未知 */
+  allocated: number
+  /** 不可用卡数 = total − allocated − idle（含未就绪与预留）；-1 = 未知 */
+  unavailable: number
+  /** 逐卡→Pod 归属是否已上报；当前恒 false，前端必须标「卡级明细待上报」 */
+  card_details_reported: boolean
+  /** 节点级持有者（按 Pod 请求汇总），不是逐卡映射；按 namespace/name 排序 */
+  holders?: NodeAcceleratorHolder[]
+}
+
+/** 节点上一个持有加速卡的 Pod（按 requests 汇总）。 */
+export interface NodeAcceleratorHolder {
+  namespace: string
+  pod: string
+  /** release 标签（Genet 服务名），没有则缺省 */
+  service?: string
+  /** 该 Pod 为这类加速卡请求的卡数 */
+  requested: number
+}
+
+/** 节点一种大页规格的水位（单位 bytes）。 */
+export interface NodeHugePageView {
+  size: string
+  total: number
+  used: number
+  available: number
+  unit: 'bytes'
+}
+
+/** 节点 NUMA 余量。 */
+export interface NodeNumaView {
+  reported: boolean
+  zones: NodeNumaZoneView[]
+}
+
+/** 一个 NUMA zone 的分资源余量（结构预留，当前无数据源）。 */
+export interface NodeNumaZoneView {
+  name: string
+  resources: NodeResourceValue[]
+}
+
+/** 节点详情里该节点上的非终态 Pod（K8s Pod 快照投影）。 */
+export interface NodePodView {
+  namespace: string
+  name: string
+  phase: string
+  ready: boolean
+  release?: string
+  restarts: number
+  waiting_reason?: string
+  /** CPU=millicores、内存/大页=bytes、加速卡=count */
+  requests?: Record<string, number>
 }
 
 /** `DeviceSources` schema：各口径的取值来源（genet_queue | k8s_node_allocatable | … | unknown）。 */

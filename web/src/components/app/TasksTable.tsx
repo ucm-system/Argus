@@ -91,7 +91,7 @@ function ProgressCell({ task }: { task: Task }) {
         : 'text-warn-text'
     return (
       <span
-        className={cn('whitespace-nowrap text-xs', toneClass)}
+        className={cn('whitespace-nowrap text-xs tabular-nums', toneClass)}
         data-testid={`task-progress-${task.id}`}
         title={hint}
       >
@@ -119,10 +119,10 @@ function ProgressCell({ task }: { task: Task }) {
             : 'bg-primary'
   return (
     <div className="flex items-center gap-2" data-testid={`task-progress-${task.id}`}>
-      <span className="font-mono text-xs tabular-nums text-fg">
+      <span className="font-mono text-xs font-medium tabular-nums text-fg">
         {ended}/{total}
       </span>
-      <div className="h-1 w-16 overflow-hidden rounded-full bg-surface-3" aria-hidden>
+      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-surface-3" aria-hidden>
         <div className={cn('h-full rounded-full transition-[width] duration-150 ease-out', tone)} style={{ width: `${percent}%` }} />
       </div>
     </div>
@@ -274,9 +274,12 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
         header: 'Task',
         meta: { className: 'min-w-[12rem]' },
         cell: ({ row }) => (
-          <Link to={`/tasks/${row.original.id}`} className="group block max-w-[18rem] text-fg hover:text-primary-text">
+          <Link
+            to={`/tasks/${row.original.id}`}
+            className="group block max-w-[18rem] rounded-sm text-fg outline-none transition-colors duration-150 hover:text-primary-text focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
             <span className="block truncate font-medium leading-5 group-hover:underline" title={row.original.name}>{row.original.name}</span>
-            <span className="block font-mono text-2xs font-normal leading-4 text-fg-3">{row.original.id}</span>
+            <span className="mt-0.5 block font-mono text-2xs font-normal leading-4 text-fg-3">{row.original.id}</span>
           </Link>
         ),
       },
@@ -336,11 +339,11 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
       {
         id: 'submitted_at',
         header: '时间',
-        meta: { className: 'whitespace-nowrap text-2xs text-fg-3' },
+        meta: { className: 'whitespace-nowrap tabular-nums' },
         cell: ({ row }) => (
-          <span className="block" title={formatRelative(row.original.submitted_at)}>
-            <span className="block text-fg-2">{formatDateTime(row.original.submitted_at)}</span>
-            <span className="mt-0.5 block text-fg-3">耗时 {formatDuration(runDuration(row.original))}</span>
+          <span className="block tabular-nums" title={formatRelative(row.original.submitted_at)}>
+            <span className="block leading-5 text-fg-2">{formatDateTime(row.original.submitted_at)}</span>
+            <span className="mt-0.5 block text-2xs leading-4 text-fg-3">耗时 {formatDuration(runDuration(row.original))}</span>
           </span>
         ),
       },
@@ -349,7 +352,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
         header: () => <span className="sr-only">打开</span>,
         meta: { className: 'w-8' },
         cell: () => (
-          <span className="text-fg-3" aria-hidden>
+          <span className="text-fg-4 transition-colors duration-150 group-hover:text-fg-2" aria-hidden>
             <ChevronRight className="size-4" />
           </span>
         ),
@@ -399,8 +402,14 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                   placeholder="搜索名称 / ID"
                   aria-label="搜索名称 / ID"
                   title="只在当前页内查找（契约没有跨页搜索）；按 / 快速聚焦"
-                  className="h-9 w-60 pl-9"
+                  className="h-9 w-60 pl-9 pr-8"
                 />
+                <kbd
+                  aria-hidden
+                  className="pointer-events-none absolute right-2 top-1/2 hidden h-5 -translate-y-1/2 items-center rounded-sm border border-line-soft bg-surface-2 px-1.5 font-mono text-2xs leading-none text-fg-3 sm:inline-flex"
+                >
+                  /
+                </kbd>
               </div>
             </div>
           }
@@ -414,7 +423,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                 type="button"
                 onClick={() => applyFacet(chip.key, filters[chip.key].filter((value) => value !== chip.value))}
                 aria-label={`清除${FACET_LABEL[chip.key]}筛选 ${chip.value}`}
-                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-xs text-fg-2 shadow-xs transition-colors duration-150 hover:border-line-strong hover:bg-surface-2 hover:text-fg"
               >
                 <span>
                   {FACET_LABEL[chip.key]}：{chip.key === 'status' ? taskStatusMeta(chip.value).label : chip.value}
@@ -427,7 +436,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                 type="button"
                 onClick={() => updateQuery({ q: null })}
                 aria-label="清除页内查找"
-                className="inline-flex h-6 items-center gap-1 rounded-full border border-line bg-surface px-2 text-xs text-fg-2 transition-colors hover:border-line-strong hover:text-fg"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-xs text-fg-2 shadow-xs transition-colors duration-150 hover:border-line-strong hover:bg-surface-2 hover:text-fg"
               >
                 <span>搜索：{search}</span>
                 <X className="size-3" aria-hidden />
@@ -473,7 +482,8 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
               rowTestId={(task) => `task-row-${task.id}`}
               /* 整行可点（鼠标）：点在链接 / 按钮上不重复处理；正在拖选文字时也不跳 */
               rowProps={(task) => ({
-                className: 'cursor-pointer',
+                /* group：行 hover 时，名称下划线 + 行尾 › 提亮一档（同一次 hover 只做这两处反馈） */
+                className: 'group cursor-pointer',
                 onClick: (event: MouseEvent<HTMLTableRowElement>) => {
                   const target = event.target as HTMLElement | null
                   if (target?.closest('a, button, input, select, textarea, label, summary, [role="button"], [role="option"]')) return

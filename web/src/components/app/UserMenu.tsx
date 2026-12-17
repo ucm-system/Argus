@@ -174,7 +174,8 @@ export function UserMenu() {
       >
         <GrotBotAvatar seed={avatarSeed} size={26} className="shrink-0" />
         <span
-          className="hidden max-w-[10rem] truncate text-xs text-fg-2 sm:inline"
+          /* 用户名只在 lg 起显示：768–1023 时侧栏仍占 256px，把宽度留给面包屑里的当前页名 */
+          className="hidden max-w-[10rem] truncate text-xs text-fg-2 lg:inline"
           title={`${subject || '-'}${auth.role ? ` · ${auth.role}` : ''}`}
         >
           {(subject && nameOf(subject)) || '未登录'}

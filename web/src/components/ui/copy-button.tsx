@@ -51,7 +51,7 @@ export function CopyButton({ value, label, copiedLabel = '已复制', testId, cl
       onClick={() => void onClick()}
       className={cn(
         'inline-flex size-8 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors duration-150',
-        'outline-none hover:bg-line-soft hover:text-fg focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
+        'outline-none hover:bg-surface-2 hover:text-fg focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
         copied && 'text-success-text',
         className,
       )}

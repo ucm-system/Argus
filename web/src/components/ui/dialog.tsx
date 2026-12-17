@@ -92,7 +92,7 @@ export function Dialog({
         <RadixDialog.Portal forceMount>
           <RadixDialog.Overlay
             forceMount
-            className="fixed inset-0 z-50 bg-foreground/50 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+            className="fixed inset-0 z-50 bg-scrim data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
           />
           <RadixDialog.Content
             forceMount
@@ -144,11 +144,11 @@ export function Dialog({
           >
             <header className="flex items-start gap-3 border-b border-line-soft px-6 py-4">
               <div className="min-w-0 flex-1">
-                <RadixDialog.Title id={titleId} className="text-lg font-semibold leading-none text-fg">
+                <RadixDialog.Title id={titleId} className="text-lg font-semibold leading-6 tracking-[-0.015em] text-fg">
                   {title}
                 </RadixDialog.Title>
                 {description ? (
-                  <RadixDialog.Description id={descId} className="mt-2 text-sm leading-[16px] text-fg-2">
+                  <RadixDialog.Description id={descId} className="mt-1.5 text-sm leading-5 text-fg-2">
                     {description}
                   </RadixDialog.Description>
                 ) : null}
@@ -159,14 +159,14 @@ export function Dialog({
                   <button
                     type="button"
                     aria-label="关闭"
-                    className="-mr-1 rounded-sm p-1 text-fg-3 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    className="-mr-1.5 grid size-8 shrink-0 place-items-center rounded-md text-fg-3 outline-none transition-colors duration-150 hover:bg-surface-2 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
                   >
                     <X className="size-4" aria-hidden />
                   </button>
                 </RadixDialog.Close>
               ) : null}
             </header>
-            <div className={cn('min-h-0 flex-1 px-6 py-4', size === 'xl' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>{children}</div>
+            <div className={cn('min-h-0 flex-1 px-6 py-5', size === 'xl' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>{children}</div>
             {footer ? (
               <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft px-6 py-4">
                 {footer}

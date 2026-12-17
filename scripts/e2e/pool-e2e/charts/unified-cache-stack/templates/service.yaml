@@ -1,0 +1,30 @@
+{{- /*
+每个 role 一个 ClusterIP Service：
+- 标签 app.kubernetes.io/instance=<release> + uc-stack.io/service-role=<role>（Genet v3 API Service 发现契约）
+- 命名端口 http（Genet 取 endpoint URL 用）
+*/ -}}
+{{- $root := . -}}
+{{- range $role := .Values.roles }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "%s-%s" $root.Release.Name $role.name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: unified-cache-stack
+    app.kubernetes.io/instance: {{ $root.Release.Name }}
+    app.kubernetes.io/managed-by: {{ $root.Release.Service }}
+    helm-release-name: {{ $root.Release.Name }}
+    uc-stack.io/service-role: {{ $role.name }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ $root.Release.Name }}
+    uc-stack.io/service-role: {{ $role.name }}
+  ports:
+    - name: http
+      port: 18080
+      targetPort: http
+      protocol: TCP
+{{- end }}

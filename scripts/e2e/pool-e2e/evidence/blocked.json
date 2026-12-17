@@ -1,0 +1,73 @@
+{
+  "generated_at": "2026-12-17T06:57:32.894487236Z",
+  "sources": {
+    "genet": {
+      "available": true,
+      "detail": null,
+      "stale": false
+    },
+    "k8s": {
+      "available": true,
+      "detail": null,
+      "stale": false
+    }
+  },
+  "items": [
+    {
+      "layer": "unknown",
+      "kind": "unclassified",
+      "subject": "e2e-a950-blocked",
+      "namespace": "genet-infer",
+      "task_id": "",
+      "blocked": {
+        "layer": "unknown",
+        "kind": "unclassified",
+        "reason": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable",
+        "source": "podgroup",
+        "since": "2026-12-17T04:43:56Z",
+        "hint": "",
+        "evidence": [
+          {
+            "source": "podgroup",
+            "at": "2026-12-17T04:43:56Z",
+            "text": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable"
+          },
+          {
+            "source": "genet_podgroup",
+            "at": null,
+            "text": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable"
+          }
+        ],
+        "attribution": "none"
+      }
+    },
+    {
+      "layer": "unknown",
+      "kind": "unclassified",
+      "subject": "e2e-a950-blocked-pg",
+      "namespace": "genet-infer",
+      "task_id": "",
+      "blocked": {
+        "layer": "unknown",
+        "kind": "unclassified",
+        "reason": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable",
+        "source": "podgroup",
+        "since": "2026-12-17T04:43:56Z",
+        "hint": "",
+        "evidence": [
+          {
+            "source": "podgroup",
+            "at": "2026-12-17T04:43:56Z",
+            "text": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable"
+          },
+          {
+            "source": "genet_podgroup",
+            "at": null,
+            "text": "1/1 tasks in gang unschedulable: pod group is not ready, 1 Pending, 1 minAvailable; Pending: 1 Unschedulable"
+          }
+        ],
+        "attribution": "none"
+      }
+    }
+  ]
+}

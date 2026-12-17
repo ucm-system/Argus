@@ -45,7 +45,7 @@ export function SheetOverlay({ className, ...props }: ComponentProps<typeof Dial
     <DialogPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        'fixed inset-0 z-50 bg-foreground/40 data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
+        'fixed inset-0 z-50 bg-scrim data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
         className,
       )}
       {...props}
@@ -95,7 +95,7 @@ export function SheetContent({
         {showCloseButton ? (
           <DialogPrimitive.Close
             aria-label="关闭"
-            className="absolute right-4 top-4 rounded-xs p-1 text-fg-3 transition-colors hover:bg-surface-2 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            className="absolute right-4 top-4 grid size-8 place-items-center rounded-md text-fg-3 transition-colors duration-150 hover:bg-surface-2 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
           >
             <X className="size-4" aria-hidden />
           </DialogPrimitive.Close>

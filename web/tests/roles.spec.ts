@@ -43,7 +43,8 @@ test('viewer：能看到 Task 列表与集群概览，看不到管理台', async
 
   // 集群概览对 viewer 是**正常视图**（不是无权限页），且只读
   await page.goto('/clusters')
-  await expect(page.getByText('调度队列（Volcano）')).toBeVisible()
+  await expect(page.getByTestId('pool-panel')).toBeVisible()
+  await expect(page.getByTestId('platform-concurrency')).toBeVisible()
   await expect(page.getByText('无权限：集群与队列仅 operator 及以上可见')).toHaveCount(0)
 
   // 直接访问 /admin：留在原地显示无权限
@@ -62,7 +63,8 @@ test('operator：能看集群队列，仍看不到管理台', async ({ page }) =
   expect(labels).not.toContain('管理台')
 
   await page.goto('/clusters')
-  await expect(page.getByText('调度队列（Volcano）')).toBeVisible()
+  await expect(page.getByTestId('pool-panel')).toBeVisible()
+  await expect(page.getByTestId('platform-concurrency')).toBeVisible()
   await page.goto('/admin')
   await expect(page.getByText('无权限：本页仅 admin 可见')).toBeVisible()
 })

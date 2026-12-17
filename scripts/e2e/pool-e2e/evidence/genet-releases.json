@@ -1,0 +1,164 @@
+[
+  {
+    "name": "e2e-gpu-v1",
+    "namespace": "genet-infer",
+    "status": "deployed",
+    "revision": 3,
+    "updatedAt": "2026-12-17T12:56:00.730744421+08:00",
+    "description": "Upgrade complete",
+    "chart": "charts/unified-cache-stack",
+    "chartVersion": "3.0.0",
+    "callInfo": {
+      "endpoint": {
+        "status": "ready",
+        "url": "http://e2e-gpu-v1-api.genet-infer.svc.cluster.local:18080",
+        "message": null
+      }
+    },
+    "pods": [
+      {
+        "name": "e2e-gpu-v1-api-8c59d9c58-6hrtj",
+        "phase": "Running",
+        "ready": true,
+        "nodeName": "argus-pool-e2e-worker6"
+      },
+      {
+        "name": "e2e-gpu-v1-api-8c59d9c58-jr2m7",
+        "phase": "Running",
+        "ready": true,
+        "nodeName": "argus-pool-e2e-worker6"
+      }
+    ]
+  },
+  {
+    "name": "e2e-a950-v1",
+    "namespace": "genet-infer",
+    "status": "deployed",
+    "revision": 3,
+    "updatedAt": "2026-12-17T12:55:57.320972042+08:00",
+    "description": "Upgrade complete",
+    "chart": "charts/unified-cache-stack",
+    "chartVersion": "3.0.0",
+    "callInfo": {
+      "endpoint": {
+        "status": "ready",
+        "url": "http://e2e-a950-v1-api.genet-infer.svc.cluster.local:18080",
+        "message": null
+      }
+    },
+    "pods": [
+      {
+        "name": "e2e-a950-v1-api-694566dc9d-nx7jv",
+        "phase": "Running",
+        "ready": true,
+        "nodeName": "argus-pool-e2e-worker5"
+      }
+    ]
+  },
+  {
+    "name": "e2e-a910c-v1",
+    "namespace": "genet-infer",
+    "status": "deployed",
+    "revision": 3,
+    "updatedAt": "2026-12-17T12:55:53.90667176+08:00",
+    "description": "Upgrade complete",
+    "chart": "charts/unified-cache-stack",
+    "chartVersion": "3.0.0",
+    "callInfo": {
+      "endpoint": {
+        "status": "ready",
+        "url": "http://e2e-a910c-v1-api.genet-infer.svc.cluster.local:18080",
+        "message": null
+      }
+    },
+    "pods": [
+      {
+        "name": "e2e-a910c-v1-api-68f4748d7d-dk8qz",
+        "phase": "Running",
+        "ready": true,
+        "nodeName": "argus-pool-e2e-worker4"
+      }
+    ]
+  },
+  {
+    "name": "e2e-a910-v2",
+    "namespace": "genet-infer",
+    "status": "deployed",
+    "revision": 3,
+    "updatedAt": "2026-12-17T12:55:50.487832783+08:00",
+    "description": "Upgrade complete",
+    "chart": "charts/unified-cache-stack",
+    "chartVersion": "3.0.0",
+    "callInfo": {
+      "endpoint": {
+        "status": "ready",
+        "url": "http://e2e-a910-v2-api.genet-infer.svc.cluster.local:18080",
+        "message": null
+      }
+    },
+    "pods": [
+      {
+        "name": "e2e-a910-v2-api-7d569777bd-7zt4x",
+        "phase": "Running",
+        "ready": true,
+        "nodeName": "argus-pool-e2e-worker"
+      }
+    ]
+  },
+  {
+    "name": "e2e-a910-v1",
+    "namespace": "genet-infer",
+    "status": "deployed",
+    "revision": 3,
+    "updatedAt": "2026-12-17T12:55:28.684920939+08:00",
+    "description": "Upgrade complete",
+    "chart": "charts/unified-cache-stack",
+    "chartVersion": "3.0.0",
+    "callInfo": {
+      "endpoint": {
+        "status": "ready",
+        "url": "http://e2e-a910-v1-api.genet-infer.svc.cluster.local:18080",
+        "message": null
+      }
+    },
+    "pods": [
+      {
+        "name": "e2e-a910-v1-api-6997bb4d58-w99sc",
+        "phase": "Running",
+        "ready": true,
+        "nodeName": "argus-pool-e2e-worker2"
+      },
+      {
+        "name": "e2e-a910-v1-api-6997bb4d58-9wbpm",
+        "phase": "Running",
+        "ready": true,
+        "nodeName": "argus-pool-e2e-worker3"
+      }
+    ]
+  },
+  {
+    "name": "e2e-a950-blocked",
+    "namespace": "genet-infer",
+    "status": "deployed",
+    "revision": 1,
+    "updatedAt": "2026-12-17T12:43:55.454393177+08:00",
+    "description": "Install complete",
+    "chart": "charts/unified-cache-stack",
+    "chartVersion": "3.0.0",
+    "callInfo": {
+      "endpoint": {
+        "status": "pending",
+        "url": null,
+        "message": "等待 RBG 和 API Service 就绪"
+      }
+    },
+    "pods": [
+      {
+        "name": "e2e-a950-blocked-api-54bbb84f6b-296g6",
+        "phase": "Pending",
+        "ready": false,
+        "nodeName": null
+      }
+    ]
+  }
+]

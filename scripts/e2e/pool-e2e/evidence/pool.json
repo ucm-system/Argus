@@ -1,0 +1,659 @@
+{
+  "generated_at": "2026-12-17T06:57:32.841886628Z",
+  "sources": {
+    "genet": {
+      "available": true,
+      "detail": null,
+      "stale": false
+    },
+    "k8s": {
+      "available": true,
+      "detail": null,
+      "stale": false
+    }
+  },
+  "pool": {
+    "type": "exclusive",
+    "queue": "genet-exclusive",
+    "queue_state": "Open",
+    "enabled": true,
+    "scheduler": "volcano",
+    "metrics_available": false,
+    "overused": false,
+    "queue_present": true,
+    "nodes": {
+      "total": 6,
+      "ready": 6,
+      "selector": "genet.io/pool-type=exclusive",
+      "names": [
+        "argus-pool-e2e-worker",
+        "argus-pool-e2e-worker2",
+        "argus-pool-e2e-worker3",
+        "argus-pool-e2e-worker4",
+        "argus-pool-e2e-worker5",
+        "argus-pool-e2e-worker6"
+      ],
+      "observed_at": "2026-12-17T06:57:32.820749375Z",
+      "items": [
+        {
+          "name": "argus-pool-e2e-worker",
+          "ready": true,
+          "ip": "172.18.0.3",
+          "pool_labels": {
+            "genet.io/node-pool": "non-shared",
+            "genet.io/pool-type": "exclusive"
+          },
+          "taints": [
+            "genet.io/non-shared-pool=true:NoSchedule"
+          ],
+          "resources": [
+            {
+              "type": "cpu",
+              "group": "cpu",
+              "unit": "millicores",
+              "total": 28000,
+              "used": 100,
+              "available": 27900
+            },
+            {
+              "type": "memory",
+              "group": "memory",
+              "unit": "bytes",
+              "total": 16567554048,
+              "used": 134217728,
+              "available": 16433336320
+            },
+            {
+              "type": "huawei.com/Ascend910",
+              "group": "accelerator",
+              "unit": "count",
+              "total": 8,
+              "used": 4,
+              "available": 4
+            }
+          ],
+          "accelerators": [
+            {
+              "type": "huawei.com/Ascend910",
+              "short": "Ascend910",
+              "total": 8,
+              "idle": 4,
+              "allocated": 4,
+              "unavailable": 0,
+              "card_details_reported": false,
+              "holders": [
+                {
+                  "namespace": "genet-infer",
+                  "pod": "e2e-a910-v2-api-7d569777bd-7zt4x",
+                  "service": "e2e-a910-v2",
+                  "requested": 4
+                }
+              ]
+            }
+          ],
+          "hugepages": [],
+          "numa": {
+            "reported": false,
+            "zones": []
+          },
+          "pods": [
+            {
+              "namespace": "genet-infer",
+              "name": "e2e-a910-v2-api-7d569777bd-7zt4x",
+              "phase": "Running",
+              "ready": true,
+              "release": "e2e-a910-v2",
+              "restarts": 0,
+              "requests": {
+                "cpu": 100,
+                "huawei.com/Ascend910": 4,
+                "memory": 134217728
+              }
+            }
+          ]
+        },
+        {
+          "name": "argus-pool-e2e-worker2",
+          "ready": true,
+          "ip": "172.18.0.9",
+          "pool_labels": {
+            "genet.io/node-pool": "non-shared",
+            "genet.io/pool-type": "exclusive"
+          },
+          "taints": [
+            "genet.io/non-shared-pool=true:NoSchedule"
+          ],
+          "resources": [
+            {
+              "type": "cpu",
+              "group": "cpu",
+              "unit": "millicores",
+              "total": 28000,
+              "used": 100,
+              "available": 27900
+            },
+            {
+              "type": "memory",
+              "group": "memory",
+              "unit": "bytes",
+              "total": 16567554048,
+              "used": 134217728,
+              "available": 16433336320
+            },
+            {
+              "type": "huawei.com/Ascend910",
+              "group": "accelerator",
+              "unit": "count",
+              "total": 8,
+              "used": 3,
+              "available": 5
+            }
+          ],
+          "accelerators": [
+            {
+              "type": "huawei.com/Ascend910",
+              "short": "Ascend910",
+              "total": 8,
+              "idle": 5,
+              "allocated": 3,
+              "unavailable": 0,
+              "card_details_reported": false,
+              "holders": [
+                {
+                  "namespace": "genet-infer",
+                  "pod": "e2e-a910-v1-api-6997bb4d58-w99sc",
+                  "service": "e2e-a910-v1",
+                  "requested": 3
+                }
+              ]
+            }
+          ],
+          "hugepages": [],
+          "numa": {
+            "reported": false,
+            "zones": []
+          },
+          "pods": [
+            {
+              "namespace": "genet-infer",
+              "name": "e2e-a910-v1-api-6997bb4d58-w99sc",
+              "phase": "Running",
+              "ready": true,
+              "release": "e2e-a910-v1",
+              "restarts": 0,
+              "requests": {
+                "cpu": 100,
+                "huawei.com/Ascend910": 3,
+                "memory": 134217728
+              }
+            }
+          ]
+        },
+        {
+          "name": "argus-pool-e2e-worker3",
+          "ready": true,
+          "ip": "172.18.0.2",
+          "pool_labels": {
+            "genet.io/node-pool": "non-shared",
+            "genet.io/pool-type": "exclusive"
+          },
+          "taints": [
+            "genet.io/non-shared-pool=true:NoSchedule"
+          ],
+          "resources": [
+            {
+              "type": "cpu",
+              "group": "cpu",
+              "unit": "millicores",
+              "total": 28000,
+              "used": 100,
+              "available": 27900
+            },
+            {
+              "type": "memory",
+              "group": "memory",
+              "unit": "bytes",
+              "total": 16567554048,
+              "used": 134217728,
+              "available": 16433336320
+            },
+            {
+              "type": "huawei.com/Ascend910",
+              "group": "accelerator",
+              "unit": "count",
+              "total": 8,
+              "used": 3,
+              "available": 5
+            }
+          ],
+          "accelerators": [
+            {
+              "type": "huawei.com/Ascend910",
+              "short": "Ascend910",
+              "total": 8,
+              "idle": 5,
+              "allocated": 3,
+              "unavailable": 0,
+              "card_details_reported": false,
+              "holders": [
+                {
+                  "namespace": "genet-infer",
+                  "pod": "e2e-a910-v1-api-6997bb4d58-9wbpm",
+                  "service": "e2e-a910-v1",
+                  "requested": 3
+                }
+              ]
+            }
+          ],
+          "hugepages": [],
+          "numa": {
+            "reported": false,
+            "zones": []
+          },
+          "pods": [
+            {
+              "namespace": "genet-infer",
+              "name": "e2e-a910-v1-api-6997bb4d58-9wbpm",
+              "phase": "Running",
+              "ready": true,
+              "release": "e2e-a910-v1",
+              "restarts": 0,
+              "requests": {
+                "cpu": 100,
+                "huawei.com/Ascend910": 3,
+                "memory": 134217728
+              }
+            }
+          ]
+        },
+        {
+          "name": "argus-pool-e2e-worker4",
+          "ready": true,
+          "ip": "172.18.0.4",
+          "pool_labels": {
+            "genet.io/node-pool": "non-shared",
+            "genet.io/pool-type": "exclusive"
+          },
+          "taints": [
+            "genet.io/non-shared-pool=true:NoSchedule"
+          ],
+          "resources": [
+            {
+              "type": "cpu",
+              "group": "cpu",
+              "unit": "millicores",
+              "total": 28000,
+              "used": 100,
+              "available": 27900
+            },
+            {
+              "type": "memory",
+              "group": "memory",
+              "unit": "bytes",
+              "total": 16567554048,
+              "used": 134217728,
+              "available": 16433336320
+            },
+            {
+              "type": "huawei.com/Ascend910C",
+              "group": "accelerator",
+              "unit": "count",
+              "total": 8,
+              "used": 4,
+              "available": 4
+            }
+          ],
+          "accelerators": [
+            {
+              "type": "huawei.com/Ascend910C",
+              "short": "Ascend910C",
+              "total": 8,
+              "idle": 4,
+              "allocated": 4,
+              "unavailable": 0,
+              "card_details_reported": false,
+              "holders": [
+                {
+                  "namespace": "genet-infer",
+                  "pod": "e2e-a910c-v1-api-68f4748d7d-dk8qz",
+                  "service": "e2e-a910c-v1",
+                  "requested": 4
+                }
+              ]
+            }
+          ],
+          "hugepages": [],
+          "numa": {
+            "reported": false,
+            "zones": []
+          },
+          "pods": [
+            {
+              "namespace": "genet-infer",
+              "name": "e2e-a910c-v1-api-68f4748d7d-dk8qz",
+              "phase": "Running",
+              "ready": true,
+              "release": "e2e-a910c-v1",
+              "restarts": 0,
+              "requests": {
+                "cpu": 100,
+                "huawei.com/Ascend910C": 4,
+                "memory": 134217728
+              }
+            }
+          ]
+        },
+        {
+          "name": "argus-pool-e2e-worker5",
+          "ready": true,
+          "ip": "172.18.0.7",
+          "pool_labels": {
+            "genet.io/node-pool": "non-shared",
+            "genet.io/pool-type": "exclusive"
+          },
+          "taints": [
+            "genet.io/non-shared-pool=true:NoSchedule"
+          ],
+          "resources": [
+            {
+              "type": "cpu",
+              "group": "cpu",
+              "unit": "millicores",
+              "total": 28000,
+              "used": 100,
+              "available": 27900
+            },
+            {
+              "type": "memory",
+              "group": "memory",
+              "unit": "bytes",
+              "total": 16567554048,
+              "used": 134217728,
+              "available": 16433336320
+            },
+            {
+              "type": "huawei.com/Ascend950",
+              "group": "accelerator",
+              "unit": "count",
+              "total": 8,
+              "used": 4,
+              "available": 4
+            }
+          ],
+          "accelerators": [
+            {
+              "type": "huawei.com/Ascend950",
+              "short": "Ascend950",
+              "total": 8,
+              "idle": 4,
+              "allocated": 4,
+              "unavailable": 0,
+              "card_details_reported": false,
+              "holders": [
+                {
+                  "namespace": "genet-infer",
+                  "pod": "e2e-a950-v1-api-694566dc9d-nx7jv",
+                  "service": "e2e-a950-v1",
+                  "requested": 4
+                }
+              ]
+            }
+          ],
+          "hugepages": [],
+          "numa": {
+            "reported": false,
+            "zones": []
+          },
+          "pods": [
+            {
+              "namespace": "genet-infer",
+              "name": "e2e-a950-v1-api-694566dc9d-nx7jv",
+              "phase": "Running",
+              "ready": true,
+              "release": "e2e-a950-v1",
+              "restarts": 0,
+              "requests": {
+                "cpu": 100,
+                "huawei.com/Ascend950": 4,
+                "memory": 134217728
+              }
+            }
+          ]
+        },
+        {
+          "name": "argus-pool-e2e-worker6",
+          "ready": true,
+          "ip": "172.18.0.8",
+          "pool_labels": {
+            "genet.io/node-pool": "non-shared",
+            "genet.io/pool-type": "exclusive"
+          },
+          "taints": [
+            "genet.io/non-shared-pool=true:NoSchedule"
+          ],
+          "resources": [
+            {
+              "type": "cpu",
+              "group": "cpu",
+              "unit": "millicores",
+              "total": 28000,
+              "used": 200,
+              "available": 27800
+            },
+            {
+              "type": "memory",
+              "group": "memory",
+              "unit": "bytes",
+              "total": 16567554048,
+              "used": 268435456,
+              "available": 16299118592
+            },
+            {
+              "type": "nvidia.com/gpu",
+              "group": "accelerator",
+              "unit": "count",
+              "total": 8,
+              "used": 4,
+              "available": 4
+            }
+          ],
+          "accelerators": [
+            {
+              "type": "nvidia.com/gpu",
+              "short": "gpu",
+              "total": 8,
+              "idle": 4,
+              "allocated": 4,
+              "unavailable": 0,
+              "card_details_reported": false,
+              "holders": [
+                {
+                  "namespace": "genet-infer",
+                  "pod": "e2e-gpu-v1-api-8c59d9c58-6hrtj",
+                  "service": "e2e-gpu-v1",
+                  "requested": 2
+                },
+                {
+                  "namespace": "genet-infer",
+                  "pod": "e2e-gpu-v1-api-8c59d9c58-jr2m7",
+                  "service": "e2e-gpu-v1",
+                  "requested": 2
+                }
+              ]
+            }
+          ],
+          "hugepages": [],
+          "numa": {
+            "reported": false,
+            "zones": []
+          },
+          "pods": [
+            {
+              "namespace": "genet-infer",
+              "name": "e2e-gpu-v1-api-8c59d9c58-6hrtj",
+              "phase": "Running",
+              "ready": true,
+              "release": "e2e-gpu-v1",
+              "restarts": 0,
+              "requests": {
+                "cpu": 100,
+                "memory": 134217728,
+                "nvidia.com/gpu": 2
+              }
+            },
+            {
+              "namespace": "genet-infer",
+              "name": "e2e-gpu-v1-api-8c59d9c58-jr2m7",
+              "phase": "Running",
+              "ready": true,
+              "release": "e2e-gpu-v1",
+              "restarts": 0,
+              "requests": {
+                "cpu": 100,
+                "memory": 134217728,
+                "nvidia.com/gpu": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "devices": [
+      {
+        "type": "cpu",
+        "short": "CPU",
+        "group": "cpu",
+        "unit": "millicores",
+        "is_share": false,
+        "quota": -1,
+        "physical": 168000,
+        "allocated": 700,
+        "schedulable": 165080,
+        "overused": false,
+        "mismatch": false,
+        "sources": {
+          "physical": "genet_queue",
+          "quota": "unknown",
+          "allocated": "genet_queue",
+          "schedulable": "k8s_node_allocatable_minus_requests"
+        }
+      },
+      {
+        "type": "memory",
+        "short": "内存",
+        "group": "memory",
+        "unit": "bytes",
+        "is_share": false,
+        "quota": -1,
+        "physical": 98784247808,
+        "allocated": 939524096,
+        "schedulable": 97058611200,
+        "overused": false,
+        "mismatch": false,
+        "sources": {
+          "physical": "genet_queue",
+          "quota": "unknown",
+          "allocated": "genet_queue",
+          "schedulable": "k8s_node_allocatable_minus_requests"
+        }
+      },
+      {
+        "type": "huawei.com/Ascend910",
+        "short": "Ascend910",
+        "group": "accelerator",
+        "unit": "count",
+        "is_share": false,
+        "quota": 24,
+        "physical": 24,
+        "allocated": 10,
+        "schedulable": 14,
+        "overused": false,
+        "mismatch": false,
+        "sources": {
+          "physical": "genet_queue",
+          "quota": "genet_queue",
+          "allocated": "genet_queue",
+          "schedulable": "k8s_node_allocatable_minus_requests"
+        }
+      },
+      {
+        "type": "huawei.com/Ascend910C",
+        "short": "Ascend910C",
+        "group": "accelerator",
+        "unit": "count",
+        "is_share": false,
+        "quota": 8,
+        "physical": 8,
+        "allocated": 4,
+        "schedulable": 4,
+        "overused": false,
+        "mismatch": false,
+        "sources": {
+          "physical": "genet_queue",
+          "quota": "genet_queue",
+          "allocated": "genet_queue",
+          "schedulable": "k8s_node_allocatable_minus_requests"
+        }
+      },
+      {
+        "type": "huawei.com/Ascend950",
+        "short": "Ascend950",
+        "group": "accelerator",
+        "unit": "count",
+        "is_share": false,
+        "quota": 8,
+        "physical": 8,
+        "allocated": 4,
+        "schedulable": 0,
+        "overused": false,
+        "mismatch": false,
+        "sources": {
+          "physical": "genet_queue",
+          "quota": "genet_queue",
+          "allocated": "genet_queue",
+          "schedulable": "k8s_node_allocatable_minus_requests"
+        }
+      },
+      {
+        "type": "nvidia.com/gpu",
+        "short": "gpu",
+        "group": "accelerator",
+        "unit": "count",
+        "is_share": false,
+        "quota": 8,
+        "physical": 8,
+        "allocated": 4,
+        "schedulable": 4,
+        "overused": false,
+        "mismatch": false,
+        "sources": {
+          "physical": "genet_queue",
+          "quota": "genet_queue",
+          "allocated": "genet_queue",
+          "schedulable": "k8s_node_allocatable_minus_requests"
+        }
+      }
+    ],
+    "devices_known": true,
+    "workloads": {
+      "genet": {
+        "running": 0,
+        "pending": 0,
+        "inqueue": 0,
+        "unknown": 0,
+        "completed": 0
+      },
+      "k8s": {
+        "running": 5,
+        "pending": 0,
+        "inqueue": 1,
+        "unknown": 0
+      }
+    },
+    "allocated": {
+      "cpu": "700m",
+      "memory": "896Mi",
+      "pods": "7"
+    }
+  }
+}
