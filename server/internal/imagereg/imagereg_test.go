@@ -382,6 +382,39 @@ func TestTagsClassifiesMissingRepository(t *testing.T) {
 			t.Fatalf("仓库不存在不应归为认证/权限错误: %v", err)
 		}
 	})
+
+	// issue #348：部分 Harbor/账号组合把“项目存在、仓库不存在”掩码成 401/403
+	// （项目详情 200 或项目在可见列表里）；只有仓库元数据 404 才能确定为仓库不存在。
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		name := "artifacts 401 masked missing repo"
+		if status == http.StatusForbidden {
+			name = "artifacts 403 masked missing repo"
+		}
+		t.Run(name, func(t *testing.T) {
+			c, closeFn := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2.0/projects/existing/repositories/does-not-exist/artifacts":
+					w.WriteHeader(status)
+				case "/api/v2.0/projects/existing/repositories/does-not-exist":
+					w.WriteHeader(http.StatusNotFound)
+				case "/api/v2.0/projects/existing":
+					_ = json.NewEncoder(w).Encode(map[string]any{"name": "existing"})
+				default:
+					t.Errorf("意外路径 %s", r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			})
+			defer closeFn()
+
+			_, _, err := c.Tags(context.Background(), "existing/does-not-exist", 1)
+			if !errors.Is(err, ErrRepositoryNotFound) || !errors.Is(err, ErrNotFound) {
+				t.Fatalf("项目存在、仓库详情 404（artifacts=%d）应归为 ErrRepositoryNotFound: %v", status, err)
+			}
+			if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrProjectNotFound) {
+				t.Fatalf("不得归为认证/权限/项目错误: %v", err)
+			}
+		})
+	}
 }
 
 // #348：合法仓库没有标签时，必须由仓库元数据 200 确认存在后才返回 available=true 的空标签。
@@ -426,6 +459,9 @@ func TestTagsClassifiesPermissionDenied(t *testing.T) {
 				switch r.URL.Path {
 				case "/api/v2.0/projects/private/repositories/repo/artifacts":
 					w.WriteHeader(http.StatusForbidden)
+				case "/api/v2.0/projects/private/repositories/repo":
+					// 仓库确实存在 → 403 是真正的无权限，不能误判成仓库不存在。
+					_ = json.NewEncoder(w).Encode(map[string]any{"name": "private/repo"})
 				case "/api/v2.0/projects/private":
 					if listed {
 						_ = json.NewEncoder(w).Encode(map[string]any{"name": "private"})

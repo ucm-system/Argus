@@ -509,13 +509,25 @@ func (c *Client) Tags(ctx context.Context, image string, page int) ([]string, in
 // requireRepository 确认仓库存在；用于 artifacts 返回 200 + [] 时区分“合法仓库暂无
 // 标签”与“仓库不存在”。仓库元数据返回 401/403 时与列表失败走同一套归因。
 func (c *Client) requireRepository(ctx context.Context, project, repo string) error {
-	path := fmt.Sprintf("/api/v2.0/projects/%s/repositories/%s",
-		url.PathEscape(project), url.PathEscape(url.PathEscape(repo)))
-	_, _, err := c.get(ctx, path)
+	_, _, err := c.get(ctx, repositoryDetailPath(project, repo))
 	if err == nil {
 		return nil
 	}
 	return c.classifyTagsError(ctx, project, repo, err)
+}
+
+// repositoryDetailPath 是 Harbor 仓库元数据路径；多级仓库名需双重编码（同 Tags 注释）。
+func repositoryDetailPath(project, repo string) string {
+	return fmt.Sprintf("/api/v2.0/projects/%s/repositories/%s",
+		url.PathEscape(project), url.PathEscape(url.PathEscape(repo)))
+}
+
+// repositoryMissing 探测仓库元数据是否为 404。Harbor 的 RBAC 会先于资源查找执行：
+// 项目存在/可见时，缺失仓库也可能被掩码成 401/403（#348）；仅当仓库详情明确 404
+// 才归为仓库不存在，探测失败/无权限仍保留原始错误，不能凭失败探测编造结论。
+func (c *Client) repositoryMissing(ctx context.Context, project, repo string) bool {
+	_, _, err := c.get(ctx, repositoryDetailPath(project, repo))
+	return errors.Is(err, ErrNotFound)
 }
 
 // classifyTagsError 把 artifacts / 仓库元数据探测的错误归到准确类别。
@@ -544,6 +556,13 @@ func (c *Client) classifyTagsError(ctx context.Context, project, repo string, or
 		if errors.Is(original, ErrNotFound) {
 			return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
 		}
+		// Harbor 也可能把“项目存在、仓库不存在”掩码成 401/403；仓库元数据 404 才能
+		// 确定仓库不存在（#348：项目存在但仓库不存在曾报成凭据无效）。
+		if errors.Is(original, ErrUnauthorized) || errors.Is(original, ErrForbidden) {
+			if c.repositoryMissing(ctx, project, repo) {
+				return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
+			}
+		}
 		if errors.Is(original, ErrForbidden) {
 			return fmt.Errorf("%w: project %q exists but current account cannot read its artifacts", ErrForbidden, project)
 		}
@@ -556,6 +575,11 @@ func (c *Client) classifyTagsError(ctx context.Context, project, repo string, or
 			return original
 		}
 		if listed {
+			if errors.Is(original, ErrUnauthorized) || errors.Is(original, ErrForbidden) {
+				if c.repositoryMissing(ctx, project, repo) {
+					return fmt.Errorf("%w: repository %q not found in project %q", ErrRepositoryNotFound, repo, project)
+				}
+			}
 			if errors.Is(original, ErrForbidden) {
 				return fmt.Errorf("%w: project %q exists but current account lacks permission", ErrForbidden, project)
 			}
