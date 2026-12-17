@@ -69,6 +69,8 @@ curl -sS -X POST "$API/api/v1/tasks" -H "Authorization: Bearer $TOKEN" \
 - **jsonl 输入（D-67）**：每行一个完整 JSON 对象；**行尾换行合法**（服务端逐行 trim 跳空行）；
   跨行美化 JSON 不是 JSONL（Web 端校验器会给「格式化」一键救回）。单条 ≤64 KiB。
   字段类型/required 按 Runner 的 `parameters` 校验，带行号报 `detail.issues[].line`。
+  多行 = 多条独立记录；若 Runner 声明 `input_cardinality: single`（deploy/clean 等单次执行类），
+  最多只能有一条有效记录，第二条会报 `TOO_MANY_RECORDS`。看 `GET /runners` 的 `input_cardinality` 判断。
 - **argv 恒空（D-66）**：manifest 没有 `args`，业务输入全走 `input` 原文。
 - 终态只有 `succeeded / failed / service_unavailable / canceled`；`retryable=true` 的错误码才可自动重试，
   整 Task `retry` 是唯一平台内重试入口（fresh deploy，新 attempt）。

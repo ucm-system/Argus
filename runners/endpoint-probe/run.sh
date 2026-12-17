@@ -7,9 +7,13 @@
 #
 # 调用形态（§5.3）：业务输入只走输入文件；平台执行 entry 时 argv 恒空。
 #   输入文件读取优先级：--params-file <path> > $AG_PARAMS_FILE > /workspace/input/params.jsonl
-#   JSONL 逐行解析，每行必须是一个 JSON 对象；本 Runner 的参数（单行）：
+#   JSONL 解析：每个非空行是一条独立记录，空白行与 # 注释行跳过（行号原文件 1-based，
+#   组号从 1 开始）。每条记录独立套缺省值并独立校验：
 #     {"wait_timeout_seconds":600,"retry_interval_seconds":15,"max_tokens":1,"stream":true}
-#   公共参数走环境变量（§5.4.1）：AG_SERVED_URL / AG_SERVED_MODEL_NAME。
+#   未声明字段从严拒绝。所有记录先全部校验通过，之后才会访问网络（包括 /models 推断模型名）。
+#   没有任何有效记录（无输入文件 / 空文件 / 全为注释与空白）时按一条缺省记录执行。
+#   公共参数走环境变量（§5.4.1）：AG_SERVED_URL / AG_SERVED_MODEL_NAME；URL、模型名与
+#   ENDPOINT_API_KEY 凭据对全部组共用；模型名只在 /models 推断一次。
 #
 # 独立运行（§5.10）：公共参数可用 CLI（优先于环境变量），业务参数可用输入文件：
 #   /runner/run.sh --params-file /tmp/params.jsonl \
@@ -18,7 +22,9 @@
 #
 # 运行元信息走环境变量：AG_TASK_ID / AG_ATTEMPT / AG_RUNNER_SEQ（缺省 local / 1 / 1，§5.10）
 # 产物写到 /workspace/output（可用 AG_OUTPUT_DIR 覆盖）：
-#   result.json（本 Runner 产物；产物契约三选一 D-74：result.json/html/csv 至少其一，本 Runner 选 result.json）、logs/probe.log、raw/last-response.txt
+#   result.json（本 Runner 产物；产物契约三选一 D-74：result.json/html/csv 至少其一，本 Runner 选 result.json）、
+#   logs/probe.log（日志每行带 [组 i/N] 前缀）、raw/group-<i>/last-response.txt（每组独立原始响应）、
+#   raw/last-response.txt（兼容旧路径：最近一次请求的响应镜像）
 #
 # 判定（对齐 Jenkins E2E 的 probeCompletion）：
 #   POST /v1/chat/completions，max_tokens=1、stream=true、temperature=0
@@ -27,16 +33,22 @@
 #   - 401/403                                -> 立即失败（认证不会自愈）
 #   - 其他状态码 / 连接失败                   -> 继续等，窗口用尽后失败
 #
-# 退出码：0 就绪；1 未就绪/不可达；2 参数或输入错误。
+# 多组执行：按记录顺序逐组独立执行探测循环（每组有自己的等待窗口、间隔、max_tokens、stream
+# 与重试次数，从该组开始时计时）。全部组就绪才整体 succeeded；任一组失败则整体 failed。
+# 可重试失败（窗口用尽/不可达）之后继续执行其余组；出现不可重试失败（认证、请求参数错误、
+# DNS/TLS 等）后不再发起后续组，后续组在 workload.groups 标 status=skipped 并在 notes 说明。
+# 整体 error.code 取第一个不可重试失败组（若存在），否则取第一个失败组；error.message/detail
+# 指明失败组，retryable 沿用该组的探活规则。退出码：0 全部就绪；1 未就绪/不可达/失败；2 参数或输入错误。
 # =============================================================================
 set -uo pipefail   # 不用 -e：探测失败也要把 result.json 写出来（本 Runner 的产物选择，D-74/§5.9）
 
-VERSION="1.0.8"
+VERSION="1.0.9"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建 ${OUT}" >&2; exit 2; }
 
 LOG="${OUT}/logs/probe.log"
-log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "${LOG}" >&2; }
+LOG_PREFIX=""
+log() { printf '[%s] %s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${LOG_PREFIX}" "$*" | tee -a "${LOG}" >&2; }
 
 # 元信息（§5.3）：平台注入；独立运行缺省 local / 1 / 1
 TASK_ID="${AG_TASK_ID:-local}"
@@ -44,46 +56,141 @@ ATTEMPT_NO="${AG_ATTEMPT:-1}"
 RUNNER_SEQ="${AG_RUNNER_SEQ:-1}"
 IMAGE_REF="${AG_RUNNER_IMAGE:-unknown}"
 
-# 结果变量先于 write_result 定义初始化（早退路径也会写 result.json，set -u 安全）
-MAX_TOKENS="1"
-STREAM="true"
-ATTEMPTS=0
-LAST_HTTP=""
+# 公共参数 / 输出
 MODEL_SOURCE=""
 MODEL_NAME=""
 URL=""
 PARAMS_FILE=""
+ERROR_GROUP=0
+ERROR_LINE=0
+ERROR_LAST_HTTP=0
+
+# 输入记录：每条有效记录一行，配置数组与结果数组按下标一一对应。
+declare -a G_LINE=()
+declare -a G_WAIT=()
+declare -a G_INTERVAL=()
+declare -a G_MAX_TOKENS=()
+declare -a G_STREAM=()
+declare -a G_STATUS=()
+declare -a G_ERROR_CODE=()
+declare -a G_ERROR_MSG=()
+declare -a G_ERROR_RETRYABLE=()
+declare -a G_ATTEMPTS=()
+declare -a G_WAIT_SECONDS=()
+declare -a G_LAST_HTTP=()
 
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 START="$(date +%s)"
 
 command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || { log "缺少 jq 或 curl"; exit 2; }
 
-# --- result.json 写入与统一出口（先定义：输入解析阶段就可能调用）------------------
 num() { case "$1" in ''|*[!0-9]*) printf '0' ;; *) printf '%s' "$(( 10#$1 ))" ;; esac; }
 
+# 把当前配置数组 + 结果数组拼成 workload.groups 的 JSON（下标 0-based，标签 group 1-based）。
+# 结果数组未初始化（例如输入校验在构造结果前失败）时按 skipped / 全 0 展示。
+build_groups_json() {
+  local i=0 n="${#G_WAIT[@]}" json='[]'
+  local group line wait interval mt stream status attempts waited http ecode emsg eretry retry_json
+  while [ "$i" -lt "$n" ]; do
+    group=$(( i + 1 ))
+    line="${G_LINE[$i]:-0}"
+    wait="${G_WAIT[$i]:-0}"
+    interval="${G_INTERVAL[$i]:-0}"
+    mt="${G_MAX_TOKENS[$i]:-0}"
+    stream="${G_STREAM[$i]:-true}"
+    status="${G_STATUS[$i]:-skipped}"
+    attempts="${G_ATTEMPTS[$i]:-0}"
+    waited="${G_WAIT_SECONDS[$i]:-0}"
+    http="${G_LAST_HTTP[$i]:-0}"
+    ecode="${G_ERROR_CODE[$i]:-}"
+    emsg="${G_ERROR_MSG[$i]:-}"
+    eretry="${G_ERROR_RETRYABLE[$i]:-false}"
+    retry_json="false"; [ "${eretry}" = "true" ] && retry_json="true"
+    json="$(jq -cn --argjson acc "${json}" --argjson group "${group}" --argjson line "${line}" \
+      --argjson wait "${wait}" --argjson interval "${interval}" --argjson mt "${mt}" \
+      --argjson stream "${stream}" --arg status "${status}" \
+      --argjson attempts "${attempts}" --argjson waited "${waited}" --argjson http "${http}" \
+      --arg ecode "${ecode}" --arg emsg "${emsg}" --argjson retry "${retry_json}" \
+      '$acc + [{group: $group, line: $line,
+                wait_timeout_seconds: $wait, retry_interval_seconds: $interval,
+                max_tokens: $mt, stream: $stream, status: $status,
+                precheck_attempts: $attempts, precheck_wait_seconds: $waited,
+                precheck_last_http_status: $http,
+                error: (if $ecode == "" then null else {code: $ecode, message: $emsg, retryable: $retry} end)}]')" || return 1
+    i=$(( i + 1 ))
+  done
+  printf '%s' "${json}"
+}
+
+# --- result.json 写入与统一出口（先定义：输入解析阶段就可能调用）------------------
+# 指标按组聚合：每组三项，labels.group 始终存在（单组也是 1）。同名指标的 statistic 不同，
+# group 维度保证 (name, statistic, labels) 唯一（同组内三项同名指标各一条）。
 write_result() {   # $1=status  $2=error.code  $3=message  $4=retryable(true/false)
   local waited=$(( $(date +%s) - START ))
+  local groups gc retry_json
+  groups="$(build_groups_json)" || return 1
+  gc="${#G_WAIT[@]}"
+  retry_json="false"; [ "${4:-false}" = "true" ] && retry_json="true"
   jq -n --arg sv "2.0" --arg task "${TASK_ID}" \
      --argjson attempt "$(num "${ATTEMPT_NO}")" --argjson seq "$(num "${RUNNER_SEQ}")" \
      --arg ver "${VERSION}" --arg img "${IMAGE_REF}" --arg status "$1" \
      --arg started "${STARTED}" --arg finished "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
      --arg url "${URL}" --arg model "${MODEL_NAME}" --arg msrc "${MODEL_SOURCE:-}" \
-     --argjson mt "$(num "${MAX_TOKENS}")" \
-     --argjson stream "$([ "${STREAM}" = "true" ] && printf true || printf false)" \
-     --argjson attempts "${ATTEMPTS}" --argjson wait "${waited}" \
-     --argjson http "$(num "${LAST_HTTP}")" --arg code "$2" --arg msg "$3" \
-     --argjson retry "$([ "${4:-false}" = "true" ] && printf true || printf false)" \
-     '{schema_version: $sv, task_id: $task, attempt_no: $attempt, runner_seq: $seq,
+     --argjson groups "${groups}" --argjson gc "${gc}" \
+     --argjson errgroup "$(num "${ERROR_GROUP:-0}")" \
+     --argjson errline "$(num "${ERROR_LINE:-0}")" \
+     --argjson http "$(num "${ERROR_LAST_HTTP:-0}")" \
+     --arg code "$2" --arg msg "$3" --argjson retry "${retry_json}" \
+     --argjson waited "${waited}" '
+     def nums($st): [$groups[] | select(.status == $st) | (.group | tostring)] | join(",");
+     {
+       schema_version: $sv, task_id: $task, attempt_no: $attempt, runner_seq: $seq,
        runner: {name: "endpoint-probe", version: $ver, image_ref: $img},
        status: $status, started_at: $started, finished_at: $finished,
-       workload: {base_url: $url, model_name: $model, model_source: $msrc, max_tokens: $mt, stream: $stream},
+       duration_ms: ($waited * 1000),
+       workload: (
+         if $gc > 1 then
+           {base_url: $url, model_name: $model, model_source: $msrc,
+            max_tokens: $groups[0].max_tokens, stream: $groups[0].stream,
+            group_count: $gc, groups: $groups}
+         elif $gc == 1 then
+           {base_url: $url, model_name: $model, model_source: $msrc,
+            max_tokens: $groups[0].max_tokens, stream: $groups[0].stream}
+         else
+           {base_url: $url, model_name: $model, model_source: $msrc}
+         end
+       ),
        metrics: [
-         {name: "precheck_attempts",         value: $attempts, unit: "count", statistic: "count", labels: {}},
-         {name: "precheck_wait_seconds",     value: $wait,     unit: "s",     statistic: "max",   labels: {}},
-         {name: "precheck_last_http_status", value: $http,     unit: "code",  statistic: "max",   labels: {}}
+         $groups[] as $g |
+         {name: "precheck_attempts",         value: $g.precheck_attempts,         unit: "count", statistic: "count", labels: {group: $g.group}},
+         {name: "precheck_wait_seconds",     value: $g.precheck_wait_seconds,     unit: "s",     statistic: "max",   labels: {group: $g.group}},
+         {name: "precheck_last_http_status", value: $g.precheck_last_http_status, unit: "code",  statistic: "max",   labels: {group: $g.group}}
        ],
-       error: (if $code == "" then null else {code: $code, message: $msg, detail: {last_http_status: $http}, retryable: $retry} end)}' \
+       notes: (
+         if $code == "VALIDATION_ERROR" then
+           "输入校验失败，未执行任何探活探测。"
+         elif ($groups | map(select(.status == "failed")) | length) > 0 then
+           "成功组：[" + nums("succeeded") + "]；失败组：[" + nums("failed") + "]；跳过组：[" + nums("skipped") + "]。"
+         elif ($groups | length) == 0 then
+           "没有可执行的探活记录。"
+         else
+           "全部 " + ($groups | length | tostring) + " 组探活就绪。"
+         end
+       ),
+       error: (
+         if $code == "" then null else
+           {code: $code, message: $msg,
+            detail: (
+              {last_http_status: $http} +
+              (if $errgroup > 0 then {group: $errgroup, line: $errline} else {} end) +
+              (if ($gc > 1) and (($groups | map(select(.status == "failed")) | length) > 0)
+               then {failed_groups: [$groups[] | select(.status == "failed") | .group]}
+               else {} end)
+            ),
+            retryable: $retry}
+         end
+       )
+     }' \
      > "${OUT}/result.json" || return 1
 }
 finish() {         # $1=exit  $2=status  $3=code  $4=message  $5=retryable
@@ -95,7 +202,6 @@ finish() {         # $1=exit  $2=status  $3=code  $4=message  $5=retryable
 # --- 输入与公共参数 -------------------------------------------------------------
 # URL / MODEL_NAME：CLI（独立运行，§5.10）优先，回落 AG_SERVED_URL / AG_SERVED_MODEL_NAME（§5.4.1）。
 # 业务参数只来自输入文件（JSONL）；url / model_name 不是业务参数，不进文件。
-PARAMS_FILE=""
 URL=""
 MODEL_NAME=""
 MODEL_SOURCE=""
@@ -112,7 +218,7 @@ while [ $# -gt 0 ]; do
     --model_name=*)  MODEL_NAME="${arg#*=}" ;;
     --help|-h)
       printf '用法: %s [--params-file <jsonl>] [--url=<base URL>] [--model_name=<name>]\n' "$0" >&2
-      printf '输入文件（JSONL，每行一个 JSON 对象）字段:\n' >&2
+      printf '输入文件（JSONL，每个非空行一条独立记录；空白行与 # 注释行跳过）字段:\n' >&2
       printf '  {"wait_timeout_seconds":600,"retry_interval_seconds":15,"max_tokens":1,"stream":true}\n' >&2
       printf 'url 示例: --url=http://10.0.0.10:8000/v1 （不带 /v1 会自动补）\n' >&2
       exit 2 ;;
@@ -122,33 +228,81 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# 输入文件解析（§5.3）：逐行 JSON 对象；未声明字段从严拒绝；多行时后面的值覆盖前面。
+# 公共参数回落（§5.4.1）：CLI 未给时读平台注入的环境变量
+[ -n "${URL}" ] || URL="${AG_SERVED_URL:-}"
+[ -n "${MODEL_NAME}" ] || MODEL_NAME="${AG_SERVED_MODEL_NAME:-}"
+
+# 解析一个输入文件：每个非空非注释行独立套缺省值、独立校验，再追加到配置数组。
+# 只做本地解析与校验，不访问网络；任何非法记录都立即 finish 2（此时尚未 sleep/探测）。
 parse_params_file() {
-  local file="$1" lineno=0 line key v
+  local file="$1" lineno=0 line group unknown_json unknown vals
+  local r_wait r_interval r_max r_stream
   [ -r "${file}" ] || { finish 2 failed VALIDATION_ERROR "输入文件不存在或不可读：${file}"; }
   while IFS= read -r line || [ -n "${line}" ]; do
     lineno=$(( lineno + 1 ))
-    # 跳过空白行
-    [ -z "$(printf '%s' "${line}" | tr -d ' \t\r')" ] && continue
-    printf '%s' "${line}" | jq -e 'type == "object"' >/dev/null 2>&1 \
-      || finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行不是 JSON 对象：${line}"
-    while IFS= read -r key; do
-      case "${key}" in
-        wait_timeout_seconds|retry_interval_seconds|max_tokens|stream) : ;;
-        *) finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行含未声明字段：${key}（本 Runner 只接受 wait_timeout_seconds / retry_interval_seconds / max_tokens / stream）" ;;
-      esac
-    done < <(printf '%s' "${line}" | jq -r 'keys[]')
-    # tojson + 去引号：数字/布尔原样取出；字符串值去引号后按标量处理（类型不符由下方校验兜底）。
-    # 不能用 `.x // empty`：jq 的 `//` 会把 false 当空值，{"stream": false} 会被静默丢掉。
-    v="$(printf '%s' "${line}" | jq -r 'if has("wait_timeout_seconds") and .wait_timeout_seconds != null then .wait_timeout_seconds|tojson else empty end')"; [ -n "${v}" ] && WAIT="${v//\"/}"
-    v="$(printf '%s' "${line}" | jq -r 'if has("retry_interval_seconds") and .retry_interval_seconds != null then .retry_interval_seconds|tojson else empty end')"; [ -n "${v}" ] && INTERVAL="${v//\"/}"
-    v="$(printf '%s' "${line}" | jq -r 'if has("max_tokens") and .max_tokens != null then .max_tokens|tojson else empty end')"; [ -n "${v}" ] && MAX_TOKENS="${v//\"/}"
-    v="$(printf '%s' "${line}" | jq -r 'if has("stream") and .stream != null then .stream|tojson else empty end')"; [ -n "${v}" ] && STREAM="${v//\"/}"
+    # 空白行与 # 注释行跳过（注释行前允许空白）；行号仍按原文件 1-based 计。
+    if [[ "${line}" =~ ^[[:space:]]*$ ]]; then continue; fi
+    if [[ "${line}" =~ ^[[:space:]]*\# ]]; then continue; fi
+
+    # 组号按有效记录从 1 开始；非法行占用它将要成为的组号。
+    group=$(( ${#G_WAIT[@]} + 1 ))
+
+    if ! printf '%s' "${line}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+      finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行（第 ${group} 组）不是合法的 JSON 对象：${line:0:120}"
+    fi
+
+    unknown_json="$(printf '%s' "${line}" | jq -c 'keys_unsorted - ["wait_timeout_seconds", "retry_interval_seconds", "max_tokens", "stream"]')"
+    if [ "${unknown_json}" != "[]" ]; then
+      unknown="$(printf '%s' "${unknown_json}" | jq -r '.[0] | if . == "" then "(空字符串)" else . end')"
+      finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行（第 ${group} 组）含未声明字段：${unknown}（本 Runner 只接受 wait_timeout_seconds / retry_interval_seconds / max_tokens / stream）"
+    fi
+
+    # 每条记录独立套缺省值（不沿用上一行）。不能用 `.x // empty`：jq 的 `//` 会把
+    # false 当空值，{"stream": false} 会被静默丢掉。类型 + 范围一起校验：
+    #   wait_timeout_seconds 非负整数；retry_interval_seconds / max_tokens 正整数；stream 布尔。
+    if ! vals="$(printf '%s' "${line}" | jq -r '
+        def val($k; $d): if (has($k) and .[$k] != null) then .[$k] else $d end;
+        (val("wait_timeout_seconds"; 600)) as $wait |
+        (val("retry_interval_seconds"; 15)) as $interval |
+        (val("max_tokens"; 1)) as $max_tokens |
+        (val("stream"; true)) as $stream |
+        [
+          (if ($wait | type) != "number" then "wait_timeout_seconds 必须是数字（得到 \($wait | tojson)）"
+           elif ($wait < 0) or ($wait != ($wait | floor)) then "wait_timeout_seconds 必须是非负整数（得到 \($wait | tojson)）"
+           else empty end),
+          (if ($interval | type) != "number" then "retry_interval_seconds 必须是数字（得到 \($interval | tojson)）"
+           elif ($interval < 1) or ($interval != ($interval | floor)) then "retry_interval_seconds 必须是 >= 1 的整数（得到 \($interval | tojson)）"
+           else empty end),
+          (if ($max_tokens | type) != "number" then "max_tokens 必须是数字（得到 \($max_tokens | tojson)）"
+           elif ($max_tokens < 1) or ($max_tokens != ($max_tokens | floor)) then "max_tokens 必须是 >= 1 的整数（得到 \($max_tokens | tojson)）"
+           else empty end),
+          (if ($stream | type) != "boolean" then "stream 只能是 true 或 false（得到 \($stream | tojson)）"
+           else empty end)
+        ] as $errs |
+        if ($errs | length) > 0 then "ERR\t" + ($errs | join("；"))
+        else [ $wait, $interval, $max_tokens, ($stream | tostring) ] | @tsv
+        end
+      ' 2>/dev/null)"; then
+      finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行（第 ${group} 组）无法解析：${line:0:120}"
+    fi
+    case "${vals}" in
+      ERR$'\t'*) finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行（第 ${group} 组）：${vals#ERR$'\t'}" ;;
+    esac
+    if ! IFS=$'\t' read -r r_wait r_interval r_max r_stream <<< "${vals}"; then
+      finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行（第 ${group} 组）无法解析：${line:0:120}"
+    fi
+    case "${r_wait}" in ''|*[!0-9]*) finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行（第 ${group} 组）：wait_timeout_seconds 必须是非负整数" ;; esac
+    case "${r_interval}" in ''|*[!0-9]*) finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行（第 ${group} 组）：retry_interval_seconds 必须是 >= 1 的整数" ;; esac
+    case "${r_max}" in ''|*[!0-9]*) finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行（第 ${group} 组）：max_tokens 必须是 >= 1 的整数" ;; esac
+    case "${r_stream}" in true|false) ;; *) finish 2 failed VALIDATION_ERROR "输入第 ${lineno} 行（第 ${group} 组）：stream 只能是 true 或 false" ;; esac
+
+    G_LINE+=("${lineno}")
+    G_WAIT+=("${r_wait}")
+    G_INTERVAL+=("${r_interval}")
+    G_MAX_TOKENS+=("${r_max}")
+    G_STREAM+=("${r_stream}")
   done < "${file}"
 }
-
-WAIT="600"
-INTERVAL="15"
 
 if [ -n "${PARAMS_FILE}" ]; then
   parse_params_file "${PARAMS_FILE}"           # 显式指定：必须存在且合法
@@ -156,12 +310,37 @@ elif [ -n "${AG_PARAMS_FILE:-}" ]; then
   parse_params_file "${AG_PARAMS_FILE}"        # 平台注入（§5.3）
 elif [ -f /workspace/input/params.jsonl ]; then
   parse_params_file /workspace/input/params.jsonl   # 约定路径
-#else 无输入文件：业务参数全部取默认值（独立运行场景，§5.10）
+#else 无输入文件：下方按一条缺省记录处理（独立运行场景，§5.10）
 fi
 
-# 公共参数回落（§5.4.1）：CLI 未给时读平台注入的环境变量
-[ -n "${URL}" ] || URL="${AG_SERVED_URL:-}"
-[ -n "${MODEL_NAME}" ] || MODEL_NAME="${AG_SERVED_MODEL_NAME:-}"
+# 没有任何有效记录（无输入文件 / 空文件 / 全为注释与空白）时，按一条缺省记录执行：
+# 与旧版空输入直接探测一次的行为一致，也避免没有任何探测就 succeeded。
+if [ "${#G_WAIT[@]}" -eq 0 ]; then
+  G_LINE+=(1)
+  G_WAIT+=(600)
+  G_INTERVAL+=(15)
+  G_MAX_TOKENS+=(1)
+  G_STREAM+=("true")
+fi
+
+GROUP_COUNT="${#G_WAIT[@]}"
+# 结果数组初始化：尚未执行的组默认 skipped / 全 0；探测开始后写真实结果。
+for (( i = 0; i < GROUP_COUNT; i++ )); do
+  G_STATUS[$i]="skipped"
+  G_ERROR_CODE[$i]=""
+  G_ERROR_MSG[$i]=""
+  G_ERROR_RETRYABLE[$i]=""
+  G_ATTEMPTS[$i]=0
+  G_WAIT_SECONDS[$i]=0
+  G_LAST_HTTP[$i]=0
+done
+
+# --- 参数校验（平台已做类型 + required 校验（§5.4），这里做范围/枚举等语义复核）----
+# 至此全部输入记录都已本地校验通过；下面的参数检查与 /models 推断是首次网络访问。
+if [ "${#UNKNOWN_ARGS[@]}" -gt 0 ]; then
+  finish 2 failed VALIDATION_ERROR "无法识别的参数：${UNKNOWN_ARGS[*]}（只接受 --params-file / --url / --model_name）"
+fi
+[ -n "${URL}" ] || finish 2 failed VALIDATION_ERROR "缺少被测服务地址（--url 或环境变量 AG_SERVED_URL）"
 
 # --- url 归一化：业界统一的 OpenAI 兼容 base URL --------------------------------
 # url = http://host:port/v1；不带 /v1 会自动补，末尾斜杠会被去掉。
@@ -180,23 +359,14 @@ fi
 CHAT_URL="${URL}/chat/completions"
 MODELS_URL="${URL}/models"
 
-LAST_MSG=""
-MODEL_SOURCE=""
-
-# --- 参数校验（平台已做类型 + required 校验（§5.4），这里做范围/枚举等语义复核）----
-# 凭据与 curl 公共参数先就绪，下面的 model 推断也要用
+# 凭据与 curl 公共参数先就绪，下面的 model 推断也要用；凭据对所有组共用。
 CURL_BASE=(-sS --noproxy '*' --connect-timeout 10 --max-time 300)
 AUTH=()
 if [ -n "${ENDPOINT_API_KEY:-}" ]; then
   AUTH=(-H "Authorization: Bearer ${ENDPOINT_API_KEY}")
 fi
 
-if [ "${#UNKNOWN_ARGS[@]}" -gt 0 ]; then
-  finish 2 failed VALIDATION_ERROR "无法识别的参数：${UNKNOWN_ARGS[*]}（只接受 --params-file / --url / --model_name）"
-fi
-[ -n "${URL}" ] || finish 2 failed VALIDATION_ERROR "缺少被测服务地址（--url 或环境变量 AG_SERVED_URL）"
-
-# --- model_name 可省：省略时从 /v1/models 取第一个可用模型 --------------------
+# --- model_name 可省：省略时从 /v1/models 取第一个可用模型（只推断一次，全组共用）---
 # 场景：平台拿不到模型名，但服务已部署。探活只需要"能出字"，用哪个模型并不重要。
 # 代价：服务多模型时可能选中的不是你想要的，所以必须把选中的模型写进日志与结果。
 MODEL_SOURCE="arg"
@@ -215,96 +385,171 @@ if [ -z "${MODEL_NAME}" ]; then
   MODEL_SOURCE="models_list"
   log "未提供模型名，从 ${MODELS_URL} 自动选用：${MODEL_NAME}"
 fi
-case "${WAIT}" in ''|*[!0-9]*) finish 2 failed VALIDATION_ERROR "wait_timeout_seconds 必须是非负整数" ;; esac
-case "${INTERVAL}" in ''|*[!0-9]*) finish 2 failed VALIDATION_ERROR "retry_interval_seconds 必须是正整数" ;; esac
-case "${MAX_TOKENS}" in ''|*[!0-9]*) finish 2 failed VALIDATION_ERROR "max_tokens 必须是正整数" ;; esac
-[ "${INTERVAL}" -ge 1 ] || finish 2 failed VALIDATION_ERROR "retry_interval_seconds 必须 >= 1"
-[ "${MAX_TOKENS}" -ge 1 ] || finish 2 failed VALIDATION_ERROR "max_tokens 必须 >= 1"
-case "${STREAM}" in true|false) ;; *) finish 2 failed VALIDATION_ERROR "stream 只能是 true 或 false" ;; esac
 
-# 直连被测服务，忽略代理环境变量（代理的 502 会被误判成服务未就绪）—— 见上方 CURL_BASE
+log "探活 ${CHAT_URL} model_name=${MODEL_NAME}（source=${MODEL_SOURCE:-arg}）共 ${GROUP_COUNT} 组"
 
-log "探活 ${CHAT_URL} model_name=${MODEL_NAME}（source=${MODEL_SOURCE:-arg}）stream=${STREAM} max_tokens=${MAX_TOKENS} 窗口=${WAIT}s 间隔=${INTERVAL}s"
+# 写入单组探测结果：idx status code msg retryable attempts waited http
+record_result() {
+  local idx="$1"
+  G_STATUS[$idx]="$2"
+  G_ERROR_CODE[$idx]="${3:-}"
+  G_ERROR_MSG[$idx]="${4:-}"
+  G_ERROR_RETRYABLE[$idx]="${5:-}"
+  G_ATTEMPTS[$idx]="${6:-0}"
+  G_WAIT_SECONDS[$idx]="${7:-0}"
+  G_LAST_HTTP[$idx]="${8:-0}"
+}
 
-# --- 探测循环 -----------------------------------------------------------------
-DEADLINE=$(( START + WAIT ))
-while : ; do
-  ATTEMPTS=$(( ATTEMPTS + 1 ))
-  BODY="${OUT}/raw/last-response.txt"
+# --- 单组探测循环（每组独立的 wait/interval/max_tokens/stream、计时与重试次数）--------
+# 使用该组自己的配置；成功/失败只写入该组结果，不直接退出整个 Runner。
+probe_group() {
+  local idx="$1" group=$(( $1 + 1 ))
+  local wait="${G_WAIT[$idx]}" interval="${G_INTERVAL[$idx]}"
+  local mt="${G_MAX_TOKENS[$idx]}" stream="${G_STREAM[$idx]}"
+  local attempts=0 last_http="0" last_msg="" code rc nonretry payload
+  local started_epoch deadline left sleep_for waited ecode
+  local body_dir="${OUT}/raw/group-${group}"
+  local body="${body_dir}/last-response.txt"
+  local curl_err="${body_dir}/last-curl-error.txt"
 
-  if [ "${STREAM}" = "true" ]; then
-    PAYLOAD="$(jq -nc --arg m "${MODEL_NAME}" --argjson mt "${MAX_TOKENS}" \
-      '{model:$m, messages:[{role:"user",content:"hello"}], max_tokens:$mt, temperature:0, stream:true}')"
-  else
-    PAYLOAD="$(jq -nc --arg m "${MODEL_NAME}" --argjson mt "${MAX_TOKENS}" \
-      '{model:$m, messages:[{role:"user",content:"hello"}], max_tokens:$mt, temperature:0}')"
-  fi
+  mkdir -p "${body_dir}" 2>/dev/null || true
+  # 每组独立从本组开始时计时；等待窗口与重试次数不跨组累计。
+  started_epoch="$(date +%s)"
+  deadline=$(( started_epoch + wait ))
 
-  CODE="$(curl "${CURL_BASE[@]}" ${AUTH[@]+"${AUTH[@]}"} -o "${BODY}" -w '%{http_code}' \
-          -X POST -H 'Content-Type: application/json' --data-binary "${PAYLOAD}" \
-          "${CHAT_URL}" 2>"${OUT}/raw/last-curl-error.txt")"
-  RC=$?
-  case "${CODE}" in ''|*[!0-9]*) CODE="000" ;; esac
-  LAST_HTTP="${CODE}"
-
-  NONRETRY=0
-  if [ "${RC}" -ne 0 ]; then
-    LAST_MSG="连接失败（curl exit=${RC}）：$(head -c 200 "${OUT}/raw/last-curl-error.txt" 2>/dev/null | tr '\n\r' '  ')"
-    # DNS 解析失败、TLS 握手/证书错误属环境或配置问题，重试不会自愈
-    case "${RC}" in 6|35|51|58|59|60|77) NONRETRY=1 ;; esac
-  elif [ "${CODE}" -ge 200 ] && [ "${CODE}" -le 299 ]; then
-    if [ "${STREAM}" = "true" ]; then
-      if grep -q 'data:' "${BODY}" 2>/dev/null; then
-        LAST_MSG="HTTP ${CODE}，收到 SSE 数据帧，服务可出 token"
-        log "第 ${ATTEMPTS} 次探测：${LAST_MSG}"
-        finish 0 succeeded "" "${LAST_MSG}"
-      fi
-      LAST_MSG="HTTP ${CODE} 但无 SSE 数据帧"
+  while : ; do
+    attempts=$(( attempts + 1 ))
+    if [ "${stream}" = "true" ]; then
+      payload="$(jq -nc --arg m "${MODEL_NAME}" --argjson mt "${mt}" \
+        '{model:$m, messages:[{role:"user",content:"hello"}], max_tokens:$mt, temperature:0, stream:true}')"
     else
-      if [ -n "$(jq -r '.choices[0].message.content // empty' "${BODY}" 2>/dev/null)" ]; then
-        LAST_MSG="HTTP ${CODE}，content 非空，服务可出 token"
-        log "第 ${ATTEMPTS} 次探测：${LAST_MSG}"
-        finish 0 succeeded "" "${LAST_MSG}"
+      payload="$(jq -nc --arg m "${MODEL_NAME}" --argjson mt "${mt}" \
+        '{model:$m, messages:[{role:"user",content:"hello"}], max_tokens:$mt, temperature:0}')"
+    fi
+
+    code="$(curl "${CURL_BASE[@]}" ${AUTH[@]+"${AUTH[@]}"} -o "${body}" -w '%{http_code}' \
+            -X POST -H 'Content-Type: application/json' --data-binary "${payload}" \
+            "${CHAT_URL}" 2>"${curl_err}")"
+    rc=$?
+    case "${code}" in ''|*[!0-9]*) code="000" ;; esac
+    last_http="${code}"
+    # 兼容旧路径：raw/last-response.txt 始终是最近一次请求的响应；分组副本在 raw/group-<i>/。
+    cp "${body}" "${OUT}/raw/last-response.txt" 2>/dev/null || true
+    cp "${curl_err}" "${OUT}/raw/last-curl-error.txt" 2>/dev/null || true
+
+    nonretry=0
+    if [ "${rc}" -ne 0 ]; then
+      last_msg="连接失败（curl exit=${rc}）：$(head -c 200 "${curl_err}" 2>/dev/null | tr '\n\r' '  ')"
+      # DNS 解析失败、TLS 握手/证书错误属环境或配置问题，重试不会自愈
+      case "${rc}" in 6|35|51|58|59|60|77) nonretry=1 ;; esac
+    elif [ "${code}" -ge 200 ] && [ "${code}" -le 299 ]; then
+      if [ "${stream}" = "true" ]; then
+        if grep -q 'data:' "${body}" 2>/dev/null; then
+          last_msg="HTTP ${code}，收到 SSE 数据帧，服务可出 token"
+          log "第 ${attempts} 次探测：${last_msg}"
+          record_result "$idx" succeeded "" "" "" "$attempts" "$(( $(date +%s) - started_epoch ))" "$(num "${code}")"
+          return 0
+        fi
+        last_msg="HTTP ${code} 但无 SSE 数据帧"
+      else
+        if [ -n "$(jq -r '.choices[0].message.content // empty' "${body}" 2>/dev/null)" ]; then
+          last_msg="HTTP ${code}，content 非空，服务可出 token"
+          log "第 ${attempts} 次探测：${last_msg}"
+          record_result "$idx" succeeded "" "" "" "$attempts" "$(( $(date +%s) - started_epoch ))" "$(num "${code}")"
+          return 0
+        fi
+        last_msg="HTTP ${code} 但 content 为空"
       fi
-      LAST_MSG="HTTP ${CODE} 但 content 为空"
+      # 2xx 却带 error 对象：网关把错误包成了 200，属于配置问题，等下去不会变
+      if grep -qi '"error"' "${body}" 2>/dev/null; then
+        nonretry=1
+        last_msg="HTTP ${code} 但响应是错误对象：$(head -c 200 "${body}" 2>/dev/null | tr '\n\r' '  ')"
+      fi
+    else
+      last_msg="HTTP ${code}：$(head -c 200 "${body}" 2>/dev/null | tr '\n\r' '  ')"
+      case "${code}" in
+        401|403) last_msg="HTTP ${code}：认证失败（检查 ENDPOINT_API_KEY）" ;;
+      esac
+      # 4xx 客户端类错误：请求本身不对，重试不会自愈
+      # 404 除外——PD 分离下 model server 注册需要时间，属"尚未就绪"
+      case "${code}" in 400|405|406|413|415|422|501) nonretry=1 ;; esac
+      case "${code}" in 401|403) nonretry=1 ;; esac
     fi
-    # 2xx 却带 error 对象：网关把错误包成了 200，属于配置问题，等下去不会变
-    if grep -qi '"error"' "${BODY}" 2>/dev/null; then
-      NONRETRY=1
-      LAST_MSG="HTTP ${CODE} 但响应是错误对象：$(head -c 200 "${BODY}" 2>/dev/null | tr '\n\r' '  ')"
+
+    log "第 ${attempts} 次探测：未就绪 —— ${last_msg}"
+
+    # Fail Fast（§1 原则）：请求或环境本身有问题时立刻结束该组，不再等待。
+    if [ "${nonretry}" -eq 1 ]; then
+      log "判定为不可重试错误，立即结束本组，不再等待"
+      waited=$(( $(date +%s) - started_epoch ))
+      case "$(num "${code}")" in
+        0) ecode="ENDPOINT_UNREACHABLE" ;;
+        *) ecode="PRECHECK_FAILED" ;;
+      esac
+      record_result "$idx" failed "${ecode}" "不可重试：${last_msg}" false "$attempts" "$waited" "$(num "${code}")"
+      return 1
     fi
-  else
-    LAST_MSG="HTTP ${CODE}：$(head -c 200 "${BODY}" 2>/dev/null | tr '\n\r' '  ')"
-    case "${CODE}" in
-      401|403) LAST_MSG="HTTP ${CODE}：认证失败（检查 ENDPOINT_API_KEY）" ;;
-    esac
-    # 4xx 客户端类错误：请求本身不对，重试不会自愈
-    # 404 除外——PD 分离下 model server 注册需要时间，属"尚未就绪"
-    case "${CODE}" in 400|405|406|413|415|422|501) NONRETRY=1 ;; esac
-    case "${CODE}" in 401|403) NONRETRY=1 ;; esac
+
+    left=$(( deadline - $(date +%s) ))
+    [ "${left}" -le 0 ] && break
+    sleep_for="${interval}"; [ "${sleep_for}" -gt "${left}" ] && sleep_for="${left}"
+    [ "${sleep_for}" -lt 1 ] && sleep_for=1
+    sleep "${sleep_for}"
+  done
+
+  # 窗口用尽：服务一直没就绪，但错误本身可重试（可能只是加载慢）
+  waited=$(( $(date +%s) - started_epoch ))
+  case "$(num "${last_http}")" in
+    0)
+      ecode="ENDPOINT_UNREACHABLE"
+      record_result "$idx" failed "${ecode}" "${wait}s 内始终无法连接：${last_msg}" true "$attempts" "$waited" "0"
+      ;;
+    *)
+      ecode="PRECHECK_FAILED"
+      record_result "$idx" failed "${ecode}" "${wait}s 内未就绪：${last_msg}" true "$attempts" "$waited" "$(num "${last_http}")"
+      ;;
+  esac
+  return 1
+}
+
+# --- 按记录顺序逐组执行；可重试失败继续其余组，不可重试失败后后续组标 skipped ---------
+STOP=0
+for (( i = 0; i < GROUP_COUNT; i++ )); do
+  group=$(( i + 1 ))
+  LOG_PREFIX="[组 ${group}/${GROUP_COUNT}] "
+  if [ "${STOP}" -eq 1 ]; then
+    G_STATUS[$i]="skipped"
+    log "跳过：前面存在不可重试失败，本组未执行"
+    continue
   fi
-
-  log "第 ${ATTEMPTS} 次探测：未就绪 —— ${LAST_MSG}"
-
-  # Fail Fast（§1 原则）：请求或环境本身有问题时立刻结束，
-  # 不占着独占槽位空等——否则后面所有正式测试都被这一条挡住。
-  if [ "${NONRETRY}" -eq 1 ]; then
-    log "判定为不可重试错误，立即结束，不再等待"
-    case "$(num "${CODE}")" in
-      0) finish 1 failed ENDPOINT_UNREACHABLE "不可重试：${LAST_MSG}" false ;;
-      *) finish 1 failed PRECHECK_FAILED "不可重试：${LAST_MSG}" false ;;
-    esac
+  log "开始探活：wait_timeout_seconds=${G_WAIT[$i]} retry_interval_seconds=${G_INTERVAL[$i]} max_tokens=${G_MAX_TOKENS[$i]} stream=${G_STREAM[$i]}"
+  probe_group "${i}"
+  if [ "${G_STATUS[$i]}" = "failed" ] && [ "${G_ERROR_RETRYABLE[$i]}" = "false" ]; then
+    STOP=1
   fi
-
-  LEFT=$(( DEADLINE - $(date +%s) ))
-  [ "${LEFT}" -le 0 ] && break
-  SLEEP_FOR="${INTERVAL}"; [ "${SLEEP_FOR}" -gt "${LEFT}" ] && SLEEP_FOR="${LEFT}"
-  [ "${SLEEP_FOR}" -lt 1 ] && SLEEP_FOR=1
-  sleep "${SLEEP_FOR}"
 done
 
-# 窗口用尽：服务一直没就绪，但错误本身可重试（可能只是加载慢）
-case "$(num "${LAST_HTTP}")" in
-  0) finish 1 failed ENDPOINT_UNREACHABLE "${WAIT}s 内始终无法连接：${LAST_MSG}" true ;;
-  *) finish 1 failed PRECHECK_FAILED "${WAIT}s 内未就绪：${LAST_MSG}" true ;;
-esac
+# --- 汇总：全部组就绪才 succeeded；否则取第一个不可重试失败组（没有则第一个失败组）----
+FAIL_IDX=-1
+NONRETRY_IDX=-1
+for (( i = 0; i < GROUP_COUNT; i++ )); do
+  if [ "${G_STATUS[$i]}" = "failed" ]; then
+    [ "${FAIL_IDX}" -lt 0 ] && FAIL_IDX=$i
+    if [ "${G_ERROR_RETRYABLE[$i]}" = "false" ] && [ "${NONRETRY_IDX}" -lt 0 ]; then
+      NONRETRY_IDX=$i
+    fi
+  fi
+done
+
+LOG_PREFIX=""
+if [ "${FAIL_IDX}" -lt 0 ]; then
+  finish 0 succeeded "" "全部 ${GROUP_COUNT} 组探活就绪" false
+fi
+
+SEL_IDX="${FAIL_IDX}"
+[ "${NONRETRY_IDX}" -ge 0 ] && SEL_IDX="${NONRETRY_IDX}"
+ERROR_GROUP=$(( SEL_IDX + 1 ))
+ERROR_LINE="${G_LINE[$SEL_IDX]}"
+ERROR_LAST_HTTP="${G_LAST_HTTP[$SEL_IDX]}"
+FAIL_MSG="第 ${ERROR_GROUP} 组（输入第 ${ERROR_LINE} 行）失败：${G_ERROR_MSG[$SEL_IDX]}"
+finish 1 failed "${G_ERROR_CODE[$SEL_IDX]}" "${FAIL_MSG}" "${G_ERROR_RETRYABLE[$SEL_IDX]}"

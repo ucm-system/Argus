@@ -100,6 +100,12 @@ def main(argv: list[str]) -> int:
     if forced:
         print(f"[stub] exiting with {forced} as requested", file=sys.stderr, flush=True)
         return int(forced)
+    # 多记录回归用：只让指定并发的那一组失败，验证「部分组失败不吞其余组」。
+    fail_concurrency = os.environ.get("STUB_FAIL_CONCURRENCY")
+    if fail_concurrency and str(args.concurrency) == str(fail_concurrency):
+        print(f"[stub] exiting with 1 for concurrency={args.concurrency} as requested",
+              file=sys.stderr, flush=True)
+        return 1
 
     out = Path(args.output_artifact_dir)
     out.mkdir(parents=True, exist_ok=True)

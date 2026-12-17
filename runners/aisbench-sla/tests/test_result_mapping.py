@@ -91,9 +91,41 @@ def summary(points: list, max_ok, peak_concurrency: int, peak_value: float = 400
 
 def run_writer(writer_path: Path, fixture: dict) -> dict:
     out = Path(tempfile.mkdtemp(prefix="argus_result_"))
-    (out / "sla_out").mkdir(parents=True, exist_ok=True)
-    (out / "sla_out" / "sla_summary.json").write_text(
-        json.dumps(fixture, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_group(out, 1, fixture)
+    return _run_writer_env(writer_path, out, {})
+
+
+def write_group(out: Path, number: int, fixture, *, status: str = "succeeded",
+                code: str = "", reason: str = "工具退出码 0：已得到 SLA 搜索结论",
+                rc=0, summary_valid: bool = True, params=None, line=None) -> None:
+    """写 run.sh 0.8.5 的组布局：sla_out/g<N>/{sla_summary.json,group.json}。"""
+    directory = out / "sla_out" / ("g%d" % number)
+    directory.mkdir(parents=True, exist_ok=True)
+    if fixture is not None:
+        (directory / "sla_summary.json").write_text(
+            json.dumps(fixture, ensure_ascii=False, indent=2), encoding="utf-8")
+    meta = {
+        "group": number,
+        "line": line if line is not None else number,
+        "params": params or {"sla": ["ttft.avg:1200"], "work_path": "/tmp/aisbench-ws"},
+        "rc": rc,
+        "status": status,
+        "code": code,
+        "reason": reason,
+        "retryable": False,
+        "exit_code": 0 if status == "succeeded" else 1,
+        "duration_ms": 10,
+        "summary": "sla_out/g%d/sla_summary.json" % number,
+        "summary_valid": summary_valid,
+        "summary_problem": "",
+        "tool_version": "0.7.0",
+        "effective_work_path": "/tmp/aisbench-ws/argus-g%d" % number,
+    }
+    (directory / "group.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def writer_env(out: Path, extra: dict | None = None) -> dict:
     env = {
         **os.environ,
         "AG_OUT": str(out),
@@ -131,12 +163,28 @@ def run_writer(writer_path: Path, fixture: dict) -> dict:
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUTF8": "1",
     }
+    env.update(extra or {})
+    return env
+
+
+def _run_writer_env(writer_path: Path, out: Path, extra_env: dict) -> dict:
+    env = writer_env(out, extra_env)
     proc = subprocess.run([sys.executable, str(writer_path)], env=env,
                           capture_output=True, text=True, encoding="utf-8",
                           errors="replace")
     if proc.returncode != 0:
         raise AssertionError(f"写 result.json 的块退出码 {proc.returncode}：{proc.stderr[-2000:]}")
     return json.loads((out / "result.json").read_text(encoding="utf-8"))
+
+
+def run_writer_groups(writer_path: Path, groups: list[dict], extra_env: dict | None = None) -> dict:
+    out = Path(tempfile.mkdtemp(prefix="argus_result_groups_"))
+    for spec in groups:
+        spec = dict(spec)
+        number = spec.pop("number")
+        fixture = spec.pop("fixture", None)
+        write_group(out, number, fixture, **spec)
+    return _run_writer_env(writer_path, out, extra_env or {})
 
 
 def by_name(result: dict) -> dict:
@@ -146,7 +194,7 @@ def by_name(result: dict) -> dict:
 def extract_summary_checker() -> str:
     """抽出 run.sh 里校验 sla_summary.json 内容的那段 python（同样不复制逻辑）。"""
     text = RUN_SH.read_text(encoding="utf-8")
-    marker = "python3 - \"${SLA_OUT}/sla_summary.json\" <<'PYCHECK'"
+    marker = "python3 - \"${GROUP_SLA_OUT}/sla_summary.json\" <<'PYCHECK'"
     start = text.find(marker)
     if start < 0:
         raise SystemExit("run.sh 里找不到摘要校验块（PYCHECK）")
@@ -315,6 +363,114 @@ def main() -> int:
     check("ttft" not in metrics and "tpot" not in metrics,
           "全降级 fixture：没有可用的选中点，就不写 ttft/tpot",
           repr(sorted(metrics)))
+
+    # ---------------------------------------------------------------- 单组 labels.group
+    normal = summary([point(1, 1.0), point(2, 2.0), point(4, 4.0, ttft=3.5, tpot=2.3)],
+                     max_ok=4, peak_concurrency=4, peak_value=1253.612)
+    result = run_writer(writer, normal)
+    metrics = by_name(result)
+    for name in ("sla_max_concurrency", "output_throughput", "ttft", "tpot",
+                 "hit_rate", "probes_total"):
+        check((metrics.get(name) or {}).get("labels", {}).get("group") == 1,
+              f"单组：{name} 也带 labels.group=1",
+              repr((metrics.get(name) or {}).get("labels")))
+    check("group_count" not in (result.get("workload") or {}),
+          "单组：workload 保持旧键（不加 group_count）",
+          repr(sorted((result.get("workload") or {}).keys())))
+
+    # ---------------------------------------------------------------- 多组成功聚合
+    first = summary([point(1, 1.0), point(2, 2.0), point(4, 4.0, ttft=3.5, tpot=2.3)],
+                    max_ok=4, peak_concurrency=4, peak_value=1253.612)
+    second = summary([point(1, 1.0, ttft=7.0, tpot=5.0),
+                      point(2, 2.0, ttft=8.0, tpot=6.0)],
+                     max_ok=2, peak_concurrency=2, peak_value=555.0)
+    second["sla"] = {"tpot_avg": 30}
+    second["sla_labels"] = ["TPOT AVG <= 30 ms"]
+    result = run_writer_groups(writer, [
+        {"number": 1, "fixture": first,
+         "params": {"sla": ["ttft.avg:1200"], "work_path": "/tmp/ws1",
+                    "input_len": 128, "max": 4}},
+        {"number": 2, "fixture": second,
+         "params": {"sla": ["tpot.avg:30"], "work_path": "/tmp/ws2",
+                    "input_len": 64, "max": 8}},
+    ], {"AG_STATUS": "succeeded", "AG_CODE": "",
+        "AG_REASON": "共 2 个实验组：成功 2 组，失败 0 组", "AG_RC": "0"})
+    check(result.get("status") == "succeeded" and result.get("error") is None,
+          "多组：全部成功 -> succeeded、error=null",
+          f"{result.get('status')}/{result.get('error')}")
+    all_metrics = result.get("metrics") or []
+    max_by_group = {m.get("labels", {}).get("group"): m.get("value")
+                    for m in all_metrics if m.get("name") == "sla_max_concurrency"}
+    check(max_by_group == {1: 4, 2: 2},
+          "多组：sla_max_concurrency 按 labels.group 分别产出且不互相覆盖",
+          repr(max_by_group))
+    ttft_by_group = {m.get("labels", {}).get("group"): m.get("value")
+                     for m in all_metrics if m.get("name") == "ttft"}
+    check(ttft_by_group == {1: 3.5, 2: 8.0},
+          "多组：ttft 保留各组自己的选中点",
+          repr(ttft_by_group))
+    keys = set()
+    duplicate = False
+    for metric in all_metrics:
+        key = (metric.get("name"),
+               json.dumps(metric.get("labels") or {}, sort_keys=True,
+                          ensure_ascii=False))
+        if key in keys:
+            duplicate = True
+        keys.add(key)
+    check(not duplicate, "多组：没有任何同名同标签的 metric（平台硬约束）")
+    workload = result.get("workload") or {}
+    check(workload.get("group_count") == 2 and len(workload.get("groups") or []) == 2,
+          "多组：workload 带 group_count 与 groups 摘要", repr(sorted(workload)))
+    group_entries = workload.get("groups") or []
+    check(group_entries and group_entries[0].get("params", {}).get("input_len") == 128
+          and group_entries[1].get("params", {}).get("input_len") == 64,
+          "多组：groups[] 保留各组自己的参数（不互相继承）",
+          repr([item.get("params") for item in group_entries]))
+    notes = result.get("notes") or ""
+    check("g=1" in notes and "g=2" in notes and "TPOT AVG" in notes,
+          "多组：notes 按组区分 SLA 说明", notes[:200])
+
+    # ---------------------------------------------------------------- 一组失败不吞成功组
+    result = run_writer_groups(writer, [
+        {"number": 1, "fixture": first,
+         "params": {"sla": ["ttft.avg:1200"], "work_path": "/tmp/ws1"}},
+        {"number": 2, "fixture": None, "status": "failed", "rc": 1,
+         "code": "RUNNER_NONZERO_EXIT", "reason": "boom",
+         "summary_valid": False,
+         "params": {"sla": ["tpot.avg:30"], "work_path": "/tmp/ws2"}},
+    ], {"AG_STATUS": "succeeded", "AG_CODE": "", "AG_RC": "1",
+        "AG_REASON": "共 2 个实验组：成功 1 组，失败 1 组"})
+    check(result.get("status") == "succeeded" and result.get("error") is None,
+          "成功+失败：整体仍 succeeded、error=null",
+          f"{result.get('status')}/{result.get('error')}")
+    groups_in_metrics = {(m.get("labels") or {}).get("group")
+                         for m in result.get("metrics") or []}
+    check(groups_in_metrics == {1}, "成功+失败：只有成功组贡献 metrics",
+          repr(groups_in_metrics))
+    notes = result.get("notes") or ""
+    check("g=2" in notes and "RUNNER_NONZERO_EXIT" in notes and "boom" in notes,
+          "成功+失败：失败组写进 notes", notes[:300])
+    entries = (result.get("workload") or {}).get("groups") or []
+    check(len(entries) == 2 and entries[1].get("status") == "failed",
+          "成功+失败：workload.groups 也保留失败组摘要", repr(entries))
+
+    # ---------------------------------------------------------------- 全部失败 detail
+    result = run_writer_groups(writer, [
+        {"number": 1, "fixture": None, "status": "failed", "rc": 2,
+         "code": "SLA_PRECHECK_FAILED", "reason": "preflight failed",
+         "summary_valid": False, "params": {"sla": ["ttft.avg:1"], "work_path": "/tmp/w1"}},
+        {"number": 2, "fixture": None, "status": "failed", "rc": 0,
+         "code": "RESULT_INVALID", "reason": "summary broken",
+         "summary_valid": False, "params": {"sla": ["ttft.avg:1"], "work_path": "/tmp/w2"}},
+    ], {"AG_STATUS": "failed", "AG_CODE": "RESULT_INVALID", "AG_RC": "0",
+        "AG_REASON": "全部 2 个实验组失败"})
+    error = result.get("error") or {}
+    detail = error.get("detail") or {}
+    check(error.get("code") == "RESULT_INVALID", "全部失败：error.code 用传入的聚合码",
+          repr(error.get("code")))
+    check(detail.get("group_count") == 2 and len(detail.get("groups") or []) == 2,
+          "全部失败：error.detail 带逐组摘要", repr(detail)[:200])
 
     failed = [r for r in _results if not r[0]]
     print("\n" + "=" * 70)

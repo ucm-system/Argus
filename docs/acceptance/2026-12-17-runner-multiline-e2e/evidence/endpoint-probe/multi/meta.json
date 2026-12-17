@@ -1,0 +1,65 @@
+{
+  "runner": "endpoint-probe",
+  "case": "multi",
+  "description": "两条独立记录：各自 max_tokens/stream，全部就绪；模型名只推断一次",
+  "input": "{\"wait_timeout_seconds\":5,\"retry_interval_seconds\":1,\"max_tokens\":2,\"stream\":false}\n\n# 第二组空对象：全部走自己的缺省 600/15/1/true\n{}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0 / status=succeeded / error=null",
+      "ok": true,
+      "detail": "(0, 'succeeded', None)"
+    },
+    {
+      "name": "6 条 metrics 覆盖 group 1/2 且键唯一",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "workload.groups 记录两组各自参数（组 2 为缺省 600/15/1/true）",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "实际 /models 只 1 次、chat 2 次，且请求参数按组生效（stream=false 可省略）",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "raw 响应按组隔离",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.129
+  },
+  "result_summary": {
+    "status": "succeeded",
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 6,
+    "metric_groups": [
+      1,
+      2
+    ],
+    "metric_names": [
+      "precheck_attempts",
+      "precheck_last_http_status",
+      "precheck_wait_seconds"
+    ],
+    "notes": "全部 2 组探活就绪。",
+    "workload_keys": [
+      "base_url",
+      "group_count",
+      "groups",
+      "max_tokens",
+      "model_name",
+      "model_source",
+      "stream"
+    ]
+  },
+  "deploy_state": null
+}

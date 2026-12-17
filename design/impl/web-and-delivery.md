@@ -196,7 +196,7 @@ const onFrame = (e: Envelope) => {
 
 | 控件 | 实现 | 明确不做 |
 |---|---|---|
-| runner JSONL 输入（D-88） | 每个 runner 仍只有一个 `input` 原始字符串，以「原文 / 结构化」分段切换；`placeholder` 取 `runner.placeholder`（与 `input_format` 同格式，D-67）；下方静态提示"公共参数（`AG_SERVED_*`）由平台经环境变量注入，不需要写在输入里" | 不新增提交字段，不自动注入 `default`，不按 Runner 名写专属表单；Agent / CLI / API / Runner 契约不变 |
+| runner JSONL 输入（D-88） | 每个 runner 仍只有一个 `input` 原始字符串，以「原文 / 结构化」分段切换；`placeholder` 取 `runner.placeholder`（与 `input_format` 同格式，D-67）；`input_cardinality: single` 的 Runner 在客户端同样最多允许一条记录（第二条报 `TOO_MANY_RECORDS` 风格的校验错误），结构化视图不提供新增记录入口，文案按单条 JSON 对象展示；下方静态提示"公共参数（`AG_SERVED_*`）由平台经环境变量注入，不需要写在输入里" | 不新增提交字段，不自动注入 `default`，不按 Runner 名写专属表单；Agent / CLI / API / Runner 契约不变 |
 | JSONL 原文模式 | CodeMirror 6（等宽 12.5px / 1.7 行高），开启**软换行**（仅视觉折行，不插入换行）；按实际渲染内容增高、封顶 70vh，**≥2 个 Runner 时收紧到 `min(70vh, 16rem)`**（#267：否则每张卡都能独占大半个视口），用户手动调高后优先用户高度；保留语法高亮、逻辑行号、错误标行与即时语法/类型/required 校验。「校验输入 / 格式化 / 填入示例」只在此模式显示，格式化失败行原样保留 | 前端校验不替代服务端 dry-run；不做范围/枚举/路径/跨字段等业务语义校验 |
 | Runner 行内折叠（#267） | ≥2 个 Runner 时每行带收起 / 展开开关（chevron）：收起态只留一行摘要——序号、名称（未填写显示「未命名」）、所选 Runner、输入已填 N 行 / 未填，「有校验问题」徽标仍在行首；字段与编辑器**只藏不卸**（内容、校验状态与字段引用都保留，错误摘要的「定位」仍能跳到这一行）。新增 Runner 时自动收起其余行（新行是"正在编辑的那张"）；1 个 Runner 时不出现开关 | 折叠 ≠ 删除、≠「展开」大窗（那是"这张卡要认真编辑"）；折叠状态不写进 URL / Manifest；不因折叠改变提交内容 |
 | JSONL 结构化模式 | **默认视图是原始 JSONL**（2026-12-05，D-88），结构化为可选切换。按 `parameters` 生成多记录编辑器，新增、删除、编辑时保持记录顺序；`required: true` 字段默认显示，optional 字段手动添加，object/array 只用通用 JSON 子编辑器。桌面普通参数两列且字段名与控件同行，Runner `description` 由参数名后的问号 Tooltip 展示（支持悬停与键盘聚焦），只有错误就地向下展开，窄屏收为单列。以原文为权威，仅重写被编辑记录；未知字段、注释、空行与未编辑记录无损保留，非法原文标错且不得静默转换，无法安全映射时禁止切入结构化模式并提示；无 `parameters` 时不从样例或现有记录猜 required | 不递归生成嵌套业务表单，不把默认值写入未编辑记录；服务端 dry-run 与 D-67 校验职责不变 |

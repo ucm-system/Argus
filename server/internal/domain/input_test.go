@@ -200,11 +200,12 @@ func TestValidateJSONLInputTypeMismatchHint(t *testing.T) {
 // issue #371：jsonl 输入 issue code 是稳定的 API 契约，文档示例必须与这里返回的字面量一致。
 func TestValidateJSONLInputIssueCodesAreStable(t *testing.T) {
 	stableConstants := map[string]string{
-		"REQUIRED":        IssueCodeRequired,
-		"TYPE_MISMATCH":   IssueCodeTypeMismatch,
-		"INPUT_SYNTAX":    IssueCodeInputSyntax,
-		"INPUT_TOO_LARGE": IssueCodeInputTooLarge,
-		"EXPORT_KEY_DUP":  IssueCodeExportDupKey,
+		"REQUIRED":         IssueCodeRequired,
+		"TYPE_MISMATCH":    IssueCodeTypeMismatch,
+		"INPUT_SYNTAX":     IssueCodeInputSyntax,
+		"INPUT_TOO_LARGE":  IssueCodeInputTooLarge,
+		"TOO_MANY_RECORDS": IssueCodeTooManyRecords,
+		"EXPORT_KEY_DUP":   IssueCodeExportDupKey,
 	}
 	for want, got := range stableConstants {
 		if got != want {
@@ -237,5 +238,46 @@ func TestValidateJSONLInputIssueCodesAreStable(t *testing.T) {
 				t.Fatalf("first issue = %+v, want code=%s line=%d", issues[0], tc.code, tc.line)
 			}
 		})
+	}
+}
+
+func TestValidateJSONLInputCardinality(t *testing.T) {
+	params := []Param{
+		{Name: "dataset", Type: "string", Required: true},
+		{Name: "limit", Type: "integer"},
+	}
+	one := `{"dataset":"/a","limit":1}`
+	two := `{"dataset":"/b","limit":2}`
+
+	// single：0 或 1 条有效记录合法（空行与 # 注释不计），0 条仍由 required 规则处理。
+	if issues := ValidateJSONLInputCardinality("# 注释\n\n"+one+"\n", params, InputCardinalitySingle); len(issues) != 0 {
+		t.Fatalf("single + 单条记录应通过: %v", issues)
+	}
+	if issues := ValidateJSONLInputCardinality("", params, InputCardinalitySingle); len(issues) == 0 ||
+		issues[0].Code != IssueCodeRequired {
+		t.Fatalf("single + 空输入仍应按 required 拒绝: %v", issues)
+	}
+
+	// single：第二条有效记录在它所在的行报 TOO_MANY_RECORDS。
+	raw := "# 注释\n" + one + "\n\n" + two + "\n"
+	issues := ValidateJSONLInputCardinality(raw, params, InputCardinalitySingle)
+	if len(issues) != 1 {
+		t.Fatalf("single + 两条记录应只有一条 TOO_MANY_RECORDS，实际 %v", issues)
+	}
+	if issues[0].Code != IssueCodeTooManyRecords || issues[0].Line != 4 || issues[0].Field != "" {
+		t.Fatalf("issue = %+v, want TOO_MANY_RECORDS at line 4 with empty field", issues[0])
+	}
+
+	// multi（默认/空串）：多行是正常的多条记录。
+	for _, cardinality := range []string{InputCardinalityMulti, ""} {
+		if issues := ValidateJSONLInputCardinality(one+"\n"+two+"\n", params, cardinality); len(issues) != 0 {
+			t.Fatalf("multi 多行应通过（cardinality=%q）: %v", cardinality, issues)
+		}
+	}
+
+	// ValidateInputCardinality 透传到 jsonl；yaml/text 不受 cardinality 影响。
+	if issues := ValidateInputCardinality(InputFormatJSONL, one+"\n"+two+"\n", params, InputCardinalitySingle); len(issues) != 1 ||
+		issues[0].Code != IssueCodeTooManyRecords {
+		t.Fatalf("ValidateInputCardinality 未透传 single: %v", issues)
 	}
 }

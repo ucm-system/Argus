@@ -2,6 +2,15 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.0.23（2026-12-17）
+
+- 多行 JSONL 改为**每行一条独立实验记录**（组号从 1 开始，按输入顺序逐组执行），不再用后行覆盖/合并前行。
+- 每条记录独立套默认值并校验必填项：后续行缺必填不会借用前一行，任一记录非法在开跑前以 `VALIDATION_ERROR`（exit 2）拒绝并给出行号/组号。
+- 每组产物与原始日志隔离：单记录仍写 `agentx/`、`logs/agentx.log`；多记录写 `agentx/g<N>/`、`logs/agentx-g<N>.log`。
+- 聚合所有成功组的指标并统一加 `labels.group`（单组也带）；某组运行失败不中止其余组，全部失败才整体失败，部分失败写入 notes。
+- 新增根目录 `result.csv`（`group,status,concurrency,metric,statistic,value,unit,sample_size,reason`），平台结果页可直接预览；`workload` 多组时带 `groups` 摘要，`metadata` 记录每组状态与命令。
+- 版本同步升至 1.0.23；新镜像由下一次 Runner 发布流水线构建。
+
 ## 1.0.22（2026-12-16）
 
 - `runner.yaml`：`description` 精简为面向使用者的用途、输入、产物与限制说明；检查并清理参数/环境变量说明中的内部编号与开发变更口吻。历史版本说明原样保留在本文件下方。

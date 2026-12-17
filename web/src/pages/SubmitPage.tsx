@@ -332,8 +332,9 @@ export function SubmitPage() {
         map[draft.key] = []
         continue
       }
-      if (runner.input_format === 'jsonl') map[draft.key] = validateJsonlInput(draft.input, runner.parameters)
-      else if (runner.input_format === 'yaml') map[draft.key] = validateYamlInput(draft.input)
+      if (runner.input_format === 'jsonl') {
+        map[draft.key] = validateJsonlInput(draft.input, runner.parameters, runner.input_cardinality)
+      } else if (runner.input_format === 'yaml') map[draft.key] = validateYamlInput(draft.input)
       else map[draft.key] = []
     }
     return map
@@ -508,7 +509,10 @@ export function SubmitPage() {
   )
   /** jsonl 格式的 deploy runner（existing-deploy / mock-deploy）逐行校验（与 runner 输入框同规则，D-67） */
   const deployJsonlIssues = useMemo(
-    () => (deployIsYaml || !deployRunnerObj ? [] : validateJsonlInput(deployInput, deployRunnerObj.parameters)),
+    () =>
+      deployIsYaml || !deployRunnerObj
+        ? []
+        : validateJsonlInput(deployInput, deployRunnerObj.parameters, deployRunnerObj.input_cardinality),
     [deployIsYaml, deployInput, deployRunnerObj],
   )
 

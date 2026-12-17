@@ -31,6 +31,7 @@ DEFAULT_TARGETS = [
     REPO / ".data" / "sla-runner" / "smoke" / "cases" / "degraded" / "result.json",
     REPO / ".data" / "sla-runner" / "smoke" / "cases" / "exit2" / "result.json",
     REPO / ".data" / "sla-runner" / "smoke" / "cases" / "exit3" / "result.json",
+    REPO / ".data" / "sla-runner" / "smoke" / "cases" / "multi" / "result.json",
 ]
 
 

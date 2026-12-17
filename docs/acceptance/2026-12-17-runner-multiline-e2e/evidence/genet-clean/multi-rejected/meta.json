@@ -1,0 +1,47 @@
+{
+  "runner": "genet-clean",
+  "case": "multi-rejected",
+  "description": "两条 {} 记录：exit 2 + VALIDATION_ERROR，零 Genet 请求",
+  "input": "{}\n\n# 注释\n{}\n",
+  "exit_code": 2,
+  "expected_exit": 2,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 2",
+      "ok": true,
+      "detail": "2"
+    },
+    {
+      "name": "日志带第 4 行、仅接受单条记录、VALIDATION_ERROR",
+      "ok": true,
+      "detail": "[2026-12-17T01:18:20Z] 结论：exit=2 参数错误（VALIDATION_ERROR）：输入第 4 行是第二条有效记录；本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行，未发起任何清理请求\n"
+    },
+    {
+      "name": "零 Genet 请求（delete/get_release/get_pods 全 0）",
+      "ok": true,
+      "detail": "{'get_release': 0, 'post_install': 0, 'delete': 0, 'get_pods': 0, 'get_queue': 0}"
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.015,
+    "genet_counters": {
+      "get_release": 0,
+      "post_install": 0,
+      "delete": 0,
+      "get_pods": 0,
+      "get_queue": 0
+    }
+  },
+  "result_summary": {
+    "status": null,
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 0,
+    "metric_groups": [],
+    "metric_names": [],
+    "notes": "",
+    "workload_keys": []
+  },
+  "deploy_state": null
+}

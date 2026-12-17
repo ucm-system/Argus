@@ -1,0 +1,3 @@
+dataset,version,metric,mode,type,model,score
+aime2024_gen_0_shot,stub,accuracy,all,vllm_api_stream_chat,0.3333
+aime2024_gen_0_shot,stub,score,all,vllm_api_stream_chat,0.3333

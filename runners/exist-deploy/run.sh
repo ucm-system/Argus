@@ -8,7 +8,8 @@
 #
 # 与 genet-deploy 的区别：本 Runner **不创建任何集群对象**（无 Helm release、无 Pod），
 # 只「接入」一个已存在的 OpenAI 兼容服务：
-#   1. 读参数（JSONL 单行，三通道：--params-file > $AG_PARAMS_FILE > /workspace/input/params.jsonl）：
+#   1. 读参数（JSONL，仅接受单条有效记录；空白行与 # 注释行跳过，行号按原文件 1-based。
+#      三通道：--params-file > $AG_PARAMS_FILE > /workspace/input/params.jsonl）：
 #        url                    必填（mock-deploy 预设由 AG_ENDPOINT_URL 兜底）
 #        model_name             可选；**给了直接用，不校验 /models**（1.0.2 用户裁决：
 #                               不是所有服务都实现 /models；可用性归 pre_check）；
@@ -29,11 +30,12 @@
 #   /runner/run.sh --list-models /mnt/probe
 #   打印一行 `AG_MODELS_JSON:["a","b"]` 后退出 0（目录不存在 = 空列表，不算失败）。
 #
-# 退出码：0 ready；1 超窗未就绪（DEPLOY_BLOCKED）；2 参数/鉴权错误（DEPLOY_FAILED）。
+# 退出码：0 ready；1 超窗未就绪（DEPLOY_BLOCKED）；2 参数/鉴权错误（DEPLOY_FAILED），
+#   多条有效记录按参数错误处理（VALIDATION_ERROR）且不执行探测。
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.8"
+VERSION="1.0.9"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -94,13 +96,36 @@ if [ "${1:-}" = "--params-file" ] && [ -n "${2:-}" ]; then
   PARAMS_FILE="$2"
 fi
 line=""
+effective_count=0
+second_line=0
+lineno=0
 if [ -s "$PARAMS_FILE" ]; then
-  line="$(head -n 1 "$PARAMS_FILE")"
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    lineno=$(( lineno + 1 ))
+    # 空白行与 # 注释行跳过（注释行前允许空白）；行号仍是原文件 1-based。
+    if [[ "$raw" =~ ^[[:space:]]*$ ]]; then continue; fi
+    if [[ "$raw" =~ ^[[:space:]]*# ]]; then continue; fi
+    effective_count=$(( effective_count + 1 ))
+    if [ "$effective_count" -eq 1 ]; then
+      line="$raw"
+    elif [ "$effective_count" -eq 2 ]; then
+      second_line="$lineno"
+      break
+    fi
+  done < "$PARAMS_FILE"
 fi
 
-# 空输入合法（mock-deploy 预设全靠 env 缺省）；给了就必须是单行 JSON 对象
+# 空输入按 env 缺省与必填校验处理（mock-deploy 预设全靠 env 缺省）；给了就必须是单条 JSON 对象
 if [ -n "$line" ] && ! printf '%s' "$line" | jq -e 'type == "object"' >/dev/null 2>&1; then
-  log "参数不是合法的 JSON 对象（JSONL 单行）：${line:0:120}"
+  log "参数不是合法的 JSON 对象：${line:0:120}"
+  exit 2
+fi
+
+# input_cardinality: single —— 第一条按原逻辑解析；出现第二条有效记录立即失败（不探测、不写 exports）
+if [ "$effective_count" -ge 2 ]; then
+  msg="输入第 ${second_line} 行是第二条有效记录：本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行"
+  log "参数错误（VALIDATION_ERROR）：${msg}"
+  write_state "blocked" "input_cardinality_single" "VALIDATION_ERROR" "input_cardinality_single" "$msg"
   exit 2
 fi
 

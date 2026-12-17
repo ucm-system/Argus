@@ -1,0 +1,83 @@
+{
+  "runner": "aisbench-perf",
+  "case": "multi-perf",
+  "description": "两条 perf 记录：按组隔离模型配置与日志，group 1/2 指标均保留",
+  "input": "{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 8, \"max_out_len\": 128}\n# 注释行不产生组\n{\"datasets_dir\": \"/tmp/argus-runner-e2e-7hnkpjtb/perf/datasets\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/tests/stub_aisbench.py\", \"no_stream\": true, \"mode\": \"perf\", \"datasets\": [\"gsm8k_gen_0_shot_cot_str\"], \"batch_size\": 32, \"max_out_len\": 256}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0 / status=succeeded",
+      "ok": true,
+      "detail": "(0, 'succeeded')"
+    },
+    {
+      "name": "metrics group={1,2}、同组 dataset 正确且无撞键",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "两组模型配置各自生效（batch_size 8/32、max_out_len 128/256）",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "日志分目录 logs/g1、g2",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "result.csv 首列 group 且有 1/2 两组",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "aisbench_result.csv 首列 group 且有 1/2",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "workload.groups 保留两组参数",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.516
+  },
+  "result_summary": {
+    "status": "succeeded",
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 74,
+    "metric_groups": [
+      1,
+      2
+    ],
+    "metric_names": [
+      "benchmark_duration",
+      "e2e_latency",
+      "input_throughput",
+      "input_tokens",
+      "inter_token_latency",
+      "output_throughput",
+      "output_tokens",
+      "prefill_throughput",
+      "request_count",
+      "request_throughput",
+      "total_throughput",
+      "tpot",
+      "ttft"
+    ],
+    "notes": "",
+    "workload_keys": [
+      "group_count",
+      "groups",
+      "mode",
+      "model_name",
+      "target"
+    ]
+  },
+  "deploy_state": null
+}

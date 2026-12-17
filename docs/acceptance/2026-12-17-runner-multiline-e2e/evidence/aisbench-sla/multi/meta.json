@@ -1,0 +1,71 @@
+{
+  "runner": "aisbench-sla",
+  "case": "multi",
+  "description": "两条独立 SLA 实验组：分别搜索、按组聚合 json/csv/html",
+  "input": "{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"max\": 2, \"max_probes\": 2, \"dataset_type\": \"normal\", \"repeat_rate\": \"0%\"}\n\n# 第二组不继承第一组的 max / dataset_type / repeat_rate\n{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:300\", \"tpot.avg:1000\"], \"max_probes\": 3}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0 / status=succeeded",
+      "ok": true,
+      "detail": "(0, 'succeeded')"
+    },
+    {
+      "name": "两组各自生成摘要且不继承参数",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "各自独立 work_path（argus-g1/g2）与 group.json",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "metrics group={1,2}、sla_max_concurrency 为 2/4 且键唯一",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "result.csv 首列 group 且有 1/2 两组",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "result.html 包含两组与各自 SLA、无外链脚本",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 1.792
+  },
+  "result_summary": {
+    "status": "succeeded",
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 16,
+    "metric_groups": [
+      1,
+      2
+    ],
+    "metric_names": [
+      "hit_rate",
+      "output_throughput",
+      "probes_total",
+      "sla_max_concurrency",
+      "tpot",
+      "ttft"
+    ],
+    "notes": "共 2 个实验组：成功 2 组，失败 0 组；g=1：SLA 口径：TTFT AVG <= 100000ms；g=1：并发达上限 2 仍满足 SLA，可提高 --max 继续探测；g=2：SLA 口径：TTFT AVG <= 300ms；TPOT AVG <= 1000ms；g=2：SLA 内最大并发 = 4（TTFT AVG 116ms，TPOT AVG 9.6ms，HBM 命中率 90.04%）",
+    "workload_keys": [
+      "base_url",
+      "group_count",
+      "groups",
+      "model_name",
+      "model_path"
+    ]
+  },
+  "deploy_state": null
+}

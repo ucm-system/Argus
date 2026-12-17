@@ -7,7 +7,7 @@
  * yaml / text：只做语法校验，语义完全归 Runner。
  */
 import { parse as parseYaml } from 'yaml'
-import type { RunnerParameter } from '@/api/types'
+import type { InputCardinality, RunnerParameter } from '@/api/types'
 
 export interface InputIssue {
   /** 1-based 行号（yaml 语法错误也有行号） */
@@ -15,7 +15,7 @@ export interface InputIssue {
   /** 出错字段名；纯语法错误时缺省 */
   field?: string
   message: string
-  kind: 'syntax' | 'type' | 'required' | 'enum'
+  kind: 'syntax' | 'type' | 'required' | 'enum' | 'cardinality'
 }
 
 /** 该行值与声明的 JSON 类型是否匹配（integer = number 且为整数）。 */
@@ -69,11 +69,18 @@ function singleMultiLineJson(text: string): boolean {
 /**
  * 逐行校验 JSONL 输入。空行与 # 注释跳过；其余每行必须是一个 JSON 对象（一条记录）。
  * `parameters` 为空（yaml/text 或未声明参数）时只做语法校验。
+ * `cardinality='single'` 时额外限制有效 JSON 对象记录至多一条：在第二条记录所在行报一条
+ * `cardinality` issue（与服务端 `TOO_MANY_RECORDS` 同口径），原有语法/类型/required 校验不变。
  */
-export function validateJsonlInput(text: string, parameters: RunnerParameter[]): InputIssue[] {
+export function validateJsonlInput(
+  text: string,
+  parameters: RunnerParameter[],
+  cardinality: InputCardinality = 'multi',
+): InputIssue[] {
   const issues: InputIssue[] = []
   const required = parameters.filter((p) => p.required === true)
   const typed = parameters.filter((p) => Boolean(p.type))
+  let objectRecords = 0
 
   // 常见误写先行：跨行的单个 JSON 对象 → 一条可操作错误（点「格式化」可一键修好）
   if (singleMultiLineJson(text)) {
@@ -109,6 +116,14 @@ export function validateJsonlInput(text: string, parameters: RunnerParameter[]):
         message: `每行必须是一个 JSON 对象（一条记录），实际是 ${describeValue(record)}`,
       })
       continue
+    }
+    objectRecords += 1
+    if (cardinality === 'single' && objectRecords === 2) {
+      issues.push({
+        line: lineNo,
+        kind: 'cardinality',
+        message: `该 Runner 仅接受单条记录；第 ${lineNo} 行是多余的第二条记录（input_cardinality: single）`,
+      })
     }
 
     const map = record as Record<string, unknown>

@@ -123,6 +123,17 @@ run_clean() {
   return "${rc}"
 }
 
+# run_clean_with_params <case名> <task_id> <参数文件内容> [KEY=VAL ...] —— 写入 out/params.jsonl 并运行 runner
+run_clean_with_params() {
+  local case_name="$1" task_id="$2" content="$3"; shift 3
+  local out="${WORK}/${case_name}/out"
+  mkdir -p "${out}"
+  printf '%s' "${content}" > "${out}/params.jsonl"
+  local params_env="AG_PARAMS_FILE=${out}/params.jsonl"
+  [ "${MODE}" = "docker" ] && params_env="AG_PARAMS_FILE=/workspace/output/params.jsonl"
+  run_clean "${case_name}" "${task_id}" "${params_env}" "$@"
+}
+
 echo "== service-clean 冒烟测试（mode=${MODE}）=="
 
 if [ "${MODE}" = "docker" ]; then
@@ -203,6 +214,34 @@ if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_P
 run_clean "${CASE}" "t-c6" "AG_DEPLOY_REF=argus-svc/Bad_Release!" "AG_CLEAN_VERIFY_TIMEOUT=10"; RC=$?
 check_eq "C6: exit=2（参数错误，任何执行动作前）" "2" "${RC}"
 check_eq "C6: 未发 DELETE（防错杀）" "0" "$(counter delete)"
+stop_stub
+
+# ============== C7 多条有效记录（input_cardinality: single）==============
+echo "-- C7 多条有效记录：第二条在空行/注释行之后（原文件第 4 行）→ exit 2，零 Genet 请求"
+CASE="c7"; start_stub "${CASE}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_clean_with_params "${CASE}" "t-c7" $'{}\n\n# 第二条有效记录之前的注释\n{}\n' "AG_CLEAN_VERIFY_TIMEOUT=10"; RC=$?
+check_eq "C7: exit=2（仅接受单条记录）" "2" "${RC}"
+C7_LOG="$(cat "${RUN_OUT_DIR}/logs/clean.log" 2>/dev/null)"
+check_contains "C7: 日志带第二条记录行号（第 4 行）" "第 4 行" "${C7_LOG}"
+check_contains "C7: 日志带仅接受单条记录" "仅接受单条记录" "${C7_LOG}"
+check_contains "C7: 日志带 input_cardinality: single" "input_cardinality: single" "${C7_LOG}"
+check_contains "C7: 日志带 VALIDATION_ERROR" "VALIDATION_ERROR" "${C7_LOG}"
+check_eq "C7: 未发 DELETE" "0" "$(counter delete)"
+check_eq "C7: 未发 GET release" "0" "$(counter get_release)"
+check_eq "C7: 未发 GET pods" "0" "$(counter get_pods)"
+stop_stub
+
+# ============== C8 空白/注释混合但仅一条有效记录 ==============
+echo "-- C8 单条有效记录：空白行与 # 注释行混合 → 正常清理 exit 0"
+CASE="c8"; RN="$(relname t-c8 1)"
+start_stub "${CASE}" --preinstall "${RN}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_clean_with_params "${CASE}" "t-c8" $'\n# 前导注释\n   # 缩进注释\n{}\n\n# 结尾注释\n' \
+  "AG_DEPLOY_REF=argus-svc/${RN}" "AG_CLEAN_VERIFY_TIMEOUT=30"; RC=$?
+check_eq "C8: exit=0" "0" "${RC}"
+check_eq "C8: DELETE 恰好 1 次" "1" "$(counter delete)"
+check_eq "C8: pods 端点确认 items==[]（查询成功）" "1" "$(counter get_pods)"
 stop_stub
 
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="

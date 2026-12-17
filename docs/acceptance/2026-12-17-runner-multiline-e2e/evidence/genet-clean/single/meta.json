@@ -1,0 +1,47 @@
+{
+  "runner": "genet-clean",
+  "case": "single",
+  "description": "单条 {} 记录（带注释/空行）：stub Genet 清理幂等成功",
+  "input": "\n# 前导注释\n{}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "name": "日志注明 releaseName 与结论",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "实际访问 stub Genet（delete + get_release/get_pods 有计数）",
+      "ok": true,
+      "detail": "{'get_release': 1, 'post_install': 0, 'delete': 1, 'get_pods': 1, 'get_queue': 0}"
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.051,
+    "genet_counters": {
+      "get_release": 1,
+      "post_install": 0,
+      "delete": 1,
+      "get_pods": 1,
+      "get_queue": 0
+    }
+  },
+  "result_summary": {
+    "status": null,
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 0,
+    "metric_groups": [],
+    "metric_names": [],
+    "notes": "",
+    "workload_keys": []
+  },
+  "deploy_state": null
+}

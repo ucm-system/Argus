@@ -1,0 +1,1 @@
+{"method": "POST", "path": "/v1/chat/completions", "body": {"model": "mock-model", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 1, "temperature": 0, "stream": true}, "authorization": null}

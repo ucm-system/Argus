@@ -26,6 +26,7 @@ runners/<name>/
 - `on_failure`：`pre_check` 必须 `abort_task`（否则拒绝注册）；业务 runner 可 `continue`。
 - `entry`：exec form 数组，平台直接 exec、**不经 shell、不追加 argv**（D-66）。
 - `input_format`：`jsonl`（平台做语法+结构校验，parameters 是 schema）/ `yaml` / `text`（只校语法，parameters 必为 []）。
+- `input_cardinality`（可选，仅 `input_format: jsonl`）：`multi`（缺省）= 每个非空行是一条独立记录，全部交给 Runner；`single` = 最多接受一条非空、非 `#` 注释的 JSON 对象记录（deploy / clean 等单次执行 Runner）。`single` 出现第二条有效记录时，提交校验返回 `TOO_MANY_RECORDS`（`line` 指向该行），Web 结构化视图不再提供“添加记录”，Runner 独立运行时也必须同样拒绝多条并以 exit 2 + `VALIDATION_ERROR` 退出；0 条是否合法仍由 `required` 决定。未声明的旧 Runner 按 `multi` 处理。
 - `placeholder`：**必须与 input_format 同格式且逐行合法（D-67）**——jsonl 每行一个完整 JSON 对象，
   可以是多行多记录；不要跨行美化一个对象。官方示例复制进 UI 就要能过校验，否则就是 bug（踩过）。
 - `exports` / `consumes`：组合期闭合校验（§5.12），下游 consumes 必须被上游 exports 或
@@ -49,6 +50,17 @@ runners/<name>/
 `args` 恒为空数组。固定挂载包括 input（只读）、output（RW subPath）、`/tmp` 与可选 `/dev/shm`；
 平台级 `shared_mounts` 和 `runner.yaml.mounts` 还可注入 PVC 挂载，权限按各自 `readOnly/read_only` 声明。
 不允许通过 Runner 声明任意 hostPath。
+
+## 多行 JSONL 的语义（每行 = 一条独立记录）
+
+`input_format: jsonl` 的 test / pre_check Runner 必须把**每个非空行**（空白行与 `#` 注释行跳过）当成一条独立记录/实验组：
+
+- 每条记录各自套默认值、各自满足 `required` 与语义校验；后一行不覆盖、不继承前一行（平台只做类型与 required 存在性检查，不能靠它保证逐行闭合）。
+- 所有记录先预检，任一记录非法就在开跑前 exit 2（错误带行号/组号）；合法后按输入顺序逐组执行，组间产物 / 临时目录 / 日志隔离，不能互相覆盖。
+- 聚合到同一份 `result.json` 时，每个 metric 的 `labels` 必须带 `group`（组号从 1 开始，单组也带）以及原有维度（如 `concurrency`/`dataset`）。否则不同组的同名指标会因 `name+statistic+labels` 重复被平台判 `RESULT_INVALID` 或互相去重。
+- 运行期某组失败不中止其余组（`on_failure: continue`）：至少一组出数则整体 `succeeded`，失败组写进 `notes`；全部失败才整体 `failed`。
+- 结果页只直接预览根目录的 `result.json` / `result.html` / `result.csv`。多组建议同时写 `result.csv`（首列 `group`）或自包含 `result.html`，否则用户在「文件」里才能看到各组的原始 CSV。
+- **deploy / clean** 角色不走多组语义：它们声明 `input_cardinality: single`，按单条 JSONL（或 yaml）声明一次部署/清理，不要为一个 Job 部署多个服务。
 
 ## run.sh 契约
 

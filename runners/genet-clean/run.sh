@@ -24,12 +24,16 @@
 #      （平台记 cleanup_failed + CLEANUP_FAILED，不改 Task 终态，进 §9.6 重放清单）；
 #      参数/凭据类错误 exit 2（§5.8）。
 #
+# 输入：JSONL，仅接受单条有效记录（input_cardinality: single；本 Runner 无业务参数，
+#   通常为空或空对象 {}）。空白行与 # 注释行跳过，行号按原文件 1-based；出现第二条
+#   有效记录立即按参数错误退出 2，不发起任何 Genet 请求。
+#
 # 凭据（GENET_API_KEY）绝不打印（§12.4 / K-5）；错误信息带 releaseName、HTTP 码、Genet 原文。
 # 退出码：0 已确认干净；1 未确认干净/调用失败；2 参数或输入错误。
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.7"
+VERSION="1.0.8"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -66,6 +70,31 @@ finish() { # $1=exit $2=结论（日志用）
   log "结论：exit=$1 $2"
   exit "$1"
 }
+
+# --- 输入预检（input_cardinality: single；任何 Genet 调用前完成）------------------
+PARAMS_FILE="${AG_PARAMS_FILE:-/workspace/input/params.jsonl}"
+if [ "${1:-}" = "--params-file" ] && [ -n "${2:-}" ]; then
+  PARAMS_FILE="$2"
+fi
+effective_count=0
+second_line=0
+lineno=0
+if [ -s "$PARAMS_FILE" ]; then
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    lineno=$(( lineno + 1 ))
+    # 空白行与 # 注释行跳过（注释行前允许空白）；行号仍是原文件 1-based。
+    if [[ "$raw" =~ ^[[:space:]]*$ ]]; then continue; fi
+    if [[ "$raw" =~ ^[[:space:]]*# ]]; then continue; fi
+    effective_count=$(( effective_count + 1 ))
+    if [ "$effective_count" -eq 2 ]; then
+      second_line="$lineno"
+      break
+    fi
+  done < "$PARAMS_FILE"
+fi
+if [ "$effective_count" -ge 2 ]; then
+  finish 2 "参数错误（VALIDATION_ERROR）：输入第 ${second_line} 行是第二条有效记录；本 Runner 仅接受单条记录（input_cardinality: single），多条记录不会被执行，未发起任何清理请求"
+fi
 
 # --- releaseName 解析（§9.4 第 1 条）--------------------------------------------
 REL_PATTERN='^[a-z][a-z0-9-]{0,52}$'

@@ -1,0 +1,57 @@
+{
+  "runner": "endpoint-probe",
+  "case": "single",
+  "description": "单条输入：真实请求 mock OpenAI，labels.group=1",
+  "input": "{\"wait_timeout_seconds\":5}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0 / status=succeeded",
+      "ok": true,
+      "detail": "(0, 'succeeded')"
+    },
+    {
+      "name": "3 条 metrics 全带数字 group=1，唯一性 OK",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "workload 单组无 groups/group_count",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "实际发送 1 次 chat、无 /models；最后 HTTP=200",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.071
+  },
+  "result_summary": {
+    "status": "succeeded",
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 3,
+    "metric_groups": [
+      1
+    ],
+    "metric_names": [
+      "precheck_attempts",
+      "precheck_last_http_status",
+      "precheck_wait_seconds"
+    ],
+    "notes": "全部 1 组探活就绪。",
+    "workload_keys": [
+      "base_url",
+      "max_tokens",
+      "model_name",
+      "model_source",
+      "stream"
+    ]
+  },
+  "deploy_state": null
+}

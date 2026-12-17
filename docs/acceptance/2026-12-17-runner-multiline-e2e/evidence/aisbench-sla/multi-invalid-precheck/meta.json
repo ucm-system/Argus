@@ -1,0 +1,44 @@
+{
+  "runner": "aisbench-sla",
+  "case": "multi-invalid-precheck",
+  "description": "第二行 repeat_rate 超界：开跑前 exit 2，无 g1 产物",
+  "input": "{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"max\": 2, \"max_probes\": 2}\n{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"repeat_rate\": \"150%\"}\n",
+  "exit_code": 2,
+  "expected_exit": 2,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 2 / VALIDATION_ERROR",
+      "ok": true,
+      "detail": "输入文件校验失败：输入第 2 行（组 2）：repeat_rate 超出 [0%,100%]，收到：'150%'"
+    },
+    {
+      "name": "错误带第 2 行/组 2/repeat_rate",
+      "ok": true,
+      "detail": "输入文件校验失败：输入第 2 行（组 2）：repeat_rate 超出 [0%,100%]，收到：'150%'"
+    },
+    {
+      "name": "预检失败未运行任何组（无 sla_out/g1）",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.106
+  },
+  "result_summary": {
+    "status": "failed",
+    "error_code": "VALIDATION_ERROR",
+    "error_message": "输入文件校验失败：输入第 2 行（组 2）：repeat_rate 超出 [0%,100%]，收到：'150%'",
+    "metrics_count": 0,
+    "metric_groups": [],
+    "metric_names": [],
+    "notes": "输入文件校验失败：输入第 2 行（组 2）：repeat_rate 超出 [0%,100%]，收到：'150%'；本脚本参数校验未通过，未执行任何压测",
+    "workload_keys": [
+      "base_url",
+      "model_name",
+      "model_path"
+    ]
+  },
+  "deploy_state": null
+}

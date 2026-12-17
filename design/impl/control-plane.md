@@ -186,6 +186,7 @@ CREATE TABLE runners (
   on_failure    text NOT NULL CHECK (on_failure IN ('continue','abort_task')),
   entry         jsonb NOT NULL,                          -- exec form 数组（附录 C v2，§5.2）
   input_format  text NOT NULL DEFAULT 'jsonl',           -- jsonl|yaml|text
+  input_cardinality text CHECK (input_cardinality IN ('single','multi')), -- §5.4：jsonl 记录数约束；NULL = 非 jsonl
   image         text NOT NULL,
   resources     jsonb NOT NULL,
   concurrency   jsonb NOT NULL,
@@ -923,7 +924,7 @@ Task `report.json` 严格按 §8.4：`attempt_no` + runner 汇总（`seq`/`name`
 
 ### C-8.4 输入校验器（取代 v1 的 argv 词法切分器，D-66 / D-67）
 
-输入：`runners[].input` 原文 + 该 Runner 的 `input_format` 与 `parameters`。输出：落盘的输入文件 + `[]ValidationIssue`。
+输入：`runners[].input` 原文 + 该 Runner 的 `input_format`、`input_cardinality` 与 `parameters`。输出：落盘的输入文件 + `[]ValidationIssue`。
 
 | `input_format` | 校验深度 | 产物 |
 |---|---|---|
@@ -933,6 +934,7 @@ Task `report.json` 严格按 §8.4：`attempt_no` + runner 汇总（`seq`/`name`
 规则（实现为纯函数，无 IO，禁止 `sh -c` 参与任何路径）：
 
 - 逐行处理保留行序（行序即执行序，§4.3）；空行跳过；`#` 开头为注释行跳过；
+- `input_cardinality: single`（仅 jsonl）时最多一条有效记录；出现第二条在第二条所在行报 `TOO_MANY_RECORDS`（`line` 指向该行）；缺省 `multi` 保持多记录语义；
 - 单行超 1 MiB、总行数超 10 万 → `VALIDATION_ERROR`（防滥用）；
 - `parameters` 为空时只做"是对象"校验（不得省略 `parameters: []`，附录 C）；
 - 范围 / 枚举 / 正则 / 跨字段约束**一律不校验**（§5.4：语义归 Runner；校验左移只做类型 + required）；

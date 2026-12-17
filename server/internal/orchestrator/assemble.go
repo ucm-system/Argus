@@ -462,7 +462,7 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 
 	// ---- 7. 输入校验（D-67：jsonl 带行号 + 字段名）----
 	for _, u := range users {
-		issues := domain.ValidateInput(u.spec.InputFormat, u.in.Input, u.spec.Parameters)
+		issues := domain.ValidateInputCardinality(u.spec.InputFormat, u.in.Input, u.spec.Parameters, u.spec.InputCardinality)
 		for _, is := range issues {
 			is.Path = fmt.Sprintf("runners[%d].input", indexRunners(m, u.in))
 			ve.Issues = append(ve.Issues, is)

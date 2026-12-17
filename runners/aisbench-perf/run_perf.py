@@ -43,6 +43,8 @@ import result_mapping
 
 SCHEMA_VERSION = "2.0"
 RUNNER_NAME = "aisbench-perf"
+# 与 runner.yaml.version / run.sh 的 AG_RUNNER_VERSION 缺省值保持一致（patch 版本）。
+RUNNER_VERSION = "3.0.2"
 
 # ais_bench 的 API 模型类型：与旧平台一致，走 vLLM OpenAI 兼容流式接口
 API_MODEL_TYPE = "vllm_api_stream_chat"
@@ -195,24 +197,39 @@ class Target:
 
 # ---------------------------------------------------------------- 输入三通道
 
-def read_params(path: str) -> list:
-    """读 JSONL 参数文件，返回对象列表。空文件合法（§5.3）。"""
-    rows = []
+def read_param_records(path: str) -> list:
+    """读 JSONL 参数文件，返回 ``[(原始行号, 对象), ...]``。空文件合法（§5.3）。
+
+    每个非空行是一条独立记录（与平台逐行写入 params.jsonl 一致）；空行与
+    ``#`` 开头的注释行跳过，但行号仍按**原文件** 1-based 计数——报错里的
+    「第 N 行」要对得上用户手里的文件，不能按过滤后的序号算。
+    """
+    records = []
     if not path or not os.path.exists(path):
-        return rows
+        return records
     with open(path, "r", encoding="utf-8") as handle:
         for lineno, line in enumerate(handle, 1):
-            line = line.strip()
-            if not line:
+            text = line.strip()
+            if not text or text.startswith("#"):
                 continue
+            group_no = len(records) + 1
             try:
-                obj = json.loads(line)
+                obj = json.loads(text)
             except json.JSONDecodeError as exc:
-                raise ParamError("参数文件第 %d 行不是合法 JSON：%s" % (lineno, exc))
+                raise ParamError(
+                    "输入第 %d 行（第 %d 组）不是合法 JSON：%s" % (lineno, group_no, exc),
+                    "params.jsonl line %d" % lineno)
             if not isinstance(obj, dict):
-                raise ParamError("参数文件第 %d 行不是 JSON 对象" % lineno)
-            rows.append(obj)
-    return rows
+                raise ParamError(
+                    "输入第 %d 行（第 %d 组）不是 JSON 对象" % (lineno, group_no),
+                    "params.jsonl line %d" % lineno)
+            records.append((lineno, obj))
+    return records
+
+
+def read_params(path: str) -> list:
+    """兼容旧调用：只返回 JSON 对象列表（不带行号；带行号请用 read_param_records）。"""
+    return [obj for _lineno, obj in read_param_records(path)]
 
 
 def resolve_params_file(cli_value: str) -> str:
@@ -260,14 +277,31 @@ DEFAULTS = {
 }
 
 
-def normalize_params(rows: list, defaults: dict) -> dict:
-    """取最后一行覆盖缺省值（JSONL 单行是常态；多行 = 后行覆盖，与旧平台一致）。"""
+def normalize_params(rows, defaults: dict) -> dict:
+    """把**单条**输入记录归一化成一份独立配置（套 defaults + 校验）。
+
+    多行输入必须由 :func:`normalize_param_records` 逐条独立调用本函数；这里
+    不再合并多行（旧实现「后行覆盖前行」会把多组实验合并成一组）。为了兼容
+    既有单测，入参可以是记录 dict，或只含一条记录的 list（空 list 按空记录）。
+    传入多条记录会直接报错，而不是静默丢数据。
+    """
+    if isinstance(rows, dict):
+        row = rows
+    elif isinstance(rows, (list, tuple)):
+        if len(rows) > 1:
+            raise ParamError("多行输入必须逐条独立归一化，不能合并成一份配置")
+        row = rows[0] if rows else {}
+        if not isinstance(row, dict):
+            raise ParamError("输入记录必须是 JSON 对象")
+    elif rows is None:
+        row = {}
+    else:
+        raise ParamError("输入记录必须是 JSON 对象")
+
     cfg = dict(defaults)
-    if rows:
-        merged = {}
-        for row in rows:
-            merged.update(row)
-        cfg.update(merged)
+    # 内部字段（_group/_line/_target_host 等）由 Runner 维护，不让输入覆盖。
+    cfg.update({key: value for key, value in row.items()
+                if not str(key).startswith("_")})
 
     datasets = cfg.get("datasets")
     if isinstance(datasets, str):
@@ -344,6 +378,50 @@ def normalize_params(rows: list, defaults: dict) -> dict:
             "{input_len,output_len,data_num,concurrency,...}）")
 
     return cfg
+
+
+def normalize_param_records(records: list, defaults: dict, mode_override: str = "") -> list:
+    """逐条归一化 JSONL 记录：**每条记录 = 一个独立实验组**。
+
+    - 每条记录各自套一份 ``defaults``、各自 normalize_params/校验，互不覆盖；
+    - 返回的配置带内部字段 ``_group``（1-based 组号，对应输入顺序）与 ``_line``
+      （原文件 1-based 行号）；
+    - ``mode_override`` 非空时覆盖**所有组**的 mode 后再做条件必填校验（对应
+      CLI ``--mode``；与旧版不同之处只是覆盖发生在校验前，避免被覆盖掉的
+      mode 先报别的必填错）；
+    - 任一记录非法立刻抛 ParamError，消息带输入行号/组号与字段（字段名由
+      normalize_params 的校验消息给出）。
+
+    records 元素可以是 ``read_param_records`` 的 ``(行号, 对象)`` 元组，也可以
+    是裸 dict（行号按序号 1-based）。
+    """
+    configs = []
+    for index, record in enumerate(records, 1):
+        if isinstance(record, tuple) and len(record) == 2:
+            line, row = record
+            try:
+                line = int(line)
+            except (TypeError, ValueError):
+                line = index
+        elif isinstance(record, dict):
+            line, row = index, record
+        else:
+            raise ParamError("输入第 %d 行（第 %d 组）不是 JSON 对象" % (index, index))
+        if not isinstance(row, dict):
+            raise ParamError("输入第 %d 行（第 %d 组）不是 JSON 对象" % (line, index))
+        if mode_override:
+            row = dict(row)
+            row["mode"] = mode_override
+        try:
+            cfg = normalize_params(row, defaults)
+        except ParamError as exc:
+            raise ParamError(
+                "输入第 %d 行（第 %d 组）：%s" % (line, index, exc.message),
+                exc.detail) from exc
+        cfg["_group"] = index
+        cfg["_line"] = line
+        configs.append(cfg)
+    return configs
 
 
 # ---------------------------------------------------------------- 目录预检
@@ -836,6 +914,36 @@ def _pump_until_exit(proc, handle, started: float, timeout: float, stream: bool)
     return timed_out
 
 
+def _posix_descendants(pid: int) -> list:
+    """收集 pid 的所有后代进程（Linux /proc；别的 POSIX 没有 /proc 就返回空）。
+
+    为什么不能只 killpg：prefix_bench 的 ``_run_aisbench`` 用
+    ``start_new_session=True`` 起 ais_bench，子进程在**另一个进程组/会话**里，
+    杀 prefix_bench 的进程组够不到它，会留下继续睡 30s 的孤儿（smoke 第 7 节
+    实测残留）。这里按父子关系递归收集，跨会话一并终止。
+    """
+    seen = []
+    stack = [pid]
+    while stack:
+        parent = stack.pop()
+        try:
+            tasks = os.listdir("/proc/%d/task" % parent)
+        except OSError:
+            continue
+        for tid in tasks:
+            try:
+                with open("/proc/%d/task/%s/children" % (parent, tid),
+                          "r", encoding="utf-8") as handle:
+                    children = [int(x) for x in handle.read().split()]
+            except (OSError, ValueError):
+                continue
+            for child in children:
+                if child != pid and child not in seen:
+                    seen.append(child)
+                    stack.append(child)
+    return seen
+
+
 def _terminate_group(proc) -> None:
     """尽力终止**整棵进程树**（ais_bench 会再起子进程，只杀父进程会留孤儿）。
 
@@ -847,10 +955,16 @@ def _terminate_group(proc) -> None:
     30s，表现为「超时打了日志、进程却还在跑」。
     """
     if os.name == "posix":
+        descendants = _posix_descendants(proc.pid)
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
         except OSError:
             proc.terminate()
+        for child in descendants:
+            try:
+                os.kill(child, signal.SIGTERM)
+            except OSError:
+                pass
     else:
         # Windows: /T 连子孙一起杀，/F 强制；进程已退出时 taskkill 会报错，忽略即可
         subprocess.call(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
@@ -864,6 +978,11 @@ def _terminate_group(proc) -> None:
         pass
     # 兜底：强杀
     if os.name == "posix":
+        for child in _posix_descendants(proc.pid) + descendants:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except OSError:
+                pass
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except OSError:
@@ -1158,10 +1277,17 @@ def _walk_json_metrics(node, path: list) -> list:
 
 # ---------------------------------------------------------------- perf 路径
 
-def run_perf_mode(cfg: dict, context: dict, output_dir: str, log_dir: str) -> tuple:
-    """通用性能测试。返回 (outcomes, notes, fatal_error)。"""
+def run_perf_mode(cfg: dict, context: dict, output_dir: str, log_dir: str,
+                  perf_out: str = "", stage_dir: str = "") -> tuple:
+    """通用性能测试。返回 (outcomes, notes, fatal_error)。
+
+    ``perf_out`` / ``stage_dir`` 由多组调度传入，用来把本组产物与数据集映射
+    目录隔离到 ``perf_out/g<N>/``（单组不传则保持原路径 ``<output_dir>/perf_out``
+    与 ``<output_dir>/.datasets``）。
+    """
     outcomes, notes = [], []
-    perf_out = os.path.join(output_dir, "perf_out")
+    perf_out = perf_out or os.path.join(output_dir, "perf_out")
+    stage_dir = stage_dir or output_dir
     config_dir = os.path.join(perf_out, "models")
     check_writable_dir(perf_out, "perf 产物目录")
     check_writable_dir(config_dir, "模型配置目录")
@@ -1175,7 +1301,7 @@ def run_perf_mode(cfg: dict, context: dict, output_dir: str, log_dir: str) -> tu
     cfg["datasets_root"] = resolve_datasets_root(
         cfg["datasets_dir"], cfg["datasets"], cfg.get("datasets_root") or "")
     cache_root = build_dataset_cache(
-        output_dir, cfg["datasets_root"], cfg["datasets"], cfg["datasets_dir"])
+        stage_dir, cfg["datasets_root"], cfg["datasets"], cfg["datasets_dir"])
     if cache_root != cfg["datasets_root"]:
         print("[aisbench-perf] 数据集路径映射：%s 下缺数据，改用 %s"
               "（源目录只读，映射建在输出目录内）" % (cfg["datasets_root"], cache_root))
@@ -1230,14 +1356,20 @@ def run_perf_mode(cfg: dict, context: dict, output_dir: str, log_dir: str) -> tu
 
 # ---------------------------------------------------------------- prefix 路径
 
-def run_prefix_mode(cfg: dict, context: dict, output_dir: str, log_dir: str) -> tuple:
-    """UCM 前缀缓存命中率：调 vendored tool/prefix_bench.py。"""
-    prefix_out = os.path.join(output_dir, "prefix_out")
+def run_prefix_mode(cfg: dict, context: dict, output_dir: str, log_dir: str,
+                    prefix_out: str = "", result_csv: str = "",
+                    result_jsonl: str = "", work_dir: str = "") -> tuple:
+    """UCM 前缀缓存命中率：调 vendored tool/prefix_bench.py。
+
+    可选参数由多组调度传入，把每组输出隔离到 ``prefix_out/g<N>/``；单组不传
+    则保持原路径（``<output_dir>/prefix_out``、根目录 CSV/JSONL）。
+    """
+    prefix_out = prefix_out or os.path.join(output_dir, "prefix_out")
     dataset_dir = os.path.join(prefix_out, "datasets")
     ais_out = os.path.join(prefix_out, "ais_bench_outputs")
-    work_path = cfg["work_path"] or os.path.join(prefix_out, "work")
-    result_csv = os.path.join(output_dir, "prefix_bench_result.csv")
-    result_jsonl = os.path.join(output_dir, "prefix_bench_result.jsonl")
+    work_path = work_dir or cfg["work_path"] or os.path.join(prefix_out, "work")
+    result_csv = result_csv or os.path.join(output_dir, "prefix_bench_result.csv")
+    result_jsonl = result_jsonl or os.path.join(output_dir, "prefix_bench_result.jsonl")
 
     for path, label in ((prefix_out, "prefix 产物目录"), (dataset_dir, "数据集目录"),
                         (ais_out, "ais_bench 输出目录"), (work_path, "work_path")):
@@ -1302,7 +1434,10 @@ def run_prefix_mode(cfg: dict, context: dict, output_dir: str, log_dir: str) -> 
         notes.append("prefix 工具超时 %ss 被终止" % cfg["run_timeout"])
     elif returncode != 0:
         notes.append("prefix 工具退出码 %d" % returncode)
-    return [], notes, {"returncode": returncode, "timed_out": timed_out}
+    return [], notes, {"returncode": returncode, "timed_out": timed_out,
+                       "result_csv": result_csv, "result_jsonl": result_jsonl,
+                       "prefix_out": prefix_out, "work_path": work_path,
+                       "log_path": prefix_log}
 
 
 def _run_prefix(cmd: list, log_path: str, timeout: int, stream: bool, env: dict) -> tuple:
@@ -1385,6 +1520,18 @@ def probe_aisbench_version(aisbench_cmd: str) -> str:
     return "unknown"
 
 
+def _annotate_group_error(exc: ParamError, cfg: dict) -> ParamError:
+    """给运行前校验错误补上输入行号/组号上下文（字段名在 exc.message 里）。"""
+    return ParamError(
+        "输入第 %d 行（第 %d 组）：%s" % (
+            cfg.get("_line", 0), cfg.get("_group", 0), exc.message),
+        exc.detail)
+
+
+def _group_tag(cfg: dict) -> str:
+    return "第 %d 组（第 %d 行）" % (cfg.get("_group", 0), cfg.get("_line", 0))
+
+
 def main(argv: list) -> int:
     started_epoch = time.time()
     started_at = now_rfc3339()
@@ -1399,9 +1546,9 @@ def main(argv: list) -> int:
             "task_id": as_text(os.environ.get("AG_TASK_ID"), "local"),
             # 附录 A：int 类型；独立运行（§5.10）无 AG_ATTEMPT/AG_RUNNER_SEQ 时填 1
             "attempt_no": as_int(os.environ.get("AG_ATTEMPT"), 1),
-            "runner_seq": as_int(os.environ.get("AG_RUNNER_SEQ"), 1),            
+            "runner_seq": as_int(os.environ.get("AG_RUNNER_SEQ"), 1),
             "runner_name": RUNNER_NAME,
-            "runner_version": as_text(os.environ.get("AG_RUNNER_VERSION"), "2.0.0"),
+            "runner_version": as_text(os.environ.get("AG_RUNNER_VERSION"), RUNNER_VERSION),
             "image_ref": as_text(os.environ.get("AG_RUNNER_IMAGE")),
             "started_at": started_at,
             "duration_ms": duration_ms,
@@ -1447,137 +1594,356 @@ def main(argv: list) -> int:
         return fail("AG_MODEL_PATH 指向的目录不存在：%s" % model_path, CODE_VALIDATION_ERROR,
                     "容器内绝对路径；由 D-63 统一共享挂载或 Execution Profile 提供")
 
-    # ---- 输入三通道（§5.3）----
+    # ---- 输入三通道（§5.3）：每行一条独立记录，全部先校验再执行 ----
     try:
         params_file = resolve_params_file(args.params_file)
-        rows = read_params(params_file)
-        cfg = normalize_params(rows, DEFAULTS)
+        records = read_param_records(params_file)
+        if not records:
+            # 空输入保持现有行为：按缺省配置走一次校验（通常因 perf 缺 datasets
+            # 报 VALIDATION_ERROR，退出码 2）。
+            normalize_params({}, DEFAULTS)
+            raise ParamError("输入文件为空：至少需要一条 JSONL 记录")
+        configs = normalize_param_records(records, DEFAULTS, mode_override=args.mode or "")
+        for cfg in configs:
+            cfg["model_name"] = model_name
+            cfg["model_path"] = model_path
+            # 给 aisbench_env / prefix env 用：目标主机要进 no_proxy（绕过宿主机代理）
+            cfg["_target_host"] = target.host or ""
+            # 确定性的参数/目录预检也放到执行前：任一组非法就整体 exit 2，
+            # 不会出现「前一组已经压测完、后一组才报参数错」。
+            if cfg["mode"] == "perf":
+                try:
+                    check_datasets_dir(cfg["datasets_dir"], cfg["datasets"])
+                    check_perf_datasets(cfg["datasets_dir"], cfg["datasets"])
+                except ParamError as exc:
+                    raise _annotate_group_error(exc, cfg) from exc
+            else:
+                # prefix 工具缺失也是确定性的输入/环境错误：开跑前就按 VALIDATION_ERROR
+                # 拒绝，别等前面组都压测完才发现（单组时保持原有 exit 2 行为）。
+                script = os.path.join(runner_dir, "tool", "prefix_bench.py")
+                if not os.path.exists(script):
+                    raise _annotate_group_error(
+                        ParamError("prefix 工具缺失：%s" % script), cfg)
     except ParamError as exc:
         return fail(exc.message, CODE_VALIDATION_ERROR, exc.detail)
 
-    if args.mode:
-        cfg["mode"] = args.mode
-    cfg["model_name"] = model_name
-    cfg["model_path"] = model_path
-    # 给 aisbench_env / prefix env 用：目标主机要进 no_proxy（绕过宿主机代理）
-    cfg["_target_host"] = target.host or ""
-
     os.makedirs(log_dir, exist_ok=True)
-    log("模式=%s 目标=%s 模型=%s" % (cfg["mode"], target.text(), model_name))
+    if len(configs) == 1:
+        log("模式=%s 目标=%s 模型=%s" % (configs[0]["mode"], target.text(), model_name))
+    else:
+        log("%d 组输入（每行一组）：%s 目标=%s 模型=%s" % (
+            len(configs),
+            "、".join("g%d=%s" % (c["_group"], c["mode"]) for c in configs),
+            target.text(), model_name))
     log("参数文件=%s" % (params_file or "(无，全部取缺省值)"))
 
     ctx = context()
     ctx["target"] = target
-
-    # ---- 执行 ----
+    multi = len(configs) > 1
     notes = []
-    status = "succeeded"
-    error = {}
+    all_metrics = []
+    csv_rows = []
+    seen_metric_keys = set()
+    group_summaries = []
+    group_results = []
+    failed_group_errors = []
+    perf_outcomes_all = []
+    prefix_sources = []          # (group, result_csv, result_jsonl)
+    rows_single_prefix = []
+
     try:
-        if cfg["mode"] == "perf":
-            outcomes, mode_notes, _ = run_perf_mode(cfg, ctx, output_dir, log_dir)
-            notes.extend(mode_notes)
-        else:
-            _outcomes, mode_notes, fatal = run_prefix_mode(cfg, ctx, output_dir, log_dir)
-            notes.extend(mode_notes)
-            if fatal and (fatal["timed_out"] or fatal["returncode"] != 0):
-                status = "failed"
-                code = CODE_RUNNER_TIMEOUT if fatal["timed_out"] else CODE_RUNNER_NONZERO_EXIT
-                error = {"code": code,
-                         "message": "prefix 工具%s" % ("超时" if fatal["timed_out"] else "非零退出"),
-                         "detail": "exit=%s" % fatal["returncode"],
-                         "retryable": False}
-            rows_out = []
-            if os.path.exists(os.path.join(output_dir, "prefix_bench_result.jsonl")):
-                rows_out, load_notes = result_mapping.load_rows(
-                    os.path.join(output_dir, "prefix_bench_result.jsonl"))
-                notes.extend(load_notes)
-            _write_prefix_csv_alias(output_dir)
-            ctx["_rows"] = rows_out
+        for cfg in configs:
+            g = cfg["_group"]
+            line = cfg["_line"]
+            tag = _group_tag(cfg)
+            group_metrics_count = 0
+            success = False
+            fail_code = CODE_RESULT_MISSING
+            fail_reason = "未产出任何可解析指标"
+            summary = {"group": g, "input_line": line, "mode": cfg.get("mode", "")}
+
+            def note(text, _multi=multi, _tag=tag):
+                notes.append(("%s：%s" % (_tag, text)) if _multi else text)
+
+            log_dir_g = os.path.join(log_dir, "g%d" % g) if multi else log_dir
+            try:
+                if multi:
+                    os.makedirs(log_dir_g, exist_ok=True)
+                if cfg["mode"] == "perf":
+                    perf_out_g = os.path.join(output_dir, "perf_out", "g%d" % g) if multi else ""
+                    stage_dir_g = perf_out_g or output_dir
+                    outcomes, mode_notes, _fatal = run_perf_mode(
+                        cfg, ctx, output_dir, log_dir_g,
+                        perf_out=perf_out_g, stage_dir=stage_dir_g)
+                    for text in mode_notes:
+                        note(text)
+                    outcomes_g = []
+                    for outcome in outcomes:
+                        outcome = dict(outcome)
+                        outcome["group"] = g
+                        outcomes_g.append(outcome)
+                        perf_outcomes_all.append(outcome)
+                        for metric in outcome["metrics"]:
+                            labels = {"group": g, "dataset": outcome["dataset"]}
+                            key = (metric["name"], metric["statistic"],
+                                   tuple(sorted(labels.items())))
+                            if key in seen_metric_keys:
+                                continue
+                            seen_metric_keys.add(key)
+                            entry = {
+                                "name": metric["name"],
+                                "value": metric["value"],
+                                "unit": metric["unit"],
+                                "statistic": metric["statistic"],
+                                "labels": labels,
+                            }
+                            sample_size = outcome.get("sample_size")
+                            if sample_size:
+                                entry["sample_size"] = sample_size
+                            all_metrics.append(entry)
+                            group_metrics_count += 1
+                            csv_rows.append({
+                                "group": g, "input_line": line, "mode": "perf",
+                                "dataset": outcome["dataset"], "round": "",
+                                "point": "", "phase": "",
+                                "metric": metric["name"], "statistic": metric["statistic"],
+                                "value": metric["value"], "unit": metric["unit"],
+                                "sample_size": sample_size or "",
+                                "status": outcome["status"],
+                            })
+                    # perf：组内只要有数据集出数就成功（部分数据集失败已进 notes）。
+                    success = any(o["metrics"] for o in outcomes_g)
+                    if not success:
+                        timed = [o["dataset"] for o in outcomes_g if o.get("timed_out")]
+                        nonzero = [(o["dataset"], o.get("returncode")) for o in outcomes_g
+                                   if o.get("returncode") not in (0, None)]
+                        if timed:
+                            fail_code = CODE_RUNNER_TIMEOUT
+                            fail_reason = "数据集超时：%s" % ", ".join(timed)
+                        elif nonzero:
+                            fail_code = CODE_RUNNER_NONZERO_EXIT
+                            fail_reason = "ais_bench 非零退出：%s" % ", ".join(
+                                "%s(exit=%s)" % pair for pair in nonzero)
+                        else:
+                            fail_code = CODE_RESULT_MISSING
+                            fail_reason = "未解析到任何性能指标"
+                    summary = {
+                        "group": g, "input_line": line, "mode": "perf",
+                        "datasets": list(cfg["datasets"]),
+                        "max_out_len": cfg["max_out_len"],
+                        "batch_size": cfg["batch_size"],
+                        "request_rate": cfg["request_rate"],
+                        "num_warmups": cfg["num_warmups"],
+                        "num_prompts": cfg["num_prompts"],
+                        "summarizer": cfg["summarizer"],
+                    }
+                else:
+                    prefix_out_g = (os.path.join(output_dir, "prefix_out", "g%d" % g)
+                                    if multi else "")
+                    result_csv_g = (os.path.join(prefix_out_g, "prefix_bench_result.csv")
+                                    if multi else "")
+                    result_jsonl_g = (os.path.join(prefix_out_g, "prefix_bench_result.jsonl")
+                                      if multi else "")
+                    work_dir_g = ""
+                    if multi and cfg.get("work_path"):
+                        # 用户显式给了 work_path 也要按组隔离，否则多组互相覆盖模型配置/软链。
+                        work_dir_g = os.path.join(cfg["work_path"], "g%d" % g)
+                    _outcomes, mode_notes, fatal = run_prefix_mode(
+                        cfg, ctx, output_dir, log_dir_g,
+                        prefix_out=prefix_out_g, result_csv=result_csv_g,
+                        result_jsonl=result_jsonl_g, work_dir=work_dir_g)
+                    for text in mode_notes:
+                        note(text)
+                    csv_path = (fatal.get("result_csv") or result_csv_g
+                                or os.path.join(output_dir, "prefix_bench_result.csv"))
+                    jsonl_path = (fatal.get("result_jsonl") or result_jsonl_g
+                                  or os.path.join(output_dir, "prefix_bench_result.jsonl"))
+                    prefix_sources.append((g, csv_path, jsonl_path))
+
+                    rows_g, load_notes = result_mapping.load_rows(jsonl_path)
+                    for text in load_notes:
+                        note(text)
+                    metrics_g, metric_notes = result_mapping.build_metrics(
+                        rows_g, record_group=g)
+                    for text in metric_notes:
+                        note(text)
+                    if not multi:
+                        rows_single_prefix = rows_g
+                    for metric in metrics_g:
+                        labels = dict(metric.get("labels") or {})
+                        key = (metric["name"], metric["statistic"],
+                               tuple(sorted(labels.items())))
+                        if key in seen_metric_keys:
+                            continue
+                        seen_metric_keys.add(key)
+                        all_metrics.append(metric)
+                        group_metrics_count += 1
+                        csv_rows.append({
+                            "group": g, "input_line": line, "mode": "prefix",
+                            "dataset": "", "round": labels.get("round", ""),
+                            "point": labels.get("point", ""), "phase": labels.get("phase", ""),
+                            "metric": metric["name"], "statistic": metric["statistic"],
+                            "value": metric["value"], "unit": metric["unit"],
+                            "sample_size": metric.get("sample_size", "") or "",
+                            "status": "succeeded" if (
+                                not fatal["timed_out"] and fatal["returncode"] == 0) else "failed",
+                        })
+                    # prefix：与既有规则一致——工具干净退出且有指标才算成功；
+                    # 非零退出/超时即使残留部分 rows 也判失败（指标仍保留供排查）。
+                    success = (bool(metrics_g) and not fatal["timed_out"]
+                               and fatal["returncode"] == 0)
+                    if fatal["timed_out"]:
+                        fail_code = CODE_RUNNER_TIMEOUT
+                        fail_reason = "prefix 工具超时 %ss 被终止" % cfg["run_timeout"]
+                    elif fatal["returncode"] != 0:
+                        fail_code = CODE_RUNNER_NONZERO_EXIT
+                        fail_reason = "prefix 工具退出码 %s" % fatal["returncode"]
+                    else:
+                        fail_code = CODE_RESULT_MISSING
+                        fail_reason = "prefix 工具未产出任何可解析指标"
+                    phases = sorted({str(r.get("phase") or "full") for r in rows_g})
+                    rounds_seen = sorted(
+                        {str(r.get("round") or "1") for r in rows_g},
+                        key=lambda x: int(x) if x.isdigit() else 0)
+                    summary = {
+                        "group": g, "input_line": line, "mode": "prefix",
+                        "rounds": len(rounds_seen) or 1,
+                        "phases": phases,
+                        "npu_num": cfg.get("npu_num"),
+                        "summarizer": cfg.get("summarizer"),
+                        "rounds_detail": [
+                            {key: item[key] for key in
+                             ("input_len", "output_len", "data_num", "concurrency",
+                              "request_rate", "prefix_num", "repeat_rate", "seed", "dp",
+                              "test_name")
+                             if item.get(key) is not None}
+                            for item in (cfg.get("rounds") or []) if isinstance(item, dict)
+                        ],
+                    }
+            except Exception as exc:  # noqa: BLE001 - 多组时单组失败不中止其余组
+                if not multi:
+                    raise
+                log("%s 执行失败：%r" % (tag, exc))
+                detail = getattr(exc, "message", str(exc))
+                note("运行失败：%s" % detail)
+                success = False
+                fail_code = CODE_RUNNER_ERROR
+                fail_reason = "组执行异常：%s" % detail
+                summary = {"group": g, "input_line": line, "mode": cfg.get("mode", ""),
+                           "error": detail}
+
+            group_results.append({
+                "group": g, "line": line, "mode": cfg["mode"],
+                "success": success, "metrics_count": group_metrics_count,
+            })
+            if not success:
+                failed_group_errors.append({
+                    "group": g, "line": line, "mode": cfg["mode"],
+                    "code": fail_code, "reason": fail_reason,
+                })
+            group_summaries.append(summary)
     except ParamError as exc:
         return fail(exc.message, CODE_VALIDATION_ERROR, exc.detail)
     except Exception as exc:  # noqa: BLE001 - 兜底：任何异常都要留产物
         log("未预期异常：%r" % exc)
         return fail("Runner 内部错误：%s" % exc, CODE_RUNNER_ERROR, repr(exc))
 
-    # ---- 归一化（§5.9）----
-    duration_ms = int(round((time.time() - started_epoch) * 1000))
-    ctx["duration_ms"] = duration_ms
-    ctx["artifacts"] = _list_artifacts(output_dir)
+    # ---- prefix 根产物聚合（单组也带 group 列/字段，组号 = 输入记录组）----
+    if prefix_sources:
+        root_csv = os.path.join(output_dir, "prefix_bench_result.csv")
+        root_jsonl = os.path.join(output_dir, "prefix_bench_result.jsonl")
+        wrote_csv = _aggregate_prefix_csv(
+            root_csv, [(g, path) for g, path, _j in prefix_sources])
+        _aggregate_prefix_jsonl(
+            root_jsonl, [(g, path) for g, _c, path in prefix_sources])
+        if wrote_csv:
+            log("prefix 结果 CSV：%s" % root_csv)
+        else:
+            log("prefix 结果 CSV 不存在：%s（工具可能未产出任何轮次结果）" % root_csv)
 
-    if cfg["mode"] == "perf":
-        normalized = []
-        for outcome in outcomes:
-            for metric in outcome["metrics"]:
-                labels = {"dataset": outcome["dataset"]}
-                normalized.append((metric, labels, outcome.get("sample_size")))
-        metrics = []
-        seen = set()
-        for metric, labels, sample_size in normalized:
-            key = (metric["name"], metric["statistic"], tuple(sorted(labels.items())))
-            if key in seen:
-                continue
-            seen.add(key)
-            entry = {
-                "name": metric["name"],
-                "value": metric["value"],
-                "unit": metric["unit"],
-                "statistic": metric["statistic"],
-                "labels": labels,
-            }
-            if sample_size:
-                entry["sample_size"] = sample_size
-            metrics.append(entry)
-        _write_perf_csv(output_dir, outcomes)
+    if perf_outcomes_all:
+        _write_perf_csv(output_dir, perf_outcomes_all)
 
-        # 部分数据集失败但仍有指标：不是整轮失败（on_failure: continue），
-        # 但失败清单必须进 notes，否则读者会以为每个数据集都跑成功了。
-        failed = [o for o in outcomes if o["status"] != "succeeded"]
-        if failed and metrics:
-            notes.append("%d/%d 个数据集未出数：%s"
-                         % (len(failed), len(outcomes),
-                            ", ".join(o["dataset"] for o in failed)))
+    # ---- 最终状态裁定：任一组成出数即整体成功；全部失败才 failed ----
+    total = len(configs)
+    succeeded_groups = [r for r in group_results if r["success"]]
+    if succeeded_groups:
+        overall_status = "succeeded"
+        overall_error = {}
+    else:
+        overall_status = "failed"
+        codes = [e["code"] for e in failed_group_errors]
+        if CODE_RUNNER_TIMEOUT in codes:
+            code, message = CODE_RUNNER_TIMEOUT, "执行超时"
+        elif CODE_RUNNER_NONZERO_EXIT in codes:
+            code, message = CODE_RUNNER_NONZERO_EXIT, "执行工具非零退出"
+        elif CODE_RUNNER_ERROR in codes:
+            code, message = CODE_RUNNER_ERROR, "Runner 内部错误"
+        else:
+            code, message = CODE_RESULT_MISSING, "执行完成但没有产出任何可解析的指标"
+        detail = "；".join("第 %d 组（第 %d 行）%s" % (e["group"], e["line"], e["reason"])
+                           for e in failed_group_errors)
+        overall_error = {"code": code, "message": message,
+                         "detail": detail, "retryable": False}
 
-        result = result_mapping.build_result(
-            ctx, cfg, [], notes, status=status, error=error)
-        result["metrics"] = metrics
-        result["workload"] = {
+    if failed_group_errors and multi:
+        notes.append("%d/%d 组未成功出数：%s" % (
+            len(failed_group_errors), total,
+            "、".join("第 %d 组（第 %d 行，%s）" % (e["group"], e["line"], e["mode"])
+                     for e in failed_group_errors)))
+
+    workload = None
+    if multi:
+        modes = [c["mode"] for c in configs]
+        workload = {
+            "model_name": model_name,
+            "target": target.describe(),
+            "mode": modes[0] if len(set(modes)) == 1 else "mixed",
+            "group_count": total,
+            "groups": group_summaries,
+        }
+    elif configs[0]["mode"] == "perf":
+        cfg0 = configs[0]
+        workload = {
             "model_name": model_name,
             "target": target.describe(),
             "mode": "perf",
-            "datasets": cfg["datasets"],
-            "max_out_len": cfg["max_out_len"],
-            "batch_size": cfg["batch_size"],
-            "request_rate": cfg["request_rate"],
-            "num_warmups": cfg["num_warmups"],
-            "num_prompts": cfg["num_prompts"],
-            "summarizer": cfg["summarizer"],
+            "datasets": cfg0["datasets"],
+            "max_out_len": cfg0["max_out_len"],
+            "batch_size": cfg0["batch_size"],
+            "request_rate": cfg0["request_rate"],
+            "num_warmups": cfg0["num_warmups"],
+            "num_prompts": cfg0["num_prompts"],
+            "summarizer": cfg0["summarizer"],
         }
+
+    # ---- 归一化（§5.9）----
+    duration_ms = int(round((time.time() - started_epoch) * 1000))
+    ctx["duration_ms"] = duration_ms
+    _write_result_csv(output_dir, csv_rows)
+    ctx["artifacts"] = _list_artifacts(output_dir)
+
+    cfg0 = configs[0]
+    if multi:
+        result = result_mapping.build_result(
+            ctx, {"mode": workload["mode"]}, [], notes,
+            status=overall_status, error=overall_error,
+            metrics=all_metrics, workload=workload)
+    elif cfg0["mode"] == "perf":
+        result = result_mapping.build_result(
+            ctx, cfg0, [], notes, status=overall_status, error=overall_error,
+            metrics=all_metrics, workload=workload)
     else:
         result = result_mapping.build_result(
-            ctx, cfg, ctx.get("_rows", []), notes, status=status, error=error)
-
-    # ---- 最终状态裁定（唯一出口，避免各处 status 变量互相覆盖）----
-    # 顺序即优先级：显式失败 > 无指标 > build_result 的结论。
-    # 这里曾出过 bug：perf 分支先查 `not metrics and status == "succeeded"`（此时 status
-    # 还是旧值），随后又被 `result["status"] = status if ...` 无条件覆盖回 succeeded，
-    # 导致「37 个指标已出、status 却是 failed」。现在只在这里定一次。
-    if status == "failed":
-        result["status"] = "failed"
-        if not result.get("error"):
-            result["error"] = error or {"code": CODE_RUNNER_NONZERO_EXIT,
-                                        "message": "执行失败", "retryable": False}
-    elif not result.get("metrics"):
-        result["status"] = "failed"
-        result["error"] = {
-            "code": CODE_RESULT_MISSING,
-            "message": "执行完成但没有产出任何可解析的指标",
-            "retryable": False,
-        }
-    else:
+            ctx, cfg0, rows_single_prefix, notes, status=overall_status,
+            error=overall_error, metrics=all_metrics)
+    result["metrics"] = all_metrics
+    if overall_status == "succeeded":
         result["status"] = "succeeded"
         result["error"] = None
-    status = result["status"]
+    else:
+        result["status"] = "failed"
+        result["error"] = overall_error
 
     try:
         path = result_mapping.write_result(output_dir, result)
@@ -1587,13 +1953,120 @@ def main(argv: list) -> int:
         return 1
 
     # ---- 退出码（§5.8）----
-    if status == "failed":
+    if result["status"] == "failed":
         return 1
     return 0
 
 
+def _write_result_csv(output_dir: str, rows: list) -> None:
+    """根目录 result.csv：所有组、两种模式的指标汇总成长表（平台结果页直接预览）。
+
+    列与 result.json 的 metrics 一一对应（同一份已去重指标），额外带组号/输入行号/
+    模式/dataset/round/point/phase/status 这些可读维度。prefix 的输入记录组是
+    labels.group，组内轮次是 labels.round；perf 用 labels.dataset 区分数据集。
+    """
+    path = os.path.join(output_dir, "result.csv")
+    fields = ["group", "input_line", "mode", "dataset", "round", "point", "phase",
+              "metric", "statistic", "value", "unit", "sample_size", "status"]
+    try:
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+    except OSError as exc:
+        log("result.csv 写入失败：%s" % exc)
+
+
+def _aggregate_prefix_csv(target_path: str, sources: list) -> bool:
+    """把各组 prefix_bench_result.csv 聚合成根文件，首列加 ``group``。
+
+    sources: [(组号, csv 路径), ...]。单组时 source 就是 target 本身：先全部读入
+    内存再重写，不会读到自己写了一半的文件。没有可读 source 时不创建文件。
+    """
+    fieldnames = []
+    rows_out = []
+    any_source = False
+    for group, path in sources:
+        if not path or not os.path.isfile(path):
+            continue
+        any_source = True
+        try:
+            with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle)
+                for name in (reader.fieldnames or []):
+                    if name not in fieldnames and name != "group":
+                        fieldnames.append(name)
+                for row in reader:
+                    item = dict(row)
+                    item["group"] = group
+                    rows_out.append(item)
+        except OSError as exc:
+            log("读取 prefix 结果 CSV 失败：%s（%s）" % (path, exc))
+    if not any_source:
+        return False
+    try:
+        with open(target_path, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["group"] + fieldnames,
+                                    extrasaction="ignore")
+            writer.writeheader()
+            for item in rows_out:
+                writer.writerow(item)
+    except OSError as exc:
+        log("写入聚合 prefix 结果 CSV 失败：%s（%s）" % (target_path, exc))
+        return False
+    return True
+
+
+def _aggregate_prefix_jsonl(target_path: str, sources: list) -> bool:
+    """把各组 prefix_bench_result.jsonl 聚合成根文件，每行加 ``group`` 字段。
+
+    单组 source 就是 target 本身：先读入内存再重写。坏行原样保留（并失去 group
+    字段），留给下游 load_rows/排障，不在这里静默吞掉。
+    """
+    lines_out = []
+    any_source = False
+    for group, path in sources:
+        if not path or not os.path.isfile(path):
+            continue
+        any_source = True
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    text = line.strip()
+                    if not text:
+                        continue
+                    try:
+                        obj = json.loads(text)
+                    except json.JSONDecodeError:
+                        lines_out.append(text)
+                        continue
+                    if isinstance(obj, dict):
+                        obj = dict(obj)
+                        obj["group"] = group
+                        lines_out.append(json.dumps(obj, ensure_ascii=False))
+                    else:
+                        lines_out.append(text)
+        except OSError as exc:
+            log("读取 prefix 结果 JSONL 失败：%s（%s）" % (path, exc))
+    if not any_source:
+        return False
+    try:
+        with open(target_path, "w", encoding="utf-8", newline="\n") as handle:
+            for text in lines_out:
+                handle.write(text + "\n")
+    except OSError as exc:
+        log("写入聚合 prefix 结果 JSONL 失败：%s（%s）" % (target_path, exc))
+        return False
+    return True
+
+
+
 def _write_perf_csv(output_dir: str, outcomes: list) -> None:
     """人看/二次处理的宽表：一行 = 数据集 × 指标（statistic）。
+
+    首列 ``group`` 是输入记录组号（1-based；单组也是 1），多组汇总到同一份根
+    ``aisbench_result.csv``，靠 group 列区分。
 
     必须按 ``(metric, statistic)`` 去重，且规则与 result.json 完全一致（先出现的保留）。
     实测踩过：perf 汇总表里的 ``OutputTokenThroughput``（每个 request 的吞吐，均值
@@ -1606,10 +2079,11 @@ def _write_perf_csv(output_dir: str, outcomes: list) -> None:
     try:
         with open(path, "w", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle)
-            writer.writerow(["dataset", "metric", "statistic", "value", "unit", "status"])
+            writer.writerow(["group", "dataset", "metric", "statistic", "value", "unit", "status"])
             for outcome in outcomes:
+                group = outcome.get("group", 1)
                 if not outcome["metrics"]:
-                    writer.writerow([outcome["dataset"], "", "", "", "", outcome["status"]])
+                    writer.writerow([group, outcome["dataset"], "", "", "", "", outcome["status"]])
                     continue
                 seen = set()
                 for metric in outcome["metrics"]:
@@ -1617,19 +2091,10 @@ def _write_perf_csv(output_dir: str, outcomes: list) -> None:
                     if key in seen:
                         continue
                     seen.add(key)
-                    writer.writerow([outcome["dataset"], metric["name"], metric["statistic"],
+                    writer.writerow([group, outcome["dataset"], metric["name"], metric["statistic"],
                                      metric["value"], metric["unit"], outcome["status"]])
     except OSError as exc:
         log("aisbench_result.csv 写入失败：%s" % exc)
-
-
-def _write_prefix_csv_alias(output_dir: str) -> None:
-    """上游 CSV 已由工具直接写在 output_dir，这里只确认存在。"""
-    path = os.path.join(output_dir, "prefix_bench_result.csv")
-    if os.path.exists(path):
-        log("prefix 结果 CSV：%s" % path)
-    else:
-        log("prefix 结果 CSV 不存在：%s（工具可能未产出任何轮次结果）" % path)
 
 
 def _artifact_kind(rel: str) -> str:
@@ -1661,7 +2126,8 @@ def _list_artifacts(output_dir: str) -> list:
       （D-74 的三方校验读的是磁盘文件，目录不算产物）；
     * 含 ``result.json`` 自己 → 平台把它当产物重复索引。
 
-    因此这里只收**普通文件**，排除 result.json 与 logs/ 中间产物，
+    因此这里只收**普通文件**，排除根目录 result.json / result.csv / result.html
+    （平台结果页直接识别它们，再登记进 artifacts 是重复索引）与 logs/ 中间产物，
     并按 acc 的同一套白名单思路限制数量，避免把上千个文件塞进 result.json。
 
     另外要排除工具的**运行时中间物**（实测 prefix 模式的清单里混进了）：
@@ -1677,15 +2143,17 @@ def _list_artifacts(output_dir: str) -> list:
     for dirpath, dirnames, filenames in os.walk(root):
         # 跳过运行时中间目录，别再往下递归
         dirnames[:] = sorted(d for d in dirnames
-                             if d not in (".cwd", "__pycache__", "configs"))
+                             if d not in (".cwd", "__pycache__", "configs", ".datasets"))
         for filename in sorted(filenames):
             path = os.path.join(dirpath, filename)
             rel = os.path.relpath(path, root).replace(os.sep, "/")
-            if rel == "result.json":
+            if rel in ("result.json", "result.csv", "result.html"):
                 continue
             if rel.startswith(".cwd/") or "/configs/" in rel:
                 continue
             if filename == "temp_api.py":
+                continue
+            if not os.path.isfile(path):
                 continue
             try:
                 size = os.path.getsize(path)

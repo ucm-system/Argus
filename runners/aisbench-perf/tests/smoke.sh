@@ -12,6 +12,11 @@
 #   5. prefix 路径：run.sh → run_perf.py → tool/prefix_bench.py → (桩 ais_bench)
 #      + 假服务 /metrics → prefix_bench_result.jsonl → result.json 带命中率指标
 #   6. prefix 无 /metrics：命中率**不出指标**（不是 0%），原因进 notes
+#   7. 超时：run_timeout 到点必须杀进程组并判失败（RUNNER_TIMEOUT）
+#   8. 多行 JSONL（perf）：每行 = 一个独立实验组，参数/目录/日志/CSV 不互相覆盖
+#   9. 多行 JSONL（prefix）：两组独立数据集与产物，labels.group=记录组、
+#      labels.round=组内轮次，跨组同名指标不撞键
+#  10. 混合模式多组：perf + prefix 同一份输入各自独立执行并聚合到 result.json/csv
 #
 # 跑法：bash runners/aisbench-perf/tests/smoke.sh
 # 退出码 0 = 全部通过。
@@ -97,6 +102,16 @@ fi
 STUB_CMD="${STUB_PY} ${STUB_ARG}"
 STUB_FRAGMENT="\"aisbench_cmd\":\"${STUB_CMD}\""
 
+# prefix 用例的 dataset_generator 顶层 import transformers。离线开发机没装真包时，
+# 借用同仓 aisbench-prefix 冒烟里的逐字符假 tokenizer 包把链路跑通（只影响测试进程
+# 的 PYTHONPATH；真镜像/CI 里装了 transformers 就不会走这个分支）。
+if ! "${PYTHON}" -c 'import transformers' >/dev/null 2>&1; then
+  _FAKE_TF_PY="${RUNNER_DIR}/../aisbench-prefix/tests/fakepkgs"
+  if [ -d "${_FAKE_TF_PY}/transformers" ]; then
+    export PYTHONPATH="${_FAKE_TF_PY}${PYTHONPATH:+:${PYTHONPATH}}"
+  fi
+fi
+
 run_runner() {
   # run_runner <输出目录> <参数 jsonl 内容> [env 赋值…]
   # 桩命令在这里统一注入（覆盖调用方可能给的值）：所有用例都跑桩，不碰真 ais_bench。
@@ -129,6 +144,44 @@ with_stub() {
 with_datasets_dir() {
   local json="$1"
   printf '%s,"datasets_dir":"%s"}' "${json%\}}" "${DATASETS_DIR}"
+}
+
+# 多行 JSONL 输入：每行独立注入桩命令与数据集目录（空行/注释行原样保留，交给
+# Runner 自己跳过）。run_runner 只适合单行输入——它的 with_stub 会把整段文本当
+# 一个 JSON 对象改。
+run_runner_multiline() {
+  local out="$1" params="$2"
+  shift 2
+  local pfile="${TMPROOT}/params-multi.$$.jsonl"
+  printf '%s\n' "${params}" > "${pfile}"
+  "${PYTHON}" - "${pfile}" "${STUB_CMD}" "${DATASETS_DIR}" <<'PY'
+import json
+import sys
+
+path, stub, datasets_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+out = []
+with open(path, encoding="utf-8") as handle:
+    for line in handle:
+        text = line.rstrip("\n")
+        stripped = text.strip()
+        if not stripped or stripped.startswith("#"):
+            out.append(text)
+            continue
+        obj = json.loads(stripped)
+        obj.setdefault("aisbench_cmd", stub)
+        obj.setdefault("datasets_dir", datasets_dir)
+        out.append(json.dumps(obj, ensure_ascii=False))
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write("\n".join(out) + "\n")
+PY
+  env -u AG_PARAMS_FILE \
+      AG_OUTPUT_DIR="${out}" \
+      AG_TASK_ID="smoke-task" \
+      AG_ATTEMPT="0" \
+      AG_RUNNER_SEQ="0" \
+      AG_RUNNER_VERSION="0.1.0" \
+      "$@" \
+      bash "${RUNNER_DIR}/run.sh" --params-file "${pfile}"
 }
 
 # =============================================================================
@@ -166,6 +219,12 @@ case "${_image}" in
   *":${_ver}") pass "image tag 与 version 一致（${_ver}）" ;;
   *) fail "image tag '${_image}' 与 version '${_ver}' 不一致" ;;
 esac
+if grep -q "AG_RUNNER_VERSION:-${_ver}" "${RUNNER_DIR}/run.sh" \
+   && grep -q "^RUNNER_VERSION = \"${_ver}\"" "${RUNNER_DIR}/run_perf.py"; then
+  pass "run.sh / run_perf.py 的版本缺省常量与 runner.yaml 一致（${_ver}）"
+else
+  fail "run.sh / run_perf.py 的版本常量没跟 runner.yaml（${_ver}）同步"
+fi
 
 # =============================================================================
 section "1. perf 路径：正常出数"
@@ -501,6 +560,317 @@ if pgrep -f 'stub_aisbench' >/dev/null 2>&1; then
   pkill -f 'stub_aisbench' 2>/dev/null || true
 else
   pass "没有残留的 ais_bench 子进程"
+fi
+
+# =============================================================================
+section "8. 多行 JSONL（perf）：每行一个独立实验组"
+# =============================================================================
+OUT8="${TMPROOT}/out-multiline-perf"
+mkdir -p "${OUT8}"
+run_runner_multiline "${OUT8}" \
+'{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str"],"batch_size":8,"max_out_len":128,"no_stream":true}
+# 注释行不产生实验组（行号仍按原文件 1-based）
+{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str"],"batch_size":32,"max_out_len":256,"no_stream":true}' \
+  AG_SERVED_URL="http://10.0.0.5:8000" \
+  AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
+  AG_MODEL_PATH="${MODEL_PATH}" \
+  PYTHON="${PYTHON}" \
+  >"${TMPROOT}/perf8.log" 2>&1
+RC8=$?
+[ "${RC8}" -eq 0 ] && pass "退出码 0" || fail "退出码 ${RC8}（期望 0），见 ${TMPROOT}/perf8.log"
+
+# 每组有自己的模型配置（batch_size / max_out_len 不同，不能后行覆盖前行）
+CFG8_1="$(find "${OUT8}/perf_out/g1" -path '*models/vllm_api_stream_chat.py' 2>/dev/null | head -1)"
+CFG8_2="$(find "${OUT8}/perf_out/g2" -path '*models/vllm_api_stream_chat.py' 2>/dev/null | head -1)"
+if [ -n "${CFG8_1}" ] && grep -q 'max_out_len=128' "${CFG8_1}" && grep -q 'batch_size=8' "${CFG8_1}"; then
+  pass "组 1 模型配置用组 1 的 batch_size=8 / max_out_len=128"
+else
+  fail "组 1 模型配置不对：${CFG8_1}"
+fi
+if [ -n "${CFG8_2}" ] && grep -q 'max_out_len=256' "${CFG8_2}" && grep -q 'batch_size=32' "${CFG8_2}"; then
+  pass "组 2 模型配置用组 2 的 batch_size=32 / max_out_len=256（未被组 1 覆盖）"
+else
+  fail "组 2 模型配置不对：${CFG8_2}"
+fi
+if [ -f "${OUT8}/logs/g1/perf_ds01_gsm8k_gen_0_shot_cot_str.log" ] \
+   && [ -f "${OUT8}/logs/g2/perf_ds01_gsm8k_gen_0_shot_cot_str.log" ]; then
+  pass "两组日志分目录落盘（logs/g1、logs/g2）"
+else
+  fail "多组日志没有按组隔离"
+fi
+if [ -f "${OUT8}/perf_out/g1/ds01_gsm8k_gen_0_shot_cot_str/aisbench_args.phase.json" ] \
+   && [ -f "${OUT8}/perf_out/g2/ds01_gsm8k_gen_0_shot_cot_str/aisbench_args.phase.json" ]; then
+  pass "两组 ais_bench 都实际执行（各自 work_dir 里有参数留档）"
+else
+  fail "有一组没有实际执行（缺 aisbench_args）"
+fi
+
+if [ -f "${OUT8}/result.json" ]; then
+  "${PYTHON}" - "${OUT8}" <<'PY'
+import csv
+import json
+import os
+import sys
+
+out = sys.argv[1]
+problems = []
+r = json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+if r.get("status") != "succeeded":
+    problems.append("status=%r" % r.get("status"))
+metrics = r.get("metrics", [])
+keys = [(m["name"], m["statistic"], tuple(sorted(m["labels"].items()))) for m in metrics]
+if len(keys) != len(set(keys)):
+    problems.append("labels 组合重复")
+groups = {m["labels"].get("group") for m in metrics}
+if groups != {1, 2}:
+    problems.append("metrics 的 labels.group 不是 {1,2}：%r" % groups)
+if not all(isinstance(m["labels"].get("group"), int) for m in metrics):
+    problems.append("labels.group 不是整数")
+if not all(m["labels"].get("dataset") == "gsm8k_gen_0_shot_cot_str" for m in metrics):
+    problems.append("dataset label 丢失/变化")
+for g in (1, 2):
+    gm = [m for m in metrics if m["labels"].get("group") == g]
+    names = {m["name"] for m in gm}
+    for want in ("ttft", "tpot", "output_throughput"):
+        if want not in names:
+            problems.append("组 %d 缺指标 %s" % (g, want))
+if sum(1 for m in metrics if m["name"] == "output_throughput") < 2:
+    problems.append("两组同名 output_throughput 被去重吞掉了")
+wl = r.get("workload") or {}
+if wl.get("group_count") != 2 or len(wl.get("groups") or []) != 2:
+    problems.append("workload 缺 group_count/groups 摘要：%r" % wl)
+
+def read_csv(name):
+    path = os.path.join(out, name)
+    if not os.path.isfile(path):
+        problems.append("缺 %s" % name)
+        return [], []
+    with open(path, encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        return reader.fieldnames or [], list(reader)
+
+fields, perf_rows = read_csv("aisbench_result.csv")
+if not fields or fields[0] != "group":
+    problems.append("aisbench_result.csv 缺首列 group：%r" % fields)
+if {row.get("group") for row in perf_rows} != {"1", "2"}:
+    problems.append("aisbench_result.csv 组号不是 1/2：%r" % {row.get("group") for row in perf_rows})
+fields, result_rows = read_csv("result.csv")
+if not fields or fields[0] != "group":
+    problems.append("result.csv 缺首列 group：%r" % fields)
+if {row.get("group") for row in result_rows} != {"1", "2"}:
+    problems.append("result.csv 组号不是 1/2")
+if any(row.get("mode") != "perf" for row in result_rows):
+    problems.append("result.csv mode 列不是 perf")
+if any(not row.get("dataset") for row in result_rows):
+    problems.append("result.csv dataset 列缺失")
+for g in ("1", "2"):
+    if not any(row.get("group") == g and row.get("metric") == "ttft" for row in result_rows):
+        problems.append("result.csv 组 %s 缺 ttft 行" % g)
+print("\n".join("  \033[31mFAIL\033[0m " + p for p in problems) if problems else
+      "  \033[32mPASS\033[0m 两组指标都在（labels.group=1/2）、CSV 带 group 列、无覆盖")
+sys.exit(1 if problems else 0)
+PY
+  [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
+else
+  fail "多行 perf 没写 result.json"
+fi
+
+# =============================================================================
+section "9. 多行 JSONL（prefix）：两组独立数据集/产物，group 与 round 不冲突"
+# =============================================================================
+OUT9="${TMPROOT}/out-multiline-prefix"
+mkdir -p "${OUT9}"
+run_runner_multiline "${OUT9}" \
+'{"mode":"prefix","rounds":[{"input_len":256,"output_len":32,"data_num":4,"concurrency":2,"repeat_rate":0.5,"seed":7}],"no_stream":true}
+{"mode":"prefix","rounds":[{"input_len":320,"output_len":32,"data_num":4,"concurrency":2,"repeat_rate":0.5,"seed":11}],"no_stream":true}' \
+  AG_SERVED_URL="http://127.0.0.1:${PORT}" \
+  AG_SERVED_MODEL_NAME="mock-model" \
+  AG_MODEL_PATH="${MODEL_PATH}" \
+  PYTHON="${PYTHON}" \
+  >"${TMPROOT}/prefix9.log" 2>&1
+RC9=$?
+[ "${RC9}" -eq 0 ] && pass "退出码 0" || fail "退出码 ${RC9}（期望 0），见 ${TMPROOT}/prefix9.log"
+
+if [ -d "${OUT9}/prefix_out/g1/datasets" ] && [ -n "$(ls -A "${OUT9}/prefix_out/g1/datasets" 2>/dev/null)" ] \
+   && [ -d "${OUT9}/prefix_out/g2/datasets" ] && [ -n "$(ls -A "${OUT9}/prefix_out/g2/datasets" 2>/dev/null)" ]; then
+  pass "两组各自生成自己的数据集（prefix_out/g1/datasets、g2/datasets）"
+else
+  fail "多组 prefix 数据集没有按组隔离"
+fi
+if [ -f "${OUT9}/logs/g1/prefix.log" ] && [ -f "${OUT9}/logs/g2/prefix.log" ]; then
+  pass "两组 prefix 日志分目录落盘（logs/g1、logs/g2）"
+else
+  fail "多组 prefix 日志没有按组隔离"
+fi
+if [ -s "${OUT9}/prefix_out/g1/prefix_bench_result.jsonl" ] \
+   && [ -s "${OUT9}/prefix_out/g2/prefix_bench_result.jsonl" ]; then
+  pass "两组 prefix 工具各自产出 prefix_bench_result.jsonl"
+else
+  fail "有一组 prefix 工具没产出结果 JSONL"
+fi
+
+if [ -f "${OUT9}/result.json" ]; then
+  "${PYTHON}" - "${OUT9}" <<'PY'
+import csv
+import json
+import os
+import sys
+
+out = sys.argv[1]
+problems = []
+r = json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+if r.get("status") != "succeeded":
+    problems.append("status=%r" % r.get("status"))
+metrics = r.get("metrics", [])
+keys = [(m["name"], m["statistic"], tuple(sorted(m["labels"].items()))) for m in metrics]
+if len(keys) != len(set(keys)):
+    problems.append("labels 组合重复")
+groups = {m["labels"].get("group") for m in metrics}
+if groups != {1, 2}:
+    problems.append("labels.group 不是 {1,2} 整数：%r" % groups)
+if not all(isinstance(m["labels"].get("group"), int) for m in metrics):
+    problems.append("labels.group 不是整数")
+if not all("round" in m["labels"] for m in metrics):
+    problems.append("labels 缺 round（组内轮次）")
+if {m["labels"].get("round") for m in metrics} != {"1"}:
+    problems.append("labels.round 不是组内轮次 1：%r" % {m["labels"].get("round") for m in metrics})
+if not all(m["labels"].get("point") for m in metrics):
+    problems.append("labels.point 丢失")
+for g in (1, 2):
+    names = {m["name"] for m in metrics if m["labels"].get("group") == g}
+    for want in ("ttft", "prefix_cache_hit_rate"):
+        if want not in names:
+            problems.append("组 %d 缺指标 %s" % (g, want))
+if sum(1 for m in metrics if m["name"] == "prefix_cache_hit_rate") < 2:
+    problems.append("两组同名命中率指标被去重吞掉了")
+wl = r.get("workload") or {}
+if wl.get("group_count") != 2 or len(wl.get("groups") or []) != 2:
+    problems.append("workload 缺 group_count/groups 摘要")
+if wl.get("mode") != "prefix":
+    problems.append("workload.mode=%r" % wl.get("mode"))
+
+# 根 prefix_bench_result.jsonl 每行带输入记录组号（不能和 round 混为一谈）
+jsonl_groups = set()
+rounds = set()
+with open(os.path.join(out, "prefix_bench_result.jsonl"), encoding="utf-8") as handle:
+    for line in handle:
+        line = line.strip()
+        if not line:
+            continue
+        item = json.loads(line)
+        jsonl_groups.add(item.get("group"))
+        rounds.add(str(item.get("round")))
+if jsonl_groups != {1, 2}:
+    problems.append("根 prefix_bench_result.jsonl 的 group 不是 {1,2}：%r" % jsonl_groups)
+if rounds != {"1"}:
+    problems.append("根 prefix_bench_result.jsonl 的 round 被覆盖/混淆：%r" % rounds)
+
+with open(os.path.join(out, "prefix_bench_result.csv"), encoding="utf-8", newline="") as handle:
+    reader = csv.DictReader(handle)
+    fields = reader.fieldnames or []
+    rows = list(reader)
+if not fields or fields[0] != "group":
+    problems.append("prefix_bench_result.csv 缺首列 group：%r" % fields)
+if {row.get("group") for row in rows} != {"1", "2"}:
+    problems.append("prefix_bench_result.csv 组号不是 1/2")
+
+with open(os.path.join(out, "result.csv"), encoding="utf-8", newline="") as handle:
+    reader = csv.DictReader(handle)
+    fields = reader.fieldnames or []
+    rows = list(reader)
+if not fields or fields[0] != "group":
+    problems.append("result.csv 缺首列 group：%r" % fields)
+if {row.get("group") for row in rows} != {"1", "2"}:
+    problems.append("result.csv 组号不是 1/2")
+if any(row.get("mode") != "prefix" for row in rows):
+    problems.append("result.csv mode 列不是 prefix")
+if not all(row.get("round") and row.get("point") and row.get("phase") for row in rows):
+    problems.append("result.csv 缺 round/point/phase 可读维度")
+print("\n".join("  \033[31mFAIL\033[0m " + p for p in problems) if problems else
+      "  \033[32mPASS\033[0m 两组 prefix 指标都在、labels.group=记录组、labels.round=组内轮次、CSV 带 group 列")
+sys.exit(1 if problems else 0)
+PY
+  [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
+else
+  fail "多行 prefix 没写 result.json"
+fi
+
+# =============================================================================
+section "10. 混合模式多组：perf + prefix 各自独立执行并聚合"
+# =============================================================================
+OUT10="${TMPROOT}/out-multiline-mixed"
+mkdir -p "${OUT10}"
+run_runner_multiline "${OUT10}" \
+'{"mode":"perf","datasets":["gsm8k_gen_0_shot_cot_str"],"batch_size":16,"max_out_len":192,"no_stream":true}
+{"mode":"prefix","rounds":[{"input_len":256,"output_len":32,"data_num":4,"concurrency":2,"repeat_rate":0.5,"seed":13}],"no_stream":true}' \
+  AG_SERVED_URL="http://127.0.0.1:${PORT}" \
+  AG_SERVED_MODEL_NAME="mock-model" \
+  AG_MODEL_PATH="${MODEL_PATH}" \
+  PYTHON="${PYTHON}" \
+  >"${TMPROOT}/mixed10.log" 2>&1
+RC10=$?
+[ "${RC10}" -eq 0 ] && pass "退出码 0" || fail "退出码 ${RC10}（期望 0），见 ${TMPROOT}/mixed10.log"
+if [ -d "${OUT10}/perf_out/g1" ] && [ -d "${OUT10}/prefix_out/g2" ] \
+   && [ ! -d "${OUT10}/perf_out/g2" ] && [ ! -d "${OUT10}/prefix_out/g1" ]; then
+  pass "组 1 只落 perf_out/g1，组 2 只落 prefix_out/g2"
+else
+  fail "混合模式多组的产物目录不对"
+fi
+if [ -f "${OUT10}/result.json" ]; then
+  "${PYTHON}" - "${OUT10}" <<'PY'
+import csv
+import json
+import os
+import sys
+
+out = sys.argv[1]
+problems = []
+r = json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+if r.get("status") != "succeeded":
+    problems.append("status=%r" % r.get("status"))
+metrics = r.get("metrics", [])
+keys = [(m["name"], m["statistic"], tuple(sorted(m["labels"].items()))) for m in metrics]
+if len(keys) != len(set(keys)):
+    problems.append("labels 组合重复")
+groups = {m["labels"].get("group") for m in metrics}
+if groups != {1, 2}:
+    problems.append("labels.group 不是 {1,2}：%r" % groups)
+perf_metrics = [m for m in metrics if m["labels"].get("group") == 1]
+prefix_metrics = [m for m in metrics if m["labels"].get("group") == 2]
+if not any(m["name"] == "ttft" and m["labels"].get("dataset") for m in perf_metrics):
+    problems.append("组 1 缺 perf 指标")
+if not any(m["name"] == "prefix_cache_hit_rate" and "round" in m["labels"] for m in prefix_metrics):
+    problems.append("组 2 缺 prefix 指标")
+if any("dataset" in m["labels"] for m in prefix_metrics):
+    problems.append("组 2 的 prefix 指标混入了 dataset 维度")
+wl = r.get("workload") or {}
+if wl.get("mode") != "mixed" or wl.get("group_count") != 2:
+    problems.append("workload 混合摘要不对：%r" % {k: wl.get(k) for k in ("mode", "group_count")})
+modes = [g.get("mode") for g in (wl.get("groups") or [])]
+if modes != ["perf", "prefix"]:
+    problems.append("workload.groups 模式列表不对：%r" % modes)
+
+with open(os.path.join(out, "result.csv"), encoding="utf-8", newline="") as handle:
+    rows = list(csv.DictReader(handle))
+if {row.get("group") for row in rows} != {"1", "2"}:
+    problems.append("result.csv 组号不是 1/2")
+if {row.get("mode") for row in rows} != {"perf", "prefix"}:
+    problems.append("result.csv mode 列不是 perf+prefix")
+with open(os.path.join(out, "aisbench_result.csv"), encoding="utf-8", newline="") as handle:
+    perf_csv = list(csv.DictReader(handle))
+if {row.get("group") for row in perf_csv} != {"1"}:
+    problems.append("aisbench_result.csv 混入了非 perf 组：%r" % {row.get("group") for row in perf_csv})
+with open(os.path.join(out, "prefix_bench_result.csv"), encoding="utf-8", newline="") as handle:
+    prefix_csv = list(csv.DictReader(handle))
+if {row.get("group") for row in prefix_csv} != {"2"}:
+    problems.append("prefix_bench_result.csv 混入了非 prefix 组：%r" % {row.get("group") for row in prefix_csv})
+print("\n".join("  \033[31mFAIL\033[0m " + p for p in problems) if problems else
+      "  \033[32mPASS\033[0m perf+prefix 混合两组各自执行，result.json/result.csv 聚合正确")
+sys.exit(1 if problems else 0)
+PY
+  [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
+else
+  fail "混合模式多组没写 result.json"
 fi
 
 printf '\n'

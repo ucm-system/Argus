@@ -34,6 +34,7 @@ func TestRecordRunnerRoundTrip(t *testing.T) {
 	rec.Spec.Entry = []string{"/runner/run.sh"}
 	rec.Spec.Exports = []string{"ACC_SCORE"}
 	rec.Spec.InputView = domain.InputViewUCStackV3
+	rec.Spec.InputCardinality = domain.InputCardinalitySingle
 	rec.Spec.Resources.CPU = "1"
 	rec.Spec.Resources.Memory = "256Mi"
 	rec.Spec.Env = mustEnvDecl()
@@ -56,6 +57,10 @@ func TestRecordRunnerRoundTrip(t *testing.T) {
 	// D-90：input_view 两个方向都要映射（K8s 字段就是漏映射的先例）。
 	if back.Spec.InputView != rec.Spec.InputView {
 		t.Fatalf("InputView 丢失: got %q want %q", back.Spec.InputView, rec.Spec.InputView)
+	}
+	if back.Spec.InputCardinality != rec.Spec.InputCardinality {
+		t.Fatalf("InputCardinality 丢失: got %q want %q",
+			back.Spec.InputCardinality, rec.Spec.InputCardinality)
 	}
 	if rec.Spec.Env["AG_TOKEN"].Required != back.Spec.Env["AG_TOKEN"].Required {
 		t.Fatalf("Env 声明丢失: %+v", back.Spec.Env)

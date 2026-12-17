@@ -1,0 +1,18 @@
+{
+  "argv": [
+    "bash",
+    "/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-perf/run.sh",
+    "--params-file",
+    "/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/docs/acceptance/2026-12-17-runner-multiline-e2e/evidence/aisbench-perf/multi-perf/params.jsonl"
+  ],
+  "env": {
+    "AG_OUTPUT_DIR": "/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/docs/acceptance/2026-12-17-runner-multiline-e2e/evidence/aisbench-perf/multi-perf/out",
+    "AG_TASK_ID": "acceptance-aisbench-perf-multi-perf",
+    "AG_ATTEMPT": "1",
+    "AG_RUNNER_SEQ": "1",
+    "AG_SERVED_URL": "http://127.0.0.1:18099",
+    "AG_SERVED_MODEL_NAME": "mock-model",
+    "AG_MODEL_PATH": "/tmp/argus-runner-e2e-7hnkpjtb/perf/model",
+    "PYTHONPATH": "/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-prefix/tests/fakepkgs"
+  }
+}

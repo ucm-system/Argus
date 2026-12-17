@@ -2,6 +2,13 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.0.8（2026-12-17）
+
+- `runner.yaml` 新增顶层 `input_cardinality: single`：仅接受单条 JSON 对象（一条非空记录）；出现多条有效记录时，平台在提交期拒绝，独立运行时报参数错误。
+- `run.sh` 新增输入预检（在任何 Genet 调用前）：支持 `--params-file` > `$AG_PARAMS_FILE` > `/workspace/input/params.jsonl`；逐行扫描，跳过空白行与 `#` 开头的注释行（注释行前允许空白，行号按原文件 1-based）。出现第二条有效记录时以退出码 2 结束，日志带 `VALIDATION_ERROR`、第二条记录的行号与「仅接受单条记录（input_cardinality: single）」，不发起 DELETE/GET 请求。空输入与单条记录行为不变（本 Runner 无业务参数，不写 result.json / deploy-state.json，失败产物为 `logs/clean.log`）。
+- `tests/run_tests.sh` 新增多行拒绝（断言退出码 2、行号、日志与零 Genet 请求）及空白/注释混合单条记录通过用例。
+- 内容发生变化，`version` 与 `image` tag 同步从 1.0.7 升到 1.0.8；新镜像需由下一次 Runner 发布流水线构建。
+
 ## 1.0.7（2026-12-16）
 
 - `runner.yaml`：`description` 精简为面向使用者的用途、输入、产物与限制说明；检查并清理参数/环境变量说明中的内部编号与开发变更口吻。历史版本说明原样保留在本文件下方。

@@ -11,7 +11,8 @@
 #
 # 调用形态（§5.3）：业务输入只走输入文件；平台执行 entry 时 argv 恒空。
 #   输入文件读取优先级：--params-file <path> > $AG_PARAMS_FILE > /workspace/input/params.jsonl
-#   JSONL 逐行解析，每行必须是一个 JSON 对象；本 Runner 的参数示例（单行）：
+#   JSONL 逐行解析，每行必须是一个 JSON 对象且是一条独立记录（逐组执行、按组聚合结果）；
+#   本 Runner 的参数示例（单行即单组）：
 #     {"concurrency":8,"benchmark_duration_seconds":1800,
 #      "public_dataset":"semianalysis_cc_traces_weka_062126","random_seed":42}
 #   公共参数走环境变量（§5.4.1）：AG_SERVED_URL / AG_SERVED_MODEL_NAME。
@@ -23,10 +24,10 @@
 # 运行元信息走环境变量：AG_TASK_ID / AG_ATTEMPT / AG_RUNNER_SEQ（缺省 local / 1 / 1，§5.10）。
 #
 # 产物写到 $AG_OUTPUT_DIR（默认 /workspace/output）：
-#   result.json（本 Runner 产物，D-74 三选一里选 result.json）
-#   agentx/（agentx 原生产物：profile_export_aiperf.json/.csv、profile_export.jsonl、
+#   result.json（本 Runner 产物，D-74 三选一里选 result.json）、result.csv（按组汇总）
+#   agentx/（agentx 原生产物；多记录时按组放 agentx/g<N>/：profile_export_aiperf.json/.csv、profile_export.jsonl、
 #           profile_export_aiperf_timeslices.*、profile_export_console.txt、server_metrics_export.*）
-#   logs/runner.log（本 Runner 日志）、logs/agentx.log（agentx 全量输出）
+#   logs/runner.log（本 Runner 日志）、logs/agentx.log（单记录）/logs/agentx-g<N>.log（多记录）
 #   raw/（诊断用文本）
 #
 # 退出码（§5.8，与 result.json.status 一致）：0 成功；1 业务失败；2 参数/输入错误。
@@ -34,7 +35,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="1.0.0"
+VERSION="1.0.23"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 
 # 平台只把 /workspace/output 与 /tmp 开着写（execution §3.3）；产物目录建不出来就无从产出结果。

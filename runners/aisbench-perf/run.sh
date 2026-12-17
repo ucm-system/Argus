@@ -17,15 +17,19 @@
 #   prefix → tool/prefix_bench.py（vendored 上游，本地改动见 tool/VENDORED.md）
 #   两者产物都由 result_mapping.py 归一化到 result.json
 #
+# 输入语义（JSONL）：每个非空、非 # 注释行 = 一个独立实验组（行号按原文件 1-based）。
+# 每条记录独立套默认值/校验，mode 可为 perf 或 prefix（--mode 覆盖所有组）；多组可混合。
+# 多组时每组产物隔离到 perf_out/g<N>/、prefix_out/g<N>/、logs/g<N>/；单组沿用旧路径。
+#
 # 产物（写 $AG_OUTPUT_DIR）：
-#   result.json              平台长表（附录 A schema 2.0）
-#   aisbench_result.csv      perf 路径：宽表（一行 = 数据集 × 指标）
-#   prefix_bench_result.csv  prefix 路径：上游原样（一行 = 轮次 × 阶段）
-#   prefix_bench_result.jsonl prefix 路径：上游原样（result.json 的源数据）
-#   logs/perf.log            本 Runner + 每个数据集的完整输出
-#   logs/prefix.log          prefix 路径完整输出
-#   perf_out/                perf 路径：每个数据集一份 ais_bench 产物目录
-#   prefix_out/              prefix 路径：数据集、ais_bench 输出、归档日志
+#   result.json              平台长表（附录 A schema 2.0），metrics 带 labels.group（记录组号）
+#   result.csv               所有组/模式的指标汇总长表（group, mode, dataset/round/point/phase, metric, ...）
+#   aisbench_result.csv      perf：宽表（一行 = 组 × 数据集 × 指标，带 group 列）
+#   prefix_bench_result.csv  prefix：上游宽表聚合（一行 = 组 × 轮次 × 阶段，带 group 列）
+#   prefix_bench_result.jsonl prefix：上游 JSONL 聚合（每行带 group 字段；轮次仍在 round）
+#   logs/perf_ds*.log、logs/prefix.log   单组日志；多组在 logs/g<N>/ 下
+#   perf_out/                perf：每个数据集一份 ais_bench 产物目录（多组在 perf_out/g<N>/）
+#   prefix_out/              prefix：数据集、ais_bench 输出、工作树（多组在 prefix_out/g<N>/）
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要让结果归一化把 result.json 写出来（§5.9）
 
@@ -43,7 +47,7 @@ mkdir -p "${OUT}/logs" 2>/dev/null || {
 }
 
 # 版本由镜像构建期注入（AG_RUNNER_VERSION），缺省值与 runner.yaml.version 保持一致。
-export AG_RUNNER_VERSION="${AG_RUNNER_VERSION:-3.0.1}"
+export AG_RUNNER_VERSION="${AG_RUNNER_VERSION:-3.0.2}"
 
 if [ ! -f "${DRIVER}" ]; then
   echo "[aisbench-perf] 驱动脚本缺失：${DRIVER}（镜像损坏或 RUNNER_DIR 指错）" >&2

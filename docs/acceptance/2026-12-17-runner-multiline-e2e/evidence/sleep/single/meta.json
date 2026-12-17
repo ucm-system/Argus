@@ -1,0 +1,44 @@
+{
+  "runner": "sleep",
+  "case": "single",
+  "description": "单条 duration_seconds=1：真实等待 1s，workload 单组摘要",
+  "input": "{\"duration_seconds\":1}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0 / status=succeeded",
+      "ok": true,
+      "detail": "(0, 'succeeded')"
+    },
+    {
+      "name": "实际等待约 1s",
+      "ok": true,
+      "detail": "1.041"
+    },
+    {
+      "name": "workload duration_seconds=1、group_count=1、groups 正确",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 1.041
+  },
+  "result_summary": {
+    "status": "succeeded",
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 0,
+    "metric_groups": [],
+    "metric_names": [],
+    "notes": "sleep-only runner：无业务指标（D-74 最小 result.json）",
+    "workload_keys": [
+      "duration_seconds",
+      "group_count",
+      "groups"
+    ]
+  },
+  "deploy_state": null
+}

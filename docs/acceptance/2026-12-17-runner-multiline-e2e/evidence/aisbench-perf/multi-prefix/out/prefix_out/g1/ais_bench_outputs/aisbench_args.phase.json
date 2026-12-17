@@ -1,0 +1,11 @@
+{
+  "models": "vllm_api_chat_temp",
+  "datasets": "gsm8k_gen_0_shot_cot_str_perf",
+  "mode": "perf",
+  "summarizer": "default_perf",
+  "config_dir": "/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/docs/acceptance/2026-12-17-runner-multiline-e2e/evidence/aisbench-perf/multi-prefix/out/prefix_out/g1/work/ais_bench/benchmark/configs",
+  "work_dir": "/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/docs/acceptance/2026-12-17-runner-multiline-e2e/evidence/aisbench-perf/multi-prefix/out/prefix_out/g1/ais_bench_outputs",
+  "num_warmups": "0",
+  "num_prompts": null,
+  "phase": "phase"
+}

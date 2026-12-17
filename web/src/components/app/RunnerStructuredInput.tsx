@@ -29,7 +29,8 @@ import {
 import { cn } from '@/lib/utils'
 
 /**
- * 通用 Runner JSONL 结构化视图：多记录共用一个 input 原文，平台不增加任何提交字段。
+ * 通用 Runner JSONL 结构化视图：共用一个 input 原文，平台不增加任何提交字段。
+ * `allowMultiple=false`（input_cardinality: single）时只隐藏新增记录入口，已有多条记录仍原样展示/可删除。
  * 现有 RunnerParamForm 仍服务 deploy 的单行特化表单；这里不复用其“只读首行”的序列化状态。
  */
 export function RunnerStructuredInput({
@@ -43,6 +44,7 @@ export function RunnerStructuredInput({
   testId = 'runner-structured-input',
   layout = 'compact',
   onInvalidValue,
+  allowMultiple = true,
 }: {
   value: string
   onChange: (next: string) => void
@@ -56,6 +58,8 @@ export function RunnerStructuredInput({
   layout?: 'compact' | 'table'
   /** 外部填入/粘贴产生非法原文时退回源码模式，绝不用空表单覆盖它。 */
   onInvalidValue: () => void
+  /** 是否允许新增记录（默认 true）；false = 单条 Runner，不提供新增入口，已有记录不静默删除。 */
+  allowMultiple?: boolean
 }) {
   const [document, setDocument] = useState<JsonlDocument>(() => {
     const parsed = parseJsonlDocument(value)
@@ -173,6 +177,7 @@ export function RunnerStructuredInput({
     issues.find((issue) => issue.line === jsonlRecordLine(document, record.id) && issue.field === param.name)
 
   const addRecord = () => {
+    if (!allowMultiple) return
     const next = addJsonlRecord(document)
     commit(next.document, next.id)
   }
@@ -311,31 +316,52 @@ export function RunnerStructuredInput({
 
       <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-3 py-1.5">
         {layout === 'compact' ? (
-          <Select
-            aria-label={`${ariaLabel} 记录`}
-            data-testid={`${testId}-record`}
-            value={selected.id}
-            onChange={(event) => setSelectedId(event.target.value)}
-            className="w-auto min-w-36 flex-1 sm:flex-none"
-          >
-            {records.map((record, index) => (
-              <option key={record.id} value={record.id}>
-                记录 {index + 1} · 第 {jsonlRecordLine(document, record.id)} 行
-              </option>
-            ))}
-          </Select>
+          <>
+            <Select
+              aria-label={`${ariaLabel} 记录`}
+              data-testid={`${testId}-record`}
+              value={selected.id}
+              onChange={(event) => setSelectedId(event.target.value)}
+              className="w-auto min-w-36 flex-1 sm:flex-none"
+            >
+              {records.map((record, index) => (
+                <option key={record.id} value={record.id}>
+                  记录 {index + 1} · 第 {jsonlRecordLine(document, record.id)} 行
+                </option>
+              ))}
+            </Select>
+            {!allowMultiple && records.length > 1 ? (
+              <span data-testid={`${testId}-cardinality-hint`} className="text-2xs text-danger-text">
+                单条 Runner 仅接受 1 条记录，当前 {records.length} 条，请删除多余记录
+              </span>
+            ) : null}
+          </>
         ) : (
-          <span className="text-xs font-medium text-fg-2">共 {records.length} 组数据 · 每组一行</span>
+          <span
+            data-testid={!allowMultiple && records.length > 1 ? `${testId}-cardinality-hint` : undefined}
+            className={cn(
+              'text-xs font-medium',
+              !allowMultiple && records.length > 1 ? 'text-danger-text' : 'text-fg-2',
+            )}
+          >
+            {allowMultiple
+              ? `共 ${records.length} 组数据 · 每组一行`
+              : records.length > 1
+                ? `单条 Runner 仅接受 1 条记录，当前 ${records.length} 条，请删除多余记录`
+                : '单条记录'}
+          </span>
         )}
-        <Button
-          size="sm"
-          variant="ghost"
-          icon={<Plus aria-hidden />}
-          data-testid={`${testId}-add-record`}
-          onClick={addRecord}
-        >
-          添加记录
-        </Button>
+        {allowMultiple ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<Plus aria-hidden />}
+            data-testid={`${testId}-add-record`}
+            onClick={addRecord}
+          >
+            添加记录
+          </Button>
+        ) : null}
         {layout === 'compact' ? (
           <Button
             size="sm"
@@ -485,7 +511,9 @@ export function RunnerStructuredInput({
             <pre className="mt-2 overflow-auto whitespace-pre-wrap break-all font-mono text-xs leading-[20px] text-fg-2">
               {stringifyLosslessJson(Object.fromEntries(extras), null, 2)}
             </pre>
-            <p className="mt-1 text-fg-3">切换字段不会删除这些值；如需修改请使用原始 JSONL。</p>
+            <p className="mt-1 text-fg-3">
+              切换字段不会删除这些值；如需修改请使用原始 {allowMultiple ? 'JSONL' : 'JSON'}。
+            </p>
           </details>
         ) : null}
       </div>

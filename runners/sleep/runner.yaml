@@ -1,10 +1,10 @@
 name: sleep
-version: 1.0.1
+version: 1.0.2
 display_name: 定时等待（空跑）
 description: |
-  空跑（test）Runner：不访问任何服务，等待 `duration_seconds` 秒后成功。可用于占位、验证任务状态机、超时/取消链路、Runner 串行编排，或在有副作用的 Runner 之间拉开时间间隔。
+  空跑（test）Runner：不访问任何服务，等待输入中各组 `duration_seconds` 之和后成功。可用于占位、验证任务状态机、超时/取消链路、Runner 串行编排，或在有副作用的 Runner 之间拉开时间间隔。
 
-  输入为 JSONL，可省略 `duration_seconds`（默认 0 = 立即成功）；例如 `{"duration_seconds":60}`。最长等待受 Task 的 `timeout_seconds` 限制。产物为 `result.json`（不含业务指标）与日志。
+  输入为 JSONL：每个非空行是一条独立记录，空白行与以 `#` 开头的注释行会被跳过。每条记录的 `duration_seconds` 可省略（默认 0 = 立即成功），例如 `{"duration_seconds":60}`；多条记录按出现顺序累计等待，每条记录独立套用默认值并校验，全部记录合法后才开始等待，任意一条非法都会立即报错且不等待。最长等待受 Task 的 `timeout_seconds` 限制。产物为 `result.json`（不含业务指标，含总时长与分组摘要）与日志。
 
 role: test
 on_failure: continue        # 空跑失败（参数错）不影响后续 runner；由平台 Task 超时兜底
@@ -14,7 +14,7 @@ input_format: jsonl
 
 # 镜像由 CI 构建产出（build/Dockerfile；runner.yml 按 runner.yaml.version 打 tag）。
 # 平台不 build（§6.2）；镜像引用形态不限，tag/digest 都行（§5.6）。
-image: ghcr.io/ucm-system/argus-runner-sleep:1.0.1
+image: ghcr.io/ucm-system/argus-runner-sleep:1.0.2
 
 resources:
   cpu: "10m"                # 纯 sleep：不给算力就是最大的友好
@@ -37,6 +37,6 @@ parameters:
     required: false
     default: 0
     description: |
-      等待时长（秒），0 = 立即成功（空输入合法，使用缺省值）。最长等待受平台 Task 的 timeout_seconds 限制，本 Runner 不另设上限。
+      每条记录的等待时长（秒），0 = 立即成功（可省略，使用缺省值）。多条记录按顺序累计等待；全部记录先校验，任意一条非法则不等待。最长等待受平台 Task 的 timeout_seconds 限制，本 Runner 不另设上限。
 # placeholder 必须与 input_format 同格式（D-67）：jsonl = 单行完整 JSON 对象。
 placeholder: '{"duration_seconds":60}'

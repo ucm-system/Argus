@@ -59,6 +59,7 @@ const (
 	IssueCodeInputSyntax       = "INPUT_SYNTAX"             // jsonl/yaml 语法错误（带行号）
 	IssueCodeInputNotObject    = "INPUT_NOT_OBJECT"         // jsonl 行不是 JSON 对象
 	IssueCodeInputTooLarge     = "INPUT_TOO_LARGE"          // 单行/总量超限（C-8.4 防滥用）
+	IssueCodeTooManyRecords    = "TOO_MANY_RECORDS"         // input_cardinality=single 时出现第二条有效记录
 	IssueCodeExportInvalid     = "EXPORT_INVALID"           // exports.env 词法不合格
 	IssueCodeInvalidEnvName    = "INVALID_ENV_NAME"         // runner 级 env 键非法（issue #246）
 	IssueCodeReservedEnvPrefix = "RESERVED_ENV_PREFIX"      // runner 级 env 用了平台保留的 AG_ 前缀（issue #246）

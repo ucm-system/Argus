@@ -11,7 +11,7 @@ ais_bench 的精度汇总（`--mode all`），产出各数据集的分数。
 
 - **不部署服务**：被测服务必须已在线（Task 里先挂 `genet-deploy` / `mock-deploy`）。
 - **不测性能**：那是 [`aisbench-perf`](../aisbench-perf/README.md)。
-- **不推 Mongo、不 `--merge-ds`**：结果进 `result.json` + `accuracy_result.csv`（D-74）。
+- **不推 Mongo、不 `--merge-ds`**：结果进 `result.json` + `result.csv` + `accuracy_result.csv`（D-74）。
 - **不改镜像里的文件**：旧实现用 `sed -i` 就地改模型配置，只读根文件系统下不可行。
 - **不用 mock-llm 出精度**：内置 mock-llm 返回固定/随机文本，判分必然不对（评测报错或分数
   全空是预期行为）。mock-llm 只适合验证链路；真实精度需要接真实推理服务。
@@ -23,6 +23,27 @@ ais_bench 的精度汇总（`--mode all`），产出各数据集的分数。
 ```json
 {"datasets":["gsm8k_gen_0_shot_cot_str","aime2024_gen_0_shot"]}
 ```
+
+### 多行输入（每行一个独立实验组）
+
+输入是 JSONL：**每个非空行是一条独立记录 / 实验组**，按出现顺序从 1 编号为 `group`
+（空白行与 `#` 开头的注释行跳过，行号仍按原文件 1-based 计）。每行都独立套默认值、
+独立校验，后行**不会**覆盖前行，也不会跨行继承默认值；`datasets` 是每行都必须满足的
+必填字段。所有行都解析、归一化、预检通过后才会开始执行；任一行非法即退出码 2 +
+`VALIDATION_ERROR`，错误信息会指出原文件行号、组号与字段。
+
+```jsonl
+# 第 1 组：gsm8k，max_out_len=512 / batch_size=32
+{"datasets":["gsm8k_gen_0_shot_cot_str"],"max_out_len":512,"batch_size":32}
+# 第 2 组：aime，另一套参数
+{"datasets":["aime2024_gen_0_shot"],"max_out_len":2048,"batch_size":16}
+```
+
+每组独立运行，目录按组隔离（单行输入保持旧路径，见第 4 节）：多行时 `acc_out/g<组>/`
+下各有自己的 `models/`、`ds<i>_<dataset>/` 与 `ais_bench_outputs/`；显式给的
+`output_dir` 在多行时也会再套一层 `g<组>`，避免两组互相覆盖。组内单个数据集失败不会
+中断其余数据集；一组失败也不会中止后续组。至少一个数据集出分则整体 `succeeded`，
+失败组记入 `notes`；全部未出分才是 `failed`。
 
 公共参数由平台注入（§5.4.1），不写进输入文件。外接模式需给 `AG_MODEL_PATH`：
 
@@ -71,6 +92,9 @@ env:
 | `aisbench_extra_args` | string | `""` | 追加到 ais_bench 末尾的原始参数 |
 | `no_stream` | bool | `false` | `true` 时不实时打屏（仍完整落盘） |
 
+多行输入时每行都独立取上表的默认值；`output_dir` 留空（默认）时每组落到
+`acc_out/g<组>/ais_bench_outputs`，显式给值时落到 `<output_dir>/g<组>`。
+
 ---
 
 ## 4. 产出
@@ -78,18 +102,36 @@ env:
 ```
 $AG_OUTPUT_DIR/
 ├── result.json              # 契约产物（附录 A schema 2.0）
-├── accuracy_result.csv      # 一行 = 数据集 × 指标
+├── result.csv               # 一行 = 组 × 数据集 × 指标（平台结果页直接预览）
+├── accuracy_result.csv      # 与 result.csv 内容一致，兼容旧用户
 ├── logs/acc.log             # 汇总日志（每个数据集的完整 ais_bench 输出也在这里）
 └── acc_out/
-    ├── models/              # 本次生成的全部模型配置（可审计）
-    └── ds<i>_<dataset>/
-        ├── model_config.py  # 该数据集实际使用的配置
-        └── results/         # ais_bench 原始 results（csv/json）
+    ├── models/              # 单记录：本次生成的全部模型配置（可审计）
+    ├── ds<i>_<dataset>/     # 单记录：该数据集实际使用的配置与 ais_bench 原始产物
+    │   ├── model_config.py
+    │   └── results/         # ais_bench 原始 results（csv/json）
+    └── g<组>/               # 多记录：每组独立的目录，结构与上面相同
+        ├── models/
+        ├── ds<i>_<dataset>/
+        └── ais_bench_outputs/
 ```
 
 **指标**：`accuracy` / `score` / `bleu` / `rouge` / `pass_at_1` / `pass_at_5` / `f1` 等，
 单位 `score`，`statistic` 固定 `mean`，`labels` 带 `dataset` / `metric` / `summarizer`。
+每个 metric 的 `labels.group` 是 1-based 整数（单记录也是 `1`），所以不同组同名数据集
+不会被 `(name, statistic, labels)` 唯一性去重吞掉。
 同一 `(name, statistic, labels)` 只保留一条，重复的会被丢弃并在 `notes` 里报数。
+
+**CSV**：根目录 `result.csv` 是平台结果页直接预览的聚合表，`accuracy_result.csv` 与它
+内容一致。列固定为
+`group,dataset,status,metric,value,unit,sample_size,reason,duration_s`；未出数的数据集也
+有一行（`status=failed`、`reason` 说明原因）。单记录时 `group` 列为 `1`。
+
+**result.json 的 workload**：单组保持原有键（`model_name` / `datasets` / `max_out_len` /
+`batch_size` / `request_rate` / `summarizer` / `target`）；多组时额外带
+`group_count` 与 `groups`（每组的 `group`、`input_line`、`datasets`、`max_out_len`、
+`batch_size`、`request_rate`、`summarizer`、`temperature`、`ignore_eos`、`status`、
+数据集计数等摘要），顶层原有键保留为第 1 组的摘要。
 
 ### 日志怎么看
 
@@ -129,8 +171,9 @@ $AG_OUTPUT_DIR/
 bash runners/aisbench-acc/tests/smoke.sh        # KEEP_TMP=1 保留沙箱
 ```
 
-5 组用例：静态契约 / 正常出数 / ais_bench 非零退出 / 退出 0 但无产物 / 4 类参数错误 /
-多数据集。共 18 项断言。
+9 组用例：静态契约 / 正常出数 / ais_bench 非零退出 / 退出 0 但无产物 / 4 类参数错误 /
+多数据集 / 多行 JSONL 独立组（值、参数与 CSV 按组对应）/ 多行 JSONL 逐行校验（原始行号）/
+部分组失败不中止后续组。共 32 项断言。
 
 ### 6.2 手动跑一次
 
@@ -163,11 +206,13 @@ Dockerfile 用官方多架构基础镜像 `python:3.10-slim-bookworm` + pip 装 
 
 | 退出码 | 场景 |
 |---|---|
-| `0` | 至少一个数据集出分 |
-| `1` | 所有数据集都没出分（ais_bench 非零退出 / 超时 / 退出 0 但无产物） |
+| `0` | 至少一个数据集出分（任意组） |
+| `1` | 所有组的所有数据集都没出分（ais_bench 非零退出 / 超时 / 退出 0 但无产物） |
 | `2` | 参数或输入错误（缺公共参数、`datasets` 为空、`AG_MODEL_PATH` 不存在、`work_path` 不可写） |
 
 **一个数据集失败、其余成功** → `status: succeeded`，失败清单进 `notes`。
+**多组输入中一组失败、其他组出数** → `status: succeeded`，失败组与失败数据集进 `notes`，
+后续组照常执行；CSV 里失败组也有一行失败记录。
 **全部失败** → `status: failed` + `error.code`（`RUNNER_NONZERO_EXIT` / `RUNNER_TIMEOUT`）。
 
 ---

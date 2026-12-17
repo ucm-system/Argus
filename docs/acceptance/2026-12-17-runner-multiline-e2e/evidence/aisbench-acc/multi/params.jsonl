@@ -1,0 +1,3 @@
+{"datasets": ["gsm8k_gen_0_shot_cot_str"], "datasets_dir": "/tmp/argus-runner-e2e-7hnkpjtb/acc/datasets", "work_path": "/tmp/argus-runner-e2e-7hnkpjtb/acc/ws", "no_stream": true, "aisbench_cmd": "/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-acc/tests/stub_aisbench.py", "max_out_len": 128, "batch_size": 8}
+# 第二组：同一数据集，不同 max_out_len/batch_size/分数
+{"datasets": ["gsm8k_gen_0_shot_cot_str"], "datasets_dir": "/tmp/argus-runner-e2e-7hnkpjtb/acc/datasets", "work_path": "/tmp/argus-runner-e2e-7hnkpjtb/acc/ws", "no_stream": true, "aisbench_cmd": "/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-acc/tests/stub_aisbench.py", "max_out_len": 256, "batch_size": 32}

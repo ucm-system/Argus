@@ -1,0 +1,14 @@
+Current exp folder: /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/docs/acceptance/2026-12-17-runner-multiline-e2e/evidence/aisbench-sla/multi/out/sla_out/g2/points/c4/20261217_091812
+TTFT (ms)   116.00   58.00   324.00   121.80   139.20   180.00   207.00
+TPOT (ms)   9.60   6.72   15.60   9.79   10.56   12.00   13.20
+E2EL (ms)   125.60   75.36   251.20   113.04   138.16   188.40   226.08
+Total Requests: 8
+Max Concurrency: 4
+Concurrency (measured): 4.00
+Benchmark Duration (ms): 385.60
+Output Token Throughput: 165.98 tok/s
+Input Token Throughput: 2655.60 tok/s
+Total Token Throughput: 2821.58 tok/s
+Request Throughput: 20.75 req/s
+InputTokens: 1024
+OutputTokens: 64

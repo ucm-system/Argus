@@ -59,7 +59,7 @@ func loadIssueCodeConstants(t *testing.T) map[string]string {
 }
 
 // issueCodeTokens 提取文档/夹具里所有输入校验或导出冲突相关的 code 字面量。
-var issueCodeTokens = regexp.MustCompile(`\b(?:INPUT|TYPE|EXPORT_KEY)_[A-Z0-9_]+\b|\bREQUIRED(?:_[A-Z0-9_]+)?\b`)
+var issueCodeTokens = regexp.MustCompile(`\b(?:INPUT|TYPE|EXPORT_KEY|TOO)_[A-Z0-9_]+\b|\bREQUIRED(?:_[A-Z0-9_]+)?\b`)
 
 func issueCodeValues(constants map[string]string) map[string]bool {
 	out := map[string]bool{}
@@ -89,11 +89,12 @@ func staleIssueCodes(text string, constants map[string]string) []string {
 func TestJSONLInputIssueCodeConstantsStable(t *testing.T) {
 	constants := loadIssueCodeConstants(t)
 	want := map[string]string{
-		"IssueCodeRequired":      "REQUIRED",
-		"IssueCodeTypeMismatch":  "TYPE_MISMATCH",
-		"IssueCodeInputSyntax":   "INPUT_SYNTAX",
-		"IssueCodeInputTooLarge": "INPUT_TOO_LARGE",
-		"IssueCodeExportDupKey":  "EXPORT_KEY_DUP",
+		"IssueCodeRequired":       "REQUIRED",
+		"IssueCodeTypeMismatch":   "TYPE_MISMATCH",
+		"IssueCodeInputSyntax":    "INPUT_SYNTAX",
+		"IssueCodeInputTooLarge":  "INPUT_TOO_LARGE",
+		"IssueCodeTooManyRecords": "TOO_MANY_RECORDS",
+		"IssueCodeExportDupKey":   "EXPORT_KEY_DUP",
 	}
 	for name, value := range want {
 		if got := constants[name]; got != value {
@@ -120,7 +121,7 @@ func TestOpenAPIIssueCodesMatchDomainConstants(t *testing.T) {
 	desc := asString(codeProp["description"])
 	for _, name := range []string{
 		"IssueCodeInputSyntax", "IssueCodeTypeMismatch", "IssueCodeRequired",
-		"IssueCodeInputTooLarge", "IssueCodeExportDupKey",
+		"IssueCodeInputTooLarge", "IssueCodeTooManyRecords", "IssueCodeExportDupKey",
 	} {
 		value := constants[name]
 		if !strings.Contains(desc, "`"+value+"`") {
@@ -174,22 +175,22 @@ func TestUserFacingIssueCodeDocsMatchDomainConstants(t *testing.T) {
 		{
 			name: "Agent playbook",
 			path: "../../docs/agents/argus-playbook.md",
-			want: []string{"INPUT_SYNTAX", "TYPE_MISMATCH", "REQUIRED", "INPUT_TOO_LARGE", "EXPORT_KEY_DUP"},
+			want: []string{"INPUT_SYNTAX", "TYPE_MISMATCH", "REQUIRED", "INPUT_TOO_LARGE", "TOO_MANY_RECORDS", "EXPORT_KEY_DUP"},
 		},
 		{
 			name: "API design doc",
 			path: "../../design/views/07-api.md",
-			want: []string{"INPUT_SYNTAX", "TYPE_MISMATCH", "REQUIRED", "INPUT_TOO_LARGE", "EXPORT_KEY_DUP"},
+			want: []string{"INPUT_SYNTAX", "TYPE_MISMATCH", "REQUIRED", "INPUT_TOO_LARGE", "TOO_MANY_RECORDS", "EXPORT_KEY_DUP"},
 		},
 		{
 			name: "llms.txt",
 			path: "../../web/public/llms.txt",
-			want: []string{"INPUT_SYNTAX", "TYPE_MISMATCH", "REQUIRED", "INPUT_TOO_LARGE", "EXPORT_KEY_DUP"},
+			want: []string{"INPUT_SYNTAX", "TYPE_MISMATCH", "REQUIRED", "INPUT_TOO_LARGE", "TOO_MANY_RECORDS", "EXPORT_KEY_DUP"},
 		},
 		{
 			name: "submit-task skill",
 			path: "../../skills/argus-submit-task/SKILL.md",
-			want: []string{"EXPORT_KEY_DUP"},
+			want: []string{"EXPORT_KEY_DUP", "TOO_MANY_RECORDS"},
 		},
 		{
 			name: "e2e submit fixture",

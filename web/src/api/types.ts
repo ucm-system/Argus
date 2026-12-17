@@ -155,6 +155,13 @@ export type OnFailure = 'continue' | 'abort_task'
 /** `InputFormat`（D-67）：`yaml` / `text` 只做语法校验；此时 `parameters` 必须为 `[]`。 */
 export type InputFormat = 'jsonl' | 'yaml' | 'text'
 
+/**
+ * `InputCardinality`：JSONL Runner 接受的记录条数声明。
+ * `single` = 至多一条非空、非 `#` 注释的 JSON 对象记录（0 条仍可，由必填校验决定是否报错）；
+ * 缺省 / 旧数据按 `multi` 处理。仅 `input_format: jsonl` 有意义。
+ */
+export type InputCardinality = 'single' | 'multi'
+
 /** `EndpointSource`：`genet` 来自 deploy exports 收割，`service` 来自 Manifest 静态直填。 */
 export type EndpointSource = 'genet' | 'service'
 
@@ -637,6 +644,11 @@ export interface RunnerDefinition {
   entry: string[]
   input_format: InputFormat
   /**
+   * JSONL 输入的记录基数声明（可选，仅 `input_format: jsonl` 有意义）：
+   * `single` = 至多一条有效 JSON 对象记录；缺省 / 旧数据按 `multi` 处理。
+   */
+  input_cardinality?: InputCardinality
+  /**
    * YAML runner 对 Web 结构化视图的声明（D-90，可选；仅 `input_format: yaml`）。
    * 白名单取值，当前只有 `uc-stack-v3`；缺省 = 不挂载（仍是纯原文编辑）。
    * **只影响编辑方式**：不改变输入原文与校验深度，平台不解析输入语义。
@@ -690,6 +702,8 @@ export interface Runner {
   /** exec form 数组原样（展示为 JSON 数组或首元素） */
   entry?: string[]
   input_format: InputFormat
+  /** JSONL 输入的记录基数（归一后恒有值；wire 缺省 / 旧数据为 `multi`） */
+  input_cardinality: InputCardinality
   /** YAML runner 的结构化视图声明（D-90）；缺省 = 不挂载 */
   input_view?: 'uc-stack-v3'
   image: string

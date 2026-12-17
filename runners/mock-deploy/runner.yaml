@@ -1,10 +1,10 @@
 name: mock-deploy
-version: 1.2.10
+version: 1.2.11
 display_name: Mock 服务接入（内置）
 description: |
   内置 deploy Runner：用于接入平台内置的常驻 mock 服务（或任意 OpenAI 兼容服务）。默认无需填写任何输入：`url` 缺省指向集群内 `http://mock-llm:18080/v1`，`model_path` 缺省为 `/models/Qwen3-32B`，并把 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`、`AG_DEPLOY_REF` 导出给后续 Runner。
 
-  需要改指向时在 JSONL 中填写 `url`、`model_name`、`model_path` 或 `ready_timeout_seconds`（默认 120）。`model_name` 留空时取服务 `/models` 的首项；已填则直接使用，不校验列表。`model_path` 仅作为下游 tokenizer 的路径约定，mock 自身无权重。可用 Task 环境变量 `ENDPOINT_API_KEY` 提供鉴权；`AG_ENDPOINT_URL`、`AG_ENDPOINT_MODEL`、`AG_MODEL_PATH` 可覆盖对应缺省值。
+  需要改指向时在 JSONL 中填写 `url`、`model_name`、`model_path` 或 `ready_timeout_seconds`（默认 120）。输入仅接受单条 JSON 对象（一条非空记录；空白行与 `#` 开头的注释行会被跳过）；出现多条有效记录时，平台在提交期拒绝，独立运行时会报参数错误且不执行接入探测。`model_name` 留空时取服务 `/models` 的首项；已填则直接使用，不校验列表。`model_path` 仅作为下游 tokenizer 的路径约定，mock 自身无权重。可用 Task 环境变量 `ENDPOINT_API_KEY` 提供鉴权；`AG_ENDPOINT_URL`、`AG_ENDPOINT_MODEL`、`AG_MODEL_PATH` 可覆盖对应缺省值。
 
   不创建任何集群资源，因此没有 clean 阶段；产物为 `deploy-state.json` 与 `exports.env`，服务可用性由 pre_check 判定。
 
@@ -13,10 +13,11 @@ on_failure: abort_task          # 内置 deploy 必须声明（§7.3 / 注册校
 
 entry: ["/runner/run.sh"]       # exec form 数组（与 exist-deploy 同一入口）
 input_format: jsonl             # 空输入合法：全部走 env 缺省
+input_cardinality: single       # 仅接受单条有效记录；多条在提交期/独立运行时报参数错误
 
 # 独立镜像（1.2.5 起解除 D-80「同镜像」约束，D-85）：CI 由 runner.yml 按
 # runner.yaml.version 自动构建发布；本地联调 tag：build-push.ps1 -Component runner:mock-deploy。
-image: ghcr.io/ucm-system/argus-runner-mock-deploy:1.2.10
+image: ghcr.io/ucm-system/argus-runner-mock-deploy:1.2.11
 
 resources:
   cpu: "100m"

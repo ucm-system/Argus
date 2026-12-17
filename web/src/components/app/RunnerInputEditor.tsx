@@ -48,6 +48,9 @@ export function RunnerInputEditor({
 }) {
   const toast = useToast()
   const [expanded, setExpanded] = useState(false)
+  /** 单条 JSONL Runner：文案不再说「多记录 JSONL」，结构化视图也不提供新增记录入口。 */
+  const singleJsonl = runner.input_format === 'jsonl' && runner.input_cardinality === 'single'
+  const rawLabel = singleJsonl ? '原始 JSON' : '原始 JSONL'
   const supportsStructured = runner.input_format === 'jsonl' && runner.parameters.length > 0
   const parsed = supportsStructured ? parseJsonlDocument(value) : null
   const showStructured = supportsStructured && mode === 'structured' && parsed?.ok === true
@@ -63,7 +66,7 @@ export function RunnerInputEditor({
     if (next === 'structured' && parsed && !parsed.ok) {
       toast({
         title: '暂时无法切换为结构化',
-        description: `第 ${parsed.line} 行：${parsed.message}。请先在原始 JSONL 中修正。`,
+        description: `第 ${parsed.line} 行：${parsed.message}。请先在 ${rawLabel} 中修正。`,
         tone: 'warn',
       })
       return
@@ -86,6 +89,7 @@ export function RunnerInputEditor({
         testId={`${prefix}runner-structured-input-${index}`}
         placeholder={runner.placeholder?.split('\n')[0]}
         layout={inDialog ? 'table' : 'compact'}
+        allowMultiple={!singleJsonl}
         onInvalidValue={() => onModeChange('raw')}
       />
     ) : (
@@ -109,7 +113,8 @@ export function RunnerInputEditor({
       <div className={inDialog ? 'flex min-h-0 flex-1 flex-col gap-3 overflow-hidden' : undefined}>
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-2xs text-fg-3">
-            Runner 输入（{inputFormatLabel(runner.input_format)}） <span className="text-danger-text">*</span>
+            Runner 输入（{singleJsonl ? '单条 JSON' : inputFormatLabel(runner.input_format)}）{' '}
+            <span className="text-danger-text">*</span>
           </span>
           {supportsStructured ? (
             <Segmented
@@ -117,7 +122,7 @@ export function RunnerInputEditor({
               onChange={changeMode}
               options={[
                 { value: 'structured', label: '结构化' },
-                { value: 'raw', label: '原始 JSONL' },
+                { value: 'raw', label: rawLabel },
               ]}
               ariaLabel={`${ariaPrefix}runner ${index} 编辑模式`}
               testId={testId('input-mode')}
@@ -204,7 +209,9 @@ export function RunnerInputEditor({
       size="xl"
       initialFocus="panel"
       title={`${draftName.trim() || `Runner ${index}`} · 输入编辑`}
-      description={`${runner.name} · ${showStructured ? '结构化表格，一条记录一行' : '原始 JSONL'} · 编辑内容实时同步到提交原文`}
+      description={`${runner.name} · ${
+        showStructured ? '结构化表格，一条记录一行' : singleJsonl ? '单条 JSON 对象' : '原始 JSONL'
+      } · 编辑内容实时同步到提交原文`}
     >
       {panel(true)}
     </Dialog>

@@ -15,6 +15,12 @@
 - 指向别的 OpenAI 兼容服务：填 `url` 参数或设 Task env `AG_ENDPOINT_URL`；
 - 行为、退出码、导出四件套与 `exist-deploy` 完全一致（见其 README）。
 
+当前版本：`1.2.11`（`runner.yaml.version` 与镜像 tag 同步；变更见 [CHANGELOG.md](CHANGELOG.md)）。
+
+## 输入（JSONL，仅单条记录）
+
+输入声明为 `input_cardinality: single`：**空输入合法**（全部走 env 缺省）；非空时只接受**一条有效记录**（一个 JSON 对象）。空白行与 `#` 开头的注释行会被跳过（注释行前允许空白），行号按原文件 1-based；因此单条记录前后可以有空行或注释行。出现第二条有效记录时，平台在提交期拒绝；独立运行时 Runner 会写入 `deploy-state.json`（`phase=blocked`、`failure.code=VALIDATION_ERROR`、`failure.reason=input_cardinality_single`，`failure.message` 带第二条记录的行号与「仅接受单条记录（input_cardinality: single）」），以退出码 2 结束，不发起任何 `/models` 探测、不写 `exports.env`。
+
 ## 为什么恢复独立镜像（1.2.5 起，D-85）
 
 1.1.x 时 mock-deploy 有自己的 `run.sh` + `build/Dockerfile`，与 exist-deploy 逐行几乎相同，

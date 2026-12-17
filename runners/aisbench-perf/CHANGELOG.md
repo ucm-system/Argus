@@ -2,6 +2,15 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 3.0.2（2026-12-17）
+
+- JSONL 输入语义改为**每个非空行 = 一个独立实验组**：空行与 `#` 开头的注释行跳过（行号按原文件 1-based），每条记录独立套默认值、独立归一化/校验，互不覆盖；所有记录先全部解析/校验再执行，任一记录非法退出码 2 + `VALIDATION_ERROR`（消息带输入行号、组号与字段）。CLI `--mode` 覆盖所有组的模式。
+- 多组独立运行 `run_perf_mode` / `run_prefix_mode`：多组产物隔离到 `perf_out/g<N>/`、`prefix_out/g<N>/`、`logs/g<N>/`，显式 `work_path` 按组落到 `<work_path>/g<N>/`；单组保持现有路径。组间失败不互相中止：某组失败/无指标记入 notes 继续其余组，至少一组有指标则整体 succeeded；全部失败按 `RUNNER_TIMEOUT` / `RUNNER_NONZERO_EXIT` / `RUNNER_ERROR` / `RESULT_MISSING` 选取错误码。
+- metrics 每组都带 `labels.group`（输入记录组号，1-based 整数；单组也带）；prefix 原「轮次序号」维度改用 `labels.round`（字符串），`labels.point` 仍为 `r<轮>p<阶段>`，避免与记录组冲突并保证 `(name, statistic, labels)` 唯一。
+- 新增输出根目录 `result.csv`：汇总 perf 与 prefix 所有组的指标长表（`group, input_line, mode, dataset, round, point, phase, metric, statistic, value, unit, sample_size, status`）；`aisbench_result.csv`、`prefix_bench_result.csv` 首列新增 `group`，`prefix_bench_result.jsonl` 每行新增 `group` 字段。产物清单排除根目录 `result.csv` / `result.html` 避免重复登记，各组原始产物照常登记（300 条上限、相对路径、只收普通文件）。
+- 多组输入时 `workload` 增加 `group_count` / `groups` 摘要（单组 workload 键不变）；`runner.yaml`（description 面向使用者同步多行语义与产物）与 `run.sh` 的版本/镜像 tag 升至 **3.0.2**，运行期版本缺省常量同步；README 同步。
+- 超时清理补齐：POSIX 下同时终止跨会话的孙进程（prefix_bench 以 `start_new_session=True` 起 ais_bench，原先只杀父进程组会留下孤儿）；离线冒烟在本机缺 `transformers` 时借用同仓 aisbench-prefix 测试的逐字符假 tokenizer 包跑通 prefix 用例。
+
 ## 3.0.1（2026-12-16）
 
 - `runner.yaml`：`description` 精简为面向使用者的用途、输入、产物与限制说明；检查并清理参数/环境变量说明中的内部编号与开发变更口吻。历史版本说明原样保留在本文件下方。

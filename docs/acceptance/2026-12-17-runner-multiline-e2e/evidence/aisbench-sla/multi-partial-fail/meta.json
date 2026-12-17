@@ -1,0 +1,65 @@
+{
+  "runner": "aisbench-sla",
+  "case": "multi-partial-fail",
+  "description": "第 2 组无可行并发：整体仍成功，失败组写进 notes/CSV/HTML",
+  "input": "{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:100000\"], \"max\": 2, \"max_probes\": 2}\n{\"input_len\": 128, \"output_len\": 8, \"data_num\": 8, \"start\": 1, \"request_rate\": 0, \"dataset\": \"/mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tests/fixtures/smoke_dataset.jsonl\", \"aisbench_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/aisbench-sla/tool/tests/stub_aisbench.py\", \"work_path\": \"/tmp/argus-runner-e2e-7hnkpjtb/sla/work\", \"sla\": [\"ttft.avg:1\"], \"max\": 2, \"max_probes\": 2}\n",
+  "exit_code": 0,
+  "expected_exit": 0,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 0 / status=succeeded / error=null",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "只保留成功组 1 metrics",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "notes 写明 g=2 与 SLA_NO_FEASIBLE_CONCURRENCY",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "失败组元数据 group.json 记录了 rc=3/code",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "result.csv/html 仍呈现两组",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 1.494
+  },
+  "result_summary": {
+    "status": "succeeded",
+    "error_code": null,
+    "error_message": null,
+    "metrics_count": 8,
+    "metric_groups": [
+      1
+    ],
+    "metric_names": [
+      "hit_rate",
+      "output_throughput",
+      "probes_total",
+      "sla_max_concurrency",
+      "tpot",
+      "ttft"
+    ],
+    "notes": "共 2 个实验组：成功 1 组，失败 1 组；g=1：SLA 口径：TTFT AVG <= 100000ms；g=1：并发达上限 2 仍满足 SLA，可提高 --max 继续探测；g=2：失败（exit=3，code=SLA_NO_FEASIBLE_CONCURRENCY）：工具退出码 3：没有任何并发点满足 SLA；g=2：SLA 口径：TTFT AVG <= 1ms；g=2：没有任何并发点满足 SLA；g=2：未写入的指标：sla_max_concurrency（sla_summary.json 里没有 max_ok_concurrency）；ttft/tpot/hit_rate（没有实测并发达标、且在 sla_max_concurrency 上的探测点）",
+    "workload_keys": [
+      "base_url",
+      "group_count",
+      "groups",
+      "model_name",
+      "model_path"
+    ]
+  },
+  "deploy_state": null
+}

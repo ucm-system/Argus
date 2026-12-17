@@ -1,0 +1,3 @@
+data: {"id":"mock","object":"chat.completion.chunk","choices":[{"delta":{"content":"ok"}}]}
+
+data: [DONE]

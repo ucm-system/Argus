@@ -336,6 +336,7 @@ AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_TASK_ID / AG_RUNNER_SE
 - `parameters` 中未声明的 JSONL 字段：平台**放行**；是否允许由 Runner 自行决定。
 - 无业务参数时 `parameters: []`（不得省略），平台只做"是对象"校验。
 - `input_format: yaml / text` 时 `parameters` 必须为 `[]`。
+- `input_format: jsonl` 的 Runner 可声明 `input_cardinality`（2026-12-17）：`multi`（缺省）= 每个非空行是一条独立记录，全部交给 Runner；`single` = 最多接受一条非空、非 `#` 注释的 JSON 对象记录（0 条仍合法，是否允许空输入由 `required` 决定），出现第二条有效记录时提交校验返回 `TOO_MANY_RECORDS`（`line` 指向第二条所在行）。它只影响提交校验与 Web 编辑方式，不改变 `params.jsonl` 文件协议；仅 `jsonl` 可用。deploy / clean 等单次执行 Runner 声明 `single`，测量类 Runner 使用缺省 `multi`。
 - `parameters[]` 可带 `enum_source`（2026-11-30，D-81）：唯一取值 `model_catalog`。它**只影响 UI 控件**（下拉数据源来自 `GET /models`），不改变校验深度、不改变输入原文（D-66/D-67 不变）。
 - `input_format: yaml` 的 Runner 可声明 `input_view`（2026-12-09，D-90）：白名单取值，当前只有 `uc-stack-v3`。它同样**只影响 UI 编辑方式**（Web 为该输入原文挂载结构化视图），**不改变校验深度**——yaml 仍只做语法级校验，values 语义仍归 Runner。
 
@@ -1538,6 +1539,7 @@ on_failure: continue          # continue | abort_task；pre_check 与内置 depl
 
 entry: ["/runner/run.sh"]     # exec form 数组；文件名不限（§5.2）
 input_format: jsonl           # jsonl（默认）| yaml | text（§2.1 / §5.4）
+# input_cardinality: multi    # 可选，仅 jsonl：multi（默认，每行一条记录）| single（最多一条记录）
 # input_view: uc-stack-v3    # 可选，仅 input_format: yaml：声明 Web 结构化视图（D-90，白名单）
 
 image: ghcr.io/ucm-system/argus-runner-aisbench-perf:1.0.0
@@ -1601,6 +1603,7 @@ placeholder: |
 | `on_failure` | 是 | `continue` / `abort_task`；Manifest 只能取更严格者（§7.3） |
 | `entry` | 是 | **exec form 数组**（如 `["/runner/run.sh"]`，允许含解释器），平台 exec 该数组、不经 shell、不追加 argv；文件名不限（§5.2） |
 | `input_format` | 是 | `jsonl`（默认）/ `yaml` / `text`；决定平台校验深度与输入文件名（§5.4） |
+| `input_cardinality` | 否 | 仅 `input_format: jsonl` 可用：`multi`（缺省，每个非空行是一条独立记录）/ `single`（最多接受一条非空、非 `#` 注释的 JSON 对象记录；第二条提交校验报 `TOO_MANY_RECORDS`，`line` 指向该行；0 条是否合法仍由 `required` 决定）。只影响提交校验与 Web 编辑方式，不改变 `params.jsonl` 文件协议；deploy / clean 等单次执行 Runner 声明 `single` |
 | `input_view` | 否 | 仅 `input_format: yaml` 可用：声明 Web 提交页为该 Runner 输入原文挂载哪种结构化视图（D-90）。白名单取值，当前只有 `uc-stack-v3`；空 / 缺省 = 不挂载（仍是纯原文编辑）。**只影响编辑方式**：不改变输入原文、不改变校验深度、平台不解析输入语义 |
 | `image` | 是 | 镜像引用（tag 或 digest 均可）；平台不解析 |
 | `resources` | 是 | 默认资源需求，可被 Manifest 提高不可降低；`shm`（可选）= /dev/shm 大小，memory-backed 卷（docker `--shm-size` 语义，缺省 K8s 默认 64Mi） |

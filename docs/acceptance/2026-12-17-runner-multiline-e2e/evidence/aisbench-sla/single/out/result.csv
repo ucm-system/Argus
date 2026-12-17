@@ -1,0 +1,3 @@
+group,concurrency,kind,verdict,degraded,measured_concurrency_ratio,measured_concurrency,ttft_avg_ms,ttft_p90_ms,ttft_avg,tpot_avg_ms,tpot_p90_ms,e2el_avg_ms,output_token_throughput,request_throughput_qps,hbm_hit_rate_pct,ext_hit_rate_pct,elapsed_s,reason
+1,1,probe,PASS,false,1.0,1,74,120,,8.4,10.5,82.4,56.66,7.08,90.04,25.49,0.1,SLA 满足
+1,2,probe,PASS,false,1.0,2,88,140,,8.8,11,96.8,101.01,12.63,90.04,25.49,0.1,SLA 满足

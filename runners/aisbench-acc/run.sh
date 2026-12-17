@@ -14,10 +14,11 @@
 #
 # 产物（写 $AG_OUTPUT_DIR；D-74 三选一，本 Runner 产出 result.json + result.csv）：
 #   result.json              平台长表（附录 A schema 2.0）
-#   accuracy_result.csv      人看/二次处理的宽表（一行 = 数据集 × 指标）
+#   result.csv               平台结果页直接预览的宽表（带 group 列）
+#   accuracy_result.csv      与 result.csv 一致，兼容旧用户
 #   logs/acc.log             本 Runner + 每个数据集的 ais_bench 完整输出
-#   acc_out/ds<i>_<dataset>/ 每个数据集：model_config.py（实际使用的模型配置）+ ais_bench 产物
-#   acc_out/models/          本次运行生成的全部 ais_bench 模型配置（可审计）
+#   单行输入：acc_out/ds<i>_<dataset>/（model_config.py + ais_bench 产物）、acc_out/models/
+#   多行输入：每组隔离在 acc_out/g<组>/ 下，结构与上面相同
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要让 run_acc.py 把 result.json 写出来（§5.9）
 
@@ -37,7 +38,7 @@ mkdir -p "${OUT}/logs" 2>/dev/null || {
 }
 
 # 版本由镜像构建期注入（AG_RUNNER_VERSION），缺省值与 runner.yaml.version 保持一致。
-export AG_RUNNER_VERSION="${AG_RUNNER_VERSION:-3.0.1}"
+export AG_RUNNER_VERSION="${AG_RUNNER_VERSION:-3.0.2}"
 
 if [ ! -f "${DRIVER}" ]; then
   echo "[aisbench-acc] 驱动脚本缺失：${DRIVER}（镜像损坏或 RUNNER_DIR 指错）" >&2

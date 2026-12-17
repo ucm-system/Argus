@@ -3,8 +3,10 @@
 
 覆盖的是**最容易漂移、且出错会伪造结论**的几处：
   1. result_mapping：缺值不出指标（不编 0 / 不编 -1）；
-  2. result_mapping：labels 组合唯一（附录 A 硬约束）；
-  3. normalize_params：mode 分支的条件必填；
+  2. result_mapping：labels 组合唯一（附录 A 硬约束），输入记录组 labels.group 与
+     组内轮次 labels.round 是两个不冲突的维度；
+  3. normalize_params / normalize_param_records：单条 mode 分支条件必填；每行记录
+     独立套默认值、独立校验，不合并/不跨行泄漏；
   4. parse_perf_table：真 ais_bench 汇总表的解析；
   5. Target：AG_SERVED_URL 归一化（含「主机名要用回环地址占位」这条上游硬约束）。
 
@@ -135,18 +137,61 @@ class TestResultMapping(unittest.TestCase):
 
         dp / repeat_rate / seed / dataset 在同一轮内是常量，进 labels 只会让
         结果表多出无意义的列（实测单轮 prefix 渲染出 13 列、约 940px 宽）。
+        group 是输入记录组号（int），round 是组内轮次号（str）。
         """
         metrics, _notes = result_mapping.build_metrics([self._row()])
         keys = {k for m in metrics for k in m["labels"]}
         self.assertLessEqual(
             keys,
-            {"group", "point", "phase", "input_len", "output_len", "concurrency",
+            {"group", "round", "point", "phase", "input_len", "output_len", "concurrency",
              "test_name", "scope", "cache", "dp_id"},
             keys,
         )
         # 设计 §8.3 第 898 行要求这三项不得丢失
         for required in ("input_len", "output_len", "concurrency"):
             self.assertIn(required, keys)
+        for metric in metrics:
+            self.assertEqual(metric["labels"]["group"], 1, "单组也要带整数 group=1")
+            self.assertEqual(metric["labels"]["round"], "1", "轮次维度改用 labels.round")
+
+    def test_record_group_and_round_labels_do_not_collide(self):
+        """输入记录组与组内轮次是两个维度：跨组同名指标不能被去重吞掉。
+
+        回归：旧实现把轮次序号写进 labels.group（字符串）。改造后
+        labels.group = 输入记录组（1-based int），labels.round = 组内轮次（str）；
+        同一轮次在两组各跑一次时 (name,statistic,labels) 仍唯一且两条都保留。
+        """
+        rows_a = [self._row(round=1, phase="full"), self._row(round=1, phase="warmup")]
+        rows_b = [self._row(round=1, phase="full"), self._row(round=1, phase="warmup")]
+        metrics_a, _ = result_mapping.build_metrics(rows_a, record_group=1)
+        metrics_b, _ = result_mapping.build_metrics(rows_b, record_group=2)
+        combined = metrics_a + metrics_b
+        keys = [(m["name"], m["statistic"], tuple(sorted(m["labels"].items())))
+                for m in combined]
+        self.assertEqual(len(keys), len(set(keys)),
+                         "跨组同名同轮次指标出现 labels 重复，平台会判 RESULT_INVALID")
+        self.assertEqual({m["labels"]["group"] for m in combined}, {1, 2})
+        self.assertEqual({m["labels"]["round"] for m in combined}, {"1"})
+        # 两组都保留了同名的命中率/延迟指标
+        for name in ("ttft", "prefix_cache_hit_rate"):
+            groups = {m["labels"]["group"] for m in combined if m["name"] == name}
+            self.assertEqual(groups, {1, 2}, "跨组同名指标 %s 被吞了：%r" % (name, groups))
+        # 组内同轮次同阶段仍会去重（重复执行保护）
+        dup, _ = result_mapping.build_metrics(rows_a + rows_a, record_group=1)
+        dup_keys = [(m["name"], m["statistic"], tuple(sorted(m["labels"].items())))
+                    for m in dup]
+        self.assertEqual(len(dup_keys), len(set(dup_keys)))
+
+    def test_record_group_from_aggregated_row(self):
+        """聚合后的 JSONL 行可自带 group 字段；不传 record_group 时以它为准。"""
+        rows = [self._row(), self._row()]
+        rows[0]["group"] = 1
+        rows[1]["group"] = 2
+        metrics, _notes = result_mapping.build_metrics(rows)
+        self.assertEqual({m["labels"]["group"] for m in metrics}, {1, 2})
+        keys = [(m["name"], m["statistic"], tuple(sorted(m["labels"].items())))
+                for m in metrics]
+        self.assertEqual(len(keys), len(set(keys)))
 
     def test_aisbench_failure_recorded_in_notes(self):
         row = self._row(aisbench_ok=False, aisbench_reason="aisbench_full_exit_1")
@@ -209,11 +254,120 @@ class TestNormalizeParams(unittest.TestCase):
             run_perf.normalize_params(
                 [{"mode": "prefix", "rounds": "[not json"}], run_perf.DEFAULTS)
 
-    def test_last_row_wins(self):
-        cfg = run_perf.normalize_params(
-            [{"mode": "perf", "datasets": ["a"], "batch_size": 8},
-             {"batch_size": 128}], run_perf.DEFAULTS)
-        self.assertEqual(cfg["batch_size"], 128)
+    def test_multiple_rows_are_not_merged(self):
+        """normalize_params 只处理单条记录；多行必须走 normalize_param_records。"""
+        with self.assertRaises(run_perf.ParamError) as ctx:
+            run_perf.normalize_params(
+                [{"mode": "perf", "datasets": ["a"], "batch_size": 8},
+                 {"batch_size": 128}], run_perf.DEFAULTS)
+        self.assertIn("多行", str(ctx.exception))
+
+
+class TestNormalizeParamRecords(unittest.TestCase):
+    """JSONL 每行 = 一个独立实验组：逐条套默认值、逐条校验、互不覆盖。"""
+
+    def test_each_record_is_independent(self):
+        configs = run_perf.normalize_param_records([
+            (1, {"mode": "perf", "datasets": ["a"], "batch_size": 8, "max_out_len": 256}),
+            (2, {"mode": "prefix", "rounds": [{"input_len": 256}]}),
+        ], run_perf.DEFAULTS)
+        self.assertEqual(len(configs), 2)
+        self.assertEqual([c["_group"] for c in configs], [1, 2])
+        self.assertEqual([c["_line"] for c in configs], [1, 2])
+        self.assertEqual(configs[0]["mode"], "perf")
+        self.assertEqual(configs[1]["mode"], "prefix")
+        self.assertEqual(configs[0]["batch_size"], 8)
+        self.assertEqual(configs[0]["max_out_len"], 256)
+        # 后一行没写 batch_size/max_out_len，得到各自缺省值，不被前一行覆盖/泄漏
+        self.assertEqual(configs[1]["batch_size"], run_perf.DEFAULTS["batch_size"])
+        self.assertEqual(configs[1]["max_out_len"], run_perf.DEFAULTS["max_out_len"])
+        # 前一行没写 rounds，保持默认空；后一行有 rounds
+        self.assertEqual(configs[0]["rounds"], [])
+        self.assertEqual(configs[1]["rounds"], [{"input_len": 256}])
+
+    def test_two_records_same_parameters_are_kept_separately(self):
+        rows = [(1, {"mode": "perf", "datasets": ["a"], "batch_size": 8}),
+                (2, {"mode": "perf", "datasets": ["a"], "batch_size": 256})]
+        configs = run_perf.normalize_param_records(rows, run_perf.DEFAULTS)
+        self.assertEqual([c["batch_size"] for c in configs], [8, 256])
+        self.assertEqual([c["_group"] for c in configs], [1, 2])
+
+    def test_bad_record_reports_line_group_and_field(self):
+        """任一记录非法：报错带原文件行号、组号与出问题的字段名。"""
+        with self.assertRaises(run_perf.ParamError) as ctx:
+            run_perf.normalize_param_records([
+                (1, {"mode": "perf", "datasets": ["a"]}),
+                (3, {"mode": "perf", "datasets": ["a"], "batch_size": 0}),
+            ], run_perf.DEFAULTS)
+        message = str(ctx.exception)
+        self.assertIn("第 3 行", message)
+        self.assertIn("第 2 组", message)
+        self.assertIn("batch_size", message)
+
+    def test_bad_record_missing_required_field_reports_context(self):
+        with self.assertRaises(run_perf.ParamError) as ctx:
+            run_perf.normalize_param_records([
+                (2, {"mode": "perf"}),
+            ], run_perf.DEFAULTS)
+        message = str(ctx.exception)
+        self.assertIn("第 2 行", message)
+        self.assertIn("第 1 组", message)
+        self.assertIn("datasets", message)
+
+    def test_mode_override_applies_to_all_records(self):
+        configs = run_perf.normalize_param_records([
+            (1, {"datasets": ["a"], "rounds": [{"input_len": 128}]}),
+            (2, {"mode": "perf", "datasets": ["b"], "rounds": [{"input_len": 256}]}),
+        ], run_perf.DEFAULTS, mode_override="prefix")
+        self.assertEqual([c["mode"] for c in configs], ["prefix", "prefix"])
+        self.assertEqual([c["rounds"][0]["input_len"] for c in configs], [128, 256])
+
+    def test_mode_override_validates_overridden_mode(self):
+        """--mode prefix 覆盖后按 prefix 校验（不是先按 perf 报缺 datasets）。"""
+        configs = run_perf.normalize_param_records([
+            (1, {"rounds": [{"input_len": 128}]}),
+        ], run_perf.DEFAULTS, mode_override="prefix")
+        self.assertEqual(configs[0]["mode"], "prefix")
+        with self.assertRaises(run_perf.ParamError) as ctx:
+            run_perf.normalize_param_records([
+                (1, {"mode": "prefix", "rounds": [{"input_len": 128}]}),
+            ], run_perf.DEFAULTS, mode_override="perf")
+        self.assertIn("datasets", str(ctx.exception))
+
+    def test_read_param_records_skips_blank_and_comment_lines_keeps_lineno(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "params.jsonl")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("# 注释行\n")
+                handle.write("\n")
+                handle.write('{"mode":"perf","datasets":["a"]}\n')
+                handle.write("   \n")
+                handle.write("  # 缩进的注释也跳过\n")
+                handle.write('{"mode":"perf","datasets":["b"]}\n')
+            records = run_perf.read_param_records(path)
+            self.assertEqual([line for line, _obj in records], [3, 6])
+            self.assertEqual([obj["datasets"] for _line, obj in records], [["a"], ["b"]])
+            configs = run_perf.normalize_param_records(records, run_perf.DEFAULTS)
+            self.assertEqual([c["_group"] for c in configs], [1, 2])
+            self.assertEqual([c["_line"] for c in configs], [3, 6])
+            # read_params 兼容旧签名，只返回对象列表
+            self.assertEqual(len(run_perf.read_params(path)), 2)
+
+    def test_bad_json_line_reports_original_lineno_and_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "params.jsonl")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write('{"mode":"perf","datasets":["a"]}\n')
+                handle.write("\n")
+                handle.write("{not json}\n")
+            with self.assertRaises(run_perf.ParamError) as ctx:
+                run_perf.read_param_records(path)
+            message = str(ctx.exception)
+            self.assertIn("第 3 行", message)
+            self.assertIn("第 2 组", message)
+
+    def test_empty_records_returns_empty_list(self):
+        self.assertEqual(run_perf.normalize_param_records([], run_perf.DEFAULTS), [])
 
 
 class TestParsePerfTable(unittest.TestCase):

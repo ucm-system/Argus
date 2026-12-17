@@ -1,0 +1,52 @@
+{
+  "runner": "endpoint-probe",
+  "case": "multi-invalid-precheck",
+  "description": "第二行 max_tokens=0：exit 2，完全不发请求（含 /models）",
+  "input": "{\"wait_timeout_seconds\":5}\n{\"max_tokens\":0}\n",
+  "exit_code": 2,
+  "expected_exit": 2,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 2 / VALIDATION_ERROR",
+      "ok": true,
+      "detail": "输入第 2 行（第 2 组）：max_tokens 必须是 >= 1 的整数（得到 0）"
+    },
+    {
+      "name": "错误带第 2 行/第 2 组/max_tokens",
+      "ok": true,
+      "detail": "输入第 2 行（第 2 组）：max_tokens 必须是 >= 1 的整数（得到 0）"
+    },
+    {
+      "name": "零 HTTP 请求（包括 /models）",
+      "ok": true,
+      "detail": "[]"
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.038
+  },
+  "result_summary": {
+    "status": "failed",
+    "error_code": "VALIDATION_ERROR",
+    "error_message": "输入第 2 行（第 2 组）：max_tokens 必须是 >= 1 的整数（得到 0）",
+    "metrics_count": 3,
+    "metric_groups": [
+      1
+    ],
+    "metric_names": [
+      "precheck_attempts",
+      "precheck_last_http_status",
+      "precheck_wait_seconds"
+    ],
+    "notes": "输入校验失败，未执行任何探活探测。",
+    "workload_keys": [
+      "base_url",
+      "max_tokens",
+      "model_name",
+      "model_source",
+      "stream"
+    ]
+  },
+  "deploy_state": null
+}

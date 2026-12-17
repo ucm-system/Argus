@@ -49,6 +49,9 @@ from datetime import datetime
 
 SCHEMA_VERSION = "2.0"
 
+# 运行期版本缺省值：与 runner.yaml.version / run.sh 的 AG_RUNNER_VERSION 缺省保持一致。
+RUNNER_VERSION = "3.0.2"
+
 # 模型配置模板。占位符沿用 ais_bench 官方示例的命名习惯（model_path_for_replace 等），
 # 用 str.replace 而不是 re.sub 替换——模型路径/URL 里出现 `\1` 这类序列时 re.sub 会当反向引用。
 MODEL_CONFIG_TEMPLATE = '''# 由 Argus Runner aisbench-acc 生成（每个数据集一份，跑完留档在产物目录）。
@@ -516,12 +519,24 @@ class ParamError(Exception):
         self.detail = detail
 
 
-def read_params(path: str) -> list:
-    """读 JSONL 输入（每行一个评测任务，即一组覆盖参数）。
+class ParamRow(dict):
+    """一行输入 JSON 对象 + 它在原文件里的 1-based 行号。
 
-    返回值是「原始对象列表」；默认值合并与校验在 ``normalize_params`` 里做。
-    多行语义：第一行作为基线，后续行逐字段覆盖（**不是**把整个文件当成一份参数，
-    也不是数组累加）；每行都必须能独立过校验。
+    用 dict 子类而不是往对象里塞 ``_line`` 之类的键：字段白名单校验不会把元数据
+    误当参数，``dict(row)`` 也能得到干净的参数对象。
+    """
+
+    def __init__(self, mapping, line):
+        super().__init__(mapping)
+        self.line = line
+
+
+def read_params(path: str) -> list:
+    """读 JSONL 输入：每个非空行是一条**独立记录**（一个实验组）。
+
+    与平台输入语义一致：空白行与 ``#`` 开头的注释行跳过，行号仍按原文件 1-based。
+    返回值是 ``ParamRow`` 列表（保留行号）；默认值合并与校验在
+    ``normalize_params`` 里**逐条独立**做，后行不会覆盖前行，也不会跨行继承默认值。
     """
     if not path:
         return []
@@ -532,31 +547,41 @@ def read_params(path: str) -> list:
         with open(path, "r", encoding="utf-8") as handle:
             for lineno, line in enumerate(handle, 1):
                 text = line.strip()
-                if not text:
+                if not text or text.startswith("#"):
                     continue
+                group = len(rows) + 1
                 try:
                     obj = json.loads(text)
                 except ValueError as exc:
-                    raise ParamError(f"输入第 {lineno} 行不是合法 JSON：{exc}")
+                    raise ParamError(
+                        f"输入第 {lineno} 行（第 {group} 组）不是合法 JSON：{exc}")
                 if not isinstance(obj, dict):
-                    raise ParamError(f"输入第 {lineno} 行不是 JSON 对象：{text[:80]}")
+                    raise ParamError(
+                        f"输入第 {lineno} 行（第 {group} 组）不是 JSON 对象：{text[:80]}")
                 unknown = sorted(set(obj) - KNOWN_PARAMS)
                 if unknown:
                     raise ParamError(
-                        f"输入第 {lineno} 行出现未声明字段：{', '.join(unknown)}",
+                        f"输入第 {lineno} 行（第 {group} 组）出现未声明字段：{', '.join(unknown)}",
                         detail=f"允许的字段：{', '.join(sorted(KNOWN_PARAMS))}",
                     )
-                rows.append(obj)
+                rows.append(ParamRow(obj, lineno))
     except OSError as exc:
         raise ParamError(f"读输入文件失败：{exc}")
     return rows
 
 
-def normalize_params(rows: list, defaults: dict) -> dict:
-    """把 JSONL 的行合并成一份规范化配置：第一行为基线，后续行逐字段覆盖。"""
+def _normalize_record(row: dict, defaults: dict) -> dict:
+    """把**单条**输入记录套默认值并校验成一份独立配置（不修改入参/defaults）。"""
+    if not isinstance(row, dict):
+        raise ParamError(f"记录必须是 JSON 对象，实际是 {type(row).__name__}")
+    unknown = sorted(set(row) - KNOWN_PARAMS)
+    if unknown:
+        raise ParamError(
+            f"出现未声明字段：{', '.join(unknown)}",
+            detail=f"允许的字段：{', '.join(sorted(KNOWN_PARAMS))}",
+        )
     merged = dict(defaults)
-    for row in rows:
-        merged.update(row)
+    merged.update(row)
     # datasets 必须显式给出（required: true）
     if "datasets" not in merged or merged.get("datasets") in (None, "", []):
         raise ParamError(
@@ -633,6 +658,35 @@ def normalize_params(rows: list, defaults: dict) -> dict:
     return merged
 
 
+def normalize_params(rows: list, defaults: dict) -> list:
+    """逐条独立套默认值并校验，返回与输入记录一一对应的配置列表。
+
+    每条记录都是独立实验组（group 从 1 开始）：后行不覆盖前行，required 也必须
+    每行各自满足。任一条非法就抛 ``ParamError``（消息带原文件行号/组号与字段）。
+    空输入保持旧行为：缺 ``datasets`` → VALIDATION_ERROR。
+    """
+    if not rows:
+        raise ParamError(
+            "缺少必填参数 datasets",
+            detail="例：{\"datasets\":[\"gsm8k_gen_0_shot_cot_str\"]}",
+        )
+    configs = []
+    for group, row in enumerate(rows, 1):
+        line = getattr(row, "line", 0)
+        where = f"输入第 {line} 行（第 {group} 组）" if line else f"第 {group} 组"
+        try:
+            cfg = _normalize_record(dict(row), defaults)
+        except ParamError as exc:
+            message = exc.message
+            if not message.startswith("输入第"):
+                message = f"{where}：{message}"
+            raise ParamError(message, exc.detail) from exc
+        cfg["group"] = group
+        cfg["input_line"] = line
+        configs.append(cfg)
+    return configs
+
+
 def check_writable_dir(path: str, label: str) -> None:
     """预检目录可写：平台根文件系统只读，写不进镜像内路径会抛 EROFS。"""
     try:
@@ -653,7 +707,7 @@ def check_datasets_dir(datasets_dir: str, datasets: list) -> None:
     """预检数据集配置目录：缺失时提前报错，而不是等 ais_bench 加载完权重才失败。"""
     if not os.path.isdir(datasets_dir):
         raise ParamError(
-            f"数据集配置目录不存在：{datasets_dir}",
+            f"数据集配置目录不存在：{datasets_dir}（datasets_dir）",
             detail="该目录应由 Execution Profile 的共享挂载提供。chart 默认把 dataset 卷挂到 "
                    "/data（配置通常在 /data/aisbench_configs/datasets）；/benchmark 是镜像内"
                    "空目录，只有旧平台布局才需要。若挂载点不同，请在输入文件里指定 datasets_dir",
@@ -665,7 +719,7 @@ def check_datasets_dir(datasets_dir: str, datasets: list) -> None:
                 configs.add(os.path.splitext(name)[0])
     if not configs:
         raise ParamError(
-            f"数据集配置目录里没有任何 *.py 数据集配置：{datasets_dir}",
+            f"数据集配置目录里没有任何 *.py 数据集配置：{datasets_dir}（datasets_dir）",
             detail="目录存在但没有 .py；确认挂载的是配置目录（aisbench_configs/datasets），"
                    "不是数据集数据目录（ais_bench/datasets）",
         )
@@ -1087,11 +1141,34 @@ def metric_name_for(metric: str) -> str:
 # ---------------------------------------------------------------- 产物
 
 
-def build_result(cfg: dict, context: dict, outcomes: list, overall_status: str,
+def _base_workload(cfg: dict) -> dict:
+    """单组参数的 workload 摘要（保持 3.0.1 的既有键）。"""
+    return {
+        "model_name": cfg.get("model_name", ""),
+        "datasets": cfg.get("datasets", []),
+        "max_out_len": cfg.get("max_out_len", 0),
+        "batch_size": cfg.get("batch_size", 0),
+        "request_rate": cfg.get("request_rate", 0),
+        "summarizer": cfg.get("summarizer", ""),
+        # target 拆成结构化字段，不要把「URL（来源）」塞成一个字符串——
+        # 那样人能看、机器没法用。约定的键见 §8.3 workload。
+        "target": cfg.get("target", {}),
+    }
+
+
+def build_result(cfg, context: dict, outcomes: list, overall_status: str,
                  error: dict, notes: list) -> dict:
-    """拼平台 `result.json`（附录 A schema 2.0）。"""
+    """拼平台 `result.json`（附录 A schema 2.0）。
+
+    ``cfg`` 可以是单份配置（旧调用方式），也可以是各实验组的配置列表。
+    每个 metric 的 labels 都带 1-based 整数 ``group``；单组也加，保证口径一致。
+    """
+    cfgs = list(cfg) if isinstance(cfg, (list, tuple)) else [cfg]
+    default_summarizer = cfgs[0].get("summarizer", "") if cfgs else ""
     metrics = []
     for outcome in outcomes:
+        group = int(outcome.get("group", 1))
+        summarizer = outcome.get("summarizer", default_summarizer)
         for row in outcome["rows"]:
             metrics.append({
                 "name": metric_name_for(row["metric"]),
@@ -1103,7 +1180,8 @@ def build_result(cfg: dict, context: dict, outcomes: list, overall_status: str,
                 "labels": {
                     "dataset": row["dataset"] or outcome["dataset"],
                     "metric": row["metric"],
-                    "summarizer": cfg["summarizer"],
+                    "summarizer": summarizer,
+                    "group": group,
                 },
             })
     # 附录 A 唯一性约束：同一 labels 组合下 name + statistic 必须唯一。
@@ -1121,9 +1199,36 @@ def build_result(cfg: dict, context: dict, outcomes: list, overall_status: str,
 
     for outcome in outcomes:
         if outcome["status"] != "succeeded":
-            notes.append(f"数据集 {outcome['dataset']} 未出数：{outcome['reason']}")
+            notes.append(
+                f"第 {outcome.get('group', 1)} 组数据集 {outcome['dataset']} 未出数："
+                f"{outcome['reason']}")
 
     elapsed_ms = int(round((time.time() - context["start_epoch"]) * 1000))
+    workload = _base_workload(cfgs[0]) if cfgs else {
+        "model_name": "", "datasets": [], "max_out_len": 0, "batch_size": 0,
+        "request_rate": 0, "summarizer": "", "target": {},
+    }
+    if len(cfgs) > 1:
+        groups = []
+        for index, group_cfg in enumerate(cfgs, 1):
+            group = int(group_cfg.get("group", index))
+            group_outcomes = [
+                o for o in outcomes if int(o.get("group", 1)) == group
+            ]
+            group_ok = [o for o in group_outcomes if o["status"] == "succeeded"]
+            summary = _base_workload(group_cfg)
+            summary.update({
+                "group": group,
+                "input_line": group_cfg.get("input_line", 0),
+                "temperature": group_cfg.get("temperature", 0.0),
+                "ignore_eos": group_cfg.get("ignore_eos", False),
+                "status": "succeeded" if group_ok else "failed",
+                "datasets_total": len(group_outcomes),
+                "datasets_succeeded": len(group_ok),
+            })
+            groups.append(summary)
+        workload["group_count"] = len(cfgs)
+        workload["groups"] = groups
     return {
         "schema_version": SCHEMA_VERSION,
         "task_id": context["task_id"],
@@ -1138,17 +1243,7 @@ def build_result(cfg: dict, context: dict, outcomes: list, overall_status: str,
         "started_at": context["started_at"],
         "finished_at": now_rfc3339(),
         "duration_ms": elapsed_ms,
-        "workload": {
-            "model_name": cfg.get("model_name", ""),
-            "datasets": cfg["datasets"],
-            "max_out_len": cfg["max_out_len"],
-            "batch_size": cfg["batch_size"],
-            "request_rate": cfg["request_rate"],
-            "summarizer": cfg["summarizer"],
-            # target 拆成结构化字段，不要把「URL（来源）」塞成一个字符串——
-            # 那样人能看、机器没法用。约定的键见 §8.3 workload。
-            "target": cfg.get("target", {}),
-        },
+        "workload": workload,
         "metrics": deduped,
         "error": error,
         "artifacts": context.get("artifacts", []),
@@ -1172,22 +1267,32 @@ def write_result(output_dir: str, result: dict) -> None:
 
 
 def write_observations_csv(output_dir: str, outcomes: list) -> None:
-    """人看/二次处理的宽表（旧平台 `hit_rate.csv` 的同类物）。"""
-    path = os.path.join(output_dir, "accuracy_result.csv")
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow([
-            "dataset", "status", "metric", "value", "unit", "sample_size", "reason", "duration_s",
-        ])
-        for outcome in outcomes:
-            if not outcome["rows"]:
-                writer.writerow([outcome["dataset"], outcome["status"], "", "", "", "",
-                                 outcome["reason"], f"{outcome['duration_s']:.1f}"])
-            for row in outcome["rows"]:
-                writer.writerow([
-                    outcome["dataset"], outcome["status"], row["metric"], row["value"],
-                    UNIT_SCORE, outcome["sample_size"], "", f"{outcome['duration_s']:.1f}",
-                ])
+    """写输出根目录的两份人看宽表：``result.csv``（平台结果页直接预览）与
+    ``accuracy_result.csv``（旧用户兼容）。两份内容一致，一行 = 组 × 数据集 × 指标，
+    ``group`` 列从 1 开始区分各实验组。
+    """
+    header = [
+        "group", "dataset", "status", "metric", "value", "unit",
+        "sample_size", "reason", "duration_s",
+    ]
+    for filename in ("result.csv", "accuracy_result.csv"):
+        path = os.path.join(output_dir, filename)
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(header)
+            for outcome in outcomes:
+                group = int(outcome.get("group", 1))
+                if not outcome["rows"]:
+                    writer.writerow([
+                        group, outcome["dataset"], outcome["status"], "", "", "", "",
+                        outcome["reason"], f"{outcome['duration_s']:.1f}",
+                    ])
+                for row in outcome["rows"]:
+                    writer.writerow([
+                        group, outcome["dataset"], outcome["status"], row["metric"],
+                        row["value"], UNIT_SCORE, outcome["sample_size"], "",
+                        f"{outcome['duration_s']:.1f}",
+                    ])
 
 
 # ---------------------------------------------------------------- 主流程
@@ -1217,6 +1322,114 @@ def resolve_params_file(cli_value: str) -> str:
     return ""
 
 
+def apply_common_params(cfg: dict, model_name: str, model_path: str, target: Target) -> None:
+    """把平台注入的公共参数套到**一条**记录自己的配置上。"""
+    cfg["model_name"] = model_name
+    cfg["model_path"] = model_path
+    cfg["target"] = target.describe()
+    # 给 run_with_timeout 用：把目标主机追加进 no_proxy，绕过宿主机代理（见该函数注释）
+    cfg["_target_host"] = target.host
+
+
+def prepare_group_dirs(cfg: dict, acc_out: str, group_count: int) -> None:
+    """为一条记录准备隔离目录并做完所有目录/数据集预检（非法抛 ParamError）。
+
+    单记录保持既有路径（acc_out/models、acc_out/ds<i>_<dataset>、
+    acc_out/ais_bench_outputs、acc_out/.datasets），兼容旧测试与文档。
+    多记录时每组落到独立子目录 acc_out/g<组>/ 下；用户显式给的 output_dir
+    也再套一层 g<组>，避免两组写同一个目录互相覆盖。
+    """
+    group = int(cfg.get("group", 1))
+    multi = group_count > 1
+    group_base = os.path.join(acc_out, "g%d" % group) if multi else acc_out
+    cfg["_group_base"] = group_base
+    cfg["config_dir"] = os.path.join(group_base, "models")
+    if not cfg["output_dir"]:
+        cfg["output_dir"] = os.path.join(group_base, "ais_bench_outputs")
+    elif multi:
+        cfg["output_dir"] = os.path.join(cfg["output_dir"], "g%d" % group)
+    check_writable_dir(cfg["work_path"], "work_path")
+    check_writable_dir(cfg["config_dir"], "模型配置目录")
+    check_writable_dir(cfg["output_dir"], "output_dir")
+    check_datasets_dir(cfg["datasets_dir"], cfg["datasets"])
+    check_datasets_root(cfg["datasets_root"])
+    # 平铺布局兜底：数据在 <root>/gsm8k，而配置要 <root>/ais_bench/datasets/gsm8k 时，
+    # 在可写输出目录里补这层映射（源目录通常只读，不做任何写入）。
+    cache_root = build_dataset_cache(
+        group_base, cfg["datasets_root"], cfg["datasets"], cfg["datasets_dir"])
+    if cache_root != cfg["datasets_root"]:
+        log(f"第 {group} 组数据集路径映射：{cfg['datasets_root']} 下缺数据，改用 {cache_root}"
+            f"（源目录只读，映射建在输出目录内）")
+        cfg["datasets_root"] = cache_root
+
+
+def run_group(cfg: dict, target: Target, log_path: str, group_base: str) -> list:
+    """执行一组（一条输入记录）的全部数据集，返回 outcome 列表。
+
+    组内任一数据集运行失败（非零退出/超时/无分数/异常）只记该数据集失败，
+    继续其余数据集；异常也不向上抛，避免阻断后续组。
+    """
+    group = int(cfg.get("group", 1))
+    datasets = cfg["datasets"]
+    outcomes = []
+    for index, dataset in enumerate(datasets, 1):
+        dataset_dir = os.path.join(
+            group_base, "ds%d_%s" % (index, re.sub(r"[^0-9A-Za-z_.-]+", "_", dataset)))
+        attempt_started = time.time()
+        tag = "[第 %d 组 %d/%d]" % (group, index, len(datasets))
+        try:
+            os.makedirs(dataset_dir, exist_ok=True)
+            config_text = render_model_config(cfg, target)
+            write_model_config(cfg["config_dir"], config_text)
+            # 生成的配置也留档一份（可审计：这次到底用了什么 max_out_len/url）
+            with open(os.path.join(dataset_dir, "model_config.py"), "w", encoding="utf-8") as handle:
+                handle.write(config_text)
+
+            cmd = build_command(cfg, dataset, work_dir=dataset_dir)
+            log(f"{tag} 开始评测 {dataset}")
+            log(f"命令：{shlex.join(cmd)}")
+            rc, timed_out, elapsed = run_with_timeout(
+                cmd, log_path, cfg["run_timeout"], stream=not cfg["no_stream"], cfg=cfg)
+
+            outcome = {
+                "dataset": dataset, "group": group, "summarizer": cfg["summarizer"],
+                "status": "succeeded", "reason": "", "rows": [],
+                "sample_size": 0, "duration_s": elapsed, "timed_out": bool(timed_out),
+            }
+            if timed_out:
+                outcome.update(status="failed",
+                               reason=f"单数据集超时（run_timeout={cfg['run_timeout']}s）")
+            elif rc != 0:
+                outcome.update(status="failed", reason=f"ais_bench 退出码 {rc}")
+            else:
+                rows, sources = collect_scores(dataset_dir)
+                # ais_bench 也可能把结果写在 output_dir 下
+                if not rows:
+                    rows, sources = collect_scores(cfg["output_dir"])
+                if not rows:
+                    outcome.update(
+                        status="failed",
+                        reason="ais_bench 退出码 0 但没解析到任何精度分数（见 logs/acc.log）")
+                else:
+                    outcome["rows"] = rows
+                    outcome["sample_size"] = _guess_sample_size(dataset_dir)
+                    log(f"{tag} {dataset} 完成：{len(rows)} 项指标"
+                        f"（来源 {', '.join(sources)}），耗时 {elapsed:.0f}s")
+            if outcome["status"] != "succeeded":
+                log(f"{tag} {dataset} 未出数：{outcome['reason']}")
+            outcomes.append(outcome)
+        except Exception as exc:  # noqa: BLE001 - 组内异常只记失败，不拖垮后续数据集/组
+            reason = "执行异常：%s: %s" % (type(exc).__name__, exc)
+            log(f"{tag} {dataset} 未出数：{reason}")
+            outcomes.append({
+                "dataset": dataset, "group": group, "summarizer": cfg["summarizer"],
+                "status": "failed", "reason": reason, "rows": [],
+                "sample_size": 0, "duration_s": time.time() - attempt_started,
+                "timed_out": False,
+            })
+    return outcomes
+
+
 def main(argv: list) -> int:
     args = parse_cli(argv)
     start_epoch = time.time()
@@ -1237,7 +1450,8 @@ def main(argv: list) -> int:
         "attempt_no": as_int(os.environ.get("AG_ATTEMPT"), 1),
         "runner_seq": as_int(os.environ.get("AG_RUNNER_SEQ"), 1),
         "runner_name": "aisbench-acc",
-        "runner_version": os.environ.get("AG_RUNNER_VERSION", "2.0.0") or "2.0.0",
+        "runner_version": (
+            os.environ.get("AG_RUNNER_VERSION", "").strip() or RUNNER_VERSION),
         "image_ref": os.environ.get("AG_RUNNER_IMAGE", "unknown") or "unknown",
         # 之前这里恒为 unknown：出了问题无法判断是哪个 ais_bench 版本的表现。
         # 之前这里恒为 unknown：出了问题无法判断是哪个 ais_bench 版本的表现。
@@ -1270,18 +1484,14 @@ def main(argv: list) -> int:
     params_file = resolve_params_file(args.params_file)
     try:
         rows = read_params(params_file)
+        # 每条记录独立套默认值 + normalize + 校验；全部通过后才开始任何执行。
+        configs = normalize_params(rows, {})
     except ParamError as exc:
         return fail(exc.message, CODE_VALIDATION_ERROR, exc.detail)
 
     url = (args.url or os.environ.get("AG_SERVED_URL", "")).strip()
     model_name = (args.model_name or os.environ.get("AG_SERVED_MODEL_NAME", "")).strip()
     model_path = (args.model_path or os.environ.get("AG_MODEL_PATH", "")).strip()
-
-    defaults = {}
-    try:
-        cfg = normalize_params(rows, defaults)
-    except ParamError as exc:
-        return fail(exc.message, CODE_VALIDATION_ERROR, exc.detail)
 
     # ---- 2. 公共参数（§5.4.1）
     if not url:
@@ -1307,83 +1517,37 @@ def main(argv: list) -> int:
                     "AG_MODEL_PATH 必须是容器内可访问的目录（由挂载提供，§10.4）")
 
     target = Target(url)
-    cfg["model_name"] = model_name
-    cfg["model_path"] = model_path
-    cfg["target"] = target.describe()
-    # 给 run_with_timeout 用：把目标主机追加进 no_proxy，绕过宿主机代理（见该函数注释）
-    cfg["_target_host"] = target.host
 
-    # ---- 3. 目录预检（只读根文件系统的现实约束）
-    cfg["config_dir"] = os.path.join(acc_out, "models")
+    # ---- 3. 逐组套公共参数与目录/数据集预检（全部组通过后才开跑）
     try:
-        check_writable_dir(cfg["work_path"], "work_path")
-        check_writable_dir(cfg["config_dir"], "模型配置目录")
-        if not cfg["output_dir"]:
-            cfg["output_dir"] = os.path.join(acc_out, "ais_bench_outputs")
-        check_writable_dir(cfg["output_dir"], "output_dir")
-        check_datasets_dir(cfg["datasets_dir"], cfg["datasets"])
-        check_datasets_root(cfg["datasets_root"])
+        for cfg in configs:
+            apply_common_params(cfg, model_name, model_path, target)
+            line = cfg.get("input_line", 0)
+            where = ("输入第 %d 行（第 %d 组）" % (line, cfg["group"])
+                     if line else "第 %d 组" % cfg["group"])
+            try:
+                prepare_group_dirs(cfg, acc_out, len(configs))
+            except ParamError as exc:
+                raise ParamError(f"{where}：{exc.message}", exc.detail) from exc
     except ParamError as exc:
         return fail(exc.message, CODE_VALIDATION_ERROR, exc.detail)
 
-    # 平铺布局兜底：数据在 <root>/gsm8k，而配置要 <root>/ais_bench/datasets/gsm8k 时，
-    # 在可写输出目录里补这层映射（源目录通常只读，不做任何写入）。
-    cache_root = build_dataset_cache(
-        acc_out, cfg["datasets_root"], cfg["datasets"], cfg["datasets_dir"])
-    if cache_root != cfg["datasets_root"]:
-        log(f"数据集路径映射：{cfg['datasets_root']} 下缺数据，改用 {cache_root}"
-            f"（源目录只读，映射建在输出目录内）")
-        cfg["datasets_root"] = cache_root
-
     log(f"目标服务：{target.text()}；模型：{model_name}；权重：{model_path}")
-    log(f"数据集：{', '.join(cfg['datasets'])}；汇总器：{cfg['summarizer']}；"
-        f"max_out_len={cfg['max_out_len']} batch_size={cfg['batch_size']}")
+    for cfg in configs:
+        log(f"第 {cfg['group']}/{len(configs)} 组：数据集：{', '.join(cfg['datasets'])}；"
+            f"汇总器：{cfg['summarizer']}；max_out_len={cfg['max_out_len']} "
+            f"batch_size={cfg['batch_size']}；输出：{cfg['output_dir']}")
 
-    # ---- 4. 逐数据集评测
+    # ---- 4. 逐组、逐数据集评测（一组失败不中止后续组）
     outcomes = []
-    notes = []
     timed_out_any = False
-    for index, dataset in enumerate(cfg["datasets"], 1):
-        dataset_dir = os.path.join(acc_out, f"ds{index}_{re.sub(r'[^0-9A-Za-z_.-]+', '_', dataset)}")
-        os.makedirs(dataset_dir, exist_ok=True)
-        config_text = render_model_config(cfg, target)
-        write_model_config(cfg["config_dir"], config_text)
-        # 生成的配置也留档一份（可审计：这次到底用了什么 max_out_len/url）
-        with open(os.path.join(dataset_dir, "model_config.py"), "w", encoding="utf-8") as handle:
-            handle.write(config_text)
-
-        cmd = build_command(cfg, dataset, work_dir=dataset_dir)
-        log(f"[{index}/{len(cfg['datasets'])}] 开始评测 {dataset}")
-        log(f"命令：{shlex.join(cmd)}")
-        rc, timed_out, elapsed = run_with_timeout(
-            cmd, log_path, cfg["run_timeout"], stream=not cfg["no_stream"], cfg=cfg)
-
-        outcome = {
-            "dataset": dataset, "status": "succeeded", "reason": "", "rows": [],
-            "sample_size": 0, "duration_s": elapsed,
-        }
-        if timed_out:
+    for cfg in configs:
+        if len(configs) > 1:
+            log(f"=== 第 {cfg['group']}/{len(configs)} 组开始执行 ===")
+        group_outcomes = run_group(cfg, target, log_path, cfg["_group_base"])
+        outcomes.extend(group_outcomes)
+        if any(o.get("timed_out") for o in group_outcomes):
             timed_out_any = True
-            outcome.update(status="failed",
-                           reason=f"单数据集超时（run_timeout={cfg['run_timeout']}s）")
-        elif rc != 0:
-            outcome.update(status="failed", reason=f"ais_bench 退出码 {rc}")
-        else:
-            rows, sources = collect_scores(dataset_dir)
-            # ais_bench 也可能把结果写在 output_dir 下
-            if not rows:
-                rows, sources = collect_scores(cfg["output_dir"])
-            if not rows:
-                outcome.update(status="failed",
-                               reason="ais_bench 退出码 0 但没解析到任何精度分数（见 logs/acc.log）")
-            else:
-                outcome["rows"] = rows
-                outcome["sample_size"] = _guess_sample_size(dataset_dir)
-                log(f"[{index}/{len(cfg['datasets'])}] {dataset} 完成：{len(rows)} 项指标"
-                    f"（来源 {', '.join(sources)}），耗时 {elapsed:.0f}s")
-        if outcome["status"] != "succeeded":
-            log(f"[{index}/{len(cfg['datasets'])}] {dataset} 未出数：{outcome['reason']}")
-        outcomes.append(outcome)
 
     # ---- 5. 结论
     ok = [o for o in outcomes if o["status"] == "succeeded"]
@@ -1393,26 +1557,43 @@ def main(argv: list) -> int:
         if timed_out_any:
             error = {"code": CODE_RUNNER_TIMEOUT,
                      "message": "所有数据集均未产出精度分数（含超时）",
-                     "detail": "；".join(o["reason"] for o in outcomes),
+                     "detail": "；".join(
+                         f"第 {o.get('group', 1)} 组 {o['dataset']}: {o['reason']}"
+                         for o in outcomes),
                      "retryable": False}
         else:
             error = {"code": CODE_RUNNER_NONZERO_EXIT,
                      "message": "ais_bench 未产出任何精度分数",
-                     "detail": "；".join(f"{o['dataset']}: {o['reason']}" for o in outcomes),
+                     "detail": "；".join(
+                         f"第 {o.get('group', 1)} 组 {o['dataset']}: {o['reason']}"
+                         for o in outcomes),
                      "retryable": False}
+
+    notes = []
     if len(ok) < len(outcomes):
         notes.append(f"{len(outcomes) - len(ok)}/{len(outcomes)} 个数据集未出数")
+    failed_groups = []
+    for cfg in configs:
+        group = cfg["group"]
+        group_outcomes = [o for o in outcomes if o.get("group") == group]
+        group_failed = [o for o in group_outcomes if o["status"] != "succeeded"]
+        if group_failed:
+            failed_groups.append(
+                f"第 {group} 组（{len(group_failed)}/{len(group_outcomes)} 个数据集未出数）")
+    if failed_groups:
+        notes.append("失败组：" + "；".join(failed_groups))
 
     write_observations_csv(output_dir, outcomes)
     context["artifacts"] = _list_artifacts(output_dir)
-    result = build_result(cfg, context, outcomes, overall, error, notes)
+    result = build_result(configs, context, outcomes, overall, error, notes)
     try:
         write_result(output_dir, result)
     except OSError as exc:
         log(f"result.json 写入失败：{exc}")
         return EXIT_FAILED
 
-    log(f"完成：{len(ok)}/{len(outcomes)} 个数据集出数；产物目录 {output_dir}")
+    log(f"完成：{len(ok)}/{len(outcomes)} 个数据集出数（{len(configs)} 组）；"
+        f"产物目录 {output_dir}")
     return EXIT_OK if ok else EXIT_FAILED
 
 
@@ -1463,7 +1644,10 @@ def _artifact_name(rel: str) -> str:
     """
     parts = [p for p in rel.replace(os.sep, "/").split("/") if p]
     parts = [p for p in parts if p != "acc_out" and not re.fullmatch(r"\d{8}_\d{6}", p)]
-    name = "/".join(parts[-2:]) if len(parts) >= 2 else "/".join(parts)
+    # 多组时各组产物同名（ds1_<dataset>/summary...），把组目录带进短名便于区分。
+    group_part = next((p for p in parts if re.fullmatch(r"g\d+", p)), "")
+    tail = "/".join(parts[-2:]) if len(parts) >= 2 else "/".join(parts)
+    name = f"{group_part}/{tail}" if group_part and not tail.startswith(group_part + "/") else tail
     if len(name) > 72:
         name = "…" + name[-71:]
     return name
@@ -1475,23 +1659,28 @@ def _list_artifacts(output_dir: str) -> list:
     之前把 ais_bench 的 `configs/<ts>.py`（85KB 内部配置）和
     `models/models/vllm_api_stream_chat.py` 也列了进去，一屏全是看不懂的文件，
     真正有用的 summary/predictions 反而被埋掉。这里按白名单挑：
-    summary、predictions、accuracy_result.csv。
+    summary、predictions、输出根目录的 result.csv / accuracy_result.csv。
     """
     keep_dirs = ("summary", "predictions")
+    root_tables = {"result.csv", "accuracy_result.csv"}
     artifacts = []
+    seen = set()
     for root, _dirs, files in os.walk(output_dir):
         for name in files:
             path = os.path.join(root, name)
             rel = os.path.relpath(path, output_dir)
             rel_posix = rel.replace(os.sep, "/")
+            if rel_posix in seen:
+                continue
             if rel_posix == "result.json" or rel_posix.startswith("logs/"):
                 # result.json 本身与日志是平台固定收集项，不作为业务产物重复登记
                 continue
             segments = rel_posix.split("/")
             if not (any(seg in keep_dirs for seg in segments)
-                    or rel_posix == "accuracy_result.csv"):
+                    or rel_posix in root_tables):
                 continue
             try:
+                seen.add(rel_posix)
                 artifacts.append({"name": _artifact_name(rel),
                                   "path": rel_posix,
                                   "kind": _artifact_kind(rel_posix),

@@ -1,0 +1,40 @@
+{
+  "runner": "agentx",
+  "case": "multi-invalid-precheck",
+  "description": "第二行缺必填：开跑前 exit 2，第 1 组也不执行",
+  "input": "{\"concurrency\": 4, \"benchmark_duration_seconds\": 1800, \"max_context_length\": 128000, \"num_dataset_entries\": 8, \"agentx_cmd\": \"/usr/bin/python3 /mnt/d/Project/TestPalne/.agents/worktrees/dsh-43a6026d-09e6/runners/agentx/tests/stub_agentx.py\"}\n{\"concurrency\": 2}\n",
+  "exit_code": 2,
+  "expected_exit": 2,
+  "ok": true,
+  "checks": [
+    {
+      "name": "exit 2 / VALIDATION_ERROR",
+      "ok": true,
+      "detail": "输入第 2 行（第 2 组）缺少必填参数：benchmark_duration_seconds, max_context_length（1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 max_context_length 必填且最小 44048；均无缺省值，其余参数仍有缺省，见 runner.yaml）"
+    },
+    {
+      "name": "错误带第 2 行/第 2 组/缺少必填参数",
+      "ok": true,
+      "detail": "输入第 2 行（第 2 组）缺少必填参数：benchmark_duration_seconds, max_context_length（1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 max_context_length 必填且最小 44048；均无缺省值，其余参数仍有缺省，见 runner.yaml）"
+    },
+    {
+      "name": "未产生任何组的 agentx 产物",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "extra": {
+    "elapsed_seconds": 0.11
+  },
+  "result_summary": {
+    "status": "failed",
+    "error_code": "VALIDATION_ERROR",
+    "error_message": "输入第 2 行（第 2 组）缺少必填参数：benchmark_duration_seconds, max_context_length（1.0.20 起 concurrency / benchmark_duration_seconds 必填，1.0.21 起 max_context_length 必填且最小 44048；均无缺省值，其余参数仍有缺省，见 runner.yaml）",
+    "metrics_count": 0,
+    "metric_groups": [],
+    "metric_names": [],
+    "notes": "参数校验未通过，未执行任何压测",
+    "workload_keys": []
+  },
+  "deploy_state": null
+}
