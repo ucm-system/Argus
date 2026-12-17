@@ -20,35 +20,42 @@ const CONTROL_TAGS = ['input', 'select', 'textarea']
 /** 直接子节点是这些控件时自动注入 id（自有组件原样透传到 DOM） */
 const CONTROL_COMPONENTS: unknown[] = [Input, Select, Textarea]
 
-/** 一个分区：标题 + 可选的一句话说明 + 右侧操作。分区之间用细线分隔，不再层层套边框。 */
-export function StackSection({
+/** 面板标题行：左侧标题，右侧操作。 */
+export function StackPaneHeading({ title, actions }: { title: ReactNode; actions?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <h3 className="min-w-0 text-sm font-medium text-fg">{title}</h3>
+      {actions ? <div className="ml-auto flex items-center gap-1">{actions}</div> : null}
+    </div>
+  )
+}
+
+/**
+ * 一个任务块：问句式标题 + 右侧实时汇总 + 一句解释 + 内容。
+ * 块与块之间用细线分隔（首块不画线）——一屏只回答一个问题。
+ */
+export function StackTask({
   title,
   description,
-  hint,
-  hintName,
-  actions,
+  summary,
   className,
-  testId,
   children,
 }: {
   title: ReactNode
+  /** 标题下的一句解释（说人话：这个东西是什么、填什么） */
   description?: ReactNode
-  /** 标题旁的问号说明（markdown） */
-  hint?: string
-  hintName?: string
-  actions?: ReactNode
+  /** 标题右侧的实时汇总（如「共 4 个 Pod」） */
+  summary?: ReactNode
   className?: string
-  testId?: string
   children: ReactNode
 }) {
   return (
-    <section className={cn('flex flex-col gap-3', className)} data-testid={testId}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <h4 className="text-xs font-medium text-fg">{title}</h4>
-        {hint ? <ParamHelp name={hintName ?? String(title)} text={hint} /> : null}
-        {description ? <span className="text-2xs text-fg-3">{description}</span> : null}
-        {actions ? <div className="ml-auto flex items-center gap-1">{actions}</div> : null}
+    <section className={cn('flex flex-col gap-3 border-t border-line-soft pt-4 first:border-t-0 first:pt-0', className)}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h4 className="text-sm font-medium text-fg">{title}</h4>
+        {summary ? <span className="text-xs text-fg-3">{summary}</span> : null}
       </div>
+      {description ? <p className="max-w-[66ch] text-xs leading-5 text-fg-3">{description}</p> : null}
       {children}
     </section>
   )

@@ -49,6 +49,16 @@ async function box(locator: Locator) {
   return b!
 }
 
+/** 切到角色面板的某个页签：宽面板用页签，窄面板用「正在编辑哪一项？」下拉。 */
+async function openRoleTab(page: Page, name: string, value: string): Promise<void> {
+  const tab = page.getByRole('tab', { name })
+  if (await tab.isVisible()) {
+    await tab.click()
+    return
+  }
+  await page.getByLabel('正在编辑哪一项？', { exact: true }).selectOption(value)
+}
+
 const MULTI_ROLE = `environment:
   queue: genet-exclusive
 service:
@@ -123,11 +133,15 @@ test('角色：新增 / 改名同步引用 / 删除', async ({ page }) => {
   await fillDeployYaml(page, PLACEHOLDER)
   await page.getByTestId('deploy-input-mode').getByRole('button', { name: '结构化' }).click()
 
+  // 添加角色：填名称（回车确认）
   await page.getByTestId('stack-values-input-roles-add-role').click()
+  await page.getByTestId('stack-values-input-roles-new-role-name').fill('decode')
+  await page.getByTestId('stack-values-input-roles-new-role-name').press('Enter')
   await expect(page.getByTestId('stack-values-input-roles-role-1')).toBeVisible()
 
   // 改名 engine → prefill：service.role 与 gang 里的引用要跟着改
   await page.getByTestId('stack-values-input-roles-role-0').click()
+  await page.getByTestId('stack-values-input-roles-manage-role').locator('summary').click()
   await page.getByTestId('stack-values-input-roles-field-name').fill('prefill')
   const raw = page.getByTestId('stack-values-input-value')
   await expect(raw).toHaveValue(/role: prefill/)
@@ -203,7 +217,7 @@ test('顶部摘要：提交前提示条数；「查看生成的 YAML」跟随编
   await page.getByTestId('deploy-input-mode').getByRole('button', { name: '结构化' }).click()
 
   // 缺 service.role / 端口 / 队列 → 顶部给出条数与清单
-  await expect(page.getByTestId('stack-values-input')).toContainText(/有 \d+ 条提交前提示/)
+  await expect(page.getByTestId('stack-values-input')).toContainText(/提交前提示：\d+ 条/)
 
   await page.getByRole('button', { name: '查看生成的 YAML' }).click()
   const yaml = page.getByTestId('stack-values-input-yaml')
@@ -328,20 +342,8 @@ test('核心字段都有可见标签：标签与控件关联，点标签能聚�
   await openSubmit(page)
   await toStructured(page, PLACEHOLDER)
 
-  const controls: Array<[string, Locator]> = [
-    ['角色名', page.getByTestId('stack-values-input-roles-field-name')],
-    ['镜像', page.getByTestId('stack-values-input-roles-field-image')],
-    ['实例数', page.getByTestId('stack-values-input-roles-field-replicas')],
-    ['每实例 Pod 数', page.getByTestId('stack-values-input-roles-field-podsPerInstance')],
-    ['脚本调用方式', page.getByLabel('脚本调用方式')],
-    ['提供服务的 Pod', page.getByLabel('提供服务的 Pod')],
-    ['启动脚本路径', page.getByTestId('stack-values-input-roles-field-script')],
-    ['服务入口角色', page.getByTestId('stack-values-input-service-role')],
-    ['Service 类型', page.getByLabel('Service 类型')],
-    ['Service 端口', page.getByLabel('Service 端口')],
-    ['Volcano 队列', page.getByTestId('stack-values-input-queue')],
-  ]
-  for (const [text, control] of controls) {
+  const check = async (text: string, control: Locator) => {
+    await expect(control, `${text} 应可见`).toBeVisible()
     const id = await control.getAttribute('id')
     expect(id, `${text} 的控件应有 id`).toBeTruthy()
     const label = page.locator(`label[for="${id}"]`)
@@ -350,6 +352,31 @@ test('核心字段都有可见标签：标签与控件关联，点标签能聚�
     await label.click()
     await expect(control, `点「${text}」标签应聚焦控件`).toBeFocused()
   }
+
+  // 运行与镜像（默认页签）
+  await check('镜像', page.getByTestId('stack-values-input-roles-field-image'))
+  await check('实例数', page.getByTestId('stack-values-input-roles-field-replicas'))
+  await check('每实例 Pod 数', page.getByTestId('stack-values-input-roles-field-podsPerInstance'))
+  await check('提供服务的 Pod', page.getByLabel('提供服务的 Pod'))
+
+  // 启动与文件
+  await openRoleTab(page, '启动与文件', 'files')
+  await check('启动脚本路径', page.getByTestId('stack-values-input-roles-field-script'))
+
+  // Pod 设置
+  await openRoleTab(page, 'Pod 设置', 'pod')
+  await check('脚本调用方式', page.getByLabel('脚本调用方式'))
+
+  // 管理角色
+  await page.getByTestId('stack-values-input-roles-manage-role').locator('summary').click()
+  await check('角色名', page.getByTestId('stack-values-input-roles-field-name'))
+
+  // 方案关系
+  await page.getByTestId('stack-values-input-topology').click()
+  await check('服务入口角色', page.getByTestId('stack-values-input-service-role'))
+  await check('Service 类型', page.getByLabel('Service 类型'))
+  await check('Service 端口', page.getByLabel('Service 端口'))
+  await check('Volcano 队列', page.getByTestId('stack-values-input-queue'))
 })
 
 test('桌面 1280：Service 与资源表按列对齐，资源新增行与已有行同列同宽', async ({ page }) => {
@@ -357,7 +384,8 @@ test('桌面 1280：Service 与资源表按列对齐，资源新增行与已有�
   await page.setViewportSize({ width: 1280, height: 1000 })
   await toStructured(page, MULTI_ROLE)
 
-  // Service：入口角色与类型同一行、同高同宽；端口与入口角色同一列
+  // 方案关系：入口角色与类型同一行、同高同宽；端口与入口角色同一列
+  await page.getByTestId('stack-values-input-topology').click()
   const role = await box(page.getByTestId('stack-values-input-service-role'))
   const type = await box(page.getByLabel('Service 类型'))
   const port = await box(page.getByLabel('Service 端口'))
@@ -367,7 +395,9 @@ test('桌面 1280：Service 与资源表按列对齐，资源新增行与已有�
   expect(Math.abs(role.x - port.x)).toBeLessThanOrEqual(1)
   expect(Math.abs(role.width - port.width)).toBeLessThanOrEqual(1)
 
-  // 资源表：requests / limits 两列在已有行与新增行之间同列同宽
+  // 资源表（第一个角色的「计算资源」）：requests / limits 两列在已有行与新增行之间同列同宽
+  await page.getByTestId('stack-values-input-roles-role-0').click()
+  await openRoleTab(page, '计算资源', 'resources')
   const cpuReq = await box(page.getByLabel('requests cpu 数量'))
   const memReq = await box(page.getByLabel('requests memory 数量'))
   const newReq = await box(page.getByLabel('requests 新资源数量'))
@@ -389,40 +419,51 @@ test('窄屏 390：不横向溢出、控件不出框、按钮可辨认，资源�
   await toStructured(page, MULTI_ROLE)
 
   const form = page.getByTestId('stack-values-input')
-  const formBox = await box(form)
-  expect(await form.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  const expectFits = async () => {
+    const formBox = await box(form)
+    expect(await form.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
 
-  for (const selector of ['input:visible', 'select:visible']) {
-    const controls = form.locator(selector)
-    const total = await controls.count()
-    expect(total).toBeGreaterThan(0)
-    for (let i = 0; i < total; i += 1) {
-      const b = await controls.nth(i).boundingBox()
-      expect(b).not.toBeNull()
-      expect(b!.x).toBeGreaterThanOrEqual(formBox.x - 1)
-      expect(b!.x + b!.width).toBeLessThanOrEqual(formBox.x + formBox.width + 1)
+    for (const selector of ['input:visible', 'select:visible']) {
+      const controls = form.locator(selector)
+      const total = await controls.count()
+      expect(total).toBeGreaterThan(0)
+      for (let i = 0; i < total; i += 1) {
+        const b = await controls.nth(i).boundingBox()
+        expect(b).not.toBeNull()
+        expect(b!.x).toBeGreaterThanOrEqual(formBox.x - 1)
+        expect(b!.x + b!.width).toBeLessThanOrEqual(formBox.x + formBox.width + 1)
+      }
+    }
+
+    // 可见按钮都够大：行尾图标按钮 32px、字段树菜单 28px、端口 chip 的移除 24px、问号说明按钮 24px（共用组件的既有尺寸）
+    const buttons = form.locator('button:visible')
+    const count = await buttons.count()
+    expect(count).toBeGreaterThan(5)
+    for (let i = 0; i < count; i += 1) {
+      const b = await buttons.nth(i).boundingBox()
+      expect(b!.width).toBeGreaterThanOrEqual(24)
+      expect(b!.height).toBeGreaterThanOrEqual(24)
     }
   }
 
-  // 可见按钮都够大：行尾图标按钮 32px、字段树菜单 28px、问号说明按钮 24px（共用组件的既有尺寸）
-  const buttons = form.locator('button:visible')
-  const count = await buttons.count()
-  expect(count).toBeGreaterThan(5)
-  for (let i = 0; i < count; i += 1) {
-    const b = await buttons.nth(i).boundingBox()
-    expect(b!.width).toBeGreaterThanOrEqual(24)
-    expect(b!.height).toBeGreaterThanOrEqual(24)
-  }
+  // 窄面板：页签换成「正在编辑哪一项？」下拉
+  await expect(page.getByRole('tab', { name: '计算资源' })).toBeHidden()
+  await page.getByLabel('正在编辑哪一项？', { exact: true }).selectOption('resources')
+  await expectFits()
 
-  // 资源行：键在上，requests / limits 在下一行并排
+  // 资源行：键在上，申请量 / 上限 在下一行并排
   const key = await box(form.locator('code').filter({ hasText: /^cpu$/ }))
   const req = await box(page.getByLabel('requests cpu 数量'))
   const lim = await box(page.getByLabel('limits cpu 数量'))
   expect(req.y).toBeGreaterThan(key.y)
   expect(Math.abs(req.y - lim.y)).toBeLessThanOrEqual(1)
+
+  // 方案关系同样不溢出
+  await page.getByTestId('stack-values-input-topology').click()
+  await expectFits()
 })
 
-test('多角色：宽容器是左侧角色列表 + 右侧编辑区，窄容器回到横向 tab；单角色不占侧栏', async ({ page }) => {
+test('多角色：宽容器是左侧导航 + 右侧编辑区，窄容器回到横向 tab', async ({ page }) => {
   await openSubmit(page)
   await page.setViewportSize({ width: 1280, height: 1000 })
   await toStructured(page, MULTI_ROLE)
@@ -432,26 +473,19 @@ test('多角色：宽容器是左侧角色列表 + 右侧编辑区，窄容器�
   const r1 = await box(page.getByTestId('stack-values-input-roles-role-1'))
   expect(Math.abs(r0.y - r1.y)).toBeLessThanOrEqual(1)
   await page.getByTestId('stack-values-input-roles-role-1').click()
-  await expect(page.getByTestId('stack-values-input-roles-field-name')).toHaveValue('proxy')
+  await expect(page.getByTestId('stack-values-input-roles')).toContainText('角色 proxy')
 
   // 展开弹窗（宽容器）：角色列表在编辑区左侧，行内带镜像与规模摘要
   await page.getByTestId('deploy-stack-expand').click()
   const list0 = page.getByTestId('expanded-stack-values-input-roles-role-0')
   const listBox = await box(list0)
-  const nameBox = await box(page.getByTestId('expanded-stack-values-input-roles-field-name'))
-  expect(listBox.x + listBox.width).toBeLessThanOrEqual(nameBox.x)
+  const imageBox = await box(page.getByTestId('expanded-stack-values-input-roles-field-image'))
+  expect(listBox.x + listBox.width).toBeLessThanOrEqual(imageBox.x)
   await expect(list0).toContainText('vllm-ascend:v1')
   await expect(list0).toContainText('1 × 1')
   await list0.click()
-  await expect(page.getByTestId('expanded-stack-values-input-roles-field-name')).toHaveValue('prefill')
+  await expect(page.getByTestId('expanded-stack-values-input-roles')).toContainText('角色 prefill')
   await page.getByTestId('expanded-deploy-stack-collapse').click()
-
-  // 只有一个角色：编辑区从最左边开始，不留侧栏
-  await page.getByTestId('deploy-input-mode').getByRole('button', { name: '原文 YAML' }).click()
-  await toStructured(page, PLACEHOLDER)
-  const formBox = await box(page.getByTestId('stack-values-input'))
-  const singleName = await box(page.getByTestId('stack-values-input-roles-field-name'))
-  expect(singleName.x - formBox.x).toBeLessThan(40)
 })
 
 test('资源表：新增行只写填了值的那个桶；两个桶都空时不写入并报错；删除整行', async ({ page }) => {
@@ -459,6 +493,7 @@ test('资源表：新增行只写填了值的那个桶；两个桶都空时不�
   await toStructured(page, MULTI_ROLE)
   const raw = page.getByTestId('stack-values-input-value')
   const form = page.getByTestId('stack-values-input')
+  await openRoleTab(page, '计算资源', 'resources')
 
   // 新增一行：只填 requests → limits 的键不写入
   await page.getByLabel('新资源键').fill('huawei.com/Ascend910')
@@ -485,15 +520,20 @@ test('通用字段树：受管键不在树里重复出现；类型切换与删�
   await toStructured(page, PLACEHOLDER)
   const raw = page.getByTestId('stack-values-input-value')
 
-  // 「其他顶层字段」只列没有专用控件的键；角色树同理
-  await page.getByTestId('stack-values-input-other').locator('summary').click()
-  const rootTree = page.getByTestId('stack-values-input-root-tree')
-  await expect(rootTree).not.toContainText('roles')
-  await expect(rootTree).not.toContainText('service')
+  // 角色树在「Pod 设置 → 高级设置」里：只列没有专用控件的键
+  await openRoleTab(page, 'Pod 设置', 'pod')
   await page.getByTestId('stack-values-input-roles-role-other').locator('summary').click()
   const roleTree = page.getByTestId('stack-values-input-roles-role-tree')
   await expect(roleTree).not.toContainText('image')
   await expect(roleTree).not.toContainText('replicas')
+
+  // 整个方案的默认值在「方案关系 → 高级设置」里；「其他顶层字段」同样只列没有专用控件的键
+  await page.getByTestId('stack-values-input-topology').click()
+  await page.getByTestId('stack-values-input-advanced').locator('> summary').click()
+  await page.getByTestId('stack-values-input-other').locator('summary').click()
+  const rootTree = page.getByTestId('stack-values-input-root-tree')
+  await expect(rootTree).not.toContainText('roles')
+  await expect(rootTree).not.toContainText('service')
 
   // 还没写的 podDefaults：给新增入口，加字段时才创建
   await page.getByTestId('stack-values-input-podDefaults').locator('summary').click()
@@ -530,8 +570,143 @@ test('结构化 ↔ 原文往返：注释、锚点 / alias、未知键不丢；�
   await expect(raw).toHaveValue(/replicas: 2/)
 
   // 锚点共享的子树：拒绝编辑并提示，原文不变
+  await openRoleTab(page, '计算资源', 'resources')
   await page.getByLabel('requests cpu 数量').fill('16')
   await expect(page.getByText('这次修改没有写入')).toBeVisible()
   await expect(raw).toHaveValue(/cpu: "8"/)
   await expect(raw).not.toHaveValue(/cpu: 16/)
+})
+
+test('页签：一次只看一件事；切页签不丢正在输入的内容', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, PLACEHOLDER)
+
+  // 默认在「运行与镜像」：镜像可见，启动脚本与脚本调用方式不可见
+  await expect(page.getByTestId('stack-values-input-roles-field-image')).toBeVisible()
+  await expect(page.getByTestId('stack-values-input-roles-field-script')).toBeHidden()
+  await expect(page.getByLabel('脚本调用方式')).toBeHidden()
+
+  await page.getByRole('tab', { name: '启动与文件' }).click()
+  await expect(page.getByTestId('stack-values-input-roles-field-script')).toBeVisible()
+  await expect(page.getByTestId('stack-values-input-roles-field-image')).toBeHidden()
+
+  await page.getByRole('tab', { name: 'Pod 设置' }).click()
+  await expect(page.getByLabel('脚本调用方式')).toBeVisible()
+
+  // 切走再切回来：正在输入的端口还在
+  await page.getByRole('tab', { name: '运行与镜像' }).click()
+  await page.getByLabel('添加 HTTP 端口').fill('7100')
+  await page.getByRole('tab', { name: '启动与文件' }).click()
+  await page.getByRole('tab', { name: '运行与镜像' }).click()
+  await expect(page.getByLabel('添加 HTTP 端口')).toHaveValue('7100')
+})
+
+test('端口：chip 展示，可一次填多个；重复与越界有提示；移除单个端口', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, PLACEHOLDER)
+  const raw = page.getByTestId('stack-values-input-value')
+  const form = page.getByTestId('stack-values-input')
+
+  await expect(page.getByRole('button', { name: '移除端口 8000' })).toBeVisible()
+
+  await page.getByLabel('添加 HTTP 端口').fill('7100, 7101')
+  await page.getByTestId('stack-values-input-roles-add-port').click()
+  await expect(page.getByRole('button', { name: '移除端口 7100' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '移除端口 7101' })).toBeVisible()
+  await expect(raw).toHaveValue(/- 7100/)
+
+  // 重复
+  await page.getByLabel('添加 HTTP 端口').fill('8000')
+  await page.getByTestId('stack-values-input-roles-add-port').click()
+  await expect(form.getByRole('alert')).toContainText('不能重复')
+  // 越界
+  await page.getByLabel('添加 HTTP 端口').fill('70000')
+  await page.getByTestId('stack-values-input-roles-add-port').click()
+  await expect(form.getByRole('alert')).toContainText('1 至 65535')
+  await expect(page.getByRole('button', { name: '移除端口 70000' })).toHaveCount(0)
+
+  // 移除单个端口
+  await page.getByRole('button', { name: '移除端口 7101' }).click()
+  await expect(page.getByRole('button', { name: '移除端口 7101' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '移除端口 7100' })).toBeVisible()
+})
+
+test('规模汇总与路由预览随填写实时更新', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, PLACEHOLDER)
+
+  // 规模：未填的按 1 算，并明说
+  const pane = page.getByTestId('stack-values-input-roles')
+  await expect(pane).toContainText('未填的按 1 算：1 个实例 × 每实例 1 个 Pod，共 1 个 Pod')
+  await page.getByTestId('stack-values-input-roles-field-replicas').fill('2')
+  await expect(pane).toContainText('2 个实例 × 每实例 1 个 Pod，共 2 个 Pod')
+
+  // 路由预览：Service 端口 → 入口角色的第一个端口
+  await page.getByTestId('stack-values-input-topology').click()
+  await expect(page.getByTestId('stack-values-input')).toContainText('Service 80 → engine:8000')
+})
+
+test('方案关系：启动依赖按角色勾选，写回 dependencies', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, MULTI_ROLE)
+  const raw = page.getByTestId('stack-values-input-value')
+  await page.getByTestId('stack-values-input-topology').click()
+
+  // MULTI_ROLE 里 proxy 依赖 prefill
+  await expect(raw).toHaveValue(/dependencies: \[prefill\]/)
+  await page.getByRole('group', { name: /proxy 依赖/ }).getByRole('checkbox', { name: 'prefill' }).uncheck()
+  await expect(raw).toHaveValue(/dependencies:\s*\[\]/)
+
+  // 给 prefill 勾上 proxy
+  await page.getByRole('group', { name: /prefill 依赖/ }).getByRole('checkbox', { name: 'proxy' }).check()
+  await expect(raw).toHaveValue(/dependencies:\s*(-\s*|\[)proxy/)
+})
+
+test('提交前提示可跳转：点一条就跳到要填的控件并聚焦', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, 'roles:\n  - name: engine\n')
+  const hints = page.getByTestId('stack-values-input-hints')
+
+  // service.role → 方案关系里的入口角色
+  await hints.getByRole('button', { name: /service\.role/ }).first().click()
+  await expect(page.getByTestId('stack-values-input-service-role')).toBeFocused()
+  // http.ports → 角色「运行与镜像」里的端口输入
+  await hints.getByRole('button', { name: /http\.ports/ }).click()
+  await expect(page.getByLabel('添加 HTTP 端口')).toBeFocused()
+  // 镜像 → 角色镜像
+  await hints.getByRole('button', { name: /没有填镜像/ }).click()
+  await expect(page.getByTestId('stack-values-input-roles-field-image')).toBeFocused()
+  // 加速卡 → 「计算资源」的新增行
+  await hints.getByRole('button', { name: /加速卡/ }).click()
+  await expect(page.getByLabel('新资源键')).toBeFocused()
+})
+
+test('添加角色：空名与重名有提示；填名称后进入新角色', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, PLACEHOLDER)
+  const nav = page.getByRole('navigation', { name: '方案导航' })
+
+  await nav.getByTestId('stack-values-input-roles-add-role').click()
+  await page.getByTestId('stack-values-input-roles-confirm-add-role').click()
+  await expect(nav.getByRole('alert')).toContainText('先填角色名称')
+
+  await page.getByTestId('stack-values-input-roles-new-role-name').fill('engine')
+  await page.getByTestId('stack-values-input-roles-confirm-add-role').click()
+  await expect(nav.getByRole('alert')).toContainText('角色名已存在')
+
+  await page.getByTestId('stack-values-input-roles-new-role-name').fill('decode')
+  await page.getByTestId('stack-values-input-roles-new-role-name').press('Enter')
+  await expect(page.getByTestId('stack-values-input-roles-role-1')).toContainText('decode')
+  await expect(page.getByTestId('stack-values-input-roles')).toContainText('角色 decode')
+})
+
+test('空白方案：提示还没有角色，「添加第一个角色」后进入填写', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, 'service:\n  role: engine\n')
+
+  await expect(page.getByTestId('stack-values-input')).toContainText('当前方案还没有角色')
+  await page.getByRole('button', { name: '添加第一个角色' }).click()
+  await page.getByTestId('stack-values-input-roles-new-role-name').fill('engine')
+  await page.getByTestId('stack-values-input-roles-new-role-name').press('Enter')
+  await expect(page.getByTestId('stack-values-input-roles-field-image')).toBeVisible()
 })

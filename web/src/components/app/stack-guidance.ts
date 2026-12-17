@@ -78,12 +78,21 @@ export function exampleText(value: unknown): string | undefined {
 export const ROLE_FILL_KEYS = ['image', 'replicas', 'podsPerInstance', 'launch', 'http', 'resources', 'script', 'files'] as const
 
 /** 提交前提示（非拦截）：镜像 runner 自己的 values 预检与 Genet 硬约束。 */
+/** 提示指向哪一屏：点击提示后跳过去。 */
+export type StackHintTarget = 'roles' | 'topology' | 'runtime' | 'files' | 'resources' | 'pod'
+
 export interface StackHint {
   /** 提示归属：roles / service / environment */
   scope: 'roles' | 'service' | 'environment'
   text: string
   /** 排查用的详细原因（hover title）；主文案只说该改什么 */
   detail?: string
+  /** 跳到哪个角色（缺省 = 第一个角色） */
+  role?: string
+  /** 跳到哪一屏 */
+  target: StackHintTarget
+  /** 跳转后聚焦的控件：`${testId}-${field}` */
+  field?: string
 }
 
 /**
@@ -101,6 +110,7 @@ export function stackHints(view: StackView): StackHint[] {
   if (view.roles.length === 0) {
     hints.push({
       scope: 'roles',
+      target: 'roles',
       text: '还没有角色；至少添加一个，否则无法部署',
       detail: '至少要有一个角色（例：engine），否则 Genet 会拒绝部署',
     })
@@ -108,15 +118,25 @@ export function stackHints(view: StackView): StackHint[] {
   if (!serviceRole) {
     hints.push({
       scope: 'service',
+      target: 'topology',
+      field: 'service-role',
       text: '缺 service.role：指向服务入口角色，否则无法就绪',
       detail: 'Genet 只认它生成的 <release>-api Service，没有就永远等不到就绪（runner 会在提交前直接拒绝）',
     })
   } else if (!roleNames.includes(serviceRole)) {
-    hints.push({ scope: 'service', text: `service.role 指向 ${serviceRole}，但角色列表里没有这个名字` })
+    hints.push({
+      scope: 'service',
+      target: 'topology',
+      field: 'service-role',
+      text: `service.role 指向 ${serviceRole}，但角色列表里没有这个名字`,
+    })
   }
   if (view.roles.length > 0 && !view.roles.some((role) => asArray(asObject(role['http'])['ports']).length > 0)) {
     hints.push({
       scope: 'roles',
+      role: (view.roles.find((role) => asArray(asObject(role['http'])['ports']).length === 0) ?? view.roles[0])?.name,
+      target: 'runtime',
+      field: 'add-port-input',
       text: '没有任何角色声明 http.ports；至少给一个角色配置端口',
       detail: 'runner 预检会直接拒绝（hostNetwork 下端口就是节点端口）',
     })
@@ -124,21 +144,29 @@ export function stackHints(view: StackView): StackHint[] {
   if (!queue) {
     hints.push({
       scope: 'environment',
+      target: 'topology',
+      field: 'queue',
       text: '缺 environment.queue；不填 Pod 会一直 Pending',
       detail: 'Volcano 队列不存在时 Pod 会永久 Pending',
     })
   }
   for (const role of view.roles) {
     if (typeof role['image'] !== 'string' || !(role['image'] as string).trim()) {
-      hints.push({ scope: 'roles', text: `角色 ${role.name} 没有填镜像` })
+      hints.push({ scope: 'roles', role: role.name, target: 'runtime', field: 'field-image', text: `角色 ${role.name} 没有填镜像` })
     }
     const script = role['script']
     const files = asObject(role['files'])
-    const paths = typeof script === 'string' ? [script] : Object.values(asObject(script)).filter((v): v is string => typeof v === 'string')
-    for (const path of paths) {
+    const paths: Array<[string, string | undefined]> =
+      typeof script === 'string'
+        ? [[script, undefined]]
+        : Object.entries(asObject(script)).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    for (const [path, slot] of paths) {
       if (path && !(path in files)) {
         hints.push({
           scope: 'roles',
+          role: role.name,
+          target: 'files',
+          field: slot ? `field-script-${slot}` : 'field-script',
           text: `角色 ${role.name} 的启动命令 ${path} 不在「文件」里`,
           detail: 'Genet 渲染时找不到它',
         })
@@ -151,6 +179,9 @@ export function stackHints(view: StackView): StackHint[] {
     if (/(engine|prefill|decode)/.test(role.name) && !hasAccelerator) {
       hints.push({
         scope: 'roles',
+        role: role.name,
+        target: 'resources',
+        field: 'new-resource-key',
         text: `角色 ${role.name} 的资源里没有加速卡，部署会被拒绝`,
         detail: 'compute 角色按名字判定，缺卡会被 Genet 拒（400 compute role requires an accelerator）',
       })
