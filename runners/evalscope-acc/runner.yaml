@@ -6,7 +6,7 @@ description: |
 
   输入为 JSONL：每个非空行是一条独立实验组，按出现顺序从 1 编号为 `group`；空白行与 `#` 开头的注释行跳过。每行必须包含 `datasets`（必填，数组，支持：`aime24`、`aime25`、`aime26`、`arc`、`arc_agi_2`、`ceval`、`cmath`、`cmmlu`、`general_fc`、`gpqa_diamond`、`gsm8k`、`longbench_v2`、`mmlu`），其余字段各自独立套默认值。也可以写挂载卷里的仓库目录名（`ai2_arc`、`arc-agi-2`、`GeneralFunctionCall-Test`、`LongBench-v2`），会自动归一为对应 benchmark。`dataset_base_path` 默认 `/mnt/private/dataset/evalscope`；`batch_size` 默认 8；`limit` 默认 0（全部样本，>0 时每个数据集/子集最多取 N 条，适合冒烟）；`ignore_errors` 默认 true（单条请求失败不中止其余样本）。`extra_info` 会原样记录在结果元数据中。示例：`{"datasets":["gsm8k"],"batch_size":8,"limit":0}`。
 
-  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`；鉴权用 Task secrets 的 `ENDPOINT_API_KEY`（可选，不提供时以无鉴权运行）。Runner 镜像已自包含 EvalScope 与全部运行依赖，运行期强制离线（HF/ModelScope/Transformers 离线开关），不会下载模型、分词器或数据集；数据必须已由共享存储挂载到 `dataset_base_path/<数据集目录>`。本 Runner 不保存到旧 Jenkins 的 Mongo 库，也不写入数据集目录；产物写入 `AG_OUTPUT_DIR`：`result.json`、`result.csv`、`result.html`、`evaluation_summary.csv`、`logs/` 与 `evalscope_out/`（原始 reports、predictions、reviews、configs）。多行输入时每组产物隔离在 `evalscope_out/g<组>/`。`chinese_simpleqa` 因判分强依赖 LLM-as-judge、旧流水线也未配置 judge，未纳入纯离线集合。
+  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`；鉴权用 Task secrets 的 `ENDPOINT_API_KEY`（可选，不提供时以无鉴权运行）。Runner 镜像已自包含 EvalScope 与全部运行依赖，运行期强制离线（HF/ModelScope/Transformers 离线开关），不会下载模型、分词器或数据集；数据必须已由共享存储挂载到 `dataset_base_path/<数据集目录>`。评测结果只写入 Task 产物，不写入共享数据集目录或外部数据库；产物写入 `AG_OUTPUT_DIR`：`result.json`、`result.csv`、`result.html`、`evaluation_summary.csv`、`logs/` 与 `evalscope_out/`（原始 reports、predictions、reviews、configs）。多行输入时每组产物隔离在 `evalscope_out/g<组>/`。`chinese_simpleqa` 因判分强依赖 LLM-as-judge，暂未纳入纯离线集合。
 
 role: test
 
