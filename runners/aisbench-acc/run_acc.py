@@ -50,7 +50,7 @@ from datetime import datetime
 SCHEMA_VERSION = "2.0"
 
 # 运行期版本缺省值：与 runner.yaml.version / run.sh 的 AG_RUNNER_VERSION 缺省保持一致。
-RUNNER_VERSION = "3.0.2"
+RUNNER_VERSION = "3.0.3"
 
 # 模型配置模板。占位符沿用 ais_bench 官方示例的命名习惯（model_path_for_replace 等），
 # 用 str.replace 而不是 re.sub 替换——模型路径/URL 里出现 `\1` 这类序列时 re.sub 会当反向引用。
@@ -115,9 +115,12 @@ CODE_RUNNER_NONZERO_EXIT = "RUNNER_NONZERO_EXIT"
 # 精度指标的单位与统计量（附录 A）。
 UNIT_SCORE = "score"
 
-# 默认跟随 chart 的统一共享挂载（dataset 卷 → /data）。#298：/benchmark 是镜像内空目录，
-# 旧平台把配置挂到 /benchmark/ais_bench/datasets；需要兼容时显式传 datasets_dir。
-DEFAULT_DATASETS_DIR = "/data/aisbench_configs/datasets"
+# 默认跟随 chart 的统一共享挂载：argus-dataset 卷（NFS 导出根 /private）挂到
+# /mnt/private，原先 /data 下的内容位于卷内 dataset/ 子目录，即 /mnt/private/dataset。
+# 旧挂载（dataset 卷直接挂 /data）与 /benchmark 只作显式路径的兼容兜底，不再作为默认值。
+DEFAULT_DATASET_ROOT = "/mnt/private/dataset"
+DEFAULT_DATASETS_DIR = DEFAULT_DATASET_ROOT + "/aisbench_configs/datasets"
+LEGACY_DATASET_ROOTS = ("/data", "/benchmark")
 
 # ais_bench 可执行文件（镜像里由 entrypoint 装好）；参数 aisbench_cmd 可覆盖。
 DEFAULT_AISBENCH_CMD = "ais_bench"
@@ -129,10 +132,13 @@ def infer_datasets_root(datasets_dir: str) -> str:
     ais_bench 的 ``get_data_path`` 把配置里写的相对路径（``ais_bench/datasets/gsm8k``）
     直接拼在这个根后面，所以根里**不能**再含 ``ais_bench/datasets`` 这两段：
 
-    * ``/benchmark/ais_bench/datasets``         -> ``/benchmark``
-    * ``/data/ais_bench/datasets``              -> ``/data``
-    * ``/data/aisbench_configs/datasets``       -> ``/data``（#298：配置与数据不同父）
-    * 其它布局                                  -> 上一级
+    * ``/mnt/private/dataset/ais_bench/datasets``     -> ``/mnt/private/dataset``
+    * ``/mnt/private/dataset/aisbench_configs/datasets`` -> ``/mnt/private/dataset``
+      （#298：配置与数据不同父）
+    * 旧挂载 ``/data/ais_bench/datasets`` / ``/data/aisbench_configs/datasets``
+      同样按上述规则推导（兼容显式传入的旧路径）
+    * ``/benchmark/ais_bench/datasets``               -> ``/benchmark``（旧平台）
+    * 其它布局                                        -> 上一级
 
     推导错一次的代价是 ``Dataset path ... is not exist``，每个数据集都跑不出数，
     所以这里对已知布局做精确剥离，而不是无脑取 dirname。
@@ -142,8 +148,8 @@ def infer_datasets_root(datasets_dir: str) -> str:
         if norm.endswith(suffix):
             root = norm[: -len(suffix)]
             return root or "/"
-    # chart 默认布局：配置在 <PVC>/aisbench_configs/datasets，数据在 <PVC>/ais_bench/datasets。
-    # 上一级是 <PVC>/aisbench_configs，拼出来会多一层；这里回到 PVC 根。
+    # chart 默认布局：配置在 <数据根>/aisbench_configs/datasets，数据在 <数据根>/ais_bench/datasets。
+    # 上一级是 <数据根>/aisbench_configs，拼出来会多一层；这里回到数据根（/mnt/private/dataset）。
     if norm.endswith("/aisbench_configs/datasets"):
         root = norm[: -len("/aisbench_configs/datasets")]
         return root or "/"
@@ -231,7 +237,8 @@ def resolve_datasets_root(datasets_dir: str, datasets: list, explicit: str = "")
     只有出现下面两种情况才重新挑根：
 
     1. 推导根下 ``ais_bench/datasets/<path>`` 确实没有数据；
-    2. 而别的候选根（推导根的上级、``/data``、``/benchmark``）下能按配置声明的
+    2. 而别的候选根（推导根的上级、默认数据根 ``/mnt/private/dataset``、旧挂载
+       ``/data``、``/benchmark``）下能按配置声明的
        ``path=`` 或其平铺形式（``<root>/gsm8k``）找到真实数据。
 
     都找不到就返回推导值——让 ais_bench 自己报 ``Dataset path ... is not exist``，
@@ -256,7 +263,11 @@ def resolve_datasets_root(datasets_dir: str, datasets: list, explicit: str = "")
         return inferred
 
     candidates = []
-    for cand in (os.path.dirname(inferred.rstrip("/")) or "/", "/data", "/benchmark"):
+    for cand in (
+        os.path.dirname(inferred.rstrip("/")) or "/",
+        DEFAULT_DATASET_ROOT,
+        *LEGACY_DATASET_ROOTS,
+    ):
         if cand and cand not in candidates and cand != inferred:
             candidates.append(cand)
     for cand in candidates:
@@ -270,7 +281,7 @@ def build_dataset_cache(output_dir: str, datasets_root: str, datasets: list,
     """让 ``<root>/ais_bench/datasets/<path>`` 指向真实数据，返回最终 cache 根。
 
     只为「平铺布局」补一层：数据在 ``<root>/gsm8k``，而配置要 ``ais_bench/datasets/gsm8k``。
-    源目录（如 ``/data``）通常对容器只读，改不了，所以把映射建在 Runner **可写**的
+    源目录（如 ``/mnt/private/dataset``）通常对容器只读，改不了，所以把映射建在 Runner **可写**的
     输出目录 ``<output_dir>/.datasets`` 下，再把这个目录当 cache 根返回。
     已经对得上的布局原样返回，不产生任何链接、不写任何东西。
     """
@@ -611,10 +622,11 @@ def _normalize_record(row: dict, defaults: dict) -> dict:
     merged["datasets_dir"] = as_text(merged.get("datasets_dir")) or DEFAULT_DATASETS_DIR
     # datasets_root 缺省从 datasets_dir 推导：ais_bench 会在 root 后面拼
     # `ais_bench/datasets/<名字>`，所以 root 必须**不含**这两段。
-    #   /data/aisbench_configs/datasets         -> /data（chart 默认布局）
-    #   /benchmark/ais_bench/datasets           -> /benchmark（旧平台）
-    #   /data/ais_bench/datasets                -> /data
-    #   /data/my_configs/datasets               -> /data/my_configs（按 generic 上一级）
+    #   /mnt/private/dataset/aisbench_configs/datasets -> /mnt/private/dataset（chart 默认布局）
+    #   /mnt/private/dataset/ais_bench/datasets        -> /mnt/private/dataset
+    #   /benchmark/ais_bench/datasets                  -> /benchmark（旧平台）
+    #   /data/aisbench_configs/datasets                -> /data（旧挂载，兼容）
+    #   /data/my_configs/datasets                      -> /data/my_configs（按 generic 上一级）
     merged["datasets_root"] = resolve_datasets_root(
         merged["datasets_dir"], merged["datasets"],
         as_text(merged.get("datasets_root")),
@@ -708,9 +720,10 @@ def check_datasets_dir(datasets_dir: str, datasets: list) -> None:
     if not os.path.isdir(datasets_dir):
         raise ParamError(
             f"数据集配置目录不存在：{datasets_dir}（datasets_dir）",
-            detail="该目录应由 Execution Profile 的共享挂载提供。chart 默认把 dataset 卷挂到 "
-                   "/data（配置通常在 /data/aisbench_configs/datasets）；/benchmark 是镜像内"
-                   "空目录，只有旧平台布局才需要。若挂载点不同，请在输入文件里指定 datasets_dir",
+            detail="该目录应由 Execution Profile 的共享挂载提供。chart 默认把 argus-dataset 卷挂到 "
+                   "/mnt/private，原先 /data 下的内容位于 /mnt/private/dataset，配置通常在 "
+                   "/mnt/private/dataset/aisbench_configs/datasets；/benchmark 是镜像内空目录，"
+                   "只有旧平台布局才需要。若挂载点不同，请在输入文件里指定 datasets_dir",
         )
     configs = set()
     for root, _dirs, files in os.walk(datasets_dir):
@@ -753,7 +766,11 @@ def check_datasets_root(datasets_root: str) -> None:
     if os.path.isdir(expected):
         return
     candidates = []
-    for cand in ("/data", "/benchmark", os.path.dirname(datasets_root.rstrip("/"))):
+    for cand in (
+        DEFAULT_DATASET_ROOT,
+        *LEGACY_DATASET_ROOTS,
+        os.path.dirname(datasets_root.rstrip("/")),
+    ):
         if cand and cand not in candidates and os.path.isdir(os.path.join(cand, "ais_bench", "datasets")):
             candidates.append(cand)
     suffix = f"；可用的候选：{', '.join(candidates)}" if candidates else ""
@@ -873,8 +890,8 @@ def run_with_timeout(cmd: list, log_path: str, timeout: int, stream: bool,
     # 真实数据根目录：ais_bench 的 get_data_path 用 AIS_BENCH_DATASETS_CACHE 作前缀，
     # 再拼数据集配置里写的相对路径（如 `ais_bench/datasets/gsm8k`）。不设它就会按
     # site-packages 里的默认位置找，必失败（FileExistsError: Dataset path ... is not exist）。
-    # 默认布局下数据在 /data/ais_bench/datasets，根是 /data（由 infer_datasets_root 从
-    # datasets_dir 推导；data 与 configs 不同父时尤其别取上一级，见 #298）。
+    # 默认布局下数据在 /mnt/private/dataset/ais_bench/datasets，根是 /mnt/private/dataset
+    # （由 infer_datasets_root 从 datasets_dir 推导；data 与 configs 不同父时尤其别取上一级，见 #298）。
     if cfg and cfg.get("datasets_root"):
         env["AIS_BENCH_DATASETS_CACHE"] = cfg["datasets_root"]
     with open(log_path, "ab") as log_file:

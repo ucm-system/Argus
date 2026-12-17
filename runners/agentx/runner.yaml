@@ -1,10 +1,10 @@
 name: agentx
-version: 1.0.23
+version: 1.0.24
 display_name: AgentX 长上下文 agentic 压测
 description: |
   用 SemiAnalysis InferenceX 的真实 agentic coding trace 语料回放压测 OpenAI 兼容服务：按录制的时间间隔重放每一轮请求，保留会话前缀以复用服务端 KV cache，输出 TTFT、ITL、端到端时延、token 吞吐与前缀缓存命中率。
 
-  输入为 JSONL，每行是一条独立实验记录：逐组顺序执行，指标按组聚合（单行即单组）。必填：`concurrency`（并发会话树数，生产建议 8~64）、`benchmark_duration_seconds`（测量时长，正式对比建议 1800；低于 900 需同时设 `allow_short_run: true`）、`max_context_length`（客户端上下文过滤阈值，最小 44048，建议填服务真实上限如 128000）。可选 `dataset_dir`（已挂载的语料目录，如 `cc-traces-weka-062126` 或 `cc_traces_weka_062126-256k`）、`random_seed`（默认 42）。`scenario`、`public_dataset`、`num_dataset_entries`、`offline`、`warmup_requests_per_lane`、`agentic_cache_warmup_duration`、`hf_cache_dir`、`mmap_cache_dir`、`keep_cache`、`use_server_token_count` 等高级字段可直接写入 JSONL。示例：`{"concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}`。
+  输入为 JSONL，每行是一条独立实验记录：逐组顺序执行，指标按组聚合（单行即单组）。必填：`concurrency`（并发会话树数，生产建议 8~64）、`benchmark_duration_seconds`（测量时长，正式对比建议 1800；低于 900 需同时设 `allow_short_run: true`）、`max_context_length`（客户端上下文过滤阈值，最小 44048，建议填服务真实上限如 128000）。可选 `dataset_dir`（已挂载的语料目录：数据集名相对 `/mnt/private/dataset` 解析，也可写绝对路径；如 `cc-traces-weka-062126` 或 `cc_traces_weka_062126-256k`）、`random_seed`（默认 42）。`scenario`、`public_dataset`、`num_dataset_entries`、`offline`、`warmup_requests_per_lane`、`agentic_cache_warmup_duration`、`hf_cache_dir`、`mmap_cache_dir`、`keep_cache`、`use_server_token_count` 等高级字段可直接写入 JSONL。示例：`{"concurrency":8,"benchmark_duration_seconds":1800,"max_context_length":128000,"dataset_dir":"cc-traces","offline":true,"num_dataset_entries":100}`。
 
   前置条件：被测服务必须暴露 profiling 指标；内置 mock 不提供这些指标，连接 mock 只会等到超时，请使用带 metrics exporter 的真实推理服务。分词器通过 `AG_MODEL_PATH` 提供（建议本地挂载路径，或 `builtin` 冒烟）；语料和分词器都由挂载提供时可设 `offline: true`。地址、模型名由平台注入；鉴权用 Task secrets 的 `ENDPOINT_API_KEY`（可选 `HF_TOKEN`）。产物包含 `result.json`、`result.csv`、`agentx/`（多记录按组子目录）、`raw/` 与 `logs/`。本 Runner 独占用服务，正式运行请为冷启动、预热与测量预留足够超时。
 
@@ -12,7 +12,7 @@ role: test
 on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
-image: ghcr.io/ucm-system/argus-runner-agentx:1.0.23
+image: ghcr.io/ucm-system/argus-runner-agentx:1.0.24
 
 resources:
   cpu: "4"
@@ -45,7 +45,9 @@ parameters:
     required: false
     default: ""
     description: |
-      已挂载的离线语料目录。可选：cc-traces-weka-062126（长度1m）和 cc_traces_weka_062126-256k（截断长度256k）
+      已挂载的离线语料目录。数据集名相对 /mnt/private/dataset 解析（平台把 argus-dataset 卷挂到
+      /mnt/private，原先 /data 的内容位于卷内 dataset/ 子目录），也可写绝对路径。
+      可选：cc-traces-weka-062126（长度1m）和 cc_traces_weka_062126-256k（截断长度256k）
     example: cc_traces_weka_062126-256k
 
   - name: max_context_length

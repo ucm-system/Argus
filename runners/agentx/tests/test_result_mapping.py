@@ -211,6 +211,14 @@ finally:
         os.environ["AG_MODEL_PATH"] = _saved_model_path
 
 expect_param_error("dataset_dir 不存在被拒", lambda: runner.validate(params(dataset_dir="/nope/missing")))
+check(
+    "dataset_dir 相对名按新挂载根解析",
+    runner.resolve_dataset_dir("cc-traces") == Path("/mnt/private/dataset/cc-traces"),
+)
+check(
+    "dataset_dir 绝对路径原样使用",
+    runner.resolve_dataset_dir("/data/cc-traces") == Path("/data/cc-traces"),
+)
 file_like = scratch_subdir("f-") / "traces.jsonl"
 file_like.write_text("{}\n", encoding="utf-8")
 expect_param_error(

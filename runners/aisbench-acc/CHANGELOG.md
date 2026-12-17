@@ -2,6 +2,13 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 3.0.3（2026-12-17）
+
+- 跟随平台 `argus-dataset` 卷的新挂载布局：NFS 导出根 `/private` 挂到容器内 `/mnt/private`，原先 `/data` 下的内容位于卷内 `dataset/` 子目录，即 `/mnt/private/dataset`。
+- `DEFAULT_DATASETS_DIR` 与 `runner.yaml` 的 `datasets_dir` 默认值/示例改为 `/mnt/private/dataset/aisbench_configs/datasets`；`infer_datasets_root` 对 `.../aisbench_configs/datasets` 推导出 `/mnt/private/dataset`（旧 `/data` 路径仍按同一规则兼容）。
+- `resolve_datasets_root` / `check_datasets_root` 的候选根加入新的默认数据根 `/mnt/private/dataset`，保留旧挂载 `/data` 与 `/benchmark` 作为兼容回退；预检错误提示、README、Dockerfile 注释与测试同步。
+- 版本升至 3.0.3；新镜像由下一次 Runner 发布流水线构建。
+
 ## 3.0.2（2026-12-17）
 
 - 多行 JSONL 改为**每行一个独立实验组**：逐行独立套默认值、独立校验（`datasets` 每行必填），后行不再覆盖前行、也不跨行继承默认值；空白行与 `#` 注释行跳过，错误按原文件 1-based 行号 + 组号 + 字段报出（退出码 2 + `VALIDATION_ERROR`）。所有记录全部校验预检通过后才开始执行。
