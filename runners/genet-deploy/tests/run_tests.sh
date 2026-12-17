@@ -40,6 +40,14 @@
 #   S44 GET 403 策略/资源拒绝：同 S42（不误报认证，不发 POST）（#377）
 #   S45 GET 403 凭据错误：仍归 genet_auth_failed，退出 2（#377）
 #   S46 GET 401（错误 API Key）：仍归 genet_auth_failed，退出 2（#377 回归）
+#   S47 一直 queued 超过阈值：不启动 post-queue 计时（#394）
+#   S48 queued→running 后超过阈值仍未 ready：post_queue_not_ready，早于总窗口（#394）
+#   S49 running 后 /queue/services 500：计时锚点保留，不重置/不延后（#394）
+#   S50 running 后任务项消失：计时锚点保留（#394）
+#   S51 旧 Genet 无 /queue/services 或 item 缺失：不启动 post-queue 计时（#394）
+#   S52 阈值内 ready：正常成功，不误报（#394）
+#   S53 AG_DEPLOY_POST_QUEUE_TIMEOUT=0/off：关闭，保持旧行为（#394）
+#   S54 总窗口先耗尽：仍按 deploy_timeout 收口，不被 post-queue 覆盖（#394）
 #
 # 每个 case 断言 deploy-state.json：
 #   1. python -c "import json;json.load(...)" 可解析（任务验收口径）；
@@ -1132,6 +1140,149 @@ assert_state "${CASE}" "blocked" "DEPLOY_FAILED"
 F="${RUN_OUT_DIR}/deploy-state.json"
 check_eq "S46: failure.reason=genet_auth_failed" "genet_auth_failed" "$(jf "$F" 'd["failure"].get("reason")')"
 check_contains "S46: next_action 检查 API Key" "API Key" "$(jf "$F" 'd["failure"].get("next_action","")')"
+stop_stub
+
+# ============== S47 一直 queued 超过阈值：不启动 post-queue 计时（#394）==============
+echo "-- S47 一直 queued：超过 post-queue 阈值也不得触发，只由服务就绪/总窗口决定"
+CASE="s47"
+start_stub "${CASE}" --ready-after 5 --queue-force-queued
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s47" "AG_DEPLOY_TIMEOUT=60" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=2" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60"; RC=$?
+check_eq "S47: exit=0（未排完队不启动 1 小时上限）" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S47: 始终 queued 不写 queue_done_at" "null" "$(jf "$F" 'd.get("queue_done_at")')"
+check_eq "S47: queue.status 仍为 queued" "queued" "$(jf "$F" 'd["queue"].get("status")')"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+if grep -q "post_queue_not_ready" "${ULOG}" 2>/dev/null; then bad "S47: queued 不应触发 post_queue_not_ready"; else ok "S47: queued 未触发 post_queue_not_ready"; fi
+stop_stub
+
+# ============== S48 queued→running 后仍未 ready 超过阈值：post_queue_not_ready =============
+echo "-- S48 queued→running 后超过 post-queue 阈值仍未 ready：DEPLOY_BLOCKED/post_queue_not_ready，早于总窗口"
+CASE="s48"
+start_stub "${CASE}" --ready-after 60 --queue-running-after 1 --pod-restarts 3
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s48" "AG_DEPLOY_TIMEOUT=120" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=4" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60" \
+  "AG_DEPLOY_PROGRESS_INTERVAL=10"; RC=$?
+check_eq "S48: exit=1（提前收口部署阶段）" "1" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S48: failure.reason_code=post_queue_not_ready" "post_queue_not_ready" "$(jf "$F" 'd["failure"].get("reason_code","")')"
+check_eq "S48: failure.reason=blocked（复用旧归类 token）" "blocked" "$(jf "$F" 'd["failure"].get("reason","")')"
+check_contains "S48: message 明确是排队完成后的就绪等待超时" "排队已完成后的就绪等待超时" "$(jf "$F" 'd["failure"].get("message","")')"
+check_contains "S48: message 保留 Pod 进度与重启次数" "重启 3 次" "$(jf "$F" 'd["failure"].get("message","")')"
+check_contains "S48: message 保留发布/端点状态" "服务端点" "$(jf "$F" 'd["failure"].get("message","")')"
+check_contains "S48: next_action 给出下一步" "重试" "$(jf "$F" 'd["failure"].get("next_action","")')"
+QDA="$(jf "$F" 'd.get("queue_done_at","")')"
+case "${QDA}" in
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ok "S48: queue_done_at 是 RFC3339 UTC（${QDA}）" ;;
+  *) bad "S48: queue_done_at 不是 RFC3339 UTC（${QDA}）" ;;
+esac
+check_eq "S48: 在总窗口 120s 之前就收口（waited<30s）" "True" "$(jf "$F" 'd.get("waited_seconds",0) < 30')"
+check_eq "S48: queue.status=running（已排完队）" "running" "$(jf "$F" 'd["queue"].get("status")')"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+check_contains "S48: 用户日志含最终就绪等待超时结论" "排队已完成后的就绪等待超时" "${ULOG}"
+check_contains "S48: 用户日志有渐进告警" "提示：排队已完成，等待服务就绪已" "${ULOG}"
+check_contains "S48: 告警带 Pod 重启次数" "重启 3 次" "${ULOG}"
+DIAG="$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
+check_contains "S48: 诊断日志标记 post_queue_not_ready" "reason_code=post_queue_not_ready" "${DIAG}"
+stop_stub
+
+# ============== S49 running 后 /queue/services 500：锚点保留，不重置不延后 =============
+echo "-- S49 观测 running 后 /queue/services 临时 500：计时锚点保留并按期收口"
+CASE="s49"
+start_stub "${CASE}" --ready-after 60 --queue-running-after 4 --queue-services-fail-after 8
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s49" "AG_DEPLOY_TIMEOUT=120" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=5" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60" \
+  "AG_DEPLOY_PROGRESS_INTERVAL=10"; RC=$?
+check_eq "S49: exit=1（接口 500 不把计时重置/延后到总窗口）" "1" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S49: reason_code=post_queue_not_ready" "post_queue_not_ready" "$(jf "$F" 'd["failure"].get("reason_code","")')"
+check_eq "S49: queue_done_at 仍保留（单调）" "True" "$(jf "$F" 'bool(d.get("queue_done_at"))')"
+check_eq "S49: 收口早于总窗口（waited<40s）" "True" "$(jf "$F" 'd.get("waited_seconds",0) < 40')"
+DIAG="$(cat "${RUN_OUT_DIR}/raw/diagnostics.log" 2>/dev/null)"
+check_contains "S49: 诊断日志记录 services 500" "GET /api/open/queue/services -> 500" "${DIAG}"
+stop_stub
+
+# ============== S50 running 后 item 消失：锚点保留 =============
+echo "-- S50 观测 running 后任务项消失：计时锚点保留并按期收口"
+CASE="s50"
+start_stub "${CASE}" --ready-after 60 --queue-running-after 4 --queue-services-empty-after 8
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s50" "AG_DEPLOY_TIMEOUT=120" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=5" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60" \
+  "AG_DEPLOY_PROGRESS_INTERVAL=10"; RC=$?
+check_eq "S50: exit=1（item 消失不重置锚点）" "1" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S50: reason_code=post_queue_not_ready" "post_queue_not_ready" "$(jf "$F" 'd["failure"].get("reason_code","")')"
+check_eq "S50: queue_done_at 仍保留" "True" "$(jf "$F" 'bool(d.get("queue_done_at"))')"
+check_eq "S50: 收口早于总窗口（waited<40s）" "True" "$(jf "$F" 'd.get("waited_seconds",0) < 40')"
+stop_stub
+
+# ============== S51 旧 Genet 无 services / item 缺失：不启动计时 =============
+echo "-- S51 旧 Genet 无 /queue/services 或 item 缺失：不启动 post-queue 计时，不误杀"
+for QMODE in 404 missing; do
+  CASE="s51_${QMODE}"
+  start_stub "${CASE}" --ready-after 3.5 --queue-services "${QMODE}"
+  if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+  run_deploy "${CASE}" "${PARAMS}" "t-s51-${QMODE}" "AG_DEPLOY_TIMEOUT=60" \
+    "AG_DEPLOY_POST_QUEUE_TIMEOUT=1" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60"; RC=$?
+  check_eq "S51[${QMODE}]: exit=0（无任务级队列不启动上限）" "0" "${RC}"
+  assert_state "${CASE}" "ready" "none"
+  F="${RUN_OUT_DIR}/deploy-state.json"
+  check_eq "S51[${QMODE}]: 不写 queue_done_at" "null" "$(jf "$F" 'd.get("queue_done_at")')"
+  ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+  if grep -q "post_queue_not_ready" "${ULOG}" 2>/dev/null; then bad "S51[${QMODE}]: 不应误杀"; else ok "S51[${QMODE}]: 未误杀"; fi
+  stop_stub
+done
+
+# ============== S52 阈值内 ready：正常成功 =============
+echo "-- S52 阈值内 ready：正常成功，不误报"
+CASE="s52"
+start_stub "${CASE}" --ready-after 6 --queue-running-after 0.1
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s52" "AG_DEPLOY_TIMEOUT=60" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=10" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60"; RC=$?
+check_eq "S52: exit=0（阈值内 ready）" "0" "${RC}"
+assert_state "${CASE}" "ready" "none"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S52: 已记录 queue_done_at" "True" "$(jf "$F" 'bool(d.get("queue_done_at"))')"
+ULOG="$(cat "${RUN_OUT_DIR}/logs/deploy.log" 2>/dev/null)"
+if grep -q "post_queue_not_ready" "${ULOG}" 2>/dev/null; then bad "S52: 不应误报"; else ok "S52: 未误报"; fi
+stop_stub
+
+# ============== S53 AG_DEPLOY_POST_QUEUE_TIMEOUT=0/off 关闭 =============
+echo "-- S53 AG_DEPLOY_POST_QUEUE_TIMEOUT=0/off：关闭上限，保持旧行为"
+for PVAL in 0 off; do
+  CASE="s53_${PVAL}"
+  start_stub "${CASE}" --ready-after 3 --queue-running-after 0.1
+  if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+  run_deploy "${CASE}" "${PARAMS}" "t-s53-${PVAL}" "AG_DEPLOY_TIMEOUT=60" \
+    "AG_DEPLOY_POST_QUEUE_TIMEOUT=${PVAL}" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60"; RC=$?
+  check_eq "S53[${PVAL}]: exit=0（关闭后不按 post-queue 收口）" "0" "${RC}"
+  assert_state "${CASE}" "ready" "none"
+  F="${RUN_OUT_DIR}/deploy-state.json"
+  check_eq "S53[${PVAL}]: 关闭时不写 queue_done_at" "null" "$(jf "$F" 'd.get("queue_done_at")')"
+  stop_stub
+done
+
+# ============== S54 总窗口先耗尽：仍按 deploy_timeout 收口 =============
+echo "-- S54 总窗口先耗尽：仍按 deploy_timeout，不被 post-queue 覆盖"
+CASE="s54"
+start_stub "${CASE}" --ready-after 60 --queue-running-after 0.1
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_deploy "${CASE}" "${PARAMS}" "t-s54" "AG_DEPLOY_TIMEOUT=4" \
+  "AG_DEPLOY_POST_QUEUE_TIMEOUT=30" "AG_DEPLOY_POLL_FAST_INTERVAL=1" "AG_DEPLOY_POLL_FAST_WINDOW=60"; RC=$?
+check_eq "S54: exit=1（总窗口耗尽）" "1" "${RC}"
+assert_state "${CASE}" "blocked" "DEPLOY_BLOCKED"
+F="${RUN_OUT_DIR}/deploy-state.json"
+check_eq "S54: reason_code=deploy_timeout（总窗口优先）" "deploy_timeout" "$(jf "$F" 'd["failure"].get("reason_code","")')"
+check_eq "S54: failure.reason=timeout" "timeout" "$(jf "$F" 'd["failure"].get("reason","")')"
 stop_stub
 
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="

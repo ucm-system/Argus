@@ -30,6 +30,11 @@ stub Genet —— 内置 deploy/clean Runner 冒烟测试用的假 Genet OpenAPI
   --queue-running-after SEC  release 创建后 SEC 秒，任务项即报 running（即使 release 仍 pending-install；
                            用于验证队列状态从 queued 变为 running 的日志/状态更新）
   --queue-force-queued     任务项始终报 queued（即使 release 已 ready；用于验证排队字段/位次持久化）
+  --queue-services-fail-after SEC   服务启动 SEC 秒后 /api/open/queue/services 改返回 500
+                           （验证已观测到 running 后计时锚点不因接口失败而重置/失效）
+  --queue-services-empty-after SEC  服务启动 SEC 秒后 /api/open/queue/services 返回空 items
+                           （验证任务项消失后计时锚点仍保留）
+  --pod-restarts N         Pod 快照中的 restarts 字段固定为 N（验证超时日志带重启次数）
   --post-403 MODE           POST releases 恒返回 403：auth（{"error":"invalid or expired API key"}）|
                            policy（{"error":"fullPool policy has no effective nodes in pool exclusive"}）
                            （issue #377：403 鉴权 vs 非鉴权策略拒绝）
@@ -55,6 +60,7 @@ class Store:
     def __init__(self, args):
         self.args = args
         self.lock = threading.Lock()
+        self.started_at = time.time()
         self.releases = {}   # name -> dict(created_at, ready_at, fail_at, delete_at)
         self.counters = {"get_release": 0, "post_install": 0, "delete": 0, "get_pods": 0,
                          "get_queue": 0, "get_queue_services": 0, "fence_reject": 0}
@@ -91,9 +97,11 @@ class Store:
         name, status = info["name"], info["status"]
         if status == "deployed":
             return [{"name": f"{name}-mock-llm-0", "phase": "Running",
-                     "nodeName": "stub-node-a", "ready": True}]
+                     "nodeName": "stub-node-a", "ready": True,
+                     "restarts": max(0, int(self.args.pod_restarts))}]
         phase = "Failed" if status == "failed" else "Pending"
-        return [{"name": f"{name}-mock-llm-0", "phase": phase, "nodeName": "", "ready": False}]
+        return [{"name": f"{name}-mock-llm-0", "phase": phase, "nodeName": "", "ready": False,
+                 "restarts": max(0, int(self.args.pod_restarts))}]
 
     def call_info(self, info):
         name, status = info["name"], info["status"]
@@ -243,6 +251,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(500, {"message": "simulated queue services failure (stub)"})
             if mode == "missing":
                 return self._json(200, {"items": []})
+            if s.args.queue_services_fail_after > 0 and time.time() - s.started_at >= s.args.queue_services_fail_after:
+                return self._json(500, {"message": "simulated queue services failure after running (stub)"})
+            if s.args.queue_services_empty_after > 0 and time.time() - s.started_at >= s.args.queue_services_empty_after:
+                return self._json(200, {"items": []})
             return self._json(200, {"items": s.queue_items()})
         m = re.fullmatch(r"/api/open/helm/releases/([^/]+)/pods", path)
         if m:
@@ -388,6 +400,12 @@ def main():
                     help="report the task queue item as running SEC seconds after release creation")
     ap.add_argument("--queue-force-queued", action="store_true",
                     help="keep the task queue item queued even after the release is ready")
+    ap.add_argument("--queue-services-fail-after", type=float, default=0.0,
+                    help="return 500 from /api/open/queue/services SEC seconds after stub start")
+    ap.add_argument("--queue-services-empty-after", type=float, default=0.0,
+                    help="return empty items from /api/open/queue/services SEC seconds after stub start")
+    ap.add_argument("--pod-restarts", type=int, default=0,
+                    help="fixed Pod restarts counter reported in release pods[]")
     ap.add_argument("--post-403", choices=["auth", "policy"], default=None,
                     help="return 403 from POST releases: auth (credential error) or policy (resource policy error)")
     ap.add_argument("--get-403", choices=["auth", "policy"], default=None,
@@ -403,6 +421,8 @@ def main():
           f"delete-pending={args.delete_pending} pods-500={args.pods_500} "
           f"queue-services={args.queue_services} legacy-queue={args.legacy_queue} "
           f"queue-running-after={args.queue_running_after} "
+          f"queue-fail-after={args.queue_services_fail_after} "
+          f"queue-empty-after={args.queue_services_empty_after} pod-restarts={args.pod_restarts} "
           f"preinstall={args.preinstall}", flush=True)
     try:
         srv.serve_forever()
