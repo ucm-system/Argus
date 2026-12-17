@@ -41,7 +41,7 @@ PAT 走 Bearer 鉴权，不需要 CSRF 头。401 时检查地址、令牌是否�
 
 ## Agent loop
 
-1. **确认能力**：调用 `GET /api/v1/meta`、`GET /api/v1/me`，再读 `GET /api/v1/runners` 与 `GET /api/v1/profiles`。每个 Runner 的 `role`、`input_format`、`parameters`、`placeholder`、`env`、`exports` 和 `consumes` 决定如何组合输入；不要靠记忆猜 Runner 名或版本。提交前按 Runner 名与版本读**已发布**的操作指南（`GET /api/v1/skills/published?runner=<name>&runner_version=<x.y.z>` → `GET /api/v1/skills/published/{slug}`，或 `argus skills --runner <name>` → `argus skill <slug>`）。Skill 只是建议性知识，强制约束仍以 Runner 目录与提交校验为准；引用时标注 source / version / owner / sha256。
+1. **确认能力**：调用 `GET /api/v1/meta`（`features.skill_library` 与 `agent_caps.skills` 说明 Skill 入口）、`GET /api/v1/me`，再读 `GET /api/v1/runners` 与 `GET /api/v1/profiles`。每个 Runner 的 `role`、`input_format`、`parameters`、`placeholder`、`env`、`exports` 和 `consumes` 决定如何组合输入；不要靠记忆猜 Runner 名或版本。Runner 条目自带 **`related_skills`**（适用该 Runner 名与当前版本的已发布 Skill 摘要，最多 5 条、不含正文）；提交前按 Runner 名与版本读**已发布**的操作指南（`GET /api/v1/skills/published?runner=<name>&runner_version=<x.y.z>` → `GET /api/v1/skills/published/{slug}`，或 `argus skills --runner <name>` → `argus skill <slug>`）。Skill 只是建议性知识，强制约束仍以 Runner 目录与提交校验为准；引用时标注 source / version / owner / sha256。
 2. **组合 Manifest**：顶层是 `{"task": {...}}`。`deploy` 与兼容路径 `service` 二选一；新提交优先使用 `deploy`。`deploy` 当前结构是 `runner` / `version` / `input`，不是 `provider/spec`。已有服务用 `deploy.runner=exist-deploy`；Genet 用 `genet-deploy`。`runners[]` 可为 0、至多 200，每项只有 `name/runner/version/execution.profile/input/on_failure/timeout_seconds`。公共参数由平台注入，不要写进 Runner input。
 3. **先预检再提交**：`POST /api/v1/tasks?dry_run=true` 只校验不落库；通过后正式 `POST /api/v1/tasks`。提交不幂等，每次 POST 都创建新 Task；网络超时后不要盲目重发。400 `VALIDATION_ERROR` 时按 `detail.issues[].path/line/field` **修正请求体后重新提交**。jsonl 输入校验的 `detail.issues[].code` 稳定取值：`INPUT_SYNTAX`（逐行解析失败，或该行不是 JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、`REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）、`TOO_MANY_RECORDS`（Runner 声明 input_cardinality: single 时出现第二条有效记录）；exports 重名是 `EXPORT_KEY_DUP`（不是顶层 `Error.code`）。
 4. **等待**：轮询 `GET /api/v1/tasks/{id}`，或订阅 SSE `GET /api/v1/tasks/{id}/events`。终态为 `succeeded/failed/service_unavailable/canceled`。重试是 `POST /tasks/{id}/retry`，新建 attempt 并全量重跑；`canceled` 不可重试，超限返回 409 `ATTEMPT_EXHAUSTED`。
@@ -73,7 +73,7 @@ curl -sS "$AG_BASE_URL/api/v1/skills/published?runner=genet-deploy&runner_versio
 curl -sS "$AG_BASE_URL/api/v1/skills/published/genet-deploy" -H "Authorization: Bearer $AG_TOKEN"
 ```
 
-CLI：`argus skills --runner <name> [--runner-version x.y.z] [--kind deploy|test-design|…]` 列出已发布指南；`argus skill <slug>` 把正文写到 stdout，来源 / 版本 / owner / sha256 标注在 stderr（`--json` 输出完整信封）。MCP：`argus_list_skills`、`argus_get_skill`。`runner_version` 需同时提供 `runner`，按 Skill 的 `runner_version_range` 过滤（空 = 任意版本）。`GET /api/v1/skills*` 是管理面（含草稿/全部状态），Agent 不要用；管理端写操作需 `operator+`，版本追加式不可变，发布用 `POST /skills/{id}/publish {version}`，废弃用 `POST /skills/{id}/deprecate`。
+CLI：`argus skills --runner <name> [--runner-version x.y.z] [--kind deploy|test-design|…]` 列出已发布指南；`argus skill <slug>` 把正文写到 stdout，来源 / 版本 / owner / sha256 标注在 stderr（`--json` 输出完整信封）。MCP：`argus_list_skills`、`argus_get_skill`（`initialize.instructions` 也会提示先查 Runner 的 `related_skills`）。`runner_version` 需同时提供 `runner`，按 Skill 的 `runner_version_range` 过滤（空 = 任意版本）。`POST /api/v1/tasks` 校验失败（400 `VALIDATION_ERROR`）的 `detail.related_skills[]` 会附带从 Manifest 引用的 Runner 推导出的已发布 Skill 摘要——只是提示，不改变校验判定。`GET /api/v1/skills*` 是管理面（含草稿/全部状态），Agent 不要用；管理端写操作需 `operator+`，版本追加式不可变，发布用 `POST /skills/{id}/publish {version}`，废弃用 `POST /skills/{id}/deprecate`。
 
 ## Docs
 

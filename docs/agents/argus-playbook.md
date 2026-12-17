@@ -167,6 +167,9 @@ Runner 用法、测试设计口径与排障经验沉淀为可版本化的 Skill�
 不要把 Skill 当校验器，也不要因为 Skill 里写了什么就跳过参数校验。
 
 ```bash
+# 先看能力与 Runner 目录：/meta 的 agent_caps.skills + Runner 条目的 related_skills
+curl -sS "$API/api/v1/meta" -H "Authorization: Bearer $TOKEN"
+curl -sS "$API/api/v1/runners/aisbench-acc" -H "Authorization: Bearer $TOKEN" | jq '.related_skills'
 # 按 Runner / 版本 / 类型 / 标签检索已发布的 Skill（只回元数据）
 curl -sS "$API/api/v1/skills/published?runner=genet-deploy&runner_version=1.0.22" \
   -H "Authorization: Bearer $TOKEN"
@@ -186,6 +189,10 @@ argus skill genet-deploy --json
 - 引用 Skill 时标注 `source`（`skill:<slug>@<version>`）、`skill.owner` 与 `version.sha256`；
   `refs[]` 可指向部署 YAML 条目（`deploy_yaml`）、Runner（`runner`）、issue、Profile、数据集或链接，
   引用对象是否存在由使用方核对（平台不校验）。
+- **发现性入口**：`GET /api/v1/meta` 的 `features.skill_library` 与 `agent_caps.skills`；Runner 目录 /
+  详情响应自带 `related_skills`（按该 Runner 名与版本范围过滤的已发布 Skill 摘要，最多 5 条、不含正文）；
+  `POST /api/v1/tasks` 校验失败的 `detail.related_skills` 也会给出同样提示（只是提示，不改变错误码 /
+  issues，也不拿 Skill 当校验器）；MCP `initialize.instructions` 会提示先看这些入口。
 - 管理端写操作（新建 / 追加版本 / 发布 / 废弃）需 `operator+`；版本追加式不可变，追加新版本**不会自动上线**，
   `POST /api/v1/skills/{id}/publish {"version":N}` 才切换 `published_version`。
 

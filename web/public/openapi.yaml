@@ -2115,6 +2115,7 @@ paths:
       summary: Runner 目录（含 entry / input_format / 参数 schema，只读）
       description: |
         按 `role`、`orphaned` 过滤。**默认每个 name 只回最新版本**；`include_retired=true` 时返回全部版本，条目的 `latest` / `retired` 说明是否最新、是否已退役。`parameters` 是 jsonl 输入的结构校验 schema（平台在提交期校验类型与 required）；枚举值、范围、跨字段约束由 Runner 自行处理。`exports[]` / `consumes[]` 用于组合期校验。`orphaned=true` 表示目录中已移除、但历史 Task 仍引用的 Runner；该标记持久保存，重启不丢。
+        **`related_skills`**（D-91）：每项附带适用该 Runner 名 + 该条目版本（按 Skill 的 `runner_version_range`）的**已发布** Skill 摘要数组（最多 5 条，不含正文；空数组 = 没有相关已发布指南）。Agent 可据此再调 `GET /api/v1/skills/published/{slug}` 或 MCP `argus_get_skill` 取正文；这只是发现性提示，不参与 Runner 校验。
       tags: [runners]
       parameters:
         - name: role
@@ -2169,6 +2170,7 @@ paths:
       description: |
         `GET /runners/{name}` 返回最新版本。指定版本走
         `/runners/{name}/versions/{version}`。版本不可覆盖：同 `name+version` 不同内容会被拒。
+        响应带 `related_skills`（D-91）：适用该 Runner 名 + 该版本的已发布 Skill 摘要（最多 5 条；不含正文）。
       tags: [runners]
       parameters:
         - name: name
@@ -2203,6 +2205,7 @@ paths:
       description: |
         返回 `name + version` 精确命中的 Runner（含 `parameters` / `env` 声明）。
         版本不存在 → `RUNNER_NOT_FOUND`（404）。版本不可覆盖语义同 `/runners/{name}`。
+        响应带 `related_skills`（D-91）：按该版本与 Skill 的 `runner_version_range` 过滤后的已发布 Skill 摘要。
       tags: [runners]
       parameters:
         - name: name
@@ -6416,6 +6419,26 @@ components:
             report_md: true
             deploy_state: true
             queue_status: true
+            skill_library: true
+        agent_caps:
+          type: object
+          additionalProperties: true
+          description: |
+            Agent 集成能力清单（编译期事实，不是数据状态）：`llms_txt` / `openapi` / `mcp`
+            （transport + 工具数）/ `cli` / `pagination` / `error_envelope` / `skills`。
+            D-91 起 `agent_caps.skills` 给出 Skill 库的已发布只读入口与 MCP / CLI 名称，
+            Agent 可据此在提交前按 Runner / 版本读取操作指南（Skill 只是建议性知识，不替代校验）。
+          example:
+            llms_txt: /llms.txt
+            openapi: /openapi.yaml
+            mcp: {transport: stdio, tools: 15}
+            cli: argus
+            skills:
+              published_only: true
+              list: /api/v1/skills/published
+              detail: /api/v1/skills/published/{slug}
+              mcp_tools: [argus_list_skills, argus_get_skill]
+              cli: [argus skills, "argus skill <slug>"]
 
     # ------------------------------------------------------------------
     # Runner 目录（runner.yaml，ARCHITECTURE 附录 C v2）
@@ -6571,6 +6594,34 @@ components:
               format: date-time
             registered_by:
               type: string
+            related_skills:
+              type: array
+              description: |
+                D-91 可发现性增强：适用该 Runner 名 + 当前版本的**已发布** Skill 摘要（最多 5 条；不含正文）。
+                没有匹配时为空数组；Skill 读取失败时降级为空数组，不阻断 Runner 目录。
+              items:
+                $ref: '#/components/schemas/RunnerSkillRef'
+
+    RunnerSkillRef:
+      type: object
+      description: Runner 目录 / 详情里的相关已发布 Skill 摘要（D-91；只含定位与说明，不含正文）
+      required: [slug, title, kind, summary, published_version]
+      additionalProperties: true
+      properties:
+        slug:
+          type: string
+          description: Skill 稳定 slug（传给 `/skills/published/{slug}` 或 `argus_get_skill`）
+        title:
+          type: string
+        kind:
+          type: string
+          enum: [runner, deploy, test-design, troubleshooting]
+        summary:
+          type: string
+        published_version:
+          type: integer
+          minimum: 1
+          description: 当前对 Agent 生效的版本（不是 latest_version）
 
     RunnerParameter:
       type: object

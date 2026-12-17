@@ -16,6 +16,7 @@ package api
 //   - 写操作与 audit_log 同事务提交；失败也记一条 rejected。
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -53,6 +54,10 @@ const (
 	skillLabelMaxLen     = 200
 	skillSlugMaxLen      = 64
 	skillQueryMaxLen     = 200
+
+	// runnerRelatedSkillsLimit 是 Runner 目录 / 详情里 related_skills 摘要的条数上限
+	// （只回元数据摘要，不把正文塞进目录；Agent 需要正文时再调 argus_get_skill）。
+	runnerRelatedSkillsLimit = 5
 )
 
 // ---- DTO ------------------------------------------------------------------
@@ -145,6 +150,150 @@ func toSkillVersionDTO(v *store.SkillVersion, withContent bool) skillVersionDTO 
 		dto.Content = &content
 	}
 	return dto
+}
+
+// runnerSkillRefDTO 是 Runner 目录 / 详情里的 related_skills 摘要（D-91 可发现性增强）：
+// 只包含已发布 Skill 的定位与说明，不含正文；Agent 看到后调 argus_get_skill 取 published_version。
+type runnerSkillRefDTO struct {
+	Slug             string `json:"slug"`
+	Title            string `json:"title"`
+	Kind             string `json:"kind"`
+	Summary          string `json:"summary"`
+	PublishedVersion int    `json:"published_version"`
+}
+
+func toRunnerSkillRef(sk *store.Skill) runnerSkillRefDTO {
+	dto := runnerSkillRefDTO{Slug: sk.Slug, Title: sk.Title, Kind: sk.Kind, Summary: sk.Summary}
+	if sk.PublishedVersion != nil {
+		dto.PublishedVersion = *sk.PublishedVersion
+	}
+	return dto
+}
+
+// runnerSkillSubject 是一次 Runner 引用（名字 + 版本），用于计算相关 Skill 摘要。
+type runnerSkillSubject struct {
+	Runner  string
+	Version string
+}
+
+// applicableRunnerSkills 从已发布 Skill 列表里挑出适用于 (runner, version) 的摘要：
+//   - Skill.runners 必须精确包含 runner（runners=[] 的通用 Skill 不在此处出现）；
+//   - runner_version_range 为空 = 任意版本；非空时要求 version 满足约束（三段数字比较）；
+//   - 按传入顺序（seq 升序）输出，最多 limit 条；
+//   - 未发布 / 已废弃 / 无 published_version 的条目一律不出现在摘要里。
+func applicableRunnerSkills(published []store.Skill, runner, version string, limit int) []runnerSkillRefDTO {
+	out := make([]runnerSkillRefDTO, 0)
+	if limit <= 0 {
+		limit = runnerRelatedSkillsLimit
+	}
+	for i := range published {
+		sk := &published[i]
+		if sk.Status != domain.SkillStatusPublished || sk.PublishedVersion == nil {
+			continue
+		}
+		matched := false
+		for _, r := range sk.Runners {
+			if r == runner {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if sk.RunnerVersionRange != nil {
+			rng := strings.TrimSpace(*sk.RunnerVersionRange)
+			if rng != "" && !domain.VersionRangeMatches(rng, version) {
+				continue
+			}
+		}
+		out = append(out, toRunnerSkillRef(sk))
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// publishedSkillsForHints 取全部已发布 Skill 元数据（发现性提示用；失败只降级不阻断主流程）。
+func (s *Server) publishedSkillsForHints(ctx context.Context) ([]store.Skill, error) {
+	return s.st.Skills.List(ctx, nil, store.SkillFilter{Statuses: []string{domain.SkillStatusPublished}})
+}
+
+// relatedSkillsForRunner 是单个 Runner 的 related_skills 摘要；读库失败只降级为空数组。
+func (s *Server) relatedSkillsForRunner(ctx context.Context, runner, version string) []runnerSkillRefDTO {
+	published, err := s.publishedSkillsForHints(ctx)
+	if err != nil {
+		s.logger.Warn("读取已发布 Skill 摘要失败（Runner 目录继续返回，related_skills 降级为空）",
+			"err", err, "runner", runner)
+		return []runnerSkillRefDTO{}
+	}
+	return applicableRunnerSkills(published, runner, version, runnerRelatedSkillsLimit)
+}
+
+// relatedSkillsForSubjects 汇总多个 Runner 引用命中的已发布 Skill（按 slug 去重、总数 ≤ limit）。
+func (s *Server) relatedSkillsForSubjects(ctx context.Context, subjects []runnerSkillSubject, limit int) []runnerSkillRefDTO {
+	if len(subjects) == 0 {
+		return []runnerSkillRefDTO{}
+	}
+	published, err := s.publishedSkillsForHints(ctx)
+	if err != nil {
+		s.logger.Warn("读取已发布 Skill 摘要失败（校验错误继续返回，related_skills 降级为空）", "err", err)
+		return []runnerSkillRefDTO{}
+	}
+	if limit <= 0 {
+		limit = runnerRelatedSkillsLimit
+	}
+	out := make([]runnerSkillRefDTO, 0)
+	seen := map[string]bool{}
+	for _, sub := range subjects {
+		for _, hint := range applicableRunnerSkills(published, sub.Runner, sub.Version, limit) {
+			if seen[hint.Slug] {
+				continue
+			}
+			seen[hint.Slug] = true
+			out = append(out, hint)
+			if len(out) >= limit {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// withRelatedSkills 返回带 related_skills 的 detail 副本（不改写原 map）。
+func withRelatedSkills(detail map[string]any, hints []runnerSkillRefDTO) map[string]any {
+	out := make(map[string]any, len(detail)+1)
+	for k, v := range detail {
+		out[k] = v
+	}
+	out["related_skills"] = hints
+	return out
+}
+
+// failErrWithSkillHints 在提交校验失败（VALIDATION_ERROR）的 detail 里附加 related_skills 摘要：
+// 只是发现性提示，不改变错误码 / retryable / issues，也不让 Skill 参与校验判定。
+func (s *Server) failErrWithSkillHints(w http.ResponseWriter, r *http.Request, err error, subjects []runnerSkillSubject) {
+	hints := s.relatedSkillsForSubjects(r.Context(), subjects, runnerRelatedSkillsLimit)
+	if len(hints) == 0 {
+		s.failErr(w, r, err)
+		return
+	}
+	var ve *domain.ValidationError
+	if errors.As(err, &ve) {
+		f := ve.Failure()
+		f.Detail = withRelatedSkills(f.Detail, hints)
+		writeFailure(w, r, f)
+		return
+	}
+	var fe *domain.FailureError
+	if errors.As(err, &fe) {
+		f := fe.Failure
+		f.Detail = withRelatedSkills(f.Detail, hints)
+		writeFailure(w, r, f)
+		return
+	}
+	s.failErr(w, r, err)
 }
 
 // ---- 请求体 ---------------------------------------------------------------

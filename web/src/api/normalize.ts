@@ -104,5 +104,8 @@ export function normalizeRunner(raw: unknown): Runner {
     orphaned: rec['orphaned'] === true,
     source_file: typeof rec['source_file'] === 'string' ? rec['source_file'] : undefined,
     registered_at: typeof rec['registered_at'] === 'string' ? rec['registered_at'] : undefined,
+    related_skills: Array.isArray(rec['related_skills'])
+      ? (rec['related_skills'] as Runner['related_skills'])
+      : undefined,
   }
 }

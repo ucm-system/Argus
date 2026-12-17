@@ -5,6 +5,7 @@ package api
 // 版本不可变、元数据与检索、审计、RBAC、校验、试点种子。
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -524,5 +525,124 @@ func TestSkills_PilotSeeds(t *testing.T) {
 	}
 	if refs, _ := v["refs"].([]any); len(refs) == 0 {
 		t.Fatal("试点 Skill 应带有关联对象引用")
+	}
+}
+
+// TestSkills_DiscoverabilityHints 覆盖 D-91 可发现性增强：
+// /meta 能力标记、Runner 目录/详情的 related_skills（按版本范围过滤、跳过草稿）、
+// 提交校验失败 detail.related_skills 提示（不改变 VALIDATION_ERROR 判定）。
+func TestSkills_DiscoverabilityHints(t *testing.T) {
+	e := newAdminTestEnv(t)
+
+	// /meta：features.skill_library + agent_caps.skills 给出只读入口与工具名。
+	meta := requireStatus(t, e.do(http.MethodGet, "/api/v1/meta", "", "viewer"), http.StatusOK)
+	features, _ := meta["features"].(map[string]any)
+	if features["skill_library"] != true {
+		t.Fatalf("meta.features.skill_library 应为 true: %v", meta["features"])
+	}
+	caps, _ := meta["agent_caps"].(map[string]any)
+	skillCap, _ := caps["skills"].(map[string]any)
+	if skillCap["published_only"] != true || skillCap["list"] != "/api/v1/skills/published" {
+		t.Fatalf("meta.agent_caps.skills 不对: %v", caps["skills"])
+	}
+	if tools, _ := skillCap["mcp_tools"].([]any); len(tools) != 2 {
+		t.Fatalf("meta.agent_caps.skills.mcp_tools 应含 2 个工具: %v", skillCap["mcp_tools"])
+	}
+
+	// 注册 Runner 目录行（真实目录端点读 runners 表，不走 fake catalog）。
+	upsertRunner := func(name, version, sha string) {
+		t.Helper()
+		row := &store.Runner{
+			Name: name, Version: version, Role: "test", OnFailure: "continue",
+			Entry: []byte(`["/runner/run.sh"]`), InputFormat: "jsonl",
+			Image:       "registry/argus/" + name + ":" + version,
+			Resources:   []byte(`{"cpu":"1","memory":"512Mi"}`),
+			Concurrency: []byte(`{}`), Mounts: []byte(`[]`), K8s: []byte(`{}`),
+			Parameters: []byte(`[]`), Exports: []byte(`[]`), Consumes: []byte(`[]`),
+			EnvDecl: []byte(`{}`), SourceFile: "runners/" + name + "/runner.yaml",
+			ContentSHA: sha, RegisteredBy: "it",
+		}
+		if err := e.st.Runners.Upsert(context.Background(), nil, row); err != nil {
+			t.Fatalf("upsert runner %s: %v", name, err)
+		}
+	}
+	upsertRunner("aisbench-acc", "1.0.0", "hintsha-aisbench")
+
+	findHint := func(hints []any, slug string) map[string]any {
+		t.Helper()
+		for _, h := range hints {
+			if m, _ := h.(map[string]any); m != nil && m["slug"] == slug {
+				return m
+			}
+		}
+		return nil
+	}
+
+	// Runner 详情：related_skills 含试点 aisbench 指南（已发布摘要，不含 content）。
+	rec := e.do(http.MethodGet, "/api/v1/runners/aisbench-acc", "", "viewer")
+	detail := requireStatus(t, rec, http.StatusOK)
+	hints, _ := detail["related_skills"].([]any)
+	hint := findHint(hints, "aisbench-acc-perf-sla")
+	if hint == nil {
+		t.Fatalf("Runner 详情 related_skills 应含 aisbench-acc-perf-sla: %v", detail["related_skills"])
+	}
+	if hint["published_version"] != float64(1) || hint["summary"] == "" || hint["title"] == "" {
+		t.Fatalf("related_skills 摘要字段不完整: %v", hint)
+	}
+	if _, has := hint["content"]; has {
+		t.Fatal("related_skills 不应包含 Skill 正文")
+	}
+	// 指定版本端点同样带按版本过滤的 related_skills。
+	rec = e.do(http.MethodGet, "/api/v1/runners/aisbench-acc/versions/1.0.0", "", "viewer")
+	versionDetail := requireStatus(t, rec, http.StatusOK)
+	if h, _ := versionDetail["related_skills"].([]any); findHint(h, "aisbench-acc-perf-sla") == nil {
+		t.Fatalf("Runner 指定版本详情 related_skills 应含 aisbench-acc-perf-sla: %v", versionDetail["related_skills"])
+	}
+
+	// Runner 列表：默认只回最新版本，条目同样带 related_skills。
+	rec = e.do(http.MethodGet, "/api/v1/runners", "", "viewer")
+	list := requireStatus(t, rec, http.StatusOK)
+	items, _ := list["items"].([]any)
+	foundListHint := false
+	for _, it := range items {
+		m, _ := it.(map[string]any)
+		if m == nil || m["name"] != "aisbench-acc" {
+			continue
+		}
+		h, _ := m["related_skills"].([]any)
+		if findHint(h, "aisbench-acc-perf-sla") != nil {
+			foundListHint = true
+		}
+	}
+	if !foundListHint {
+		t.Fatalf("Runner 列表条目应带 related_skills: %v", items)
+	}
+
+	// 草稿不进入 related_skills（即使 runner 名匹配）。
+	draftSlug := uniqueSkillSlug("hint-draft")
+	rec = e.do(http.MethodPost, "/api/v1/skills",
+		skillCreateBody(draftSlug, map[string]any{"runners": []string{"hint-draft-runner"}}), "ops")
+	requireStatus(t, rec, http.StatusCreated)
+	upsertRunner("hint-draft-runner", "1.0.0", "hintsha-draft")
+	rec = e.do(http.MethodGet, "/api/v1/runners/hint-draft-runner", "", "viewer")
+	draftDetail := requireStatus(t, rec, http.StatusOK)
+	if h, _ := draftDetail["related_skills"].([]any); len(h) != 0 {
+		t.Fatalf("草稿不应进入 related_skills: %v", draftDetail["related_skills"])
+	}
+
+	// 提交校验失败：detail.related_skills 给出提示，但仍是 VALIDATION_ERROR + issues（校验判定不变）。
+	badManifest := `{"task":{"name":"skill-hint-test","service":{"url":"http://127.0.0.1:1/v1","model_name":"m","model_path":"/models/m"},` +
+		`"precheck":"off","runners":[{"name":"acc","runner":"aisbench-acc","version":"1.0.0",` +
+		`"execution":{"profile":"k8s-npu"},"input":"{\"dataset\":123}\n"}]}}`
+	rec = e.do(http.MethodPost, "/api/v1/tasks", badManifest, "ops")
+	errBody := requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	detailMap := detailOf(t, errBody)
+	issues, _ := detailMap["issues"].([]any)
+	if len(issues) == 0 {
+		t.Fatalf("校验失败仍应有 detail.issues: %v", detailMap)
+	}
+	errHints, _ := detailMap["related_skills"].([]any)
+	if findHint(errHints, "aisbench-acc-perf-sla") == nil {
+		t.Fatalf("提交校验失败应附带 related_skills 提示: %v", detailMap)
 	}
 }

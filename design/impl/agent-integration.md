@@ -249,12 +249,14 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 {
   "protocolVersion": "2025-06-18",
   "capabilities": { "tools": {} },
-  "serverInfo": { "name": "argus", "version": "0.1.0" }
+  "serverInfo": { "name": "argus", "version": "0.1.0" },
+  "instructions": "Argus 是 LLM 评测编排平台。先读 Runner 目录（argus_list_runners）：每项带 related_skills 摘要…"
 }
 ```
 
 - 客户端请求的 `protocolVersion` 在 `2024-11-05` / `2025-03-26` / `2025-06-18` 内则回显，否则回最新支持版本；
 - `serverInfo.version` 是 **agent 适配层版本**，不是控制面版本；控制面版本读 `GET /api/v1/meta`。
+- `instructions`（D-91）是可选导航提示：让 Agent 在拿到工具清单时就知道先看 Runner 的 `related_skills`，再按 Runner 名 / 版本调 `argus_list_skills` / `argus_get_skill`；Skill 是建议性知识，不替代 Runner 定义与提交校验。
 
 ### 5.3 工具清单（15 个）
 
@@ -266,7 +268,7 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 | `argus_cancel_task` | `POST /tasks/{task_id}/cancel` | 202/200 后回读确认；取消先执行 service-clean 再落 `canceled` |
 | `argus_retry_task` | `POST /tasks/{task_id}/retry` | **整 Task 新 attempt 全量重跑含 fresh deploy**（§7.8）；`ATTEMPT_EXHAUSTED` 以 `isError=true` 返回 |
 | `argus_clean_task` | `POST /tasks/{task_id}/clean`（`?attempt=`） | 泄漏重放（§9.3）；幂等 |
-| `argus_list_runners` | `GET /runners` | `role` / `orphaned` |
+| `argus_list_runners` | `GET /runners` | `role` / `orphaned`；每项带 `related_skills[]`（适用该 Runner 名 + 当前版本的已发布 Skill 摘要，最多 5 条、不含正文；D-91） |
 | `argus_get_report` | `GET /tasks/{task_id}/report[.md]` | `format=json\|markdown` |
 | `argus_get_logs` | `GET /tasks/{id}/attempts/{n}/runners/{seq}/logs` | 返回 `text` + `next_offset` |
 | `argus_list_artifacts` | `GET /tasks/{id}/artifacts` 或 `GET /tasks/{id}/attempts/{n}/runners/{seq}/artifacts` | Task 级 / runner 级二选一 |

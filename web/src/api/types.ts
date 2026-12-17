@@ -723,6 +723,17 @@ export interface Runner {
   orphaned?: boolean
   source_file?: string
   registered_at?: Timestamp
+  /** D-91：适用该 Runner 名 + 当前版本的已发布 Skill 摘要（最多 5 条；不含正文） */
+  related_skills?: RunnerSkillRef[]
+}
+
+/** `RunnerSkillRef` schema：Runner 目录里的相关已发布 Skill 摘要（D-91）。 */
+export interface RunnerSkillRef {
+  slug: string
+  title: string
+  kind: SkillKind
+  summary: string
+  published_version: number
 }
 
 /* ================================================================ 集群 / 队列 */
@@ -1164,6 +1175,8 @@ export interface Meta {
   version: string
   api_version: string
   features?: Record<string, boolean>
+  /** 编译期能力清单（D-91 起含 skills 已发布只读入口；结构见 openapi Meta.agent_caps） */
+  agent_caps?: Record<string, unknown>
 }
 
 /* ================================================================ 访问令牌（PAT，D-79 / 07 §2.5） */

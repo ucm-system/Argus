@@ -199,6 +199,11 @@ erDiagram
 | `skill_versions.sha256` | text | 否 | 追加 | `content` 原文的 SHA-256 hex |
 | `skill_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本**不可变**：库里没有改写 / 删除版本的路径 |
 
+> **`related_skills` 不落库**（D-91 可发现性增强）：Runner 目录/详情的 `related_skills[]` 与
+> `POST /tasks` 校验失败 `detail.related_skills[]` 都是查询期从已发布 Skill 元数据（`runners` +
+> `runner_version_range` + `published_version`）派生的只读摘要（最多 5 条、不含正文）；
+> 不是新表 / 新列，也没有引用外键与版本快照；读库失败时降级为空数组，不影响 Runner 目录返回。
+
 ---
 
 ### 3.2 完整 DDL

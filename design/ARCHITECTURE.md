@@ -84,6 +84,8 @@ Argus 是**对内工具**，以下事项已由团队裁决，本文按结论描�
 | **2.0.14** | 2026-12-09 | **D-90：deploy runner 可声明结构化输入视图 + 只读镜像目录**——`input_format: yaml` 的 runner 可在 `runner.yaml` 声明 `input_view`（白名单，当前仅 `uc-stack-v3`），Web 据此为该 Runner 的输入原文挂载结构化视图（角色列表 + 通用字段树），提交仍是同一个 `deploy.input` 字符串；新增 viewer+ 只读镜像目录端点（Harbor）供镜像字段做选择器，不可用时 200 + `available:false`。平台仍不解析 values 语义、不做业务校验 |
 | **2.0.15** | 2026-12-17 | **D-91：Skill 库（issue #404）**——新增 `skills` + `skill_versions` 两张表、11 个端点与独立「Skill 库」页面：建议性、可版本化的操作知识（Markdown + 检查清单 + 示例/排障 + `refs` 关联对象），版本追加式不可变，生命周期 draft → published → deprecated（发布把 `published_version` 钉到某个已存在版本，追加新版本不自动上线）。Skill **不替代** runner.yaml / OpenAPI / 提交校验，不执行脚本、不存密钥；读 viewer+ / 写 operator+ 并审计。Agent 只读面 `/skills/published*` 只返回已发布版本的正文（草稿 / 已废弃 / 未发布候选不可见）；CLI `argus skills|skill` 与 MCP `argus_list_skills|argus_get_skill` 只走已发布面。Web 提交页 / Runner 详情 / 部署 YAML 详情展示关联已发布 Skill；种子播种 `genet-deploy` 与 `aisbench-acc-perf-sla` 两份试点指南 |
 
+| **2.0.16** | 2026-12-17 | **D-91 可发现性增强**——`GET /meta` 增加 `features.skill_library` 与 `agent_caps.skills`（已发布只读入口 + MCP/CLI 名称）；Runner 目录/详情响应带 `related_skills[]`（适用该 Runner 名 + 当前版本范围的已发布 Skill 摘要，最多 5 条、不含正文、读库失败降级为空）；提交校验失败（400 `VALIDATION_ERROR`）的 `detail.related_skills[]` 附带同一摘要（纯提示，不改变校验判定）；MCP `initialize` 返回 `instructions` 引导先看 Runner 的 `related_skills` 再调 `argus_list_skills` / `argus_get_skill` |
+
 ---
 
 ## 1. 核心定位与设计原则

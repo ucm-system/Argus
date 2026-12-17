@@ -415,16 +415,16 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`input_cardinality`（jsonl 记录数约束：single/multi，缺省 multi）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据） |
-| `GET` | `/runners/{name}` | 该 name 的最新版本（带 `latest` / `retired`） |
-| `GET` | `/runners/{name}/versions/{version}` | 指定版本（含 parameters/env 声明；退役版本仍可按 `name@version` 精确读取） |
+| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`input_cardinality`（jsonl 记录数约束：single/multi，缺省 multi）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据）、`related_skills[]`（D-91 发现性提示：适用该 Runner 名与条目版本的**已发布** Skill 摘要，最多 5 条，不含正文） |
+| `GET` | `/runners/{name}` | 该 name 的最新版本（带 `latest` / `retired` 与 `related_skills[]`） |
+| `GET` | `/runners/{name}/versions/{version}` | 指定版本（含 parameters/env 声明与按该版本过滤的 `related_skills[]`；退役版本仍可按 `name@version` 精确读取） |
 | `GET` | `/profiles` | Execution Profile + 挂载能力 |
 | `GET` | `/clusters` | 集群概要（不返回凭据） |
 | `GET` | `/secrets` | Secret 名称与说明（operator） |
 | `GET` | `/queue-status` | 平台槽位 + Volcano 等待原因 |
 | `GET` | `/shared-mounts` | 平台级统一共享挂载的只读视图（viewer+；只回启用中的，回答"这次 Task 会挂什么"，D-65） |
 | `GET` | `/models?profile=` | `/models` 共享挂载下的模型**完整路径**（`mount_path + "/" + 目录名`，D-85；viewer+；**平台目录服务**：argusd 本地目录优先、探针兜底，缓存 5m；`available:false` 不是错误，见下，D-81） |
-| `GET` | `/meta` | `{version, api_version, features}` |
+| `GET` | `/meta` | `{version, api_version, features, agent_caps}`；`features.skill_library=true`，`agent_caps.skills` 给出已发布只读面入口与 MCP/CLI 名称（D-91） |
 
 **`/queue-status` 的语义（D-49）**：`slots` 是平台自身的槽位（endpoint 独占 / 全局并发）；`waiting` 是平台侧排队（按 `waiting_reason` 分组）；`volcano` 是**集群调度器视角**的队列快照，直接读 CRD，**不经 Genet**。三者必须分开展示，不能相加成"一个排队数"。`volcano.available=false` 时 `detail` 取四态之一（`crd_missing`/`rbac_forbidden`/`scheduler_unavailable`/`disabled`），且 **不可达不等于 0 排队**；多集群时 `queues[].name` 用 `"<cluster>/<queue>"`。`volcano.queues[].pending_jobs` 是该队列下 `phase=Pending` 的 PodGroup 计数（不是 `queue.status.pending`），`longest_wait_seconds` 取 `now - min(podgroup.creationTimestamp)`（phase ∈ Pending/Inqueue）。
 
@@ -691,6 +691,15 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 不支持 `||`/`^`/`~`，版本比较只看三段数字（与 Runner 目录排序同口径）。
 `refs[].kind` ∈ `deploy_yaml` / `runner` / `issue` / `profile` / `dataset` / `url`，平台不校验被引用
 对象是否存在。查询参数非法 → 400 `VALIDATION_ERROR`（`detail.field` 标明参数名）。
+
+**可发现性增强（D-91）**：`GET /meta` 的 `features.skill_library=true` 与 `agent_caps.skills`
+（只读面入口 + MCP / CLI 名称）；Runner 目录与详情响应带 `related_skills[]`（按 Runner 名 +
+版本范围过滤后的已发布 Skill 摘要，最多 5 条、不含正文；读库失败降级为空数组，不阻断目录）；
+`POST /tasks` 校验失败（400 `VALIDATION_ERROR`）的 `detail.related_skills[]` 给出从 Manifest
+引用的 Runner 推导出的同样摘要——只是发现性提示，不改变错误码 / `retryable` / `issues`，
+也不让 Skill 参与校验判定。MCP `initialize` 的 `instructions` 明确提示先看 Runner 的
+`related_skills` 再调 `argus_list_skills` / `argus_get_skill`。`related_skills` 是查询期派生
+（不落库、无版本快照），草稿 / 已废弃 / 未发布候选永不出现；空数组表示没有相关已发布指南。
 
 ---
 

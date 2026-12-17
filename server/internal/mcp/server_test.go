@@ -203,6 +203,7 @@ func TestInitializeNegotiatesProtocolVersion(t *testing.T) {
 	}
 	var result struct {
 		ProtocolVersion string `json:"protocolVersion"`
+		Instructions    string `json:"instructions"`
 		Capabilities    struct {
 			Tools map[string]any `json:"tools"`
 		} `json:"capabilities"`
@@ -222,6 +223,9 @@ func TestInitializeNegotiatesProtocolVersion(t *testing.T) {
 	}
 	if result.ServerInfo.Name != "argus" || result.ServerInfo.Version != Version {
 		t.Errorf("serverInfo = %+v", result.ServerInfo)
+	}
+	if !strings.Contains(result.Instructions, "argus_list_skills") || !strings.Contains(result.Instructions, "related_skills") {
+		t.Errorf("initialize.instructions 应引导先看 related_skills / argus_list_skills，实际 %q", result.Instructions)
 	}
 }
 
@@ -291,6 +295,10 @@ func TestToolsList(t *testing.T) {
 	}
 
 	submit := got["argus_submit_task"]
+	if !strings.Contains(got["argus_list_runners"].Description, "related_skills") ||
+		!strings.Contains(got["argus_list_runners"].Description, "argus_get_skill") {
+		t.Errorf("argus_list_runners 描述应提到 related_skills 与 argus_get_skill: %s", got["argus_list_runners"].Description)
+	}
 	required, _ := submit.InputSchema["required"].([]any)
 	if len(required) != 1 || required[0] != "manifest" {
 		t.Errorf("submit_task.required = %v，期望 [manifest]", submit.InputSchema["required"])

@@ -83,7 +83,7 @@ func toolList() []Tool {
 		},
 		{
 			Name:        "argus_list_runners",
-			Description: "列出 Runner 目录（GET /api/v1/runners）。parameters 是 jsonl 输入的结构校验 schema（类型 + required）；exports/consumes 是组合期校验依据；orphaned=true 可看到已从目录移除但历史 Task 仍引用的 Runner。",
+			Description: "列出 Runner 目录（GET /api/v1/runners）。每项含 related_skills：适用该 Runner 名与当前版本的已发布 Skill 摘要（slug / title / kind / summary / published_version，最多 5 条，不含正文）——提交前先看它，再用 argus_get_skill 读正文。parameters 是 jsonl 输入的结构校验 schema（类型 + required）；exports/consumes 是组合期校验依据；orphaned=true 可看到已从目录移除但历史 Task 仍引用的 Runner。",
 			InputSchema: schemaObject(map[string]any{
 				"role":     schemaEnum("按角色过滤", "test", "pre_check"),
 				"orphaned": schemaBoolean("是否包含已从目录移除的 Runner", false),
@@ -141,7 +141,7 @@ func toolList() []Tool {
 		},
 		{
 			Name:        "argus_list_skills",
-			Description: "列出**已发布**的 Skill（GET /api/v1/skills/published），只回元数据（slug / title / summary / kind / owner / runners / tags / published_version）。草稿、已废弃与未发布的新版本不可见。可按 runner、runner_version、kind、tag、q、ref_kind+ref 检索；需要正文时再用 argus_get_skill 取 published_version。",
+			Description: "列出**已发布**的 Skill（GET /api/v1/skills/published），只回元数据（slug / title / summary / kind / owner / runners / tags / published_version）。草稿、已废弃与未发布的新版本不可见。可按 runner、runner_version、kind、tag、q、ref_kind+ref 检索；需要正文时再用 argus_get_skill 取 published_version。提交前的快捷入口：argus_list_runners 的 related_skills 已给出适用该 Runner 的摘要；提交校验失败的错误 detail.related_skills 也带同样提示。",
 			InputSchema: schemaObject(map[string]any{
 				"runner":         schemaString("适用 Runner 名（精确命中 runners 数组）"),
 				"runner_version": schemaString("Runner 版本（x.y.z；需同时给 runner；按 Skill 的 runner_version_range 过滤，约束为空视为任意版本）"),

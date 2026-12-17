@@ -78,6 +78,7 @@ import type {
   SkipAccepted,
   RunnerListQuery,
   RunnerRole,
+  RunnerSkillRef,
   RunnerStatus,
   RunnerWire,
   SecretWrite,
@@ -685,6 +686,26 @@ function mockListSkills(query: SkillListQuery | undefined, publishedOnly: boolea
       return true
     })
     .map(({ skill }) => clone(skill))
+}
+
+/** mock 的 Runner related_skills 摘要（D-91 可发现性增强，口径同后端 applicableRunnerSkills）。 */
+function mockRelatedSkills(name: string, version: string): RunnerSkillRef[] {
+  return state.skills
+    .filter(
+      ({ skill }) =>
+        skill.status === 'published' &&
+        skill.published_version != null &&
+        skill.runners.includes(name) &&
+        (!skill.runner_version_range || skillRangeMatches(skill.runner_version_range, version)),
+    )
+    .slice(0, 5)
+    .map(({ skill }) => ({
+      slug: skill.slug,
+      title: skill.title,
+      kind: skill.kind,
+      summary: skill.summary,
+      published_version: skill.published_version ?? skill.latest_version,
+    }))
 }
 
 function clone<T>(value: T): T {
@@ -4105,14 +4126,18 @@ export const mockApi: Api = {
     return visible
       .filter((r) => (query.role ? r.role === query.role : true))
       .filter((r) => (query.orphaned === undefined ? true : Boolean(r.orphaned) === query.orphaned))
-      .map((r) => normalizeRunner(r))
+      .map((r) => {
+        const normalized = normalizeRunner(r)
+        return { ...normalized, related_skills: mockRelatedSkills(normalized.name, normalized.version) }
+      })
   },
 
   async getRunner(name: string): Promise<Runner> {
     await delay(80)
     const runner = state.runners.find((r) => r.name === name)
     if (!runner) notFound(`Runner ${name}`)
-    return normalizeRunner(runner)
+    const normalized = normalizeRunner(runner)
+    return { ...normalized, related_skills: mockRelatedSkills(normalized.name, normalized.version) }
   },
 
   async listClusters(): Promise<Cluster[]> {
