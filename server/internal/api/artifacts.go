@@ -166,6 +166,10 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := groupArtifacts(rows)
+	seen := make(map[string]bool, len(out.Items))
+	for _, item := range out.Items {
+		seen[item.Path] = true
+	}
 	// exports 落档（attempts/<n>/exports/*.exports.env）从盘上列（D-70：索引可重建）。
 	if s.cfg.StorageRoot != "" {
 		if entries, rerr := os.ReadDir(filepath.Join(s.cfg.StorageRoot, taskID, "attempts")); rerr == nil {
@@ -191,6 +195,12 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					rel := "attempts/" + e.Name() + "/exports/" + f.Name()
+					// 旧布局（attempt>=2）的 exports 已由增量/全量索引写入 artifacts 行；
+					// 盘上补列仅兜底索引缺失的行，必须按 path 去重（#390 二轮评审）。
+					if seen[rel] {
+						continue
+					}
+					seen[rel] = true
 					noCopy := no
 					seq := seqOfExportFile(f.Name())
 					dto := artifactDTO{Path: rel, Kind: "export", SizeBytes: st.Size(),
@@ -201,10 +211,6 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-	}
-	seen := make(map[string]bool, len(out.Items))
-	for _, item := range out.Items {
-		seen[item.Path] = true
 	}
 	// 新布局：exports/<可读执行名>.exports.env；同一路径不因归属投影重复出现。
 	if files, rerr := os.ReadDir(filepath.Join(s.cfg.StorageRoot, taskID, "exports")); rerr == nil {
@@ -220,6 +226,7 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 			if seen[rel] {
 				continue
 			}
+			seen[rel] = true
 			dto := artifactDTO{Path: rel, Kind: "export", SizeBytes: st.Size()}
 			out.Items = append(out.Items, dto)
 			out.ByKind[dto.Kind] = append(out.ByKind[dto.Kind], dto)

@@ -205,6 +205,71 @@ func TestIT_TerminalRunnerArtifactsVisibleWhileTaskRunning(t *testing.T) {
 	}
 }
 
+// issue #390 二轮评审：旧布局（重试 attempt>=2）的 attempts/<n>/exports/*.exports.env
+// 已由索引写入 artifacts 行，Task 级 /artifacts 从盘上补列时必须按 path 去重，
+// 不能再次追加导致 items / by_kind.export / total_size_bytes 双计。
+func TestIT_TaskArtifactsOldLayoutExportsNotDuplicated(t *testing.T) {
+	srv, st, cleanup := integrationServer(t)
+	defer cleanup()
+	ctx := context.Background()
+	if err := st.SeedDefaults(ctx); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	now := time.Now()
+	taskID := store.NewTaskID(now)
+	task := &store.Task{
+		ID: taskID, Name: "old-layout-exports-dedupe",
+		Manifest:    []byte(`{"task":{"name":"old-layout-exports-dedupe","service":{"url":"http://x/v1"}}}`),
+		Resolved:    []byte(`{"precheck":{"injected":false},"runners":[],"schema_version":"2.0"}`),
+		Env:         []byte(`{}`),
+		SecretEnv:   []byte(`[]`),
+		SubmittedBy: "it",
+	}
+	runners := []*store.RunnerRun{{
+		Seq: 1, Name: "acc", RunnerName: "aisbench-acc", RunnerVersion: "1.0.0",
+		Role: domain.RoleTest, ImageRef: "img:1", Profile: "k8s-npu",
+		InputRef: "input/" + artifactpath.RunnerSegment("acc") + "/", OnFailure: domain.OnFailureContinue,
+		TimeoutSeconds: 600, Status: string(domain.RunnerPending),
+	}}
+	if _, _, err := st.SubmitTask(ctx, store.SubmitParams{Task: task, Runners: runners, Actor: "it"}); err != nil {
+		t.Fatalf("SubmitTask: %v", err)
+	}
+	taskRoot := filepath.Join(srv.cfg.StorageRoot, taskID)
+	// 旧布局重试 attempt=2 的 exports 文件；索引里已有对应 artifacts 行。
+	const oldRel = "attempts/2/exports/3.exports.env"
+	content := "AG_SERVED_URL=http://old/v1\n"
+	writeAPITestArtifact(t, filepath.Join(taskRoot, filepath.FromSlash(oldRel)), content)
+	att, seq := 2, 3
+	if err := st.Artifacts.UpsertItems(ctx, nil, []store.Artifact{{
+		TaskID: taskID, AttemptNo: &att, RunnerSeq: &seq, Path: oldRel,
+		SizeBytes: int64(len(content)), Kind: "export",
+	}}); err != nil {
+		t.Fatalf("UpsertItems(old export): %v", err)
+	}
+	rec := srv.do(t, http.MethodGet, "/api/v1/tasks/"+taskID+"/artifacts", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Task 级 artifacts 应 200: %d %s", rec.Code, rec.Body.String())
+	}
+	body := decodeBody(t, rec)
+	items, _ := body["items"].([]any)
+	paths := artifactPaths(body)
+	if len(paths) != 1 || !paths[oldRel] {
+		t.Fatalf("应只有旧布局 export 一条，实际 paths=%v body=%v", paths, body)
+	}
+	if len(items) != len(paths) {
+		t.Fatalf("Task 级 artifacts 重复追加旧布局 exports：items=%d unique=%d body=%v", len(items), len(paths), body)
+	}
+	if byKind, _ := body["by_kind"].(map[string]any); byKind != nil {
+		exports, _ := byKind["export"].([]any)
+		if len(exports) != 1 {
+			t.Fatalf("by_kind.export 应只有 1 条，实际 %d: %v", len(exports), exports)
+		}
+	}
+	if got, _ := body["total_size_bytes"].(float64); int64(got) != int64(len(content)) {
+		t.Fatalf("total_size_bytes=%v，应为文件大小 %d（双计会翻倍）", body["total_size_bytes"], len(content))
+	}
+}
+
 func ptrToInt(i int) *int { return &i }
 
 // artifactPaths 从 ArtifactList 响应体提取 path 集合（顺带检查不重复）。
