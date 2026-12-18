@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
 
 	"github.com/ucm-system/testplane/server/internal/artifactpath"
@@ -100,6 +101,9 @@ type RunnerInput struct {
 	// Env 是 runner 级环境变量（issue #246，可选）：只对本行生效，优先级高于
 	// task.env、低于平台强制注入的 AG_*。键不得用 AG_ 前缀（平台保留，§12.4）。
 	Env map[string]string `json:"env,omitempty"`
+	// Resources 是可选的行级资源覆盖（issue #285）：只能高于 runner.yaml 默认值，
+	// 不允许降低；当前支持 cpu / memory / shm，不允许覆盖 gpu。未给的字段沿用默认。
+	Resources *domain.ResourceRequest `json:"resources,omitempty" yaml:"resources,omitempty"`
 }
 
 // ExecutionSpec 是执行环境引用（只能引用已登记 Profile）。
@@ -280,6 +284,8 @@ type resolvedUser struct {
 	in   *RunnerInput
 	// rowName 是执行行名：用户给了 name 用之，否则按 spec.Name 派生默认（D-78）。
 	rowName string
+	// resources 是合并后的资源（Runner 默认 + Manifest 提高；issue #285）。
+	resources domain.ResourceRequest
 }
 
 // Assemble 校验并组装线性管道。校验失败返回 *domain.ValidationError（API 层映射
@@ -454,7 +460,16 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 			rowName = defaultRunnerRowName(spec.Name, usedNames)
 			usedNames[rowName] = true
 		}
-		users = append(users, resolvedUser{spec: spec, in: in, rowName: rowName})
+		mergedResources := spec.Resources
+		if in.Resources != nil {
+			var rissues []domain.ValidationIssue
+			mergedResources, rissues = mergeRunnerResources(spec.Resources, *in.Resources)
+			for _, is := range rissues {
+				is.Path = fmt.Sprintf("runners[%d].%s", i, is.Path)
+				ve.Issues = append(ve.Issues, is)
+			}
+		}
+		users = append(users, resolvedUser{spec: spec, in: in, rowName: rowName, resources: mergedResources})
 	}
 	if !ve.Empty() {
 		return nil, ve
@@ -462,11 +477,8 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 
 	// ---- 7. 输入校验（D-67：jsonl 带行号 + 字段名）----
 	for _, u := range users {
-		issues := domain.ValidateInputCardinality(u.spec.InputFormat, u.in.Input, u.spec.Parameters, u.spec.InputCardinality)
-		for _, is := range issues {
-			is.Path = fmt.Sprintf("runners[%d].input", indexRunners(m, u.in))
-			ve.Issues = append(ve.Issues, is)
-		}
+		validateInputAt(ve, u.spec, u.in.Input,
+			fmt.Sprintf("runners[%d].input", indexRunners(m, u.in)))
 		// runner 级 env 校验（issue #246）：键名合法 + 不用平台保留前缀（AG_* 会被
 		// 平台强制注入覆写，静默 shadowing 太坑，提交期直接拒）。
 		idx := indexRunners(m, u.in)
@@ -492,6 +504,15 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 				})
 			}
 		}
+	}
+	// 平台注入行同样按 Runner 的 input_format / parameters / input_cardinality 校验
+	// （#389）：deploy.input 与显式 precheck.input 以前直到渲染阶段才进入管道，
+	// 绕过了 runners[] 的校验循环，single Runner 的第二条记录在 dry_run 时仍 valid=true。
+	if deploySpec != nil && m.Task.Deploy != nil {
+		validateInputAt(ve, *deploySpec, m.Task.Deploy.Input, "task.deploy.input")
+	}
+	if precheck.fromManifest != nil && precheck.runner != nil {
+		validateInputAt(ve, *precheck.runner, precheck.fromManifest.Input, "task.precheck.input")
 	}
 	if !ve.Empty() {
 		return nil, ve
@@ -649,6 +670,92 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 
 	// ---- 组装管道 ----
 	return a.buildPipeline(ctx, m, users, precheck, deploySpec, taskID, actor, actorEmail, now, defaultSecrets)
+}
+
+// validateInputAt 按 Runner 声明的 input_format / parameters / input_cardinality 校验输入原文，
+// 并把每条 issue 的 path 改写到提交体中的字段位置（runners[i].input / task.deploy.input /
+// task.precheck.input）。行号与字段名保持 domain 校验器的原值。
+func validateInputAt(ve *domain.ValidationError, spec domain.RunnerSpec, raw, path string) {
+	for _, is := range domain.ValidateInputCardinality(spec.InputFormat, raw, spec.Parameters, spec.InputCardinality) {
+		is.Path = path
+		ve.Issues = append(ve.Issues, is)
+	}
+}
+
+// mergeRunnerResources 合并 Manifest 的行级资源覆盖（issue #285）：只允许提高
+// runner.yaml 的默认 cpu / memory / shm（按 K8s quantity 比较），不允许降低；
+// GPU 覆盖当前不开放（涉及调度与独占语义）；shm 不得超过合并后的 memory。
+// runner.yaml 未声明 shm 时，K8s 容器 /dev/shm 的有效默认是 64Mi（平台不渲染
+// emptyDir 时由运行时默认提供），因此 64Mi 是隐式下界，不能借“只升不降”把它调小。
+// 返回的 issue path 相对 resources（调用方补 runners[i]. 前缀）。
+func mergeRunnerResources(base, override domain.ResourceRequest) (domain.ResourceRequest, []domain.ValidationIssue) {
+	const defaultShmQuantity = "64Mi"
+	merged := base
+	var issues []domain.ValidationIssue
+	compareAndSet := func(field, baseRaw, floorRaw, overRaw string) string {
+		baseRaw = strings.TrimSpace(baseRaw)
+		overRaw = strings.TrimSpace(overRaw)
+		if overRaw == "" {
+			return baseRaw
+		}
+		q, err := resource.ParseQuantity(overRaw)
+		if err != nil {
+			issues = append(issues, domain.ValidationIssue{
+				Path: "resources." + field, Code: domain.IssueCodeInputSyntax,
+				Message: fmt.Sprintf("resources.%s %q 不是合法的 K8s quantity", field, overRaw),
+			})
+			return baseRaw
+		}
+		if q.Sign() <= 0 {
+			issues = append(issues, domain.ValidationIssue{
+				Path: "resources." + field, Code: domain.IssueCodeInputSyntax,
+				Message: fmt.Sprintf("resources.%s=%s 必须大于 0", field, overRaw),
+			})
+			return baseRaw
+		}
+		floorRaw = strings.TrimSpace(floorRaw)
+		if floorRaw != "" {
+			fq, ferr := resource.ParseQuantity(floorRaw)
+			if ferr == nil && q.Cmp(fq) < 0 {
+				msg := fmt.Sprintf("resources.%s=%s 不能低于 Runner 默认值 %s（只允许提高）", field, overRaw, floorRaw)
+				if field == "shm" && baseRaw == "" {
+					msg = fmt.Sprintf("resources.shm=%s 不能低于未声明 shm 时的有效默认值 %s（K8s /dev/shm 默认；只允许提高）", overRaw, floorRaw)
+				}
+				issues = append(issues, domain.ValidationIssue{
+					Path: "resources." + field, Code: domain.IssueCodeUnsupported,
+					Message: msg,
+				})
+				return baseRaw
+			}
+		}
+		return overRaw
+	}
+	if override.GPU.Count != 0 || strings.TrimSpace(override.GPU.Resource) != "" {
+		issues = append(issues, domain.ValidationIssue{
+			Path: "resources.gpu", Code: domain.IssueCodeUnsupported,
+			Message: "当前不支持在 Manifest 覆盖 GPU 资源（GPU 计数涉及调度与独占语义，请使用 Runner 默认值）",
+		})
+	}
+	cpuFloor := strings.TrimSpace(base.CPU)
+	memoryFloor := strings.TrimSpace(base.Memory)
+	shmFloor := strings.TrimSpace(base.Shm)
+	if shmFloor == "" {
+		shmFloor = defaultShmQuantity
+	}
+	merged.CPU = compareAndSet("cpu", base.CPU, cpuFloor, override.CPU)
+	merged.Memory = compareAndSet("memory", base.Memory, memoryFloor, override.Memory)
+	merged.Shm = compareAndSet("shm", base.Shm, shmFloor, override.Shm)
+	if merged.Shm != "" && merged.Memory != "" {
+		sq, serr := resource.ParseQuantity(merged.Shm)
+		mq, merr := resource.ParseQuantity(merged.Memory)
+		if serr == nil && merr == nil && sq.Cmp(mq) > 0 {
+			issues = append(issues, domain.ValidationIssue{
+				Path: "resources.shm", Code: domain.IssueCodeUnsupported,
+				Message: fmt.Sprintf("resources.shm=%s 不能超过 memory=%s", merged.Shm, merged.Memory),
+			})
+		}
+	}
+	return merged, issues
 }
 
 // defaultSecret 是平台默认绑定：按环境变量名查已登记的凭据引用（secret_refs.name == 环境变量名，
@@ -940,7 +1047,9 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 		if timeout <= 0 {
 			timeout = a.DefaultTimeoutSeconds
 		}
-		addRow(u.rowName, u.spec, u.in.Execution.Profile, false, timeout, runnerOnFailure(u), u.in.Env)
+		rowSpec := u.spec
+		rowSpec.Resources = u.resources
+		addRow(u.rowName, rowSpec, u.in.Execution.Profile, false, timeout, runnerOnFailure(u), u.in.Env)
 		inputs = append(inputs, InputFile{Seq: len(rows), Name: u.rowName,
 			Format: firstNonEmpty(u.spec.InputFormat, domain.InputFormatJSONL), Content: u.in.Input})
 	}

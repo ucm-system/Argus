@@ -18,7 +18,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from . import aisbench, console, dataset, logs, metrics
 from . import __version__
@@ -57,6 +57,8 @@ class PointResult:
     request_rate: float = 0.0
     degraded: bool = False
     degraded_reason: str = ""
+    failure_kind: str = ""          # "" | "sla" | "unevaluable"（issue #284）
+    unevaluable_reason: str = ""
 
     # ------------------------------------------------------------- SLA 判定
     def measured_ratio(self) -> Optional[float]:
@@ -76,6 +78,25 @@ class PointResult:
             if not ok:
                 bad.append(detail)
         return bad
+
+    def failure_classification(self, cfg) -> Tuple[str, str]:
+        """区分「SLA 阈值不满足」与「执行异常/指标无数据」。
+
+        issue #284：后者不能归因成阈值与服务能力矛盾，更不能引导用户放宽 SLA；
+        返回 ("unevaluable", 原因) 或 ("sla", 原因为阈值/指标说明)。
+        """
+        if self.ok:
+            return "", ""
+        if self.returncode not in (0, None):
+            return "unevaluable", f"进程异常退出（exit={self.returncode}）"
+        missing = []
+        for rule in cfg.sla_rules():
+            raw = self.metrics.get(rule.metrics_key, -1)
+            if raw is None or raw < 0:
+                missing.append(rule.metrics_key)
+        if missing:
+            return "unevaluable", "指标无数据：" + "、".join(missing)
+        return "sla", self.reason
 
     def as_row(self) -> Dict[str, object]:
         hit = self.hit_rate or {}
@@ -102,6 +123,8 @@ class PointResult:
             "seed": self.seed,
             "output_len": self.output_len,
             "verdict": "PASS" if self.ok else "FAIL",
+            "failure_kind": self.failure_kind,
+            "unevaluable_reason": self.unevaluable_reason,
             "degraded": bool(self.degraded),
             "degraded_reason": self.degraded_reason,
             "measured_concurrency_ratio": (
@@ -144,9 +167,9 @@ class SearchResult:
     def exit_code(self) -> int:
         if self.status == "error":
             return 1
-        if self.status == "preflight_failed":
+        if self.status in ("preflight_failed", "preflight_unevaluable"):
             return 2
-        if self.status in ("none_passed",):
+        if self.status in ("none_passed", "unevaluable"):
             return 3
         return 0
 
@@ -184,7 +207,7 @@ class SlaSearch:
                 result.note = "dry-run：未执行任何压测"
                 return result
             self._preflight(result)
-            if result.status in ("preflight_failed", "error"):
+            if result.status in ("preflight_failed", "preflight_unevaluable", "error"):
                 return result
             self._ladder(result)
             self._bisect(result)
@@ -482,10 +505,16 @@ class SlaSearch:
         if command_result.timed_out:
             point.ok = False
             point.reason = f"单点超时（>{cfg.point_timeout:.0f}s）"
+            point.failure_kind = "unevaluable"
+            point.unevaluable_reason = point.reason
         else:
             bad = point.failing_keys(cfg)
             point.ok = not bad
             point.reason = "SLA 满足" if point.ok else "；".join(bad)
+            if not point.ok:
+                point.failure_kind, point.unevaluable_reason = point.failure_classification(cfg)
+                if point.failure_kind != "unevaluable":
+                    point.unevaluable_reason = ""
         if not point.ok and command_result.returncode not in (0, None):
             point.reason = (point.reason + "；日志尾部：" +
                             aisbench.tail(point.log_path, 3).strip().replace("\n", " "))[:300]
@@ -540,8 +569,13 @@ class SlaSearch:
         if not point.ok:
             result.status = "preflight_failed"
             result.max_ok = 0
-            result.note = (f"预检失败：并发=1 仍不满足 SLA（{point.reason}）。"
-                           "阈值与服务实际能力矛盾，请放宽 SLA 约束（--sla / --ttft-* 等）后重试")
+            if point.failure_kind == "unevaluable":
+                result.status = "preflight_unevaluable"
+                result.note = (f"预检未得到可判定结果：{point.unevaluable_reason}（点日志：{point.log_path}）。"
+                               "请先排查进程异常/服务与指标，不要据此放宽 SLA 阈值")
+            else:
+                result.note = (f"预检失败：并发=1 仍不满足 SLA（{point.reason}）。"
+                               "阈值与服务实际能力矛盾，请放宽 SLA 约束（--sla / --ttft-* 等）后重试")
             self.on_event(result.note)
         else:
             # 预检本身就是"已知可行"的并发点：记入 max_ok，避免预算不足时
@@ -566,19 +600,32 @@ class SlaSearch:
                                    "可提高 --max 继续探测")
                     return
                 current = nxt
-            else:
-                break
-        else:
-            if result.max_ok is None:
-                result.status = "none_passed"
-                result.note = f"起始并发 {cfg.start} 即不满足 SLA"
+                continue
+            # 执行异常/指标无数据：不是 SLA 不达标，不能继续按阈值收窄或得出并发结论。
+            if point.failure_kind == "unevaluable":
+                result.status = "unevaluable"
+                if result.max_ok:
+                    result.note = (f"并发达 c={current} 无法判定：{point.unevaluable_reason}"
+                                   f"（点日志：{point.log_path}）。已确认 c={result.max_ok} 满足 SLA，"
+                                   "但后续执行异常/指标无数据，不能确定上限；请先排查执行/服务/指标，不要据此放宽 SLA 阈值")
+                else:
+                    result.note = (f"起始并发 {cfg.start} 无法判定：{point.unevaluable_reason}"
+                                   f"（点日志：{point.log_path}）。请先排查执行/服务/指标，不要据此放宽 SLA 阈值")
+                self.on_event(result.note)
+                return
+            # 真实 SLA 阈值不满足：停止阶梯，交给 _finalize 归类。
+            break
+        if result.status in ("", "ok") and result.max_ok is None:
+            result.status = "none_passed"
+            result.note = f"起始并发 {cfg.start} 即不满足 SLA"
 
     def _bisect(self, result: SearchResult) -> None:
         cfg = self.cfg
-        if result.status in ("preflight_failed", "max_unbounded", "none_passed"):
+        if result.status in ("preflight_failed", "preflight_unevaluable", "unevaluable", "max_unbounded", "none_passed"):
             return
         lows = [p for p in result.points if p.ok]
-        highs = [p for p in result.points if not p.ok and p.kind != "preflight"]
+        highs = [p for p in result.points
+                 if not p.ok and p.failure_kind == "sla" and p.kind != "preflight"]
         if not lows or not highs:
             return
         lo = max(p.concurrency for p in lows)
@@ -599,12 +646,20 @@ class SlaSearch:
                 lo = mid
                 result.max_ok = max(result.max_ok or 0, mid)
             else:
+                if point.failure_kind == "unevaluable":
+                    # 不可判定不是「不达标」：不能据此把上界收窄到 mid。
+                    result.status = "unevaluable"
+                    result.note = (f"二分 c={mid} 无法判定：{point.unevaluable_reason}"
+                                   f"（点日志：{point.log_path}）。已确认 c={lo} 满足 SLA，"
+                                   "但不能据此收窄上界；请先排查执行/服务/指标")
+                    self.on_event(result.note)
+                    return
                 hi = mid
             iterations += 1
 
     def _finalize(self, result: SearchResult) -> None:
         cfg = self.cfg
-        if result.status in ("preflight_failed", "error", "dry_run"):
+        if result.status in ("preflight_failed", "preflight_unevaluable", "error", "dry_run", "unevaluable"):
             return
         if result.max_ok is None:
             result.status = "none_passed"
@@ -618,7 +673,8 @@ class SlaSearch:
         if result.note:
             return
         passing = [p for p in result.points if p.ok and p.kind != "preflight"]
-        failing = [p for p in result.points if not p.ok and p.kind != "preflight"]
+        failing = [p for p in result.points
+                   if not p.ok and p.failure_kind == "sla" and p.kind != "preflight"]
         if result.max_ok:
             best = max(passing, key=lambda p: p.concurrency) if passing else None
             detail = ""

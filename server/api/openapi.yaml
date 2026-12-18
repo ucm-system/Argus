@@ -487,7 +487,7 @@ paths:
       operationId: listTasks
       summary: Task 列表（游标分页，按提交时间倒序）
       description: |
-        列出 Task，可按 `status`、`submitter`、`runner` 过滤。游标编码 `(submitted_at, id)` 并倒序，客户端只回传不解析；**排序固定**，没有 `sort` 参数。未知过滤字段返回 400。多值过滤用逗号：`status=running,queued`。`status` 必须是合法 `TaskStatus`；`limit`/`page`/`page_size` 必须是范围内的整数，超界或非法返回 400（不静默回退默认值）。`page`/`page_size` 与 `cursor`/`limit` 互斥，混用返回 400。
+        列出 Task，可按 `status`、`submitter`、`runner` 过滤，并用 `q` 跨分页搜索（Task ID / name / submitted_by 的字面子串，不区分大小写，结果 `total` 与 `facets` 计数一致）。游标编码 `(submitted_at, id)` 并倒序，客户端只回传不解析；**排序固定**，没有 `sort` 参数。未知过滤字段返回 400。多值过滤用逗号：`status=running,queued`。`status` 必须是合法 `TaskStatus`；`limit`/`page`/`page_size` 必须是范围内的整数，超界或非法返回 400（不静默回退默认值）。`page`/`page_size` 与 `cursor`/`limit` 互斥，混用返回 400。
         所有字符串过滤值先按 URL 编码解码再校验：非法百分号编码、非法 UTF-8、NUL 或其他控制字符返回 400 `VALIDATION_ERROR`（不会作为数据库错误变成 500）。合法 Unicode 过滤值（如中文 `submitter`）正常生效。
       tags: [tasks]
       parameters:
@@ -515,6 +515,16 @@ paths:
             裸 subject 与 `user:<subject>` 两种写法都接受（服务端统一按 `user:<subject>` 匹配）。
           schema:
             type: string
+        - name: q
+          in: query
+          required: false
+          description: |
+            跨分页子串搜索：按 Task ID / name / submitted_by 做不区分大小写的字面匹配
+            （`%` / `_` 不作通配符），与 `status` / `runner` / `submitter` 及分页正交组合；
+            结果 `total` 与 `facets` 计数一致。最长 200 个字符，超限返回 400。
+          schema:
+            type: string
+            maxLength: 200
         - name: page
           in: query
           required: false
@@ -560,7 +570,7 @@ paths:
       description: |
         给 UI 的表头下拉用——返回 `status` / `submitter` / `runner`
         三个维度的**取值与计数**。过滤参数与 `GET /api/v1/tasks` 完全一致（同名的多值约定也一样），
-        但计数**不受当前页限制**：它回答"在当前过滤条件下，这一列有哪些值、各多少条"。
+        `q` 也作用于各维度的候选值与计数。计数**不受当前页限制**：它回答"在当前过滤条件下，这一列有哪些值、各多少条"。
         计数按维度独立计算（即每个维度只应用其它维度的过滤，不应用自己那维，标准的 facet 语义）。
         字符串过滤值按与 `GET /api/v1/tasks` 相同的规则解码并校验：非法编码、非法 UTF-8、NUL 或控制字符返回 400 `VALIDATION_ERROR`。
       tags: [tasks]
@@ -585,6 +595,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: q
+          in: query
+          required: false
+          description: 与 `GET /api/v1/tasks` 同名同义：跨分页搜索按字面子串约束各维度候选值与计数
+          schema:
+            type: string
+            maxLength: 200
       responses:
         '200':
           description: 各维度候选值与计数
@@ -2645,15 +2662,20 @@ paths:
         返回 400（`VALIDATION_ERROR`，`detail.field=image`）。失败一律 200 + `available:false`
         并给出准确归因：
         - `not_found`：项目不存在（`message` 指明 project）、仓库不存在（`message` 指明 repository），
-        或项目不存在/当前账号无权访问（Harbor 对非管理员不区分这两种情况）；不再误报为凭据问题；
-        - `auth_failed`：401 认证失败，或 403 账号无权读取该项目/仓库（文案指向账号的项目授权，
-        而不是凭据无效）；
+          项目不存在/当前账号无权访问（Harbor 对非管理员不区分这两种情况），或项目可见但 artifacts
+          与仓库元数据都被掩码成 401/403（无法区分仓库不存在与无仓库读权限，message 同时提示两种可能）；
+          这些情况都不再误报为凭据问题；
+        - `auth_failed`：401 认证失败；或 403 账号无权读取 artifacts 且能确认项目/仓库存在（仓库元数据 200），
+          或探测项目/仓库元数据本身其它失败（5xx、网络错误等）时保留原始 401/403 归类
+          （403 文案指向账号的项目授权，而不是凭据无效）；若仓库元数据也被掩码为 401/403，则归
+          `not_found` 的不确定文案，不归 `auth_failed`；
         - `registry_not_configured` / `tls_error` / `unreachable` / `upstream_error` 的语义与
         `/images` 一致（降级即数据）。
 
         artifacts 返回空页时，argusd 会再探测仓库元数据
         `GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}`：只有确认仓库存在才返回
-        `available:true` + 空 `tags`；仓库不存在返回 `not_found`，不把缺失仓库伪装成可用空仓库。
+        `available:true` + 空 `tags`；仓库不存在返回 `not_found`，元数据探测被 401/403 掩码时同样归
+        `not_found` 的“不存在或无权访问”文案，不把缺失仓库或无法确认的仓库伪装成可用空仓库。
       tags: [images]
       parameters:
         - name: image
@@ -4863,6 +4885,7 @@ components:
         - IMAGE_PULL_FAILED
         - MOUNT_UNAVAILABLE
         - EXECUTOR_POD_ERROR
+        - EXECUTOR_OOM_KILLED
         - EXPORT_INVALID
         - DEPLOY_FAILED
         - DEPLOY_BLOCKED
@@ -4903,13 +4926,13 @@ components:
 
     ValidationIssue:
       type: object
-      description: "提交校验的字段级问题；`path` 用 `runners[2].input` 形式（jsonl 问题另带 `line` 与 `field`），供 UI 定位"
+      description: "提交校验的字段级问题；`path` 用 `runners[2].input` / `task.deploy.input` / `task.precheck.input` 形式（jsonl 问题另带 `line` 与 `field`），供 UI 定位"
       required: [path, code, message]
       additionalProperties: true
       properties:
         path:
           type: string
-          description: 字段路径，JSON Pointer 风格（`runners[2].input`）
+          description: 字段路径，JSON Pointer 风格（`runners[2].input`；平台注入行用 `task.deploy.input` / `task.precheck.input`）
           example: runners[0].input
         code:
           type: string
@@ -4954,7 +4977,7 @@ components:
           description: |
             结构化细节，常见键：`task_id`、`attempt_no`、`seq`、`k8s_reason`、
             `exit_code`、`image_digest`、`http_status`（pre_check 用）、`reason`（deploy 用）。
-            部署失败还可带 `reason_code`（细分机器原因，如 `release_failed`、`terminated`、`deploy_timeout`）
+             部署失败还可带 `reason_code`（细分机器原因，如 `release_failed`、`terminated`、`deploy_timeout`、`post_queue_not_ready`）
             与 `next_action`（面向提交者的下一步建议）；`reason` 保留旧版归类 token。
             `RUNNER_TIMEOUT` 专有键：`timeout_seconds`（**到点的时限**，冻结值——来自提交体
             `runners[].timeout_seconds` 或平台默认 `AG_RUNNER_TIMEOUT`）、`platform_max_seconds`
@@ -5724,6 +5747,12 @@ components:
             - `block_reason`：调度器给出的阻塞原因原文（单行）；`pod_group_name` 为对应 PodGroup 名；`conditions` 为 PodGroup 条件数组，每项含 `type`/`status`/`reason`/`message`（已单行化，最多保留 16 条）。
             - `observed_at`：本次采集时间（RFC3339 UTC）；`source` 为来源标识：`genet:/api/open/queue` 仅全局水位，`genet:/api/open/queue+services` 含任务级队列项。
             任务级字段来自 Genet `GET /api/open/queue/services`（按 releaseName 与 namespace 匹配本任务）。该接口不可用、超时或响应异常时按 best-effort 降级，只保留全局水位（`position` 为 `null`），不影响部署结果；旧 runner 不写任务级字段。
+        queue_done_at:
+          type: [string, 'null']
+          description: |
+            排队完成后的就绪等待计时锚点（RFC3339 UTC，可选）：deploy runner 实际观测到
+            任务级队列状态 `running`/`completed` 的时刻，之后单调保留（接口失败或任务项消失不重置）；
+            旧 runner 不写。用于审计与重建 `AG_DEPLOY_POST_QUEUE_TIMEOUT` 的等待上限。
         endpoint:
           anyOf:
             - $ref: '#/components/schemas/Endpoint'
@@ -5742,7 +5771,7 @@ components:
           description: |
             部署失败详情：`code ∈ {DEPLOY_FAILED,DEPLOY_BLOCKED}`；
             `message` 为可读结论，`detail.reason ∈ {blocked,timeout,superseded,uninstalling,uninstalled}` 保留旧归类 token；
-            `detail.reason_code` 给细分机器原因，`detail.next_action` 给下一步建议。
+             `detail.reason_code` 给细分机器原因（如 `release_failed`、`post_queue_not_ready`），`detail.next_action` 给下一步建议。
         uninstall:
           anyOf:
             - $ref: '#/components/schemas/DeployUninstall'
@@ -6225,7 +6254,7 @@ components:
       type: object
       description: |
         `runners[]` 一项：一个 runner 的提交意图。
-        字段有 name / runner / version / execution / input / on_failure / timeout_seconds / env；
+        字段有 name / runner / version / execution / input / on_failure / timeout_seconds / env / resources；
         **没有 args（argv 恒空）、没有 retry（runner 级重试取消）、没有 cleanup.policy**。
       required: [runner, version, execution]
       additionalProperties: true
@@ -6269,6 +6298,31 @@ components:
           minimum: 1
           maximum: 86400
           description: "覆盖平台默认 runner 超时；Runner 不声明时限"
+        resources:
+          $ref: '#/components/schemas/ResourceOverride'
+
+    ResourceOverride:
+      type: object
+      description: |
+        Manifest 的 runner 行对 runner.yaml 默认资源的临时提高：只允许提高、不允许降低
+        （按 K8s quantity 比较）；未给字段沿用 Runner 默认值。当前支持 `cpu` / `memory` / `shm`，
+        给出的数量必须是大于 0 的 K8s quantity；Runner 未声明 `shm` 时 K8s 默认 64Mi 是隐式下界
+        （不能调小）；`shm` 不得超过合并后的 `memory`；暂不支持非零 `gpu` 覆盖（`gpu: {count: 0}`
+        视为未覆盖，保留 Runner 默认 GPU）。
+      additionalProperties: true
+      properties:
+        cpu:
+          type: string
+          description: "K8s quantity（须 >= Runner 默认 cpu）；只可提高"
+          example: '8'
+        memory:
+          type: string
+          description: "K8s quantity（须 >= Runner 默认 memory）；只可提高"
+          example: 32Gi
+        shm:
+          type: string
+          description: "K8s quantity（须 >0、>= Runner 默认 shm；未声明 shm 时以 64Mi 为下界；且 <= 合并后的 memory）；/dev/shm 卷大小"
+          example: 8Gi
 
     ExecutionSpec:
       type: object
@@ -6303,7 +6357,7 @@ components:
           $ref: '#/components/schemas/ExecutionSpec'
         input:
           type: string
-          description: "输入原文（语义同 `runners[].input`）"
+          description: "输入原文（语义同 `runners[].input`：按该 Runner 的 `input_format` / `parameters` / `input_cardinality` 做提交校验，issue `path=task.precheck.input`）"
         on_failure:
           $ref: '#/components/schemas/OnFailure'
         timeout_seconds:
@@ -6334,8 +6388,10 @@ components:
           type: string
           description: |
             该 Runner 的输入原文（YAML / JSONL 按 `runner.yaml.input_format`）：平台只做语法 / 结构校验，
-            语义归 Runner。`genet-deploy` 用 YAML（Genet 部署描述）；`exist-deploy` / `mock-deploy` 用单行
-            JSONL（`url` / `model_name` / `model_path` / `ready_timeout_seconds`，mock 可整行留空）。
+            语义归 Runner。与 `runners[].input` 走同一套 `input_format` / `parameters` / `input_cardinality`
+            校验（`input_cardinality: single` 时第二条有效记录报 `TOO_MANY_RECORDS`，issue `path=task.deploy.input`）；
+            `dry_run` 与正式提交共用同一校验结果。`genet-deploy` 用 YAML（Genet 部署描述）；`exist-deploy` /
+            `mock-deploy` 用单行 JSONL（`url` / `model_name` / `model_path` / `ready_timeout_seconds`，mock 可整行留空）。
           example: |
             model: Qwen3-32B
             replicas: 1
@@ -6465,7 +6521,7 @@ components:
         resolved_preview:
           type: object
           additionalProperties: true
-          description: "预览（子集），例如注入的 precheck 与最终执行序"
+          description: "预览（子集）：注入的 precheck、最终执行序，以及每行合并后的 `resources`（Runner 默认 + Manifest 提高）"
           example:
             precheck:
               injected: true
@@ -6479,6 +6535,10 @@ components:
                 injected: true
               - seq: 3
                 name: accuracy-dataset-a
+                resources:
+                  cpu: "8"
+                  memory: 32Gi
+                  shm: 8Gi
         default_secrets:
           type: array
           description: |
@@ -9638,9 +9698,11 @@ components:
           type: string
           enum: [registry_not_configured, auth_failed, tls_error, unreachable, upstream_error, not_found]
           description: |
-            available=false 时的原因。`not_found` 表示项目或仓库不存在（`message` 会指出具体对象）；
-            由于 Harbor 对无权访问的私有项目可能与不存在表现相同，文案可能同时提示两种可能。
-            403 权限不足也归入 `auth_failed`，其 `message` 指向账号的项目授权而不是凭据无效。
+            available=false 时的原因。`not_found` 表示项目或仓库不存在（`message` 会指出具体对象），
+            或 Harbor 对当前账号把缺失/无权访问的项目、仓库（含元数据端点）掩码成 401/403，文案可能同时提示
+            “不存在或无权访问”两种可能。`auth_failed` 用于 401 认证失败、已确认项目与仓库都存在后的
+            403 授权不足（`message` 指向账号的项目授权而不是凭据无效），或探测本身其它失败时保留的原始
+            401/403 分类；仓库元数据也返回 401/403 时归 `not_found`，不归 `auth_failed`。
         message:
           type: string
         registry:

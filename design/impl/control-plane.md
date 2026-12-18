@@ -589,12 +589,13 @@ var (
 | 4 | `runners[]` 数量 ∈ [0, 200]（D-77） | 超 200 → `TASK_TOO_LARGE` |
 | 5 | `runners[].runner + version` 命中白名单（`deploy`/`clean` 角色不可引用——由平台自动注入） | `RUNNER_NOT_FOUND` |
 | 6 | `execution.profile` 已登记 | `EXECUTION_PROFILE_NOT_FOUND` |
-| 7 | `input` 通过该 Runner 的 `input_format` 校验（C-8.4：jsonl 逐行 JSON.parse + 对象 + 按 `parameters` 校验类型与 required，报错带**行号 + 字段名**；yaml/text 仅语法可解析） | `VALIDATION_ERROR` |
-| 8 | exports/consumes 闭合：每个 runner 的 `consumes` key 必须有上游导出、静态 `service` 值或 secret 来源；任何两个 runner 的 `exports` **不允许同名 key**（§5.12、D-71） | `VALIDATION_ERROR` |
-| 9 | `on_failure` 不得弱化 `runner.yaml.on_failure`；`pre_check` 与内置 deploy/clean 必须 `abort_task` | `VALIDATION_ERROR` |
-| 10 | `required` 的 env（Runner 声明）都有来源；`secrets` 引用存在 | `VALIDATION_ERROR` |
-| 11 | `precheck: auto` 时注册表恰好一个 `role=pre_check`（0 个或多个都拒绝） | `VALIDATION_ERROR` |
-| 12 | `runners[].timeout_seconds` ≤ 24h；`task.name` ≤ 200 字符（D-58）；attempt 上限为平台配置（默认 3，不进 Manifest） | `VALIDATION_ERROR` |
+| 7 | `runners[].resources`（issue #285）：按 K8s quantity 比较，`cpu` / `memory` / `shm` 须 >0 且不得低于 Runner 默认值（未声明 `shm` 的下界为 K8s 默认 `64Mi`）；`shm` 不得超过合并后的 `memory`；非零 `gpu` 覆盖拒绝；合并结果冻结进 `resolved.runners[].resources`（`INPUT_SYNTAX` / `UNSUPPORTED`，path `runners[i].resources.*`） | `VALIDATION_ERROR` |
+| 8 | `input` 通过该 Runner 的 `input_format` 校验（C-8.4：jsonl 逐行 JSON.parse + 对象 + 按 `parameters` 校验类型与 required，报错带**行号 + 字段名**；yaml/text 仅语法可解析）。同一套校验覆盖 `runners[].input`、`deploy.input` 与显式 `precheck.input`（issue `path` 分别为 `runners[i].input` / `task.deploy.input` / `task.precheck.input`）；`input_cardinality: single` 对平台注入行同样生效 | `VALIDATION_ERROR` |
+| 9 | exports/consumes 闭合：每个 runner 的 `consumes` key 必须有上游导出、静态 `service` 值或 secret 来源；任何两个 runner 的 `exports` **不允许同名 key**（§5.12、D-71） | `VALIDATION_ERROR` |
+| 10 | `on_failure` 不得弱化 `runner.yaml.on_failure`；`pre_check` 与内置 deploy/clean 必须 `abort_task` | `VALIDATION_ERROR` |
+| 11 | `required` 的 env（Runner 声明）都有来源；`secrets` 引用存在 | `VALIDATION_ERROR` |
+| 12 | `precheck: auto` 时注册表恰好一个 `role=pre_check`（0 个或多个都拒绝） | `VALIDATION_ERROR` |
+| 13 | `runners[].timeout_seconds` ≤ 24h；`task.name` ≤ 200 字符（D-58）；attempt 上限为平台配置（默认 3，不进 Manifest） | `VALIDATION_ERROR` |
 
 > ~~`args` 词法切分~~ 与 ~~`cleanup.policy` 枚举~~ 两项随 v2 取消（D-66/D-70）：业务输入走输入文件、有部署必有 clean（finally）。
 
@@ -843,7 +844,8 @@ Task `report.json` 严格按 §8.4：`attempt_no` + runner 汇总（`seq`/`name`
 
 ### C-7.5 产物索引与下载
 
-- runner 执行记录结束后扫描 `attempts/<n>/`（含 `input/`、`exports/`、`runners/<seq>/`），落 `artifacts`（size；sha256 惰性/可选）；
+- Runner 落终态（succeeded/failed/skipped/canceled）后增量扫描该 Runner 的产物目录（新可读布局 `runners/<runner>/`、`input/<runner>/`、`exports/<runner>.exports.env`；旧布局 `attempts/<n>/` 对应子目录），按 `(task_id, path)` 幂等 upsert 进 `artifacts`（size；sha256 惰性/可选）；Task 运行中即可通过 Runner 级 / Task 级 `/artifacts` 看到已完成 Runner 的产物；
+- `/artifacts` 查询已终态 Runner 时先从磁盘做同样的增量补全（与 `/result` 直接读盘一致），覆盖异步日志晚落盘、进程重启错过回调等情况；Task 终态报告仍全量重建索引作为兜底，去重由 `(task_id, path)` 唯一约束保证；
 - 下载接口按 `artifacts.path` 白名单读取，**不拼接用户输入**；路径校验拒绝 `..`、绝对路径、符号链接穿越；
 - 大文件支持 `Range`；日志用尾部读取（`offset`/`limit`/`tail`），不整文件入内存。
 
@@ -953,7 +955,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
    - 任意 runner 的 exports（`succeeded` 且词法合格才收割，C-5.4）；
    - Task 级 `env`（明文）与 `secrets`（`secret_env` 引用注入，不落 exports）。
 2. **冲突处理**：组合期已拒绝重复 key（C-5.1 第 8 条）；运行期同一 key 后到者不覆盖先到者（管道序即优先级），并记 `detail.export_override_rejected` 事件告警（正常不应发生）。
-3. **凭据不进 exports**（§5.12 / §12.4）：收割时若值命中 Task 级 secret 引用的明文，拒绝该行并告警（平台已知明文仅此一处比对，不做日志脱敏——K-5）。
+3. **凭据不进 exports**（§5.12 / §12.4）：收割时若导出值命中 Task 级 `env` 的明文，拒绝该行并告警（平台已知明文仅此一处比对，不做日志脱敏——K-5）。判据以该 Runner `runner.yaml` 的 `env` 声明为准：显式 `secret: false` 的公开参数（如 deploy 的 `AG_ENDPOINT_URL` / `AG_ENDPOINT_MODEL`）同值导出是正常路径，须豁免；`secret: true` 或未声明的 Task env 同值仍拒绝；平台保留公共参数名单仅作旧 Runner 兜底（issue #171）。
 4. **元信息 env**：`AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` 每 Job 恒注入（附录 B）。
 5. **`endpoint_key` 规范化（仅外接模式租约用）**：`net/url` 解析 `service.url`；无 scheme 补 `http`；host 小写；端口补默认（80/443）；key = `scheme://host:port`；解析失败时用 `raw:<sha256>`（仍保证同一字符串互斥）。
 

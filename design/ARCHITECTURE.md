@@ -829,7 +829,7 @@ SUBMITTED → QUEUED → RUNNING ──► SUCCEEDED / FAILED / SERVICE_UNAVAILA
 ```
 
 - `RUNNING` 的内部推进 = runner 管道按序执行：`[service-deploy] → [pre_check…] → [test…] → [service-clean]`。**没有独立的 `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段**（v2 取消）：部署就是管道第一个 runner 在跑，拆除就是最后一个 runner 在跑，探活就是注入的第一个测试类 runner。前端在 Task 详情按 runner 时间线呈现执行链路。
-- **部署排队与长窗口**：Genet 可能排队数小时到数天（D-31 沿用）。service-deploy runner 必须按 §9.1 周期改写 `deploy-state.json`（`queued/accepted/deploying/ready/blocked` + 水位 + 已等待时长），UI 读它呈现；部署总窗口由平台配置（默认 72 小时），超窗判该 runner 失败（`DEPLOY_BLOCKED`，`detail.reason=timeout`）。
+- **部署排队与长窗口**：Genet 可能排队数小时到数天（D-31 沿用）。service-deploy runner 必须按 §9.1 周期改写 `deploy-state.json`（`queued/accepted/deploying/ready/blocked` + 水位 + 已等待时长），UI 读它呈现；部署总窗口由平台配置（默认 72 小时），超窗判该 runner 失败（`DEPLOY_BLOCKED`，`detail.reason=timeout`）。**排队完成后的就绪等待上限（issue #394）**：`genet-deploy` 另设独立上限 `AG_DEPLOY_POST_QUEUE_TIMEOUT`（默认 1 小时，0/off 关闭），仅在任务级队列项实际观测到 `running/completed` 后计时（`deploy-state.queue_done_at` 单调保留；无队列信息不启动），到期仍未 ready 则以 `DEPLOY_BLOCKED`/`reason_code=post_queue_not_ready` 提前结束部署等待；它只约束 deploy 阶段，服务 ready 后的 pre_check/test/clean 不受影响。
 - **取消**：任意非终态可取消；取消 = 终止当前 runner → 执行 service-clean → Task 落 `CANCELED`（§7.6）。
 - **不存在 `GATING` 阶段与 `GATE_FAILED` 终态**（D-02 沿用）：指标是否达标由下游系统或 Agent 判断。
 
@@ -1051,6 +1051,7 @@ Manifest 只描述评测意图、输入和执行环境。**不允许在 Manifest
 | `runners[].execution.profile` | 必填；引用已登记的 Execution Profile |
 | `runners[].on_failure` | `continue` / `abort_task`，默认 `continue`；**不能弱化** `runner.yaml.on_failure`（§7.3） |
 | `runners[].timeout_seconds` | 可选；覆盖平台默认 runner 超时（§6.6） |
+| `runners[].resources` | 可选（issue #285）：只允许提高 `runner.yaml` 默认的 `cpu` / `memory` / `shm`（按 K8s quantity 比较），不允许降低；须 >0；未给的字段沿用默认；未声明 `shm` 时隐式下界为 K8s 默认的 `64Mi`；`shm` 不得超过合并后的 `memory`；暂不支持非零 `gpu` 覆盖（`gpu: {count: 0}` 视为未覆盖，保留 Runner 默认 GPU） |
 | ~~`tests[].retry`~~ | **已取消**（§7.8）：runner 级重试不存在 |
 | ~~`cleanup.policy`~~ | **已取消**（§9.1）：有部署必有 clean（finally）；产物保留期由平台配置统一决定（D-33 保留） |
 
@@ -1061,6 +1062,7 @@ Manifest 只描述评测意图、输入和执行环境。**不允许在 Manifest
 3. exports/consumes 闭合：每个 runner 声明的 `consumes` key 必须有上游导出、静态值或 secret 来源；任何两个 runner 的 `exports` 不允许同名 key；
 4. `input` 通过该 Runner 的 `input_format` 校验（jsonl 结构校验见 §5.4）；
 5. 必填 env 检查（§12.4）。
+6. `runners[].resources`（issue #285）：按 K8s quantity 比较，`cpu` / `memory` / `shm` 须 >0 且不得低于 Runner 默认值（Runner 未声明 `shm` 时以 K8s 默认 `64Mi` 为隐式下界）；`shm` 不得超过合并后的 `memory`；非零 `gpu` 覆盖拒绝。错误 `path` 为 `runners[i].resources.*`，`detail.issues[].code` 用 `INPUT_SYNTAX`（非法/非正数量）或 `UNSUPPORTED`（降低、shm 超 memory、GPU 覆盖）。
 
 ### 10.2 完整 Task 示例（部署模式）
 
@@ -1629,7 +1631,7 @@ placeholder: |
 | `input_cardinality` | 否 | 仅 `input_format: jsonl` 可用：`multi`（缺省，每个非空行是一条独立记录）/ `single`（最多接受一条非空、非 `#` 注释的 JSON 对象记录；第二条提交校验报 `TOO_MANY_RECORDS`，`line` 指向该行；0 条是否合法仍由 `required` 决定）。只影响提交校验与 Web 编辑方式，不改变 `params.jsonl` 文件协议；deploy / clean 等单次执行 Runner 声明 `single` |
 | `input_view` | 否 | 仅 `input_format: yaml` 可用：声明 Web 提交页为该 Runner 输入原文挂载哪种结构化视图（D-90）。白名单取值，当前只有 `uc-stack-v3`；空 / 缺省 = 不挂载（仍是纯原文编辑）。**只影响编辑方式**：不改变输入原文、不改变校验深度、平台不解析输入语义 |
 | `image` | 是 | 镜像引用（tag 或 digest 均可）；平台不解析 |
-| `resources` | 是 | 默认资源需求，可被 Manifest 提高不可降低；`shm`（可选）= /dev/shm 大小，memory-backed 卷（docker `--shm-size` 语义，缺省 K8s 默认 64Mi） |
+| `resources` | 是 | 默认资源需求，可被 Manifest 的 `runners[].resources` 提高不可降低（issue #285：当前支持 `cpu` / `memory` / `shm`，数量须 >0，未给字段沿用默认；未声明 `shm` 时隐式下界为 K8s 默认 `64Mi`；非零 `gpu` 覆盖不开放；`shm` 不得超过合并后的 `memory`）；`shm`（可选）= /dev/shm 大小，memory-backed 卷（docker `--shm-size` 语义，缺省 K8s 默认 64Mi） |
 | `timeout_seconds` | 禁止 | **不设此字段**。跑多久是编排策略；runner 超时由平台配置 + `runners[].timeout_seconds` 覆盖（§6.6） |
 | `concurrency.endpoint_exclusive` | 是 | 仅外接模式有效（§6.7） |
 | `mounts` | 否 | 额外挂载声明：`name` / `mount_path` / `read_only` / `source`（PVC 名）；`MOUNT_UNAVAILABLE` 是运行期观测（D-60） |
@@ -1669,7 +1671,8 @@ placeholder: |
 | `EXECUTOR_UNAVAILABLE` | 503 | 执行 | 是 | K8s API 不可达 |
 | `IMAGE_PULL_FAILED` | 502 | 执行 | 是 | 镜像拉取失败 |
 | `MOUNT_UNAVAILABLE` | 502 | 执行 | 否 | Pod 挂载失败（运行期观测，D-60） |
-| `EXECUTOR_POD_ERROR` | 502 | 执行 | 是 | Pod 异常终止；`Unschedulable` 不算失败，按 §6.9 留在排队态 |
+| `EXECUTOR_POD_ERROR` | 502 | 执行 | 是 | Pod 异常终止（Evicted / StartError / CreateContainerError / NodeShutdown 等；含启动期 runtime 故障、OOMKilled 但 exit!=137）；`Unschedulable` 不算失败，按 §6.9 留在排队态 |
+| `EXECUTOR_OOM_KILLED` | 502 | 执行 | 是 | 运行中容器被 cgroup OOM 杀（`OOMKilled` 且 exit=137，或 exit=137 且 reason 为空/Error；也读 LastTerminationState，`K8sReason=OOMKilled`）；提示调大 Runner 的 `resources.memory` 后重试（issue #284） |
 | `EXPORT_INVALID` | 500 | 收割 | 否 | 退出码 0 但 `exports.env` 解析失败（§5.12），runner 判失败 |
 | `DEPLOY_FAILED` | 502 | deploy runner | 否 | Genet 调用失败（连接/5xx/同名冲突/安装失败）；`detail.reason` 保留 Genet 原文（D-47） |
 | `DEPLOY_BLOCKED` | 502 | deploy runner | 是 | Genet `blocked` 或超部署窗口；`detail.reason ∈ {blocked,timeout,superseded,uninstalling,uninstalled}` |
@@ -1677,8 +1680,8 @@ placeholder: |
 | `PRECHECK_FAILED` | 502 | pre_check | 是 | 探测返回非预期状态 |
 | `RUNNER_TIMEOUT` | 504 | 执行 | 按策略 | 超过 `timeout_seconds` |
 | `RUNNER_NONZERO_EXIT` | 500 | 执行 | 否 | Runner 非零退出 |
-| `SLA_PRECHECK_FAILED` | 500 | 执行 | 否 | Runner 自报：SLA 预检不达标 |
-| `SLA_NO_FEASIBLE_CONCURRENCY` | 500 | 执行 | 否 | Runner 自报：搜索完并发区间仍无满足 SLA 的点 |
+| `SLA_PRECHECK_FAILED` | 500 | 执行 | 否 | Runner 自报：SLA 预检阈值不达标（实际阈值越线；探测点进程异常/指标无数据不归此码） |
+| `SLA_NO_FEASIBLE_CONCURRENCY` | 500 | 执行 | 否 | Runner 自报：搜索完并发区间仍无满足 SLA 阈值的点（执行异常/无数据不归此码） |
 | `RESULT_MISSING` | 500 | 收集 | 否 | 退出码 0 但三选一产物全部缺失（test/pre_check） |
 | `RESULT_INVALID` | 500 | 收集 | 否 | 产出的 `result.json` 不符合附录 A |
 | `CLEANUP_FAILED` | 500 | 清理 | 是 | 拆除失败；不改变 Task 终态，进重放清单（§9.3） |

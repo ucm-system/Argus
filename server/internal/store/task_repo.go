@@ -49,11 +49,13 @@ type TaskFilter struct {
 	// Runners 多值：命中任一 runner 执行记录的 runner_name 即算（`runner=aisbench-acc`）。
 	Runners    []string
 	Submitters []string
-	Cursor     string
-	Limit      int
+	// Query 是名称 / Task ID / 提交者的子串匹配（不区分大小写，issue #118）。
+	Query  string
+	Cursor string
+	Limit  int
 }
 
-// taskFilterConds 把 TaskFilter 的三个过滤维度编译成 WHERE 片段与参数。
+// taskFilterConds 把 TaskFilter 的状态 / 提交人 / Runner / 关键字过滤编译成 WHERE 片段与参数。
 // exclude 指定"本次不计入"的维度（facets 按维度独立计数：其它维度生效、自己不生效），
 // 取值 "" | "status" | "submitter" | "runner"。
 //
@@ -74,6 +76,15 @@ func taskFilterConds(f TaskFilter, exclude string) ([]string, []any) {
 		args = append(args, f.Runners)
 		where = append(where, fmt.Sprintf(
 			"EXISTS (SELECT 1 FROM task_runners rr WHERE rr.task_id = t.id AND rr.runner_name = ANY($%d))", len(args)))
+	}
+	// q：Task ID / name / submitted_by 的字面子串匹配（不区分大小写；用 strpos 避免
+	// % / _ 被当成通配符）。不做维度排除——关键字对列表、计数与 facets 都生效。
+	if q := strings.TrimSpace(f.Query); q != "" {
+		args = append(args, q)
+		n := len(args)
+		where = append(where, fmt.Sprintf(
+			"(strpos(lower(t.id), lower($%d)) > 0 OR strpos(lower(t.name), lower($%d)) > 0 OR strpos(lower(t.submitted_by), lower($%d)) > 0)",
+			n, n, n))
 	}
 	return where, args
 }
@@ -122,9 +133,9 @@ func (r *TaskRepo) List(ctx context.Context, tx pgx.Tx, f TaskFilter) ([]Task, s
 	return out, next, nil
 }
 
-// Count 用与 List 完全相同的过滤口径做 SELECT count(*)（offset 分页的 total，D-61）。
+// Count 用与 List 完全相同的过滤条件（含 q）做 SELECT count(*)（offset 分页的 total，D-61）。
 // f.Cursor 不参与计数：total 是"满足过滤条件的总条数"，与游标翻页无关。
-// 软删除/状态口径与 taskFilterConds（即 List）完全一致。
+// 软删除/状态/关键字匹配规则与 taskFilterConds（即 List）完全一致。
 func (r *TaskRepo) Count(ctx context.Context, tx pgx.Tx, f TaskFilter) (int, error) {
 	where, args := taskFilterConds(f, "")
 	q := `SELECT count(*) FROM tasks t`

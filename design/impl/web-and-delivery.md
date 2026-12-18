@@ -46,7 +46,7 @@ web/
 
 | 路由 | 页面 | 右栏 | 数据来源 | 原型截图 |
 |---|---|---|---|---|
-| `/` | **概览 = 系统状态 + 全量 Task 表**（D-62）：KPI 四卡（紧凑档：p-4 + 24px 数值）+ **完整 Task 表格**（Excel 式列筛选 + 分页 + 深链 URL）；**执行进度**列（已结束 E / T + 细条，运行中标注部署排队或执行中；口径 = `succeeded+failed+skipped+canceled` / total，#114）。**结果分段（失败 / 成功 / 跳过 / 取消）不在概览表里**——#279 刻意移除（与 §2.5「每项事实只出现一次」冲突），口径由 Task 详情的结论卡承担；右上「新建 Task」。搜索框只做**页内查找**（`GET /tasks` 契约无名称/ID 查询参数，未知过滤字段返回 400）：输入框 placeholder、命中计数与空态都写明"在当前页 N 条内查找，不跨页"，只有关键字时空态不提示"放宽列筛选"（#113；全量搜索需后端支持，单独开 Issue）。**刷新口径**：排队摘要每 30s、KPI（`getDashboardStats` 在真实接口下是 tasks×200 + runners + queue-status 三次请求）每 60s 自动重拉，页面不可见时不打；Task 表**不自动刷新**（§2.4），页头「刷新」一键重拉三路并标出更新时间；行可点（鼠标点行内非交互区域进详情，键盘走名称链接）。右上「新建 Task」 | 无（宽表，右栏取消；排队信息并入 KPI 区） | `GET /tasks`、`GET /tasks/facets`、`GET /queue-status`（30s 轮询） | `dashboard.png` |
+| `/` | **概览 = 系统状态 + 全量 Task 表**（D-62）：KPI 四卡（紧凑档：p-4 + 24px 数值）+ **完整 Task 表格**（Excel 式列筛选 + 分页 + 深链 URL）；**<1280px（含 390/768/1024/1100px）改为摘要卡列表**：每卡名称 / 完整 ID / 状态 / 进度 / 提交人 / 提交时间与耗时，整卡是键盘可达的 Link；卡头保留 Runner 筛选与搜索，卡内筛选行保留状态 / 提交人入口；空态仍保留桌面表头筛选（不卸载 DataTable），≥1280px 才恢复桌面宽表（#112）。**执行进度**列（已结束 E / T + 细条，运行中标注部署排队或执行中；口径 = `succeeded+failed+skipped+canceled` / total，#114）。**结果分段（失败 / 成功 / 跳过 / 取消）不在概览表里**——#279 刻意移除（与 §2.5「每项事实只出现一次」冲突），口径由 Task 详情的结论卡承担；右上「新建 Task」。搜索框做**跨分页子串搜索**（#118：`GET /tasks?q=` 按 Task ID / name / submitted_by 不区分大小写匹配，与列筛选、分页正交；`total` 与 `/tasks/facets` 同口径），命中计数与空态由服务端结果驱动。**刷新口径**：排队摘要每 30s、KPI（`getDashboardStats` 在真实接口下是 tasks×200 + runners + queue-status 三次请求）每 60s 自动重拉，页面不可见时不打；Task 表**不自动刷新**（§2.4），页头「刷新」一键重拉三路并标出更新时间；行可点（鼠标点行内非交互区域进详情，键盘走名称链接）。右上「新建 Task」 | 无（宽表，右栏取消；排队信息并入 KPI 区） | `GET /tasks`、`GET /tasks/facets`、`GET /queue-status`（30s 轮询） | `dashboard.png` |
 | `/runs` | **仅作兼容重定向**：`/runs?<query>` → `/?<query>`（保留全部筛选与分页参数，旧链接与文档不失效）；`/runs/{id}` → `/tasks/{id}` | — | — | `runs.png` |
 | `/tasks/$taskId` | 详情：页头 = **Task 名** + 状态徽标 + 可复制的 ID + 提交人 / 时间 / 耗时。主体是唯一的 **Task 结果工作区**：结论摘要 → 左侧 Runner 导航（测试与检查 / 系统步骤）→ 右侧当前 Runner 的结果 / 日志 / 文件 / 执行信息 → 可折叠执行事件。**没有页面级「结果 / 执行细节」双 Tab，也没有 Attempt 切换**：重新提交生成新 Task，历史记录由新 Task ID 区分；API 内部的 attempt 定位字段不向用户暴露。 | 无独立右栏 | `GET /tasks/{id}` + `events/history` + SSE + 当前 Runner 的 result / logs / artifacts | `run-detail.png` |
 | `/tasks/$taskId?runner=N&view=result\|logs\|files\|info` | 当前 Runner 与工作视图深链（`replace`，不堆历史）：缺省选中正在跑的 Runner（日志）、失败 Runner（日志）或第一个有测试结果的 test / pre_check Runner（结果）。等于缺省值时不写参数，非法值静默回退并删除。旧 `tab=result\|detail` / `node=runner:N` / `attempt=N` 链接只作兼容迁移。 | — | `GET /tasks/{id}/runners/{seq}/result`、`/logs`、`/artifacts`、`GET /tasks/{id}/files?path=` | `run-detail.png` |
@@ -290,7 +290,7 @@ const onFrame = (e: Envelope) => {
 | 能力 | 做法 | 边界 |
 |---|---|---|
 | 命令面板 `Ctrl / ⌘ + K` | 页头「搜索」按钮或快捷键打开顶部命令面板（Radix Dialog：焦点陷阱 + Esc + 关闭后焦点归还）。三组条目：**页面**（与左侧导航同源，管理台只对 admin 出现）、**Task**（输入里带 `t-YYYYMMDD-XXXX` 即给"打开 Task"；另列最近 6 个 Task，按名称 / ID / 提交人过滤）、**Runner**（输入非空时按名称 / 显示名 / 说明过滤目录，选中 = `/runners?open=`）。`combobox` + `listbox` 语义：↑↓ 移动、Enter 执行、Esc 关闭 | 已有别的模态（取消确认、抽屉）时不抢；匹配是大小写不敏感的 `includes`，不引 fuzzy 库、不做拼音；Runner 目录会话内缓存一次、最近 Task 缓存 30s，关闭即清空输入 |
-| `/` | 概览页非输入态按下 → 聚焦页内查找框；查找框里 Esc 清空 | 焦点已在输入控件 / CodeMirror 里时不插手 |
+| `/` | 概览页非输入态按下 → 聚焦搜索框；搜索框里 Esc 清空 | 焦点已在输入控件 / CodeMirror 里时不插手 |
 | `Ctrl / ⌘ + B` | 折叠 / 展开侧栏（shadcn Sidebar 自带，cookie 持久） | — |
 | 路由切换 | 主内容 150ms 淡入（`motion-safe:animate-fade-in`，按 pathname 作 key） | `prefers-reduced-motion` 下直接显示终态 |
 
@@ -344,8 +344,8 @@ pyftsubset NotoSansSC[wght].ttf --text-file=.cache/glyphs.txt \
 | 首屏 budget / 拆包 | entry JS ≤ 250KB gz（Tailwind + shadcn 基元）、CSS ≤ 60KB gz、字体 178KB（latin preload，中文 `swap`）、LCP < 2.5s；每个 route `lazyRouteComponent`，CodeMirror / `react-virtual` / `report.md` 渲染器各自独立 chunk，不进首屏 |
 | 表格虚拟化阈值 | Task 列表 > 100 行、日志 > 10k 行；低于阈值渲染完整 DOM（否则滚动条跳动） |
 | SSE 降级 | 见 §3 第 4 条；降级时页头显示"实时更新已降级为 5s 轮询"，不静默 |
-| 键盘可达 | 全局 skip link（跳到主内容 / 跳到导航）；focus 环统一 `--ring`（3px，不用 `outline:none`）；可点击表格行用 `tabIndex=0` + `Enter/Space` 且整行有 `<a>` 语义兜底——**概览 Task 表的实现有意偏离**：行只做鼠标热区（点非交互区域进详情），键盘走名称链接，`tr` 不加 `tabIndex`（否则每行两个 Tab 站，密集表格里反而更慢）；Dialog/Sheet 用 shadcn 自带的焦点陷阱 + `Esc` + 关闭后焦点归位 |
-| 快捷键 | 见 §4.5：`Ctrl / ⌘ + K` 命令面板、`/` 聚焦页内查找、`Ctrl / ⌘ + B` 折叠侧栏；快捷键一律在 `keydown` 上 `preventDefault`，并避开输入态（命令面板除外，它在任何焦点下都可用） |
+| 键盘可达 | 全局 skip link（跳到主内容 / 跳到导航）；focus 环统一 `--ring`（3px，不用 `outline:none`）；可点击表格行用 `tabIndex=0` + `Enter/Space` 且整行有 `<a>` 语义兜底——**概览 Task 表的实现有意偏离**：桌面行只做鼠标热区（点非交互区域进详情），键盘走名称链接，`tr` 不加 `tabIndex`；紧凑摘要卡整卡是 Link，Tab focus 后 Enter 进详情（否则每行两个 Tab 站，密集表格里反而更慢）；Dialog/Sheet 用 shadcn 自带的焦点陷阱 + `Esc` + 关闭后焦点归位 |
+| 快捷键 | 见 §4.5：`Ctrl / ⌘ + K` 命令面板、`/` 聚焦跨分页搜索、`Ctrl / ⌘ + B` 折叠侧栏；快捷键一律在 `keydown` 上 `preventDefault`，并避开输入态（命令面板除外，它在任何焦点下都可用） |
 | 状态表达 | 状态不只靠颜色：badge 一律"文字 + 色"，链路节点带 `aria-label`；弱化文字用 `--muted-foreground`（对应原型 `#667085`，4.9:1），中文正文不低于 13.5px；只中文不引 i18n 库，文案集中在 `lib/copy.ts`（同时作为子集采集源） |
 | 主题 | 浅色默认 + 深色档（见 §5「深色档」）：pre-paint 定主题不闪白，切换入口在用户菜单，默认跟随系统；深色下对比度同样 AA，由 `ui-audit` 亮暗两档把关 |
 | 动效 | 用 Tailwind `motion-safe:` 变体；全局 `@media (prefers-reduced-motion: reduce)` 关掉位移/缩放/animation |

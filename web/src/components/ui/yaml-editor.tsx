@@ -53,6 +53,8 @@ export interface YamlEditorProps {
   onExpand?: () => void
   /** 只读：语法高亮 + 行号 + 复制照旧，但不可编辑（库里的 yaml 版本查看用） */
   readOnly?: boolean
+  /** 弹窗撑满态：由 flex 布局决定高度，停用内联 autogrow（#391）；默认 true = 行内 autogrow + 50vh 上限 */
+  autoGrow?: boolean
   /** 根节点 data-testid（同页多个编辑器时定位用） */
   testId?: string
 }
@@ -79,6 +81,7 @@ export function YamlEditor({
   error = null,
   onExpand,
   readOnly = false,
+  autoGrow = true,
   testId,
 }: YamlEditorProps) {
   const viewRef = useRef<EditorView | null>(null)
@@ -95,7 +98,7 @@ export function YamlEditor({
     if (measured) return editorAutoHeightFromContent(rows, measured.content, measured.chrome)
     return editorAutoHeight(rows, editorContentLines(value, rows))
   }, [measured, rows, value])
-  useEditorAutoGrow(boxRef, autoHeight)
+  useEditorAutoGrow(boxRef, autoHeight, autoGrow)
 
   const syncMeasuredHeight = (view: EditorView) => {
     const box = boxRef.current
@@ -172,7 +175,7 @@ export function YamlEditor({
       className={cn(
         'relative flex flex-col overflow-hidden rounded-lg border bg-surface',
         // 用户拖拽改高度：`resize-y` 是 CSS 原生把手，`min-h` 兜住拖太小、`max-h` 防止拖到遮住页面
-        'resize-y min-h-28 max-h-[70vh]',
+        autoGrow ? 'resize-y min-h-28 max-h-[70vh]' : 'min-h-0 flex-1 max-h-none resize-none',
         'transition-[border-color,box-shadow] duration-150 focus-within:shadow-[0_0_0_3px_var(--color-ring)]',
         error ? 'border-danger focus-within:border-danger' : 'border-line focus-within:border-primary',
         className,

@@ -193,12 +193,16 @@ RBAC 与人类用户同一套（§2.3）；Bearer 通道天然免 CSRF。
 | 413 | `VALIDATION_ERROR`（体过大，detail 说明限制） |
 | 429 | `RESOURCE_EXHAUSTED`（并发槽位/配额） |
 | 500 | `INTERNAL_ERROR`、`RUNNER_NONZERO_EXIT`、`EXPORT_INVALID`、`RESULT_MISSING`、`RESULT_INVALID`、`CLEANUP_FAILED`、`SLA_PRECHECK_FAILED`、`SLA_NO_FEASIBLE_CONCURRENCY` |
-| 502 | `IMAGE_PULL_FAILED`、`MOUNT_UNAVAILABLE`、`EXECUTOR_POD_ERROR`、`ENDPOINT_UNREACHABLE`、`PRECHECK_FAILED`、`DEPLOY_FAILED`、`DEPLOY_BLOCKED` |
+| 502 | `IMAGE_PULL_FAILED`、`MOUNT_UNAVAILABLE`、`EXECUTOR_POD_ERROR`、`EXECUTOR_OOM_KILLED`、`ENDPOINT_UNREACHABLE`、`PRECHECK_FAILED`、`DEPLOY_FAILED`、`DEPLOY_BLOCKED` |
 | 503 | `EXECUTOR_UNAVAILABLE` |
 | 504 | `RUNNER_TIMEOUT` |
 | 507 | `ARTIFACT_QUOTA_EXCEEDED` |
 
-校验失败时 `detail.issues[] = [{path, code, message}]`，`path` 用 `runners[2].input` 形式；jsonl 输入问题
+> `aisbench-sla` 的 `SLA_PRECHECK_FAILED` / `SLA_NO_FEASIBLE_CONCURRENCY` 只表示 SLA 阈值判定失败（实际阈值越线）；探测点进程异常退出或指标无数据属于执行/结果不可判定（runner 记 `RUNNER_NONZERO_EXIT`，提示查看点日志），不得引导用户放宽 SLA（issue #284）。运行中容器 OOM 杀归 `EXECUTOR_OOM_KILLED`（可重试，提示调大 `resources.memory`）；启动期 runtime 故障仍归 `EXECUTOR_POD_ERROR`。
+
+校验失败时 `detail.issues[] = [{path, code, message}]`，`path` 用 `runners[2].input` 形式（平台注入行的输入为
+`task.deploy.input` / `task.precheck.input`，与 `runners[].input` 走同一套 `input_format` / `parameters` /
+`input_cardinality` 校验）；jsonl 输入问题
 另带 `line`（行号，从 1 起）与 `field`（字段名），供 UI 定位。issue 级 `code` 是稳定契约：jsonl 输入校验用
 `INPUT_SYNTAX`（逐行解析失败，或该行不是 JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、
 `REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）、`TOO_MANY_RECORDS`
@@ -273,7 +277,7 @@ task:
   **可以不填**：Runner 声明的必填 secret 变量在平台登记了同名凭据引用（且位于 Runner 命名空间）时自动绑定
   ——平台默认绑定，`default_secrets`（202 / dry-run 应答）列出被绑定的变量名，Task 详情的 `secret_env`
   以 `source: "platform"` 标记且只回显引用名；显式填写始终优先。
-- `runners[]`：**可为 0、至多 200 条**（D-77、§12.7）；严格串行执行。字段有 `name`（可选，Task 内唯一）、`runner` + `version`（必填，必须命中已注册白名单；`role: deploy/clean` 不可引用——它们由平台自动配对注入）、`execution.profile`、`input`（输入原文，格式按该 Runner 的 `input_format`）、`on_failure`（`continue|abort_task`，不能弱化 Runner 声明）、`timeout_seconds`、`env`（runner 级环境变量，issue #246：只对本行生效，优先于 task `env`、低于平台 `AG_*` 强制注入；键不得用 `AG_` 前缀，提交期校验）。**没有** `args`、**没有** `retry`、**没有** `cleanup.policy`（D-66/D-69/D-70）。`name` 缺省（D-78）由平台按解析出的注册表 Runner 名派生执行行名（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）；显式给名时的唯一性 / 保留名约束不变。
+- `runners[]`：**可为 0、至多 200 条**（D-77、§12.7）；严格串行执行。字段有 `name`（可选，Task 内唯一）、`runner` + `version`（必填，必须命中已注册白名单；`role: deploy/clean` 不可引用——它们由平台自动配对注入）、`execution.profile`、`input`（输入原文，格式按该 Runner 的 `input_format`）、`on_failure`（`continue|abort_task`，不能弱化 Runner 声明）、`timeout_seconds`、`env`（runner 级环境变量，issue #246：只对本行生效，优先于 task `env`、低于平台 `AG_*` 强制注入；键不得用 `AG_` 前缀，提交期校验）、`resources`（可选的行级资源提高，issue #285：支持 `cpu` / `memory` / `shm`，给出的数量须 >0 且只允许高于 `runner.yaml` 默认值、不允许降低；未给字段沿用默认；Runner 未声明 `shm` 时 K8s 默认 `64Mi` 为隐式下界；`shm` 不得超过合并后的 `memory`；暂不支持非零 `gpu` 覆盖，`gpu:{count:0}` 视为未覆盖）。**没有** `args`、**没有** `retry`、**没有** `cleanup.policy`（D-66/D-69/D-70）。`name` 缺省（D-78）由平台按解析出的注册表 Runner 名派生执行行名（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）；显式给名时的唯一性 / 保留名约束不变。
 
 **平台校验**（全部 400 `VALIDATION_ERROR`，错误带行号 + 字段名）：
 
@@ -282,6 +286,7 @@ task:
 3. **jsonl 输入结构校验**（D-67）：逐行 `JSON.parse`、校验"是对象"、按 `runner.yaml.parameters` 校验**字段类型**与 **`required: true` 存在性**；枚举/范围/跨字段约束仍归 Runner；`yaml` / `text` 输入只做语法校验；
 4. exports/consumes 闭合：每个 runner 声明的 `consumes` key 必须有上游导出、静态值或 secret 来源；任何两个 runner 的 `exports` 不允许同名 key（§5.12）；
 5. `on_failure` 不得弱化 Runner 声明（§7.3）；必填 env 检查（§12.4）。
+6. 行级 `resources` 覆盖（issue #285）：按 K8s quantity 比较，`cpu` / `memory` / `shm` 须 >0 且只可高于 Runner 默认值（未声明 `shm` 时下界为 K8s 默认 `64Mi`；降低 → 400，issue `UNSUPPORTED`）、非法或非正 quantity → 400（`INPUT_SYNTAX`）、`shm > memory` → 400、非零 `gpu` 覆盖 → 400 `UNSUPPORTED`（`gpu:{count:0}` 视为未覆盖）；合并结果冻结进 `resolved.runners[].resources` 供 Job 渲染。
 
 ### 4.2 响应（202 Accepted）
 
@@ -336,8 +341,8 @@ task:
 | 方法 | 路径 | 说明 | 成功 |
 |---|---|---|---|
 | `POST` | `/tasks` | 提交 Task（YAML/JSON）；`?dry_run=true` 只校验 | 202 / 200(dry) |
-| `GET` | `/tasks` | 列表：`status`、`submitter`、`runner`、`cursor`、`limit`；**UI 另有 `page`/`page_size`（offset 分页，响应带 `total`）** | 200 |
-| `GET` | `/tasks/facets` | Excel 式列筛选的候选值：`status` / `submitter` / `runner` 各值**及计数**（同一套过滤参数） | 200 |
+| `GET` | `/tasks` | 列表：`status`、`submitter`、`runner`、`cursor`、`limit`；**UI 另有 `page`/`page_size`（offset 分页，响应带 `total`）**；`q` 跨分页搜索 Task ID / name / submitted_by（不区分大小写，字面子串，与过滤/分页正交） | 200 |
+| `GET` | `/tasks/facets` | Excel 式列筛选的候选值：`status` / `submitter` / `runner` 各值**及计数**（同一套过滤参数，含 `q`；`total` 与列表同口径） | 200 |
 | `GET` | `/tasks/{id}` | 详情 + attempt 列表 + 最新 attempt 的 runner 摘要 | 200 |
 | `POST` | `/tasks/{id}/cancel` | 取消（终止当前 runner → 执行 service-clean → 落 `canceled`，§7.6） | 202 |
 | `POST` | `/tasks/{id}/runners/{seq}/skip` | **手动跳过单个 runner**（D-84）：`pending|queued|preparing|running → skipped`（`status_reason=manual_skip`），Task 继续推进 `seq+1`；`running`/`preparing` 的先 foreground 删 Job。`role: clean` 不可跳 → 409 `CONFLICT detail.reason=clean_not_skippable`；已 skipped → 200 幂等；其他终态 → 409 `CONFLICT` | 202 |
@@ -665,7 +670,7 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/images?keyword=&limit=` | 仓库树（`namespace` 目录 + `image` 仓库；标签不在树里）。关键字是**客户端**子串过滤（大小写不敏感，匹配仓库名与描述），`limit` 缺省 200 / 上限 1000（超限或非正整数 → 400）。仓库名命中 `AG_HARBOR_EXCLUDE_REPOSITORIES`（逗号分隔 glob，默认 `*/cache`）时从树里隐藏、且不占 `limit` 名额，隐藏数量见 `excluded_count`（#299：构建缓存仓库的 tag 是 sha256，不是可拉取版本）。一个仓库名同时是其他仓库前缀时，节点保持 `type=image` 且带 `children`（`is_leaf=false`），仍可选择。`truncated:true` = 命中 limit 或扫描页数上限仍有更多结果，提示收窄关键字。按 `(keyword, limit)` 缓存 `AG_HARBOR_CACHE_TTL`（默认 5m）+ 单飞 |
-| `GET` | `/images/tags?image=&page=` | 某个镜像（`project/repository`）某一页的标签名（去重）。`image` 必填且必须是合法的 `project/repository` 仓库名（缺或语法非法 → 400 `VALIDATION_ERROR`，`detail.field=image`；不含 registry host/tag/digest），`page` 从 1 开始（非法 → 400）。项目不存在、仓库不存在 → 200 + `available:false, reason:not_found`（`message` 指明具体对象，不误报为凭据问题）；Harbor 对非管理员不区分「项目不存在」与「项目无权访问」，此时 `message` 同时说明两种可能，仍归 `not_found`。账号无权限读取（可确认项目存在）→ `auth_failed` 且文案指向项目授权。`next_page` 缺省 = 没有下一页。按 `(image, page)` 缓存同一 TTL + 单飞。多级仓库名的 `/` 在 Harbor 路径里编码两次（`%252F`），否则 Harbor 路由会 404。artifacts 返回空页时再探测仓库元数据，确认仓库存在才返回 `available:true` + 空标签，不把缺失仓库当成可用空仓库 |
+| `GET` | `/images/tags?image=&page=` | 某个镜像（`project/repository`）某一页的标签名（去重）。`image` 必填且必须是合法的 `project/repository` 仓库名（缺或语法非法 → 400 `VALIDATION_ERROR`，`detail.field=image`；不含 registry host/tag/digest），`page` 从 1 开始（非法 → 400）。项目不存在、仓库不存在 → 200 + `available:false, reason:not_found`（`message` 指明具体对象，不误报为凭据问题）；Harbor 对非管理员不区分「项目不存在」与「项目无权访问」，此时 `message` 同时说明两种可能，仍归 `not_found`。账号无权限读取（可确认项目存在且仓库元数据 200 确认存在）→ `auth_failed` 且文案指向项目授权；项目可见但 artifacts 与仓库元数据都被掩码为 401/403（无法区分仓库不存在/无仓库读权限）→ `not_found` 且文案说明两种可能，不报凭据问题。`next_page` 缺省 = 没有下一页。按 `(image, page)` 缓存同一 TTL + 单飞。多级仓库名的 `/` 在 Harbor 路径里编码两次（`%252F`），否则 Harbor 路由会 404。artifacts 返回空页时再探测仓库元数据，确认仓库存在才返回 `available:true` + 空标签，不把缺失仓库或无法读取元数据的仓库当成可用空仓库 |
 
 失败**不缓存**（下次请求重打 Harbor）。上游路径：仓库列表 `GET {harbor}/api/v2.0/repositories`
 （分页），全局接口不可用且给了关键字时回退 `GET {harbor}/api/v2.0/search?q=`；标签走
@@ -673,8 +678,10 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 标签失败为 401/403/404 时按需探测 `GET {harbor}/api/v2.0/projects/{project}` 与
 `GET {harbor}/api/v2.0/projects?name={project}`（当前凭据可见的项目，精确名称过滤）来区分
 项目不存在 / 项目存在但无权限；artifacts 返回空页时探测
-`GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}` 确认仓库存在。探测本身失败则
-保留原始错误分类，不凭失败的探测编造结论。
+`GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}` 确认仓库存在。对已确认存在的项目，
+artifacts 的 401/403 还会用同一元数据探测区分：200 = 仓库存在（按原认证/授权错误），404 = 仓库不存在，
+401/403 = Harbor RBAC 掩码（`not_found` 的不确定文案，不报凭据问题）。探测本身其它失败则保留原始错误分类，
+不凭失败的探测编造结论；`requireRepository` 已拿到的元数据结果会复用，不重复请求。
 Harbor 未配置（`AG_HARBOR_URL` 为空）时两个端点都直接回 `available:false`，不做任何外呼。
 
 ### 5.10 Skill 库（D-91；D-93 按 Agent Skills 规范升级为多文件包）

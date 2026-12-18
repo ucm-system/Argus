@@ -336,6 +336,13 @@ func (s *Store) FinishRunnerRun(ctx context.Context, in RunnerFinish) (*RunnerFi
 	if err != nil {
 		return nil, err
 	}
+	// Runner 终态已提交：提交后异步增量索引该 Runner 的产物（#390，事务内禁止文件 IO）。
+	if out.RunnerApplied.To != "" && !out.RunnerApplied.Noop {
+		s.fireRunnerFinished(in.Key.TaskID, in.Key.AttemptNo, in.Key.Seq)
+	}
+	for _, k := range out.Skipped {
+		s.fireRunnerFinished(k.TaskID, k.AttemptNo, k.Seq)
+	}
 	// Task 终态已提交：触发报告生成等外部动作（事务内禁止文件 IO）。
 	if out.TaskTerminal {
 		s.fireTaskFinished(in.Key.TaskID)
@@ -618,6 +625,9 @@ func (s *Store) SkipRunnerRun(ctx context.Context, k domain.RunnerKey, actor str
 	if err != nil {
 		return nil, err
 	}
+	if out.Applied {
+		s.fireRunnerFinished(k.TaskID, k.AttemptNo, k.Seq)
+	}
 	if out.TaskTerminal {
 		s.fireTaskFinished(k.TaskID)
 	}
@@ -767,6 +777,21 @@ func (s *Store) RetryTask(ctx context.Context, taskID, actor, role string, attem
 			return err
 		}
 		attemptNo = a.AttemptNo
+		// issue #334：retry 是新 attempt（fresh deploy），release_name 必须按新 attempt
+		// 重新派生并覆盖 tasks.deploy，否则 orchestrator 注入的 AG_DEPLOY_RELEASE_NAME
+		// 仍是 attempt 1 的冻结值，runner 会沿用旧 release → 重试漂移。其余冻结键
+		// （runner/version/input/spec_digest）由 jsonb || 保留。
+		if len(t.Deploy) > 0 {
+			releasePayload, merr := json.Marshal(map[string]string{
+				"release_name": domain.ReleaseNameWithUser(taskID, next, t.SubmittedEmail, t.SubmittedBy),
+			})
+			if merr != nil {
+				return fmt.Errorf("store: retry task %s: marshal release_name: %w", taskID, merr)
+			}
+			if err := s.Tasks.SetDeploy(ctx, tx, taskID, releasePayload); err != nil {
+				return err
+			}
+		}
 		for _, rr := range prev {
 			fresh := rr // 复制定义快照
 			fresh.AttemptNo = next

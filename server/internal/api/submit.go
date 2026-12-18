@@ -145,6 +145,7 @@ func dryRunResult(p *orchestrator.Pipeline) map[string]any {
 		runners = append(runners, map[string]any{
 			"seq": rr.Seq, "name": rr.Name, "runner": rr.Runner,
 			"role": rr.Role, "injected": rr.Injected, "profile": rr.Profile,
+			"resources": rr.Resources,
 		})
 	}
 	return map[string]any{

@@ -223,7 +223,8 @@ PVC 不存在、挂载失败等是 **Job 创建后的运行期事实**。执行�
 | Job `Failed=True`，`reason=BackoffLimitExceeded` | `failed` | 按 Pod 终止原因归类 |
 | Pod `Succeeded`，`exitCode==0` | `succeeded` | — |
 | Pod `Failed`，`terminated.exitCode != 0`（runner 自身失败） | `failed` | `RUNNER_NONZERO_EXIT` |
-| `terminated.reason ∈ {OOMKilled, Evicted, StartError, CreateContainerError, RunContainerError, NodeShutdown, …}`（平台/节点侧异常终止，含**容器从未启动**） | `failed` | `EXECUTOR_POD_ERROR`（可重试）+ `detail.k8s_reason`；**优先于退出码**——`StartError` 的 exit 128、`Evicted`/`OOMKilled` 的 137 都不得落 `RUNNER_NONZERO_EXIT`（会把节点故障引去查 runner，#259） |
+| 运行中 OOM：`terminated.reason == OOMKilled && exitCode == 137`，或 `exitCode == 137 && reason ∈ {"", "Error"}` 且非 Pod 级 `Evicted`/其它节点异常、非 Job `DeadlineExceeded`；也读取 `LastTerminationState.Terminated`（Container Waiting/CrashLoopBackOff 而 Job 已失败时取上一次终止原因，仅 Job 终态时归因，并回填 `exit_code=137`） | `failed` | `EXECUTOR_OOM_KILLED`（可重试）+ `detail.k8s_reason=OOMKilled`，message 提示调大 `resources.memory`（issue #284）；**优先于退出码**，不落 `RUNNER_NONZERO_EXIT`；Pod 级 Evicted 仍归 `EXECUTOR_POD_ERROR`，Job DeadlineExceeded 仍归 `RUNNER_TIMEOUT`/timeout 相位 |
+| `terminated.reason ∈ {Evicted, StartError, CreateContainerError, RunContainerError, NodeShutdown, …}`（平台/节点侧异常终止，含**容器从未启动**），以及 `reason=OOMKilled` 但 `exitCode != 137` | `failed` | `EXECUTOR_POD_ERROR`（可重试）+ `detail.k8s_reason`；**优先于退出码**——`StartError` 的 exit 128、`Evicted` 的 137 都不得落 `RUNNER_NONZERO_EXIT`（会把节点故障引去查 runner，#259）；启动期 runtime 故障不误归 OOM |
 | `waiting.reason ∈ {ErrImagePull, ImagePullBackOff, InvalidImageName, ErrImageNeverPull}` | `failed` | `IMAGE_PULL_FAILED` |
 | `PodScheduled=False/Unschedulable` 且 message 含 `volume`/`mount`/`FailedMount` | `failed` | `MOUNT_UNAVAILABLE` |
 | 事件 `FailedMount` / `FailedAttachVolume` / `MountVolume.SetUp failed` | `failed` | `MOUNT_UNAVAILABLE` |
@@ -232,7 +233,7 @@ PVC 不存在、挂载失败等是 **Job 创建后的运行期事实**。执行�
 
 判定顺序固定：先 Job 终态，再 Pod；矛盾时以更细的 Pod 终止原因为准并记 `detail.conflict=true`。`exit_code` 仅在单容器、单次终止时返回。
 
-**落库归因优先级**（编排层失败路径，#259/#253）：① 平台/节点侧异常终止（`detail.k8s_reason` 非空）→ `EXECUTOR_POD_ERROR`，**不查产物**（容器被平台杀掉时产物不可信/可能是残留）；② deploy 超窗（`timeout` 相位）→ 按最近一份 `deploy-state.json` 快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（§9.3「超窗」）；③ runner 自报码（`result.json` / `deploy-state.json`，#236/#253）——仅当执行器归因是 `RUNNER_NONZERO_EXIT` 时才采纳，镜像拉取 / 挂载 / Pod 异常等平台侧码不被产物内容覆盖；④ 兜底按相位归因。执行器写进 `message` 前缀的码（`IMAGE_PULL_FAILED` / `MOUNT_UNAVAILABLE` / `EXECUTOR_POD_ERROR` …）由 `executor.OutcomeCode()` 还原后落库，不得退化成 `INTERNAL_ERROR` / `RUNNER_NONZERO_EXIT`。
+**落库归因优先级**（编排层失败路径，#259/#253/#284）：① 平台/节点侧异常终止（运行中 cgroup OOM → `EXECUTOR_OOM_KILLED`；Evicted/NodeLost/Shutdown/StartError 等非 OOM Pod 异常 → `EXECUTOR_POD_ERROR`，均保留 `detail.k8s_reason`）**不查产物**（容器被平台杀掉时产物不可信/可能是残留）；`exit=137` fallback 只对 `K8sReason ∈ {"", "Error", "OOMKilled"}` 生效，不会改写 NodeLost/Shutdown/Terminated/Evicted 等明确 Pod 级原因；② deploy 超窗（`timeout` 相位）→ 按最近一份 `deploy-state.json` 快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（§9.3「超窗」）；③ runner 自报码（`result.json` / `deploy-state.json`，#236/#253）——仅当执行器归因是 `RUNNER_NONZERO_EXIT` 时才采纳，镜像拉取 / 挂载 / Pod 异常等平台侧码不被产物内容覆盖；④ 兜底按相位归因。执行器写进 `message` 前缀的码（`IMAGE_PULL_FAILED` / `MOUNT_UNAVAILABLE` / `EXECUTOR_POD_ERROR` / `EXECUTOR_OOM_KILLED` …）由 `executor.OutcomeCode()` 还原后落库，不得退化成 `INTERNAL_ERROR` / `RUNNER_NONZERO_EXIT`。
 
 ### 4.3.1 镜像事实采集（image digest）
 
@@ -246,9 +247,9 @@ Pod 首次 `Running` 与终态各读一次 `containerStatuses[].imageID`（形�
 第 0 次 `GET Job`（已终态直接出结论）→ +5s `GET Job` + `LIST` Pod → +20s 查 Pod events → +60s 查 Node 状态 → 仍无法判定才 `failed(INTERNAL_ERROR)`，`detail.review=exhausted` 并附全部原始观测。复核期间 runner 保持 `running` 并发 `executor_observation_unknown` 事件（UI 显示"待确认"）；复核不重置 `activeDeadlineSeconds`，watchdog 到点仍按 `RUNNER_TIMEOUT` 收口；总耗时 ≤ 90s。
 
 ### 4.5 错误码枚举不足
-`OOMKilled` / `Evicted` / `Preempted` / 节点 NotReady 在附录 D 没有**各自专属**的码。原则：**不新增枚举**（§15 要求先改文档），先归语义最近的码；**原始原因永不丢**（`reason`、`detail.k8s_reason`、`detail.exit_code` 一并落库）；这类码不参与重试自动化判断（v2 无 runner 级重试；`retryable` 仅用于 §9.3 重放与告警分级，附录 D）。E-Q2 建议下一版增加 `CONTAINER_OOM_KILLED` / `POD_EVICTED`（可重试）/ `NODE_LOST`。
+运行中容器 OOM 已有独立码 `EXECUTOR_OOM_KILLED`（#284，可重试，502；`Evicted` 误报等边界仍归 `EXECUTOR_POD_ERROR`）。`Evicted` / `Preempted` / 节点 NotReady 仍归语义最近的 `EXECUTOR_POD_ERROR`；**原始原因永不丢**（`reason`、`detail.k8s_reason`、`detail.exit_code` 一并落库）；这类码不参与重试自动化判断（v2 无 runner 级重试；`retryable` 仅用于 §9.3 重放与告警分级，附录 D）。E-Q2 后续可增加 `POD_EVICTED` / `NODE_LOST` 等更细码。
 
-> **口径修正（随 #259 落地）**：附录 D 已有 `EXECUTOR_POD_ERROR`（502，可重试=是，ARCHITECTURE §附录 D / `domain/codes.go`），因此 Pod 侧异常终止一律归它（`detail.k8s_reason` 保留原文），**不再归 `INTERNAL_ERROR`**——本节与 §4.3 早期写的 `INTERNAL_ERROR` 是枚举落地前的旧口径。
+> **口径修正（随 #259/#284 落地）**：Pod/节点侧非 OOM 异常终止归 `EXECUTOR_POD_ERROR`（502，可重试=是；`detail.k8s_reason` 保留原文，含 NodeLost/Shutdown/Terminated 等 Pod 级原因），运行中 cgroup OOM（OOMKilled/exit=137 fallback）归 `EXECUTOR_OOM_KILLED`，**不再归 `INTERNAL_ERROR`**——本节与 §4.3 早期写的 `INTERNAL_ERROR` 是枚举落地前的旧口径。
 
 ## 5 超时与取消
 ### 5.1 两层超时，平台权威
@@ -400,7 +401,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 | `releaseName` 由调用方自造，正则 `^[a-z][a-z0-9-]{0,52}$`，Genet 不加 namespace 前缀 | runner 派生确定性 releaseName：`arg- + sha256(task_id:attempt_no)[:12]`，提交者非空时追加 `-<片段>`（issue #310/#334：**片段 = 邮箱前缀 slug 优先**（`domain.UserSlug`，截 16、超长 `-<sha8>` 尾缀），缺失回落工号片段——userName 合法进 podName，Pod 名前缀自带提交者；**hash 前缀不变**，幂等键与泄漏重放（§9.6）语义不变；邮箱快照冻结在 tasks（submitted_email），名字不随改名漂移；0.14.1 起平台另经 `AG_DEPLOY_RELEASE_NAME` 下发权威值，runner 优先采用）（**D-44，v1 前缀 `tp-` 废止**）；同 Task 同 attempt 恒等、跨 attempt 必不同 | `<G>/backend/internal/handlers/helm.go:36`、`:2696-2698`；`R-G:74` |
 | 拉起异步：202 后后台 goroutine 跑 `helm upgrade --install`，无作业号 | runner 只能凭自起 releaseName 轮询；POST 超时不代表没创建（先落 deploy-state 再轮询） | `helm.go:2981-2990`；`R-G:70`、`R-G:320` |
 | 同名再 POST → 400（`already has protected metadata`），不是幂等成功 | runner 恢复流程：先 `GET /releases/{name}`，200 → 直接轮询；404 且未过宽限 → 等待不重发 POST | `helm.go:2700-2718`；`R-G:320` |
-| 排队发生在 Volcano/PodGroup 层；旧 Genet 只给全局水位计数、无位次；新 Genet 提供 `GET /api/open/queue/services`（read scope）返回任务级队列项：`queueStatus`、`phase`、`queuePosition`（可选，>0）、`waitingSeconds`、`blockReason`、`podGroupName`、`podGroupConditions` 等 | runner 低频采集任务级队列项（按 `releaseName` 匹配，namespace 已知时同时匹配 `namespace`），写进 `deploy-state.queue` 新字段；缺失/旧接口/失败时只保留全局水位（`position: null`，不伪造）；`queue_full/gang_pending/insufficient_resources` 平台仍从 CRD 读（§11） | `R-G:98-106`、`R-G:294`；Genet `backend/internal/models/queue_service_view.go`、`handlers/queue_service.go` |
+| 排队发生在 Volcano/PodGroup 层；旧 Genet 只给全局水位计数、无位次；新 Genet 提供 `GET /api/open/queue/services`（read scope）返回任务级队列项：`queueStatus`、`phase`、`queuePosition`（可选，>0）、`waitingSeconds`、`blockReason`、`podGroupName`、`podGroupConditions` 等 | runner 低频采集任务级队列项（按 `releaseName` 匹配，namespace 已知时同时匹配 `namespace`），写进 `deploy-state.queue` 新字段；缺失/旧接口/失败时只保留全局水位（`position: null`，不伪造）；**只有实际观测到任务级队列项 `running`/`completed` 才写 `deploy-state.queue_done_at` 并开始排队完成后的就绪等待计时**（issue #394：单调保留，接口 5xx/超时/item 消失不重置；`queued`/`blocked`/无 item/旧接口不启动该计时，避免误杀仍在排队的部署）；`queue_full/gang_pending/insufficient_resources` 平台仍从 CRD 读（§11） | `R-G:98-106`、`R-G:294`；Genet `backend/internal/models/queue_service_view.go`、`handlers/queue_service.go` |
 | 鉴权 `Authorization: Bearer <Open API Key>`（scope read/write）；无限流 | runner 5s connect / 10s 总超时；`values` 控在 100KB 内并写 digest 进 deploy-state | `<G>/backend/internal/auth/apikey.go:37-49`；`R-G:239-249` |
 | `values` / `templatePath` / `templateId` 三者不能全空（本地实测 400） | 平台提交校验不拦（语义归 runner），runner 在参数预检期发现全空 → 退出码 2（`DEPLOY_FAILED`，detail 记 Genet 原文） | §9.2 旧实测；`R-G` |
 | `package_type` 决定装哪个固定 chart（`stack` / `pd`） | `deploy` 描述里的包类型原样透传；本地/CI 一律 `stack`（D-53） | `<G>/helm.go`；实测 202→deployed→ready |
@@ -445,6 +446,7 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
     "conditions": [{ "type": "Unschedulable", "status": "True", "reason": "InsufficientResources", "message": "..." }],
     "observed_at": "2026-12-16T10:00:00Z", "source": "genet:/api/open/queue+services"
   },                                         // 任务级字段缺失时省略；旧快照仍可只有水位 + position:null
+  "queue_done_at": "2026-12-17T12:00:00Z",  // 可选（issue #394）：实际观测到队列 running/completed 的时刻，单调保留
   "exports": null,
   "failure": null
 }
@@ -452,9 +454,9 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 4. 状态合成沿用 v1 调研结论（两根轴：helm `release.status` × `callInfo.endpoint.status`；`deployed` + `endpoint.status=pending` **不可**当 ready；`failed/superseded/uninstalling/uninstalled` 折叠为 `blocked`——平台五值没有 deploy `failed` 子态，D-47）；
 5. **ready**：`exports = {AG_SERVED_URL, AG_SERVED_MODEL_NAME, AG_DEPLOY_REF(=release_name+namespace)} + AG_MODEL_PATH（仅当解析到模型路径；未解析到不导出空值，issue #306）` 写进 deploy-state 并同时写 `$AG_OUTPUT_DIR/exports.env`，退出 **0**；
-6. **失败**：`failure = {code: DEPLOY_FAILED | DEPLOY_BLOCKED, reason, reason_code, message, next_action}` 写进 deploy-state，退出 **1**（blocked / 不可用类）或 **2**（参数/凭据类错误）；平台按 §7.5 映射 Task 终态（`DEPLOY_FAILED` → `failed`；`DEPLOY_BLOCKED` → `service_unavailable`）。`reason` 保留旧归类 token，`reason_code` 给细分机器原因，`message` 为中文可读结论，`next_action` 为下一步建议；旧快照可缺省后两者。**Genet 403 按响应体区分**（issue #377）：401 以及响应体明确指向 API Key/令牌/凭据的 403 → `genet_auth_failed`（退出 2，下一步检查 Genet API Key）；其它 403（资源池策略/配额/节点/队列等）→ `DEPLOY_FAILED` + `reason/reason_code=genet_rejected`（退出 1），`message` 保留 Genet 可读原文，`next_action` 指向检查队列/节点资源/资源池策略，不得提示检查 API Key。用户日志只输出进度/等待/可读结论，接口路径/原始响应/设计编号等写入 `raw/diagnostics.log`（`AG_DEPLOY_DEBUG=1` 同步 stderr）。
+6. **失败**：`failure = {code: DEPLOY_FAILED | DEPLOY_BLOCKED, reason, reason_code, message, next_action}` 写进 deploy-state，退出 **1**（blocked / 不可用类）或 **2**（参数/凭据类错误）；平台按 §7.5 映射 Task 终态（`DEPLOY_FAILED` → `failed`；`DEPLOY_BLOCKED` → `service_unavailable`）。`reason` 保留旧归类 token，`reason_code` 给细分机器原因，`message` 为中文可读结论，`next_action` 为下一步建议；旧快照可缺省后两者。**Genet 403 按响应体区分**（issue #377）：401 以及响应体明确指向 API Key/令牌/凭据的 403 → `genet_auth_failed`（退出 2，下一步检查 Genet API Key）；其它 403（资源池策略/配额/节点/队列等）→ `DEPLOY_FAILED` + `reason/reason_code=genet_rejected`（退出 1），`message` 保留 Genet 可读原文，`next_action` 指向检查队列/节点资源/资源池策略，不得提示检查 API Key。**排队完成后的就绪等待上限**（issue #394）：`AG_DEPLOY_POST_QUEUE_TIMEOUT`（秒，默认 3600；`0`/`off` 关闭）独立于总窗口；仅在观测到任务级队列 `running`/`completed` 后开始计时（锚点 `queue_done_at` 单调保留），到期仍未 ready → `phase=blocked`、`DEPLOY_BLOCKED`、`reason_code=post_queue_not_ready`、退出 1，message 明确“排队已完成后的就绪等待超时”并保留发布/端点状态、Pod 进度/重启次数与 Genet 提示，按 1/6、1/2、11/12 比例渐进告警。只提前结束部署等待阶段，服务 ready 后的测试/清理不受影响。用户日志只输出进度/等待/可读结论，接口路径/原始响应/设计编号等写入 `raw/diagnostics.log`（`AG_DEPLOY_DEBUG=1` 同步 stderr）。
 
-**超时与终止**：部署窗口是 runner 的执行时限（`AG_DEPLOY_TIMEOUT` 默认 72h），由平台 watchdog / Job deadline 终止；只有明确的超时相位或 `DeadlineExceeded` 才按 `DEPLOY_BLOCKED(detail.reason=timeout, detail.reason_code=deploy_timeout)` 归类。runner 收到 SIGTERM/SIGINT 时先原子写终态快照（`phase=blocked` + 可读失败/终止原因、最后阶段、实际 `waited_seconds`）再退出，未到部署窗口不得伪称超时（`reason_code=terminated`/`interrupted`，用户取消为 `canceled`）；平台在取消/跳过/OOM/SIGKILL 等终态兜底时，也会把仍停在 `queued/accepted/deploying` 的可解析快照覆盖为 `blocked`，已有 `blocked`/`ready` 原样保留。普通 failed（如 SIGTERM exit 143）不得仅因快照没有 failure 就归因为部署超时（#361）。
+**超时与终止**：部署窗口是 runner 的执行时限（`AG_DEPLOY_TIMEOUT` 默认 72h），由平台 watchdog / Job deadline 终止；只有明确的超时相位或 `DeadlineExceeded` 才按 `DEPLOY_BLOCKED(detail.reason=timeout, detail.reason_code=deploy_timeout)` 归类。**排队完成后的就绪等待上限**（`AG_DEPLOY_POST_QUEUE_TIMEOUT` 默认 1h，issue #394）是独立、更早的 runner 自判：只在观测到队列 `running`/`completed` 后计时，到期按 `post_queue_not_ready` 收口；它只约束 deploy 等待阶段，服务 ready 后计时结束，后续 pre_check/test/clean 可运行任意久。总窗口先耗尽时仍按 `deploy_timeout` 归类。runner 收到 SIGTERM/SIGINT 时先原子写终态快照（`phase=blocked` + 可读失败/终止原因、最后阶段、实际 `waited_seconds`）再退出，未到部署窗口不得伪称超时（`reason_code=terminated`/`interrupted`，用户取消为 `canceled`）；平台在取消/跳过/OOM/SIGKILL 等终态兜底时，也会把仍停在 `queued/accepted/deploying` 的可解析快照覆盖为 `blocked`，已有 `blocked`/`ready` 原样保留。普通 failed（如 SIGTERM exit 143）不得仅因快照没有 failure 就归因为部署超时（#361）。
 
 ### 9.3.1 exist-deploy 行为契约（外接服务接入，D-79）
 
@@ -623,7 +625,7 @@ Pod / Node 走 `v1` 原生资源（Pod 资源请求与 conditions、节点 `allo
 | 编号 | 问题 | 默认建议（未确认前按此实现） |
 |---|---|---|
 | **E-Q1** | ~~Genet REST 契约未定~~ **已关闭**：真实接口是 Helm release 语义（`POST /api/open/helm/uc-packages/{stack\|pd}/releases`、`GET/DELETE /api/open/helm/releases/{name}`），无部署单、无 request_id、无位次，详见 §9 与 [`docs/research/genet-lifecycle.md`](../../docs/research/genet-lifecycle.md) | 契约收敛为 service-deploy runner 的实现依据 + deploy-state.json schema（§9.3）；幂等键 = `release_name`（`arg-` 前缀）；`noWait=true`；总窗口默认 **72h**（`AG_DEPLOY_TIMEOUT`，K-6）不进 Manifest；残留未确认项见 §9.8 |
-| **E-Q2** | Pod 级失败原因与错误码枚举不足：`OOMKilled`/`Evicted`/`Preempted`/节点 NotReady 无专门码 | 归 `INTERNAL_ERROR` + `detail.k8s_reason` 保留原文，不自动重试；下版附录 D 增 `CONTAINER_OOM_KILLED`、`POD_EVICTED`（可重试）、`NODE_LOST` |
+| **E-Q2** | Pod 级失败原因与错误码枚举不足：`Evicted`/`Preempted`/节点 NotReady 尚无专门码（`OOMKilled`/exit=137 已由 #284 新增 `EXECUTOR_OOM_KILLED`） | 其余归 `EXECUTOR_POD_ERROR` + `detail.k8s_reason` 保留原文；后续可按需增 `POD_EVICTED`（可重试）、`NODE_LOST` 等细分码 |
 | **E-Q3** | 镜像拉取 secret 来源：附录 B 无 `imagePullSecrets` | 由 Execution Profile 的 `image_pull_secrets` 提供（Profile 是平台对象，不动 Job Spec 契约）；为空则不渲染 |
 | **E-Q4** | 日志明文的安全接受 | **已拍板（K-5）**：平台不读 Secret、不做脱敏；Runner 不得主动打印凭据的契约保留，残余风险由团队接受 |
 | **E-Q5** | NFS UID 约定：镜像 UID 不统一 | 默认 10001；有 `run_as_user` 时按该值建目录；都失败依赖 `fsGroup` + `0770`，并把"容忍目录已存在"写进契约 |

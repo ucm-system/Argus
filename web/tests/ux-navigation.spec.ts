@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test'
  *  ② 详情页深链 `?node=runner:N`：选中节点；终态失败任务默认落在失败的 runner；非法值静默清掉；
  *  ③ 详情页深链 `?attempt=`：切到历史 attempt（只读）；点回最新 = 缺省 → 参数删掉；非法值清掉；
  *  ④ 命令面板：Ctrl+K 打开、输入过滤、Enter 跳转、Task ID 直达、按名找 Runner 开抽屉、Esc 关闭焦点归还； *  ⑤ 命令面板的角色门禁：admin 多一个「管理台」，viewer / operator 没有；页头触发按钮也能打开；
- *  ⑥ 概览：页头「刷新」重拉列表并标出更新时间；`/` 聚焦页内查找、Esc 清空；
+ *  ⑥ 概览：页头「刷新」重拉列表并标出更新时间；`/` 聚焦搜索框、Esc 清空；
  *  ⑦ Task 行可点：点行内非交互单元格直接进详情；
  *  ⑧ 详情页头一键复制 Task ID；
  *  ⑨ 从执行细节打开文件再关闭：回到原来的页签与节点。
@@ -184,7 +184,7 @@ test('⑤ 命令面板的角色门禁：admin 多一个「管理台」，viewer 
 
 /* ============================================================ ⑥⑦ 概览 */
 
-test('⑥ 概览：页头「刷新」重拉列表并标出更新时间；/ 聚焦页内查找、Esc 清空', async ({ page }) => {
+test('⑥ 概览：页头「刷新」重拉列表并标出更新时间；/ 聚焦搜索框、Esc 清空', async ({ page }) => {
   await asRole(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto('/')
@@ -215,7 +215,7 @@ test('⑥ 概览：页头「刷新」重拉列表并标出更新时间；/ 聚�
   await page.getByTestId('overview-refresh').click()
   await expect.poll(calls).toBeGreaterThan(before)
 
-  // `/` 聚焦页内查找（焦点在刷新按钮上也能触发），输入写回 URL，Esc 清空
+  // `/` 聚焦跨分页搜索（焦点在刷新按钮上也能触发），输入写回 URL，Esc 清空
   const search = page.getByLabel('搜索名称 / ID')
   await page.keyboard.press('/')
   await expect(search).toBeFocused()

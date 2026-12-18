@@ -31,6 +31,12 @@ func (r *ArtifactRepo) UpsertBatch(ctx context.Context, tx pgx.Tx, taskID string
 	if _, err := r.s.db(tx).Exec(ctx, `DELETE FROM artifacts WHERE task_id = $1`, taskID); err != nil {
 		return fmt.Errorf("store: artifacts: clear %s: %w", taskID, err)
 	}
+	return r.UpsertItems(ctx, tx, items)
+}
+
+// UpsertItems 只增量写入给定产物行（按 (task_id, path) 幂等覆盖），不清空同 Task 的
+// 其它行。Runner 终态增量索引使用它，避免与 Task 终态的全量重建互相清掉对方的行。
+func (r *ArtifactRepo) UpsertItems(ctx context.Context, tx pgx.Tx, items []Artifact) error {
 	for _, a := range items {
 		_, err := r.s.db(tx).Exec(ctx, `
 			INSERT INTO artifacts (task_id, attempt_no, runner_seq, path, size_bytes, sha256, kind, mtime, indexed_at)
@@ -39,6 +45,8 @@ func (r *ArtifactRepo) UpsertBatch(ctx context.Context, tx pgx.Tx, taskID string
 			   SET size_bytes = EXCLUDED.size_bytes,
 			       sha256 = EXCLUDED.sha256,
 			       kind = EXCLUDED.kind,
+			       attempt_no = EXCLUDED.attempt_no,
+			       runner_seq = EXCLUDED.runner_seq,
 			       mtime = EXCLUDED.mtime,
 			       indexed_at = now()`,
 			a.TaskID, intPtrToAny(a.AttemptNo), intPtrToAny(a.RunnerSeq),

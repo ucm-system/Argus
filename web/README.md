@@ -97,7 +97,7 @@ src/
 | 详情页深链 | `?tab=result\|detail`、`?attempt=N`、`?node=runner:N` 三个参数**只记录用户显式的选择**，等于缺省值时不出现在 URL 里（刚打开永远是干净的 `/tasks/:id`）。页签切换 push（后退回上一页签），节点 / attempt 用 replace。非法值静默回退并从 URL 清掉 |
 | 文件弹窗返回 | 站内打开 → 关闭回到打开前的 URL（页签 / 节点都在）；直接加载的文件链接 → 回到干净的详情地址 |
 | 命令面板 | `Ctrl / ⌘ + K` 或页头搜索图标：页面导航、输入 Task ID 直达、最近 6 个 Task、按名称找 Runner（`/runners?open=`）。管理台只对 admin 出现；Esc 两段式（有输入先清空） |
-| 页内查找 | 概览页按 `/` 聚焦查找框，`Esc` 清空；查找只在当前页内进行（契约没有名称 / ID 查询参数） |
+| 跨分页搜索 | 概览页按 `/` 聚焦搜索框，`Esc` 清空；`q` 由服务端跨全部分页搜索 Task ID / 名称 / 提交人（`GET /tasks` 与 `/tasks/facets` 同口径），与状态 / 提交人 / Runner 筛选和分页正交 |
 | 概览刷新 | 排队摘要每 30 秒、KPI 每 60 秒自动重拉（页面不可见时不打）；Task 表不自动刷新，页头「刷新」一键重拉三路 |
 | Task 行可点 | 鼠标点行内非交互区域直接进详情（行尾常驻 `›`）；键盘走名称链接（`tr` 刻意不加 tabIndex，避免每行两个 Tab 站） |
 | 复制 | Task 详情页头一键复制 Task ID；错误摘要里复制 `trace_id`；产物 / 日志路径可直接点进查看器 |
@@ -147,6 +147,6 @@ src/
 |---|---|---|
 | 类型来源 | `api/types.ts` 按 `server/api/openapi.yaml` **手写**（每个类型标注 schema 名） | `openapi-typescript` 生成并入库，CI 校验 diff |
 | 数据层 | `useAsync`（无全局缓存）+ 页面级 30s 轮询 | 换 TanStack Query，query key 按 web-and-delivery §3 |
-| 全量搜索 | `GET /tasks` 契约没有名称 / ID 查询，`q` 只做页内查找 | 后端支持后把命令面板与查找框切到服务端搜索 |
+| 全量搜索 | 概览 Task 表与 facets 已支持服务端 `q` 跨分页搜索（Task ID / 名称 / 提交人，不区分大小写） | 命令面板仍用最近 Task 本地过滤，后续可按需接同一 `q` |
 | 日志 | 按游标追加；10k 行以上未做虚拟滚动 | `@tanstack/react-virtual` |
 | Lint | 无 eslint / prettier | 按 CI 要求补 |
