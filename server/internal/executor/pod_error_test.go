@@ -159,12 +159,60 @@ func TestPodOOMKilledFallbackAndLastTerminationState(t *testing.T) {
 		if !strings.Contains(out.Message, "resources.memory") {
 			t.Fatalf("OOM message 应提示 resources.memory: %q", out.Message)
 		}
+		if out.ExitCode == nil || *out.ExitCode != 137 {
+			t.Fatalf("LastTerminationState OOM 应回填 ExitCode=137，实际 %v", out.ExitCode)
+		}
 	})
 	t.Run("lastState OOMKilled but Job still active is not terminal", func(t *testing.T) {
 		if out, terminal := classifyOutcome(&batchv1.Job{}, crashLoop, now); terminal {
 			t.Fatalf("Job 未终态时不能凭 LastTerminationState 提前判失败: %+v", out)
 		}
 	})
+}
+
+// issue #284 二轮评审：exit=137 fallback 不能覆盖 Pod 级 Evicted 或 Job DeadlineExceeded。
+func TestPodOOMFallbackRespectsEvictedAndJobDeadline(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	for _, containerReason := range []string{"", "Error"} {
+		t.Run("pod Evicted with container exit137 reason="+containerReason, func(t *testing.T) {
+			pod := &corev1.Pod{Status: corev1.PodStatus{
+				Phase: corev1.PodFailed, Reason: "Evicted",
+				ContainerStatuses: []corev1.ContainerStatus{{
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 137, Reason: containerReason, Message: "The node was low on resource: memory.",
+					}},
+				}},
+			}}
+			out, terminal := classifyOutcome(nil, pod, now)
+			if !terminal || OutcomeCode(*out) != CodeExecutorPodError {
+				t.Fatalf("Pod 级 Evicted 不应被 exit137 fallback 归 OOM: terminal=%v out=%+v code=%q", terminal, out, OutcomeCode(*out))
+			}
+			if out.K8sReason != "Evicted" {
+				t.Fatalf("K8sReason=%q want Evicted", out.K8sReason)
+			}
+		})
+		t.Run("Job DeadlineExceeded with pod exit137 reason="+containerReason, func(t *testing.T) {
+			job := &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
+				Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "DeadlineExceeded",
+				Message: "Job was active longer than specified deadline",
+			}}}}
+			pod := &corev1.Pod{Status: corev1.PodStatus{
+				Phase: corev1.PodFailed,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 137, Reason: containerReason,
+					}},
+				}},
+			}}
+			out, terminal := classifyOutcome(job, pod, now)
+			if !terminal || out.Phase != PhaseTimeout || OutcomeCode(*out) != CodeRunnerTimeout {
+				t.Fatalf("Job DeadlineExceeded 不应被 exit137 fallback 归 OOM: terminal=%v out=%+v code=%q", terminal, out, OutcomeCode(*out))
+			}
+			if out.K8sReason == "OOMKilled" {
+				t.Fatalf("DeadlineExceeded 不应标记 OOMKilled: %+v", out)
+			}
+		})
+	}
 }
 
 // issue #256：容器从未启动（节点侧 containerd 故障）→ EXECUTOR_POD_ERROR（可重试），

@@ -241,10 +241,11 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 		podTerminal bool
 		imageDigest string
 	)
-	var podK8sReason string
+	var podK8sReason, podStatusReason string
 	var lastK8sReason, lastMessage string
 	var lastExit *int32
 	if pod != nil {
+		podStatusReason = pod.Status.Reason
 		imageDigest = podImageDigest(pod)
 		facts := podFacts(pod)
 		podK8sReason = facts.terminatedReason
@@ -270,9 +271,32 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 
 	// 2. Pod 已终止：以退出码为准（矛盾时 Pod 更细）。
 	if podTerminal {
+		// Pod 级原因（如 Evicted）优先于容器的空/Error + exit=137 fallback：被节点驱逐时
+		// 容器可能只剩 SIGKILL，不能误报为 cgroup OOM。
+		effectiveReason := podReason
+		if (effectiveReason == "" || effectiveReason == "Error") && podStatusReason != "" {
+			effectiveReason = podStatusReason
+		}
+		// Job 的 DeadlineExceeded 是平台超时，exit=137 fallback 不得把它改写成 OOM；
+		// 显式 container reason=OOMKilled 仍以更细的 Pod 事实为准。
+		jobDeadlineExceeded := false
+		jobDeadlineMsg := ""
+		if job != nil {
+			for _, c := range job.Status.Conditions {
+				if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue && c.Reason == "DeadlineExceeded" {
+					jobDeadlineExceeded, jobDeadlineMsg = true, reasonText(c.Message, c.Reason)
+				}
+			}
+		}
 		out.Phase = phaseFromPod(podExit, podReason)
-		oom := isPodOOMKilled(podReason, podExit)
-		if oom || isPodAbnormalReason(podReason) {
+		oom := isPodOOMKilled(effectiveReason, podExit)
+		if oom && jobDeadlineExceeded && effectiveReason != "OOMKilled" {
+			out.Phase = PhaseTimeout
+			out.Message = CodeRunnerTimeout + ": " + jobDeadlineMsg
+			out.FinishedAt = finished
+			return out, true
+		}
+		if oom || isPodAbnormalReason(effectiveReason) {
 			// Pod 异常终止（Evicted/OOMKilled/…）：平台侧错误码 + K8s 原文原因（附录 D）。
 			out.Phase = PhaseFailed
 			if oom {
@@ -282,11 +306,15 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 				out.K8sReason = "OOMKilled"
 				out.Message = oomKilledMessage(podMessage)
 			} else {
-				out.Message = CodeExecutorPodError + ": " + reasonText(podMessage, podReason)
-				out.K8sReason = podK8sReason
+				out.Message = CodeExecutorPodError + ": " + reasonText(podMessage, effectiveReason)
+				if podK8sReason != "" && podK8sReason != "Error" {
+					out.K8sReason = podK8sReason
+				} else {
+					out.K8sReason = effectiveReason
+				}
 			}
 		} else {
-			out.Message = messageFor(out.Phase, podExit, podReason, podMessage)
+			out.Message = messageFor(out.Phase, podExit, effectiveReason, podMessage)
 		}
 		out.FinishedAt = finished
 		return out, true
@@ -321,6 +349,7 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 				if isPodOOMKilled(reason, exit) {
 					out.Phase = PhaseFailed
 					out.K8sReason = "OOMKilled"
+					out.ExitCode = exit // 从 LastTerminationState 命中 OOM 时回填 137
 					out.Message = oomKilledMessage(detail)
 					out.FinishedAt = finished
 					return out, true
@@ -331,6 +360,9 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 				}
 				if code == CodeExecutorPodError && isPodAbnormalReason(reason) {
 					out.K8sReason = reason
+					if out.ExitCode == nil {
+						out.ExitCode = exit
+					}
 				}
 				out.Message = code + ": " + reasonText(c.Message, c.Reason)
 				return out, true

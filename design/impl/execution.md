@@ -223,7 +223,7 @@ PVC 不存在、挂载失败等是 **Job 创建后的运行期事实**。执行�
 | Job `Failed=True`，`reason=BackoffLimitExceeded` | `failed` | 按 Pod 终止原因归类 |
 | Pod `Succeeded`，`exitCode==0` | `succeeded` | — |
 | Pod `Failed`，`terminated.exitCode != 0`（runner 自身失败） | `failed` | `RUNNER_NONZERO_EXIT` |
-| 运行中 OOM：`terminated.reason == OOMKilled && exitCode == 137`，或 `exitCode == 137 && reason ∈ {"", "Error"}`；也读取 `LastTerminationState.Terminated`（Container Waiting/CrashLoopBackOff 而 Job 已失败时取上一次终止原因，仅 Job 终态时归因） | `failed` | `EXECUTOR_OOM_KILLED`（可重试）+ `detail.k8s_reason=OOMKilled`，message 提示调大 `resources.memory`（issue #284）；**优先于退出码**，不落 `RUNNER_NONZERO_EXIT` |
+| 运行中 OOM：`terminated.reason == OOMKilled && exitCode == 137`，或 `exitCode == 137 && reason ∈ {"", "Error"}` 且非 Pod 级 `Evicted`/其它节点异常、非 Job `DeadlineExceeded`；也读取 `LastTerminationState.Terminated`（Container Waiting/CrashLoopBackOff 而 Job 已失败时取上一次终止原因，仅 Job 终态时归因，并回填 `exit_code=137`） | `failed` | `EXECUTOR_OOM_KILLED`（可重试）+ `detail.k8s_reason=OOMKilled`，message 提示调大 `resources.memory`（issue #284）；**优先于退出码**，不落 `RUNNER_NONZERO_EXIT`；Pod 级 Evicted 仍归 `EXECUTOR_POD_ERROR`，Job DeadlineExceeded 仍归 `RUNNER_TIMEOUT`/timeout 相位 |
 | `terminated.reason ∈ {Evicted, StartError, CreateContainerError, RunContainerError, NodeShutdown, …}`（平台/节点侧异常终止，含**容器从未启动**），以及 `reason=OOMKilled` 但 `exitCode != 137` | `failed` | `EXECUTOR_POD_ERROR`（可重试）+ `detail.k8s_reason`；**优先于退出码**——`StartError` 的 exit 128、`Evicted` 的 137 都不得落 `RUNNER_NONZERO_EXIT`（会把节点故障引去查 runner，#259）；启动期 runtime 故障不误归 OOM |
 | `waiting.reason ∈ {ErrImagePull, ImagePullBackOff, InvalidImageName, ErrImageNeverPull}` | `failed` | `IMAGE_PULL_FAILED` |
 | `PodScheduled=False/Unschedulable` 且 message 含 `volume`/`mount`/`FailedMount` | `failed` | `MOUNT_UNAVAILABLE` |
