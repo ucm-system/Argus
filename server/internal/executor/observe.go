@@ -409,15 +409,18 @@ func jobTerminal(job *batchv1.Job) bool {
 // 黑名单式排除正常/未启动阶段原因：K8s well-known 的 NodeLost / Shutdown / Terminated
 // 以及版本新增的节点/准入异常（非明确良性值）都必须归 EXECUTOR_POD_ERROR 并保留
 // K8sReason，否则 exit=137 fallback 会在编排层把它们误改写成 OOM（#284 三轮评审）。
-// 注意：**Unschedulable 不在此列**（ARCHITECTURE §6.9 / 附录 D：仍留排队态，不许判失败）。
+// 注意：**Unschedulable / SchedulingGated 是良性排队原因，不在此列**（ARCHITECTURE §6.9 /
+// 附录 D：仍留排队态，不许判失败）；Pod 级 **Unknown** 不是良性——Kubernetes PodUnknown
+// 表示无法获取 Pod 状态（通常节点通信失败），必须归异常。
 func isPodAbnormalReason(reason string) bool {
 	switch reason {
-	case "", "Running", "Succeeded", "Completed", "Pending", "ContainerCreating", "PodInitializing", "Unknown", "Error":
+	case "", "Running", "Succeeded", "Completed", "Pending", "ContainerCreating", "PodInitializing",
+		"Error", "Unschedulable", "SchedulingGated":
 		return false
 	default:
 		// Evicted/OOMKilled/NodeShutdown/NodeAffinity/UnexpectedAdmissionError/
 		// ContainerStatusUnknown/DeadlineExceeded/Preempted/StartError/
-		// CreateContainerError/RunContainerError/NodeLost/Shutdown/Terminated 等。
+		// CreateContainerError/RunContainerError/NodeLost/Shutdown/Terminated/Unknown 等。
 		return true
 	}
 }

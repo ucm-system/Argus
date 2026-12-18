@@ -103,6 +103,15 @@ func TestFailureFromOutcomeCodes(t *testing.T) {
 			wantCode: domain.CodeExecutorPodError, wantRetry: true, wantReason: "Shutdown", wantExit: 137,
 		},
 		{
+			// Pod 级 Unknown 表示无法获取 Pod 状态（通常节点通信失败），不是 OOM。
+			name: "Unknown + exit137 → EXECUTOR_POD_ERROR（未知 Pod 状态不落 OOM）",
+			out: ports.JobOutcome{
+				Phase: "failed", ExitCode: ec(137), K8sReason: "Unknown",
+				Message: "RUNNER_NONZERO_EXIT: exit 137",
+			},
+			wantCode: domain.CodeExecutorPodError, wantRetry: true, wantReason: "Unknown", wantExit: 137,
+		},
+		{
 			// Pod 异常但没有退出码（旧行为已对，锁住别回退）。
 			name: "K8sReason 无退出码 → EXECUTOR_POD_ERROR",
 			out: ports.JobOutcome{

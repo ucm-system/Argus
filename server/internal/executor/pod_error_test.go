@@ -228,6 +228,8 @@ func TestPodOOMFallbackRespectsPodLevelNodeAndShutdown(t *testing.T) {
 		{"Shutdown", ""},
 		{"Terminated", ""},
 		{"Terminated", "Error"},
+		{"Unknown", ""},
+		{"Unknown", "Error"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.podReason+"/"+tc.containerReason, func(t *testing.T) {
@@ -250,6 +252,29 @@ func TestPodOOMFallbackRespectsPodLevelNodeAndShutdown(t *testing.T) {
 				t.Fatalf("phase=%q want failed", out.Phase)
 			}
 		})
+	}
+}
+
+// issue #284 四轮评审：Pod 级 Unknown（无法获取 Pod 状态/节点通信失败）必须归异常；
+// Unschedulable / SchedulingGated 是良性排队原因，不能归异常（否则会被误判失败）。
+func TestIsPodAbnormalReasonClassification(t *testing.T) {
+	for _, reason := range []string{
+		"Evicted", "OOMKilled", "NodeShutdown", "NodeAffinity", "UnexpectedAdmissionError",
+		"ContainerStatusUnknown", "DeadlineExceeded", "Preempted", "StartError",
+		"CreateContainerError", "RunContainerError", "NodeLost", "Shutdown", "Terminated",
+		"Unknown", "NodeNotReady", "SomeFutureNodeReason",
+	} {
+		if !isPodAbnormalReason(reason) {
+			t.Errorf("isPodAbnormalReason(%q) = false, want true", reason)
+		}
+	}
+	for _, reason := range []string{
+		"", "Running", "Succeeded", "Completed", "Pending", "ContainerCreating",
+		"PodInitializing", "Error", "Unschedulable", "SchedulingGated",
+	} {
+		if isPodAbnormalReason(reason) {
+			t.Errorf("isPodAbnormalReason(%q) = true, want false（良性/非终止原因）", reason)
+		}
 	}
 }
 
