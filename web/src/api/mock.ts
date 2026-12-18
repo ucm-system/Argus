@@ -1824,10 +1824,15 @@ function filterTasks(query: TaskListQuery): TaskDetail[] {
   const statuses = query.status?.split(',').filter(Boolean) ?? []
   const submitters = query.submitter?.split(',').filter(Boolean) ?? []
   const runnerNames = query.runner?.split(',').filter(Boolean) ?? []
+  const keyword = query.q?.trim().toLowerCase() ?? ''
 
   return Object.values(state.tasks)
     .filter((t) => (statuses.length === 0 ? true : statuses.includes(t.status)))
     .filter((t) => (submitters.length === 0 ? true : submitters.includes(t.submitted_by)))
+    .filter((t) =>
+      !keyword ||
+      [t.id, t.name, t.submitted_by].some((value) => value.toLowerCase().includes(keyword)),
+    )
     // Runner 过滤：服务端按 runner 执行记录的 runner_name 筛 Task
     .filter((t) =>
       runnerNames.length === 0
