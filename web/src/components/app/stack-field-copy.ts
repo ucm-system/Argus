@@ -87,7 +87,7 @@ export const TOP_FIELD_COPY: Record<string, StackFieldCopy> = {
   },
   queue: {
     label: 'Volcano 队列',
-    hint: 'Pod 提交到哪个 Volcano 队列。队列不存在的话 Pod 会一直 Pending。\n\n例：`genet-exclusive`',
+    hint: 'Pod 提交到哪个 Volcano 队列。Genet 按独占池改写这个键，values 里一般不用写。',
     placeholder: 'genet-exclusive',
   },
   podDefaults: {
@@ -121,17 +121,6 @@ export const SERVING_PODS_OPTIONS = ['allPods', 'leaderOnly'] as const
 export const SERVING_PODS_LABELS: Record<string, string> = {
   allPods: '全部 Pod',
   leaderOnly: '仅主 Pod（leader）',
-}
-
-/** 资源键的友好名（与 YAML 键并排显示；没列出的直接用键名）。 */
-export const RESOURCE_KEY_LABELS: Record<string, string> = {
-  cpu: 'CPU',
-  memory: '内存',
-  'ephemeral-storage': '临时存储',
-  'huawei.com/Ascend910': '华为 NPU',
-  'nvidia.com/gpu': 'NVIDIA GPU',
-  'hugepages-2Mi': '2Mi 大页',
-  'hugepages-1Gi': '1Gi 大页',
 }
 
 /** 资源数量的填写提示（按资源键；没列出的用通用提示）。 */

@@ -1,0 +1,449 @@
+import { useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
+import { Input, Select } from '@/components/ui/input'
+import { StackCheck, StackChecks, StackField, StackGrid } from '@/components/app/stack-form'
+import type { StackRole, YamlChange, YamlPath } from '@/lib/yaml-doc'
+
+/**
+ * 角色的存储挂载（`roles[].storage`）：每个挂载是「卷名 + 容器内路径 + 一种卷来源」。
+ *
+ * 覆盖 7 种卷来源的常用字段；来源里不认识的参数原样保留，不认识的来源整条留给「其他字段」的字段树。
+ * 提交仍是往同一份原文上打 `YamlChange`：只写变化的键，没动过的键（及其注释）不受影响。
+ */
+
+interface SourceField {
+  key: string
+  required?: boolean
+  placeholder?: string
+}
+
+/** 卷来源 → 字段（字段名就是 YAML 键；`csi.x` 表示 `csi` 下的 `x`） */
+const SOURCES: Record<string, SourceField[]> = {
+  emptyDir: [
+    { key: 'medium', placeholder: 'Memory' },
+    { key: 'sizeLimit', placeholder: '32Gi' },
+  ],
+  hostPath: [
+    { key: 'path', required: true, placeholder: '/data/models' },
+    { key: 'type', placeholder: 'Directory' },
+  ],
+  nfs: [
+    { key: 'server', required: true, placeholder: '192.168.3.6' },
+    { key: 'path', required: true, placeholder: '/public_model' },
+  ],
+  persistentVolumeClaim: [{ key: 'claimName', required: true, placeholder: 'model-weights' }],
+  dynamicPVC: [
+    { key: 'storageClass', placeholder: '留空用集群默认' },
+    { key: 'pvcStorage', required: true, placeholder: '10Ti' },
+    { key: 'pvcAccessMode' },
+  ],
+  staticPVC: [
+    { key: 'pvcStorage', required: true, placeholder: '1Ti' },
+    { key: 'storageClass' },
+    { key: 'csi.driver', required: true },
+    { key: 'csi.volumeHandle', required: true },
+    { key: 'pvcAccessMode' },
+    { key: 'reclaimPolicy', placeholder: 'Retain' },
+  ],
+  csi: [
+    { key: 'driver', required: true },
+    { key: 'fsType', placeholder: 'ext4' },
+  ],
+}
+
+const ACCESS_MODES = ['ReadWriteOnce', 'ReadOnlyMany', 'ReadWriteMany', 'ReadWriteOncePod'] as const
+const ACCESS_MODE_SHORT: Record<string, string> = {
+  ReadWriteOnce: 'RWO',
+  ReadOnlyMany: 'ROX',
+  ReadWriteMany: 'RWX',
+  ReadWriteOncePod: 'RWOP',
+}
+
+type Mount = Record<string, unknown>
+type Scope = 'whole' | 'subPath' | 'subPathExpr'
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 挂载用的卷来源（第一个认识的来源键）；都不认识返回 undefined。 */
+function sourceOf(mount: Mount): string | undefined {
+  return Object.keys(SOURCES).find((key) => Object.prototype.hasOwnProperty.call(mount, key))
+}
+
+function canEdit(mount: Mount): boolean {
+  const type = sourceOf(mount)
+  return type !== undefined && isPlainObject(mount[type])
+}
+
+/** 列表里的一行来源摘要：`nfs · 192.168.3.6:/public_model`、`dynamicPVC · a800 · 10Ti · RWX`。 */
+function sourceSummary(mount: Mount): string {
+  const type = sourceOf(mount)
+  if (!type || !isPlainObject(mount[type])) return '不认识的来源，到「Pod 设置 → 其他字段」修改'
+  const spec = mount[type] as Record<string, unknown>
+  const text = (key: string): string | undefined => {
+    const value = spec[key]
+    return value === undefined || value === null || value === '' ? undefined : String(value)
+  }
+  if (type === 'nfs') return ['nfs', [text('server'), text('path')].filter(Boolean).join(':')].filter(Boolean).join(' · ')
+  if (type === 'persistentVolumeClaim') return ['persistentVolumeClaim', text('claimName')].filter(Boolean).join(' · ')
+  const modes = Array.isArray(spec['pvcAccessMode']) ? (spec['pvcAccessMode'] as unknown[]).map(String) : []
+  return [
+    type,
+    type === 'staticPVC' ? (isPlainObject(spec['csi']) ? String(spec['csi']['volumeHandle'] ?? '') || undefined : undefined) : text('path') ?? text('driver'),
+    text('storageClass'),
+    text('medium'),
+    text('pvcStorage') ?? text('sizeLimit'),
+    modes.map((mode) => ACCESS_MODE_SHORT[mode] ?? mode).join(' '),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** 只写变化的键（没动过的键与注释原样保留）。 */
+function diffObject(path: YamlPath, before: Mount, after: Mount): YamlChange[] {
+  const changes: YamlChange[] = []
+  for (const key of Object.keys(after)) {
+    const next = after[key]
+    const prev = before[key]
+    if (isPlainObject(next) && isPlainObject(prev)) {
+      changes.push(...diffObject([...path, key], prev, next))
+      continue
+    }
+    if (JSON.stringify(next) !== JSON.stringify(prev)) changes.push({ path: [...path, key], value: next })
+  }
+  for (const key of Object.keys(before)) {
+    if (!(key in after)) changes.push({ path: [...path, key], value: undefined })
+  }
+  return changes
+}
+
+const DNS_NAME = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
+
+interface Draft {
+  name: string
+  mountPath: string
+  type: string
+  fields: Record<string, string | string[]>
+  scope: Scope
+  subPath: string
+  subPathExpr: string
+  readOnly: boolean
+  /** 来源里不认识的参数：原样带回 */
+  extra: Mount
+}
+
+function draftFrom(mount: Mount, type: string): Draft {
+  const spec = isPlainObject(mount[type]) ? (mount[type] as Mount) : {}
+  const fields: Draft['fields'] = {}
+  const extra: Mount = { ...spec }
+  for (const field of SOURCES[type] ?? []) {
+    const [outer = field.key, inner] = field.key.split('.')
+    const value = inner ? (isPlainObject(spec[outer]) ? spec[outer][inner] : undefined) : spec[outer]
+    if (inner && isPlainObject(extra[outer])) {
+      const rest = { ...(extra[outer] as Mount) }
+      delete rest[inner]
+      if (Object.keys(rest).length === 0) delete extra[outer]
+      else extra[outer] = rest
+    } else if (!inner) {
+      delete extra[outer]
+    }
+    fields[field.key] = Array.isArray(value) ? value.map(String) : value === undefined || value === null ? '' : String(value)
+  }
+  return {
+    name: typeof mount['name'] === 'string' ? mount['name'] : '',
+    mountPath: typeof mount['mountPath'] === 'string' ? mount['mountPath'] : '',
+    type,
+    fields,
+    scope: mount['subPathExpr'] !== undefined ? 'subPathExpr' : mount['subPath'] !== undefined ? 'subPath' : 'whole',
+    subPath: typeof mount['subPath'] === 'string' ? mount['subPath'] : '',
+    subPathExpr: typeof mount['subPathExpr'] === 'string' ? mount['subPathExpr'] : '',
+    readOnly: mount['readOnly'] === true,
+    extra,
+  }
+}
+
+export function StackRoleStorage({
+  role,
+  rolePath,
+  commit,
+  testId,
+}: {
+  role: StackRole
+  rolePath: (key: string) => YamlPath
+  commit: (changes: YamlChange[]) => void
+  testId: string
+}) {
+  const [editing, setEditing] = useState<number | 'new' | null>(null)
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [error, setError] = useState('')
+
+  const storage = role['storage']
+  const inherited = storage === undefined
+  const entries: Mount[] | null = Array.isArray(storage) && storage.every(isPlainObject) ? (storage as Mount[]) : null
+  const path = rolePath('storage')
+
+  const list = entries ?? []
+  const pos = typeof editing === 'number' ? editing : list.length
+  const original = list[pos] ?? {}
+
+  const open = (target: number | 'new') => {
+    const base = target === 'new' ? {} : (list[target] ?? {})
+    setDraft(draftFrom(base, sourceOf(base) ?? 'emptyDir'))
+    setError('')
+    setEditing(target)
+  }
+  const close = () => {
+    setEditing(null)
+    setDraft(null)
+    setError('')
+  }
+  const patch = (next: Partial<Draft>) => setDraft((prev) => (prev ? { ...prev, ...next } : prev))
+
+  const save = (mount: Mount) => {
+    if (list.some((item, i) => i !== pos && (item['name'] === mount['name'] || item['mountPath'] === mount['mountPath']))) {
+      setError('当前角色已有同名卷或相同的 mountPath。')
+      return
+    }
+    const changes = editing === 'new' ? [{ path: [...path, list.length], value: mount }] : diffObject([...path, pos], original, mount)
+    if (changes.length > 0) commit(changes)
+    close()
+  }
+
+  const apply = () => {
+    if (!draft) return
+    const name = draft.name.trim()
+    const mountPath = draft.mountPath.trim()
+    if (!DNS_NAME.test(name) || name.length > 63) {
+      setError('name 须为不超过 63 个字符的小写字母、数字或 -。')
+      return
+    }
+    if (!mountPath.startsWith('/') || mountPath.split('/').includes('..')) {
+      setError('mountPath 须为绝对路径。')
+      return
+    }
+    const spec: Mount = { ...draft.extra }
+    for (const field of SOURCES[draft.type] ?? []) {
+      const value = draft.fields[field.key]
+      const [outer = field.key, inner] = field.key.split('.')
+      if (field.key === 'pvcAccessMode') {
+        const modes = Array.isArray(value) ? value : value ? [value] : []
+        if (modes.length > 0) spec[outer] = modes
+        continue
+      }
+      const text = String(value ?? '').trim()
+      if (!text) {
+        if (field.required) {
+          setError(`请填写 ${field.key}。`)
+          return
+        }
+        continue
+      }
+      if (inner) spec[outer] = { ...(isPlainObject(spec[outer]) ? spec[outer] : {}), [inner]: text }
+      else spec[outer] = text
+    }
+    if (draft.scope !== 'whole' && !draft[draft.scope].trim()) {
+      setError(`请填写 ${draft.scope}，或选择挂载整个卷。`)
+      return
+    }
+
+    const mount: Mount = { ...original, name, mountPath }
+    for (const key of Object.keys(SOURCES)) delete mount[key]
+    mount[draft.type] = spec
+    delete mount['subPath']
+    delete mount['subPathExpr']
+    if (draft.scope !== 'whole') mount[draft.scope] = draft[draft.scope].trim()
+    if (draft.readOnly) mount['readOnly'] = true
+    else delete mount['readOnly']
+    save(mount)
+  }
+
+  if (!inherited && entries === null) {
+    return (
+      <p className="text-xs text-fg-3" data-testid={`${testId}-storage-invalid`}>
+        storage 不是「挂载列表」，到「Pod 设置 → 其他字段」修改。
+      </p>
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-2" data-testid={`${testId}-storage`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-xs text-fg-3">
+          {inherited ? '未声明：沿用默认挂载。' : list.length === 0 ? '空列表：不挂载业务卷。' : `已声明 ${list.length} 个挂载。`}
+        </p>
+        <Button size="sm" variant="ghost" className="ml-auto" data-testid={`${testId}-storage-add`} onClick={() => open('new')}>
+          添加挂载
+        </Button>
+        {inherited ? (
+          <Button size="sm" variant="ghost" onClick={() => commit([{ path, value: [] }])}>
+            不挂载业务卷
+          </Button>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={() => commit([{ path, value: undefined }])}>
+            恢复继承
+          </Button>
+        )}
+      </div>
+      {inherited ? <p className="text-2xs text-fg-3">声明后会替换默认挂载，只保留这里列出的卷。</p> : null}
+
+      {list.length > 0 ? (
+        <ul className="flex flex-col divide-y divide-line-soft">
+          {list.map((mount, i) => {
+            const name = String(mount['name'] ?? '')
+            return (
+              <li key={`${name}-${i}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                <code className="font-mono text-xs text-fg">{name || '—'}</code>
+                <code className="font-mono text-xs text-fg-2">{String(mount['mountPath'] ?? '—')}</code>
+                <span className="min-w-0 flex-1 truncate text-xs text-fg-3" title={sourceSummary(mount)}>
+                  {sourceSummary(mount)}
+                </span>
+                {canEdit(mount) ? (
+                  <Button size="sm" variant="ghost" aria-label={`编辑挂载 ${name}`} onClick={() => open(i)}>
+                    编辑
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`移除挂载 ${name}`}
+                  onClick={() => commit([{ path: [...path, i], value: undefined }])}
+                >
+                  移除
+                </Button>
+              </li>
+            )
+          })}
+        </ul>
+      ) : null}
+
+      {draft ? (
+        <Dialog
+          open
+          onClose={close}
+          title={editing === 'new' ? '添加挂载' : `编辑挂载 ${String(original['name'] ?? '')}`}
+          size="md"
+          initialFocus="field"
+          footer={
+            <>
+              <Button size="sm" variant="ghost" onClick={close}>
+                取消
+              </Button>
+              <Button size="sm" variant="primary" data-testid={`${testId}-storage-save`} onClick={apply}>
+                保存
+              </Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <StackGrid>
+              <StackField label="name" required>
+                <Input
+                  aria-label="挂载 name"
+                  placeholder="models"
+                  value={draft.name}
+                  onChange={(event) => patch({ name: event.target.value })}
+                />
+              </StackField>
+              <StackField label="mountPath" required>
+                <Input
+                  aria-label="挂载 mountPath"
+                  placeholder="/mnt/model"
+                  value={draft.mountPath}
+                  onChange={(event) => patch({ mountPath: event.target.value })}
+                />
+              </StackField>
+            </StackGrid>
+
+            <StackField label="卷来源">
+              <Select
+                aria-label="卷来源"
+                value={draft.type}
+                onChange={(event) => {
+                  // 换来源：旧来源的参数不带过来
+                  patch({ type: event.target.value, fields: {}, extra: {} })
+                }}
+              >
+                {Object.keys(SOURCES).map((key) => (
+                  <option key={key} value={key}>{key}</option>
+                ))}
+              </Select>
+            </StackField>
+
+            <StackGrid>
+              {(SOURCES[draft.type] ?? []).map((field) =>
+                field.key === 'pvcAccessMode' ? (
+                  <StackField key={field.key} group label={field.key} className="@md:col-span-2">
+                    <StackChecks>
+                      {ACCESS_MODES.map((mode) => {
+                        const selected = Array.isArray(draft.fields[field.key]) ? (draft.fields[field.key] as string[]) : []
+                        return (
+                          <StackCheck
+                            key={mode}
+                            checked={selected.includes(mode)}
+                            onChange={(checked) =>
+                              patch({
+                                fields: {
+                                  ...draft.fields,
+                                  [field.key]: checked ? [...selected, mode] : selected.filter((item) => item !== mode),
+                                },
+                              })
+                            }
+                          >
+                            {mode}
+                          </StackCheck>
+                        )
+                      })}
+                    </StackChecks>
+                  </StackField>
+                ) : (
+                  <StackField key={field.key} label={field.key} required={field.required}>
+                    <Input
+                      aria-label={`${draft.type} ${field.key}`}
+                      placeholder={field.placeholder}
+                      value={String(draft.fields[field.key] ?? '')}
+                      onChange={(event) => patch({ fields: { ...draft.fields, [field.key]: event.target.value } })}
+                    />
+                  </StackField>
+                ),
+              )}
+            </StackGrid>
+
+            <StackGrid>
+              <StackField label="挂载内容">
+                <Select aria-label="挂载内容" value={draft.scope} onChange={(event) => patch({ scope: event.target.value as Scope })}>
+                  <option value="whole">整个卷</option>
+                  <option value="subPath">subPath</option>
+                  <option value="subPathExpr">subPathExpr</option>
+                </Select>
+              </StackField>
+              {draft.scope !== 'whole' ? (
+                <StackField label={draft.scope} required>
+                  <Input
+                    aria-label={`挂载 ${draft.scope}`}
+                    placeholder={draft.scope === 'subPath' ? 'models/qwen' : 'logs/$(POD_NAME)'}
+                    value={draft[draft.scope]}
+                    onChange={(event) =>
+                      draft.scope === 'subPath' ? patch({ subPath: event.target.value }) : patch({ subPathExpr: event.target.value })
+                    }
+                  />
+                </StackField>
+              ) : null}
+            </StackGrid>
+
+            <StackCheck checked={draft.readOnly} onChange={(checked) => patch({ readOnly: checked })}>
+              readOnly
+            </StackCheck>
+
+            {error ? (
+              <p role="alert" className="text-xs text-danger-text">
+                {error}
+              </p>
+            ) : null}
+          </div>
+        </Dialog>
+      ) : null}
+    </div>
+  )
+}

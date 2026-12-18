@@ -78,6 +78,7 @@ export function exampleText(value: unknown): string | undefined {
 export const ROLE_FILL_KEYS = ['image', 'replicas', 'podsPerInstance', 'launch', 'http', 'resources', 'script', 'files'] as const
 
 /** 提交前提示（非拦截）：镜像 runner 自己的 values 预检与 Genet 硬约束。 */
+/** 不含 `environment.queue`：Genet 按独占池改写它，values 里不写也不会 Pending。 */
 /** 提示指向哪一屏：点击提示后跳过去。 */
 export type StackHintTarget = 'roles' | 'topology' | 'runtime' | 'files' | 'resources' | 'pod'
 
@@ -104,8 +105,6 @@ export function stackHints(view: StackView): StackHint[] {
   const roleNames = view.roles.map((role) => role.name)
   const service = asObject(view.values['service'])
   const serviceRole = typeof service['role'] === 'string' ? (service['role'] as string) : ''
-  const environment = asObject(view.values['environment'])
-  const queue = typeof environment['queue'] === 'string' ? (environment['queue'] as string) : ''
 
   if (view.roles.length === 0) {
     hints.push({
@@ -139,15 +138,6 @@ export function stackHints(view: StackView): StackHint[] {
       field: 'add-port-input',
       text: '没有任何角色声明 http.ports；至少给一个角色配置端口',
       detail: 'runner 预检会直接拒绝（hostNetwork 下端口就是节点端口）',
-    })
-  }
-  if (!queue) {
-    hints.push({
-      scope: 'environment',
-      target: 'topology',
-      field: 'queue',
-      text: '缺 environment.queue；不填 Pod 会一直 Pending',
-      detail: 'Volcano 队列不存在时 Pod 会永久 Pending',
     })
   }
   for (const role of view.roles) {

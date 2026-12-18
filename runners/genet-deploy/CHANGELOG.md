@@ -10,6 +10,13 @@
 - 测试：stub Genet 新增 `--queue-services-fail-after`、`--queue-services-empty-after`、`--pod-restarts`；新增 S47–S54 覆盖 queued 超阈值不触发、running 后超阈值收口、接口 500/item 消失保留锚点、旧 Genet/无 item 不启动、阈值内成功、0/off 关闭、总窗口优先。
 - 内容发生变化，`version` 与 `image` tag 同步从 1.0.22 升到 1.0.23；新镜像需由下一次 Runner 发布流水线构建（本次未发布）。
 
+## 1.0.24（2026-12-18）
+
+- `runner.yaml` 的 `placeholder` 换成 PD 分离模板（prefill + decode + proxy，A2 双机 16 卡，UCM）：三个角色各自的 `storage`（emptyDir / NFS / dynamicPVC）、local-dp 多端口与脚本原样保留，注释精简到 4 行。
+- `description` 里 `environment.queue` 一句改为「由 Genet 按独占池注入，values 里不用写」（Genet 按独占池改写 `environment.queue`，见其 `stack_placement.go`）。
+- 行为零变化：values 仍是原文透传，预检仍为 warn-only。
+- 内容发生变化，`version` 与 `image` tag 同步从 1.0.23 升到 1.0.24；新镜像需由下一次 Runner 发布流水线构建。
+
 ## 1.0.22（2026-12-16）
 
 - 修复 Genet 403 一律报成 `genet_auth_failed`/“检查 API Key”的问题（issue #377）：现在只有 401 以及响应体明确指向 API Key/令牌/凭据的 403 才算认证失败（`genet_auth_failed`，退出码 2，下一步检查 API Key）。

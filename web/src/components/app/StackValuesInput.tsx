@@ -173,7 +173,7 @@ export function StackValuesInput({
           <p className={cn('text-xs font-medium', warned ? 'text-warn-text' : 'text-success-text')}>
             {warned ? `提交前提示：${hints.length} 条` : '没有提交前提示'}
           </p>
-          <span className="text-2xs text-fg-3">{warned ? '不拦截提交，点一条跳到对应位置' : '不拦截提交'}</span>
+          <span className="text-2xs text-fg-3">不拦截提交</span>
           <div className="ml-auto flex items-center gap-1">
             {hasGuide ? (
               <Button
@@ -223,7 +223,6 @@ export function StackValuesInput({
             hidden={!guideOpen}
             className="max-h-80 overflow-auto border-t border-line-soft pt-2"
           >
-            <p className="mb-1 text-2xs text-fg-3">填写要点（来自该 Runner 的说明）</p>
             <MarkdownView compact source={runnerDescription ?? ''} />
           </div>
         ) : null}
@@ -247,7 +246,7 @@ export function StackValuesInput({
         {/* 方案导航：方案关系 + 角色列表；窄容器是一行 tab，宽容器是左侧栏 */}
         <nav
           aria-label="方案导航"
-          className="flex flex-wrap items-center gap-1.5 rounded-lg bg-surface p-2 ring-1 ring-inset ring-line-soft @2xl:w-40 @2xl:shrink-0 @2xl:flex-col @2xl:items-stretch @2xl:sticky @2xl:top-2"
+          className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg bg-surface p-2 ring-1 ring-inset ring-line-soft @2xl:w-40 @2xl:shrink-0 @2xl:flex-col @2xl:items-stretch @2xl:sticky @2xl:top-2"
         >
           <button
             type="button"
@@ -268,7 +267,7 @@ export function StackValuesInput({
             角色
             <ParamHelp
               name="选择角色"
-              text="一个角色是一组做同一件事的 Pod，例如读取输入或生成回答。选中名称，右边就会显示它的配置。添加角色时可以自己取名。"
+              text="一个角色是一组同配置的 Pod。"
             />
           </span>
           {current.roles.map((item, i) => {
@@ -280,7 +279,7 @@ export function StackValuesInput({
                 aria-pressed={active}
                 data-testid={`${testId}-roles-role-${i}`}
                 className={cn(
-                  'flex min-w-0 flex-col items-start gap-0.5 rounded-md border px-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                  'flex max-w-full min-w-0 flex-col items-start gap-0.5 overflow-hidden rounded-md border px-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @2xl:w-full',
                   active ? 'border-transparent bg-primary-chip text-primary-text' : 'border-line text-fg-2 hover:bg-line-soft',
                 )}
                 onClick={() => {
@@ -288,11 +287,11 @@ export function StackValuesInput({
                   setView('roles')
                 }}
               >
-                <span className="flex max-w-full items-center gap-1.5">
+                <span className="flex max-w-full items-center gap-1.5 @2xl:w-full">
                   <StackStatusDot tone={hints.some((hint) => hint.role === item.name) ? 'warn' : 'ok'} />
                   <span className="truncate font-mono text-xs">{item.name}</span>
                 </span>
-                <span className={cn('max-w-full truncate text-2xs', active ? 'text-primary-text/80' : 'text-fg-3')}>
+                <span className={cn('max-w-full truncate text-2xs @2xl:w-full', active ? 'text-primary-text/80' : 'text-fg-3')}>
                   {roleSummary(item)}
                 </span>
               </button>
@@ -372,8 +371,7 @@ export function StackValuesInput({
             />
           ) : current.roles.length === 0 ? (
             <div className="flex flex-col items-start gap-2 py-6">
-              <p className="text-sm text-fg-2">当前方案还没有角色</p>
-              <p className="text-xs text-fg-3">一个角色是一组做同一件事的 Pod，例如读取输入或生成回答。</p>
+              <p className="text-sm text-fg-2">还没有角色</p>
               <Button
                 size="sm"
                 variant="secondary"

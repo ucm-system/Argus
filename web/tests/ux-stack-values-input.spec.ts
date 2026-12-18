@@ -49,14 +49,14 @@ async function box(locator: Locator) {
   return b!
 }
 
-/** 切到角色面板的某个页签：宽面板用页签，窄面板用「正在编辑哪一项？」下拉。 */
+/** 切到角色面板的某个页签：宽面板用页签，窄面板用「切换页签」下拉。 */
 async function openRoleTab(page: Page, name: string, value: string): Promise<void> {
   const tab = page.getByRole('tab', { name })
   if (await tab.isVisible()) {
     await tab.click()
     return
   }
-  await page.getByLabel('正在编辑哪一项？', { exact: true }).selectOption(value)
+  await page.getByLabel('切换页签', { exact: true }).selectOption(value)
 }
 
 const MULTI_ROLE = `environment:
@@ -238,7 +238,7 @@ test('按示例补全角色：只补没填的字段', async ({ page }) => {
   await expect(raw).toHaveValue(/name: engine/)
 })
 
-test('提交前提示：缺 service.role / 缺端口 / 缺队列时提醒，但不拦截提交', async ({ page }) => {
+test('提交前提示：缺 service.role / 缺端口时提醒，但不拦截提交', async ({ page }) => {
   await openSubmit(page)
   await fillDeployYaml(page, 'roles:\n  - name: engine\n')
   await page.getByTestId('deploy-input-mode').getByRole('button', { name: '结构化' }).click()
@@ -246,7 +246,6 @@ test('提交前提示：缺 service.role / 缺端口 / 缺队列时提醒，但�
   const hints = page.getByTestId('stack-values-input-hints')
   await expect(hints).toContainText('service.role')
   await expect(hints).toContainText('http.ports')
-  await expect(hints).toContainText('environment.queue')
   await expect(page.getByTestId('submit-task')).toBeEnabled()
 })
 
@@ -446,9 +445,9 @@ test('窄屏 390：不横向溢出、控件不出框、按钮可辨认，资源�
     }
   }
 
-  // 窄面板：页签换成「正在编辑哪一项？」下拉
+  // 窄面板：页签换成「切换页签」下拉
   await expect(page.getByRole('tab', { name: '计算资源' })).toBeHidden()
-  await page.getByLabel('正在编辑哪一项？', { exact: true }).selectOption('resources')
+  await page.getByLabel('切换页签', { exact: true }).selectOption('resources')
   await expectFits()
 
   // 资源行：键在上，申请量 / 上限 在下一行并排
@@ -704,7 +703,7 @@ test('空白方案：提示还没有角色，「添加第一个角色」后进�
   await openSubmit(page)
   await toStructured(page, 'service:\n  role: engine\n')
 
-  await expect(page.getByTestId('stack-values-input')).toContainText('当前方案还没有角色')
+  await expect(page.getByTestId('stack-values-input')).toContainText('还没有角色')
   await page.getByRole('button', { name: '添加第一个角色' }).click()
   await page.getByTestId('stack-values-input-roles-new-role-name').fill('engine')
   await page.getByTestId('stack-values-input-roles-new-role-name').press('Enter')
@@ -755,4 +754,141 @@ test('资源键候选：点一下就展开，选中候选后回填（与站内�
   await listbox.getByRole('option', { name: 'huawei.com/Ascend910' }).click()
   await expect(key).toHaveValue('huawei.com/Ascend910')
   await expect(listbox).toHaveCount(0)
+})
+
+const WITH_STORAGE = `roles:
+  - name: engine
+    image: registry.example.com/a/b:v1
+    http:
+      ports: [8000]
+    storage:
+      - name: shm
+        mountPath: /dev/shm
+        emptyDir: {medium: Memory, sizeLimit: 32Gi}
+      - name: models
+        mountPath: /mnt/model
+        nfs: {server: 192.168.3.6, path: /public_model}
+      # 注释保留
+      - name: ucm-cache
+        mountPath: /mnt/ucm-cache
+        dynamicPVC:
+          storageClass: a800
+          pvcAccessMode: [ReadWriteMany]
+          pvcStorage: 10Ti
+service:
+  role: engine
+`
+
+test('存储挂载：列表显示卷名 / 路径 / 来源；添加、编辑、移除只写变化的键', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, WITH_STORAGE)
+  const raw = page.getByTestId('stack-values-input-value')
+  const storage = page.getByTestId('stack-values-input-roles-storage')
+  await openRoleTab(page, '存储挂载', 'storage')
+
+  // 列表：三个挂载，各带来源摘要
+  await expect(storage).toContainText('已声明 3 个挂载')
+  await expect(storage).toContainText('shm')
+  await expect(storage).toContainText('/dev/shm')
+  await expect(storage).toContainText('emptyDir · Memory · 32Gi')
+  await expect(storage).toContainText('nfs · 192.168.3.6:/public_model')
+  await expect(storage).toContainText('dynamicPVC · a800 · 10Ti · RWX')
+
+  // storage 有专用控件：不在「其他字段」的树里重复出现
+  await openRoleTab(page, 'Pod 设置', 'pod')
+  await page.getByTestId('stack-values-input-roles-role-other').locator('> summary').click()
+  await expect(page.getByTestId('stack-values-input-roles-role-tree')).not.toContainText('storage')
+  await openRoleTab(page, '存储挂载', 'storage')
+
+  // 添加：nfs 挂载
+  await page.getByTestId('stack-values-input-roles-storage-add').click()
+  await page.getByLabel('挂载 name').fill('cache')
+  await page.getByLabel('挂载 mountPath').fill('/mnt/cache')
+  await page.getByLabel('卷来源').selectOption('nfs')
+  await page.getByLabel('nfs server').fill('10.0.0.1')
+  await page.getByLabel('nfs path').fill('/exports/cache')
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+  await expect(storage).toContainText('已声明 4 个挂载')
+  await expect(raw).toHaveValue(/name: cache/)
+  await expect(raw).toHaveValue(/server: 10\.0\.0\.1/)
+
+  // 编辑：只改 mountPath → 注释与其他挂载原样保留
+  await page.getByRole('button', { name: '编辑挂载 models' }).click()
+  await page.getByLabel('挂载 mountPath').fill('/mnt/models')
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+  await expect(raw).toHaveValue(/mountPath: \/mnt\/models/)
+  await expect(raw).toHaveValue(/# 注释保留/)
+  await expect(raw).toHaveValue(/server: 192\.168\.3\.6/)
+
+  // 移除
+  await page.getByRole('button', { name: '移除挂载 shm' }).click()
+  await expect(storage).toContainText('已声明 3 个挂载')
+  await expect(raw).not.toHaveValue(/name: shm/)
+})
+
+test('存储挂载：校验 name / mountPath / 必填来源字段 / 重名；未声明与空列表可切换', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, WITH_STORAGE)
+  const raw = page.getByTestId('stack-values-input-value')
+  const storage = page.getByTestId('stack-values-input-roles-storage')
+  await openRoleTab(page, '存储挂载', 'storage')
+  const dialog = page.getByRole('dialog')
+
+  // name 非法
+  await page.getByTestId('stack-values-input-roles-storage-add').click()
+  await page.getByLabel('挂载 name').fill('Bad_Name')
+  await page.getByLabel('挂载 mountPath').fill('/mnt/x')
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+  await expect(dialog.getByRole('alert')).toContainText('name 须为')
+  // mountPath 不是绝对路径
+  await page.getByLabel('挂载 name').fill('extra')
+  await page.getByLabel('挂载 mountPath').fill('mnt/x')
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+  await expect(dialog.getByRole('alert')).toContainText('mountPath 须为绝对路径')
+  // 必填的来源字段没填
+  await page.getByLabel('挂载 mountPath').fill('/mnt/x')
+  await page.getByLabel('卷来源').selectOption('nfs')
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+  await expect(dialog.getByRole('alert')).toContainText('请填写 server')
+  // 重名
+  await page.getByLabel('挂载 name').fill('shm')
+  await page.getByLabel('nfs server').fill('10.0.0.1')
+  await page.getByLabel('nfs path').fill('/x')
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+  await expect(dialog.getByRole('alert')).toContainText('已有同名卷')
+  await expect(raw).not.toHaveValue(/name: extra/)
+  await page.getByRole('button', { name: '取消' }).click()
+
+  // 恢复继承 → 未声明；再声明为空列表
+  await storage.getByRole('button', { name: '恢复继承' }).click()
+  await expect(storage).toContainText('未声明：沿用默认挂载')
+  await expect(raw).not.toHaveValue(/storage:/)
+  await storage.getByRole('button', { name: '不挂载业务卷' }).click()
+  await expect(storage).toContainText('空列表：不挂载业务卷')
+  await expect(raw).toHaveValue(/storage:\s*\[\]/)
+})
+
+test('布局回归：角色摘要不溢出、端口与添加框同行、资源键原样显示', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, MULTI_ROLE)
+
+  // 宽容器（展开弹窗）里，角色摘要被截断在按钮内
+  await page.getByTestId('deploy-stack-expand').click()
+  const chip = page.getByTestId('expanded-stack-values-input-roles-role-0')
+  const chipBox = await box(chip)
+  const summaryBox = await box(chip.locator(':scope > span').nth(1))
+  expect(summaryBox.x + summaryBox.width).toBeLessThanOrEqual(chipBox.x + chipBox.width + 1)
+  await page.getByTestId('expanded-deploy-stack-collapse').click()
+
+  // 端口 chip 与添加框在同一行，添加框在右
+  const port = await box(page.getByRole('button', { name: '移除端口 8000' }))
+  const addInput = await box(page.getByLabel('添加 HTTP 端口'))
+  expect(Math.abs(port.y - addInput.y)).toBeLessThanOrEqual(12)
+  expect(addInput.x).toBeGreaterThan(port.x + port.width)
+
+  // 资源键原样显示，不加中文别名
+  await openRoleTab(page, '计算资源', 'resources')
+  const pane = page.getByTestId('stack-values-input-roles')
+  await expect(pane).toContainText('cpu')
+  await expect(pane).not.toContainText('华为 NPU')
 })

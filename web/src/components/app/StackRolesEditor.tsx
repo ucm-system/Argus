@@ -1,5 +1,21 @@
 import { useState } from 'react'
-import { ArrowDown, ArrowUp, Box, Cpu, FileCode, Gauge, Link2, Play, Plus, SlidersHorizontal, Trash2, Wand2, X, type LucideIcon } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Box,
+  Cpu,
+  FileCode,
+  Gauge,
+  HardDrive,
+  Link2,
+  Play,
+  Plus,
+  SlidersHorizontal,
+  Trash2,
+  Wand2,
+  X,
+  type LucideIcon,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { useToast } from '@/components/ui/toast'
@@ -7,6 +23,7 @@ import { Input, Select, Textarea } from '@/components/ui/input'
 import { Tabs, tabPanelProps } from '@/components/ui/tabs'
 import { StackFieldTree } from '@/components/app/StackFieldTree'
 import { StackImagePicker } from '@/components/app/StackImagePicker'
+import { StackRoleStorage } from '@/components/app/StackRoleStorage'
 import {
   STACK_ROW_ACTION_CLASS,
   StackField,
@@ -21,7 +38,6 @@ import {
   LAUNCH_OPTION_LABELS,
   MANAGED_ROLE_KEYS,
   RESOURCE_KEY_HINTS,
-  RESOURCE_KEY_LABELS,
   RESOURCE_KEY_SUGGESTIONS,
   ROLE_FIELD_COPY,
   SERVING_PODS_LABELS,
@@ -32,21 +48,23 @@ import { cn } from '@/lib/utils'
 import type { StackRole, YamlChange, YamlPath } from '@/lib/yaml-doc'
 
 /**
- * 角色面板：一次只回答一个问题（参考 Genet 的 Stack 向导）。
+ * 角色面板：五个页签各管一件事（参考 Genet 的 Stack 向导）。
  *
- * 四个页签各管一件事——运行与镜像 / 启动与文件 / 计算资源 / Pod 设置；窄面板把页签换成
- * 「正在编辑哪一项？」下拉。改顺序、删除、改名收在「管理角色」里，扩展字段收在「Pod 设置 → 高级设置」。
+ * 运行与镜像 / 存储挂载 / 启动与文件 / 计算资源 / Pod 设置；窄面板把页签换成下拉。
+ * 改顺序、删除、改名收在「管理角色」里，扩展字段收在「Pod 设置 → 其他字段」。
  *
- * 覆盖：名称 / 镜像（含镜像仓选择器）/ 规模 / `http.ports` + `servingPods` / `resources.requests|limits` /
- * `script` + `files[路径]=正文` / `launch`；角色上的其余字段（storage / affinity / 任意扩展键）交给通用字段树。
+ * 覆盖：名称 / 镜像（含镜像仓选择器）/ 规模 / `http.ports` + `servingPods` / `storage` /
+ * `resources.requests|limits` / `script` + `files[路径]=正文` / `launch`；角色上的其余字段
+ * （affinity / 任意扩展键）交给通用字段树。
  *
  * **不做**业务校验：`service.role`、`roles[].http.ports` 之类的语义仍由 runner 预检负责。
  */
 
-export type StackRoleTab = 'runtime' | 'files' | 'resources' | 'pod'
+export type StackRoleTab = 'runtime' | 'storage' | 'files' | 'resources' | 'pod'
 
 export const STACK_ROLE_TABS: Array<{ value: StackRoleTab; label: string }> = [
   { value: 'runtime', label: '运行与镜像' },
+  { value: 'storage', label: '存储挂载' },
   { value: 'files', label: '启动与文件' },
   { value: 'resources', label: '计算资源' },
   { value: 'pod', label: 'Pod 设置' },
@@ -55,6 +73,7 @@ export const STACK_ROLE_TABS: Array<{ value: StackRoleTab; label: string }> = [
 /** 页签图标（蓝色只给「当前在哪」，图标只是锚点） */
 const TAB_ICONS: Record<StackRoleTab, LucideIcon> = {
   runtime: Box,
+  storage: HardDrive,
   files: Play,
   resources: Cpu,
   pod: SlidersHorizontal,
@@ -239,6 +258,9 @@ export function StackRolesEditor({
   const activeFile =
     selectedFile && selectedFile in files ? selectedFile : (scriptPaths.find((path) => path in files) ?? filePaths[0] ?? null)
   const pods = podSummary(role)
+  /** storage 有专用控件时不让它在字段树里重复出现；结构不合法时退回字段树。 */
+  const storage = role['storage']
+  const storageEditable = storage === undefined || (Array.isArray(storage) && storage.every(isPlainObject))
 
   const setPorts = (next: unknown[]) => commit([{ path: [...rolePath('http'), 'ports'], value: next.length > 0 ? next : undefined }])
   const addPorts = () => {
@@ -343,7 +365,7 @@ export function StackRolesEditor({
       />
 
       <details className="min-w-0" data-testid={`${testId}-manage-role`}>
-        <summary className="cursor-pointer text-xs text-fg-2">管理角色（改名 / 换序 / 删除）</summary>
+        <summary className="cursor-pointer text-xs text-fg-2">管理角色</summary>
         <div className="mt-2 flex flex-col gap-3 rounded-md border border-line-soft p-3">
           <StackField label={copy('name').label} hint={copy('name').hint} hintName="roles[].name" className="max-w-80">
             <Input
@@ -392,11 +414,8 @@ export function StackRolesEditor({
 
       {/* 窄面板：页签换成下拉；宽面板：页签 */}
       <div className="@md:hidden">
-        <StackField
-          label="正在编辑哪一项？"
-          hint="运行与镜像选软件和份数；启动与文件写命令；计算资源分配 CPU、内存和加速卡；Pod 设置调整脚本调用方式等运行细节。"
-        >
-          <Select aria-label="正在编辑哪一项？" value={tab} onChange={(event) => onTab(event.target.value as StackRoleTab)}>
+        <StackField label="切换页签">
+          <Select aria-label="切换页签" value={tab} onChange={(event) => onTab(event.target.value as StackRoleTab)}>
             {STACK_ROLE_TABS.map((item) => (
               <option key={item.value} value={item.value}>{item.label}</option>
             ))}
@@ -409,11 +428,7 @@ export function StackRolesEditor({
 
       {/* ---- 运行与镜像 ---- */}
       <div {...panel('runtime')}>
-        <StackTask
-          title="这个角色要运行哪个镜像？"
-          description="镜像装着程序和运行它需要的软件。可以输入完整名称，也可以从镜像仓里选。"
-          icon={<Box />}
-        >
+        <StackTask title="镜像" icon={<Box />}>
           <StackField
             label={copy('image').label}
             required
@@ -439,7 +454,7 @@ export function StackRolesEditor({
           </StackField>
         </StackTask>
 
-        <StackTask title="运行多少份？" summary={pods.text} icon={<Gauge />}>
+        <StackTask title="规模" summary={pods.text} icon={<Gauge />}>
           <StackGrid>
             {(['replicas', 'podsPerInstance'] as const).map((key) => (
               <StackField key={key} label={copy(key).label} hint={copy(key).hint} hintName={`roles[].${key}`}>
@@ -465,57 +480,50 @@ export function StackRolesEditor({
           </StackGrid>
         </StackTask>
 
-        <StackTask
-          title="这个角色对外提供哪些端口？"
-          description="hostNetwork 下端口就是节点端口，同节点的两个 Pod 不能用同一个端口。"
-          icon={<Link2 />}
-        >
+        <StackTask title="端口" icon={<Link2 />}>
           <StackField group label={copy('http').label} hint={copy('http').hint} hintName="roles[].http.ports">
-            <div className="flex flex-col gap-2">
-              {ports.length === 0 ? (
-                <p className="text-2xs text-fg-3">还没有端口。至少给一个角色配置端口。</p>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {ports.map((port, portIndex) => (
-                    <span
-                      key={`${String(port)}-${portIndex}`}
-                      className="inline-flex items-center gap-1 rounded-md bg-primary-weak py-1 pl-2 pr-1 font-mono text-xs text-primary-text"
-                    >
-                      {String(port)}
-                      <button
-                        type="button"
-                        aria-label={`移除端口 ${String(port)}`}
-                        title={`移除端口 ${String(port)}`}
-                        className="inline-flex size-6 items-center justify-center rounded-sm outline-none hover:bg-primary-chip focus-visible:ring-2 focus-visible:ring-ring/50"
-                        onClick={() => setPorts(ports.filter((_, i) => i !== portIndex))}
-                      >
-                        <X className="size-3" aria-hidden />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
+            <div className="flex flex-col gap-1.5">
+              {/* 已有端口在左，添加框靠右；端口多时自动换行 */}
               <div className="flex flex-wrap items-center gap-1.5">
-                <Input
-                  id={`${testId}-add-port-input`}
-                  aria-label="添加 HTTP 端口"
-                  className="w-40"
-                  placeholder={examplePorts.length > 0 ? `示例 ${examplePorts[0]}, 7101` : '示例 7100, 7101'}
-                  value={portInput}
-                  onChange={(event) => {
-                    setPortInput(event.target.value)
-                    setPortError('')
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                      event.preventDefault()
-                      addPorts()
-                    }
-                  }}
-                />
-                <Button size="sm" variant="ghost" data-testid={`${testId}-add-port`} disabled={!portInput.trim()} onClick={addPorts}>
-                  添加端口
-                </Button>
+                {ports.map((port, portIndex) => (
+                  <span
+                    key={`${String(port)}-${portIndex}`}
+                    className="inline-flex items-center gap-1 rounded-md bg-primary-weak py-1 pl-2 pr-1 font-mono text-xs text-primary-text"
+                  >
+                    {String(port)}
+                    <button
+                      type="button"
+                      aria-label={`移除端口 ${String(port)}`}
+                      title={`移除端口 ${String(port)}`}
+                      className="inline-flex size-6 items-center justify-center rounded-sm outline-none hover:bg-primary-chip focus-visible:ring-2 focus-visible:ring-ring/50"
+                      onClick={() => setPorts(ports.filter((_, i) => i !== portIndex))}
+                    >
+                      <X className="size-3" aria-hidden />
+                    </button>
+                  </span>
+                ))}
+                <div className="ml-auto flex items-center gap-1.5">
+                  <Input
+                    id={`${testId}-add-port-input`}
+                    aria-label="添加 HTTP 端口"
+                    className="w-36"
+                    placeholder={examplePorts.length > 0 ? `示例 ${examplePorts[0]}, 7101` : '示例 7100, 7101'}
+                    value={portInput}
+                    onChange={(event) => {
+                      setPortInput(event.target.value)
+                      setPortError('')
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                        event.preventDefault()
+                        addPorts()
+                      }
+                    }}
+                  />
+                  <Button size="sm" variant="ghost" data-testid={`${testId}-add-port`} disabled={!portInput.trim()} onClick={addPorts}>
+                    添加端口
+                  </Button>
+                </div>
               </div>
               {portError ? (
                 <p role="alert" className="text-2xs leading-4 text-danger-text">
@@ -551,9 +559,16 @@ export function StackRolesEditor({
         </StackTask>
       </div>
 
+      {/* ---- 存储挂载 ---- */}
+      <div {...panel('storage')}>
+        <StackTask title="存储挂载" icon={<HardDrive />}>
+          <StackRoleStorage role={role} rolePath={rolePath} commit={commit} testId={testId} />
+        </StackTask>
+      </div>
+
       {/* ---- 启动与文件 ---- */}
       <div {...panel('files')}>
-        <StackTask title="这个角色怎么启动？" description="启动命令是脚本在容器里的绝对路径，必须是下面某个文件的路径。" icon={<Play />}>
+        <StackTask title="启动命令" icon={<Play />}>
           {isPlainObject(script) ? (
             <StackGrid>
               {(['leader', 'worker'] as const).map((slot) => (
@@ -594,9 +609,9 @@ export function StackRolesEditor({
           )}
         </StackTask>
 
-        <StackTask title="容器里要放哪些文件？" description="点文件名编辑正文；启动脚本、模型配置都放这里。" icon={<FileCode />}>
+        <StackTask title="文件" icon={<FileCode />}>
           {filePaths.length === 0 ? (
-            <p className="text-xs text-fg-3">还没有文件。</p>
+            <p className="text-xs text-fg-3">没有文件。</p>
           ) : (
             <div className="flex flex-col gap-2 @lg:grid @lg:grid-cols-[minmax(8rem,12rem)_minmax(0,1fr)] @lg:gap-3">
               <div className="flex gap-1 overflow-x-auto @lg:flex-col">
@@ -671,31 +686,28 @@ export function StackRolesEditor({
       {/* ---- 计算资源 ---- */}
       <div {...panel('resources')}>
         <StackTask
-          title="每个 Pod 的计算资源"
-          description="申请量是 Pod 至少要拿到的资源，上限是它最多能用到的。推理角色通常要写加速卡。"
+          title="计算资源"
           summary={pods.pods === null ? undefined : `共 ${pods.pods} 个 Pod`}
           icon={<Cpu />}
         >
           <p className={cn('text-2xs', resourceKeys.length === 0 ? 'text-fg-3' : 'text-primary-text')}>
-            {resourceKeys.length === 0 ? '不写则沿用 podDefaults。填写后只对当前角色生效。' : '当前角色单独设置。'}
+            {resourceKeys.length === 0 ? '未声明：沿用 podDefaults' : '已声明：只对当前角色生效'}
           </p>
           {/* requests 与 limits 合成一张表：同一资源键一行，新增行与已有行同一套列宽 */}
           <div className="flex flex-col gap-1.5">
             <div className={cn(RESOURCE_ROW, 'hidden @md:grid')} aria-hidden>
-              <span className="text-2xs text-fg-3">资源</span>
-              <span className="text-2xs text-fg-3">申请量（requests）</span>
-              <span className="text-2xs text-fg-3">上限（limits）</span>
+              <span className="text-2xs text-fg-3">资源键</span>
+              <span className="text-2xs text-fg-3">requests</span>
+              <span className="text-2xs text-fg-3">limits</span>
               <span />
             </div>
             {resourceKeys.map((key) => {
-              const friendly = RESOURCE_KEY_LABELS[key]
               const total = pods.pods !== null && pods.pods > 1 ? scaleQuantity(requests[key], pods.pods) : null
               return (
                 <div key={key} className={RESOURCE_ROW}>
-                  <div className={cn(CELL_KEY, 'flex flex-col')} title={key}>
-                    <span className="truncate text-xs text-fg-2">{friendly ?? key}</span>
-                    {friendly ? <code className="truncate font-mono text-2xs text-fg-3">{key}</code> : null}
-                  </div>
+                  <code className={cn(CELL_KEY, 'truncate font-mono text-xs text-fg-2')} title={key}>
+                    {key}
+                  </code>
                   <Button
                     size="sm"
                     variant="ghost"
@@ -707,7 +719,7 @@ export function StackRolesEditor({
                     <Trash2 aria-hidden />
                   </Button>
                   <label className={CELL_REQUESTS}>
-                    <span className={CELL_CAPTION}>申请量</span>
+                    <span className={CELL_CAPTION}>requests</span>
                     <div className="flex min-w-0 flex-col gap-1">
                       <Input
                         aria-label={`requests ${key} 数量`}
@@ -723,7 +735,7 @@ export function StackRolesEditor({
                     </div>
                   </label>
                   <label className={CELL_LIMITS}>
-                    <span className={CELL_CAPTION}>上限</span>
+                    <span className={CELL_CAPTION}>limits</span>
                     <div className="flex min-w-0 flex-col gap-1">
                       <Input
                         aria-label={`limits ${key} 数量`}
@@ -737,7 +749,7 @@ export function StackRolesEditor({
               )
             })}
 
-            {/* 新增行：键（常用键候选）+ 申请量 + 上限 + 添加 */}
+            {/* 新增行：键（常用键候选）+ requests + limits + 添加 */}
             <div className={RESOURCE_ROW}>
               <Combobox
                 id={`${testId}-new-resource-key`}
@@ -763,7 +775,7 @@ export function StackRolesEditor({
                 <Plus aria-hidden />
               </Button>
               <label className={CELL_REQUESTS}>
-                <span className={CELL_CAPTION}>申请量</span>
+                <span className={CELL_CAPTION}>requests</span>
                 <div className="flex min-w-0 flex-col gap-1">
                   <Input
                     aria-label="requests 新资源数量"
@@ -774,7 +786,7 @@ export function StackRolesEditor({
                 </div>
               </label>
               <label className={CELL_LIMITS}>
-                <span className={CELL_CAPTION}>上限</span>
+                <span className={CELL_CAPTION}>limits</span>
                 <div className="flex min-w-0 flex-col gap-1">
                   <Input
                     aria-label="limits 新资源数量"
@@ -796,7 +808,7 @@ export function StackRolesEditor({
 
       {/* ---- Pod 设置 ---- */}
       <div {...panel('pod')}>
-        <StackTask title="这个角色的 Pod 怎样运行？" description="一般不用改。脚本调用方式决定平台怎么调起启动脚本。" icon={<SlidersHorizontal />}>
+        <StackTask title="脚本调用方式" icon={<SlidersHorizontal />}>
           <StackField label={copy('launch').label} hint={copy('launch').hint} hintName="roles[].launch" className="max-w-80">
             <Select
               aria-label="脚本调用方式"
@@ -815,14 +827,14 @@ export function StackRolesEditor({
 
         {/* 其余角色字段：没有专用控件的键走通用字段树，默认折叠 */}
         <details className="border-t border-line-soft pt-4" data-testid={`${testId}-role-other`}>
-          <summary className="cursor-pointer text-xs text-fg-2">高级设置 · 角色其他字段（storage / affinity / 其他扩展键）</summary>
+          <summary className="cursor-pointer text-xs text-fg-2">其他字段（affinity / 其他扩展键）</summary>
           <div className="mt-2">
             <StackFieldTree
               name={`roles[${index}]`}
               path={['roles', index]}
               value={role}
               commit={commit}
-              excluded={MANAGED_ROLE_KEYS}
+              excluded={storageEditable ? [...MANAGED_ROLE_KEYS, 'storage'] : MANAGED_ROLE_KEYS}
               root
               testId={`${testId}-role-tree`}
             />

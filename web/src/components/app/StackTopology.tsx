@@ -58,8 +58,7 @@ export function StackTopology({
       ) : null}
 
       <StackTask
-        title="对外服务入口"
-        description="平台按它找到对外提供服务的那个角色；不声明的话部署会一直等不到就绪。"
+        title="服务入口"
         icon={<Network />}
         summary={
           <span className={cn('inline-flex items-center gap-1', serviceRole ? 'text-primary-text' : 'text-warn-text')}>
@@ -129,12 +128,10 @@ export function StackTopology({
         </StackGrid>
       </StackTask>
 
-      <StackTask title="调度与监控" description="队列决定 Pod 提交到哪；联合调度成员必须同时启动。" icon={<Gauge />}>
+      <StackTask title="调度与监控" icon={<Gauge />}>
         <StackGrid>
           <StackField
             label={topCopy('queue').label}
-            required
-            missing={typeof environment['queue'] !== 'string' || !environment['queue']}
             hint={topCopy('queue').hint}
             hintName="environment.queue"
             controlId={`${testId}-queue`}
@@ -183,7 +180,7 @@ export function StackTopology({
         </StackGrid>
       </StackTask>
 
-      <StackTask title="启动依赖" description="一个角色要等哪些角色先起来；PD 分离的 proxy 通常依赖 prefill 与 decode。" icon={<GitFork />}>
+      <StackTask title="启动依赖" icon={<GitFork />}>
         {roles.length === 0 ? (
           <p className="text-xs text-fg-3">—</p>
         ) : roles.length === 1 ? (
@@ -221,7 +218,7 @@ export function StackTopology({
 
       {/* 高级设置：没有专用控件的字段都走通用字段树，默认折叠 */}
       <details className="border-t border-line-soft pt-4" data-testid={`${testId}-advanced`}>
-        <summary className="cursor-pointer text-xs text-fg-2">高级设置 · 整个方案的默认值</summary>
+        <summary className="cursor-pointer text-xs text-fg-2">高级设置</summary>
         <div className="mt-2 flex flex-col divide-y divide-line-soft">
           {(['podDefaults', 'podOverrides', 'environment'] as const).map((key) => (
             <details key={key} className="py-2" data-testid={`${testId}-${key}`}>

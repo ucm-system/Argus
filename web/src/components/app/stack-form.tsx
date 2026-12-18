@@ -36,15 +36,12 @@ export function StackPaneHeading({ title, actions }: { title: ReactNode; actions
  */
 export function StackTask({
   title,
-  description,
   summary,
   icon,
   className,
   children,
 }: {
   title: ReactNode
-  /** 标题下的一句解释（说人话：这个东西是什么、填什么） */
-  description?: ReactNode
   /** 标题右侧的实时汇总（如「共 4 个 Pod」）；可以传带配色的节点 */
   summary?: ReactNode
   /** 标题前的图标（放进蓝色小块里，做视觉锚点） */
@@ -68,7 +65,6 @@ export function StackTask({
         </h4>
         {summary ? <span className="rounded-md bg-surface-2 px-2 py-0.5 text-xs text-fg-2">{summary}</span> : null}
       </div>
-      {description ? <p className="max-w-[66ch] text-xs leading-5 text-fg-3">{description}</p> : null}
       {children}
     </section>
   )
