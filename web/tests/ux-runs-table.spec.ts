@@ -307,3 +307,90 @@ test('⑦ D-62：导航里没有「运行列表」，概览页同时有 KPI 与�
   await expect(page.getByTestId('data-table')).toBeVisible()
   await expect(page.getByTestId('pagination')).toBeVisible()
 })
+
+test('⑧ 390px 概览：Task 摘要卡完整可读，状态/提交人筛选可用且可点进详情（#112）', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/?page_size=10')
+  await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 15_000 })
+
+  const list = page.getByTestId('task-mobile-list')
+  await expect(list).toBeVisible()
+  const card = page.getByTestId('task-mobile-card-t-20261105-0007')
+  await expect(card).toBeVisible()
+  await expect(card).toContainText('live-log-stream')
+  await expect(card).toContainText('t-20261105-0007')
+  await expect(card).toContainText('执行中')
+  await expect(card).toContainText('1/3')
+  await expect(card).toContainText('林知微')
+  await expect(card).toContainText('提交')
+  await expect(card).toContainText('耗时')
+  await expect(page.getByTestId('data-table')).toHaveCount(0)
+  await expect(page.getByTestId('task-compact-filters')).toBeVisible()
+  await expect(page.getByTestId('facet-trigger-状态')).toBeVisible()
+  await expect(page.getByTestId('facet-trigger-提交人')).toBeVisible()
+  await page.getByTestId('facet-trigger-状态').click()
+  await expect(page.getByTestId('facet-panel-状态')).toBeVisible()
+  await page.getByTestId('facet-option-状态-succeeded').locator('input[type="checkbox"]').check()
+  await page.getByTestId('facet-apply-状态').click()
+  await expect(page).toHaveURL(/status=succeeded/)
+  await expect(list.locator('li').first()).toContainText('成功')
+  await page.getByTestId('facet-trigger-提交人').click()
+  await expect(page.getByTestId('facet-panel-提交人')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('facet-panel-提交人')).toHaveCount(0)
+  await page.getByTestId('clear-all-filters').click()
+  await expect(page).not.toHaveURL(/status=succeeded/)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+  // 768px 平板仍用紧凑摘要卡（侧栏展开时主内容放不下宽表），无横向溢出、筛选入口仍在。
+  await page.setViewportSize({ width: 768, height: 900 })
+  await expect(page.getByTestId('task-mobile-list')).toBeVisible()
+  await expect(page.getByTestId('data-table')).toHaveCount(0)
+  await expect(page.getByTestId('task-compact-filters')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByTestId('task-mobile-card-t-20261105-0007')).toBeVisible()
+  const target = page.getByTestId('task-mobile-card-t-20261105-0007').locator('a')
+  await target.focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/tasks\/t-20261105-0007/)
+})
+
+test('⑨ 1024/1100px 边界摘要卡零溢出；1280px 恢复桌面表格且空态保留表头筛选（#112）', async ({ page }) => {
+  // 1024/1100 默认侧栏展开时可用宽约 702/778px，小于桌面宽表约 807px：应继续摘要卡且无横向溢出。
+  for (const width of [1024, 1100]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/?page_size=10')
+    await expect(page.getByTestId('pagination-total')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('task-mobile-list')).toBeVisible()
+    await expect(page.getByTestId('data-table')).toHaveCount(0)
+    await expect(page.getByTestId('task-compact-filters')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    expect(
+      await page.getByTestId('task-mobile-list').evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    ).toBe(true)
+  }
+
+  // 1280px（Tailwind xl）起桌面表格放得下；表体自身也不得横向溢出。
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await expect(page.getByTestId('data-table')).toBeVisible()
+  await expect(page.getByTestId('task-mobile-list')).toHaveCount(0)
+  await expect(page.getByTestId('task-compact-filters')).toHaveCount(0)
+  const tableOverflow = await page.getByTestId('data-table').evaluate((el) => ({
+    table: el.scrollWidth,
+    wrap: el.parentElement?.clientWidth ?? 0,
+  }))
+  expect(tableOverflow.table).toBeLessThanOrEqual(tableOverflow.wrap + 1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+  // 桌面空态不卸载 DataTable：表头状态/提交人筛选仍可用，而不是只能清除全部。
+  await page.goto('/?submitter=不存在的提交人')
+  await expect(page.getByTestId('tasks-empty')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByTestId('data-table')).toBeVisible()
+  await expect(page.getByTestId('facet-trigger-状态')).toBeVisible()
+  await expect(page.getByTestId('facet-trigger-提交人')).toBeVisible()
+  await expect(page.getByTestId('task-compact-filters')).toHaveCount(0)
+  await page.getByTestId('facet-trigger-状态').click()
+  await expect(page.getByTestId('facet-panel-状态')).toBeVisible()
+})

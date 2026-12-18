@@ -20,6 +20,25 @@ import { taskStatusMeta } from '@/lib/status'
 import { cn, formatDateTime, formatDuration, formatRelative, runDuration } from '@/lib/utils'
 
 /**
+ * 概览 Task 列表的紧凑布局（<1280px，覆盖 390/768/1024/1100px）。
+ * 默认展开侧栏 + 页面内边距下，1024px 可用宽约 702px、1100px 约 778px，
+ * 均小于桌面宽表的最小宽（约 807px）；1280px 起才放得下桌面表格。
+ */
+function useCompactTaskList(): boolean {
+  const [compact, setCompact] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 1279px)').matches,
+  )
+  useEffect(() => {
+    const mql = window.matchMedia('(max-width: 1279px)')
+    const onChange = () => setCompact(mql.matches)
+    mql.addEventListener('change', onChange)
+    onChange()
+    return () => mql.removeEventListener('change', onChange)
+  }, [])
+  return compact
+}
+
+/**
  * 全量 Task 表（D-62：从运行列表搬到概览，与 KPI 同页共存）。
  *
  * v2（D-73）：数据来自 `GET /tasks`（Task 投影，计数取 `runner_counts`）；
@@ -132,6 +151,7 @@ function ProgressCell({ task }: { task: Task }) {
 export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
   const { nameOf } = useUserNames()
   const navigate = useNavigate()
+  const compact = useCompactTaskList()
   const [params, setParams] = useSearchParams()
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -364,6 +384,42 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
     [facets, filters],
   )
 
+  const emptyNode = (
+    <div className="flex flex-col items-center gap-2 py-6" data-testid="tasks-empty">
+      {effectiveSearch ? (
+        <>
+          <span className="text-sm font-medium text-fg-2">没有匹配「{effectiveSearch}」的 Task</span>
+          <span className="max-w-md px-4 text-center text-2xs leading-[18px] text-fg-3" data-testid="empty-search-scope">
+            已跨全部分页搜索 Task ID、名称与提交人；{activeChips.length > 0 ? '也可放宽列筛选。' : '可换个关键字或清除搜索。'}
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="text-sm font-medium text-fg-2">
+            {anyFilter ? '当前筛选条件下没有 Task' : '还没有 Task'}
+          </span>
+          <span className="text-2xs text-fg-3">
+            {anyFilter ? '放宽列筛选，或者清除全部条件。' : '去「提交 Task」创建第一个 Task。'}
+          </span>
+        </>
+      )}
+      {anyFilter ? (
+        <Button
+          size="sm"
+          data-testid="empty-clear-filters"
+          onClick={() =>
+            updateQuery(
+              effectiveSearch ? { q: null } : { status: null, submitter: null, runner: null },
+              { resetPage: true },
+            )
+          }
+        >
+          {effectiveSearch ? '清除搜索' : '清除过滤'}
+        </Button>
+      ) : null}
+    </div>
+  )
+
   return (
     <>
       <Card>
@@ -403,7 +459,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                   placeholder="搜索名称 / ID"
                   aria-label="搜索名称 / ID"
                   title="跨分页搜索 Task ID / 名称 / 提交人（按 / 快速聚焦）"
-                  className="h-9 w-60 pl-9 pr-8"
+                  className="h-9 w-48 pl-9 pr-8 sm:w-60"
                 />
                 <kbd
                   aria-hidden
@@ -415,6 +471,31 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
             </div>
           }
         />
+
+        {compact ? (
+          <div className="flex flex-wrap items-center gap-2 border-b border-line-soft px-4 py-2.5" data-testid="task-compact-filters">
+            <FacetFilter
+              label={FACET_LABEL.status}
+              selected={filters.status}
+              buckets={facets?.status ?? []}
+              renderValue={(value) => taskStatusMeta(value).label}
+              onApply={(values) => applyFacet('status', values)}
+              labeled
+            />
+            <FacetFilter
+              label={FACET_LABEL.submitter}
+              selected={filters.submitter}
+              buckets={facets?.submitter ?? []}
+              renderValue={(value) => {
+                const name = nameOf(value)
+                const bare = value.replace(/^user:/, '')
+                return name === value ? bare : `${name}（${bare}）`
+              }}
+              onApply={(values) => applyFacet('submitter', values)}
+              labeled
+            />
+          </div>
+        ) : null}
 
         {anyFilter ? (
           <div className="flex flex-wrap items-center gap-2 border-b border-line-soft px-5 py-2 text-xs text-fg-3">
@@ -477,61 +558,63 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
           />
         ) : (
           <>
-            <DataTable
-              columns={columns}
-              data={items}
-              rowTestId={(task) => `task-row-${task.id}`}
-              /* 整行可点（鼠标）：点在链接 / 按钮上不重复处理；正在拖选文字时也不跳 */
-              rowProps={(task) => ({
-                /* group：行 hover 时，名称下划线 + 行尾 › 提亮一档（同一次 hover 只做这两处反馈） */
-                className: 'group cursor-pointer',
-                onClick: (event: MouseEvent<HTMLTableRowElement>) => {
-                  const target = event.target as HTMLElement | null
-                  if (target?.closest('a, button, input, select, textarea, label, summary, [role="button"], [role="option"]')) return
-                  if (window.getSelection()?.toString()) return
-                  navigate(`/tasks/${encodeURIComponent(task.id)}`)
-                },
-              })}
-              empty={
-                /** 空态按条件组合分文案：搜索覆盖全部分页，不再是页内查找（#118）。 */
-                <div className="flex flex-col items-center gap-2 py-4" data-testid="tasks-empty">
-      {effectiveSearch ? (
-        <>
-          <span className="text-sm font-medium text-fg-2">
-            没有匹配「{effectiveSearch}」的 Task
-                      </span>
-                      <span className="max-w-md text-2xs leading-[18px] text-fg-3" data-testid="empty-search-scope">
-                        已跨全部分页搜索 Task ID、名称与提交人；{activeChips.length > 0 ? '也可放宽列筛选。' : '可换个关键字或清除搜索。'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="text-sm font-medium text-fg-2">
-                        {anyFilter ? '当前筛选条件下没有 Task' : '还没有 Task'}
-                      </span>
-                      <span className="text-2xs text-fg-3">
-                        {anyFilter ? '放宽列筛选，或者清除全部条件。' : '去「提交 Task」创建第一个 Task。'}
-                      </span>
-                    </>
-                  )}
-                  {anyFilter ? (
-                    <Button
-                      size="sm"
-                      data-testid="empty-clear-filters"
-                      onClick={() =>
-                        updateQuery(
-              effectiveSearch ? { q: null } : { status: null, submitter: null, runner: null },
-                          { resetPage: true },
-                        )
-                      }
-                    >
-          {effectiveSearch ? '清除搜索' : '清除过滤'}
-                    </Button>
-                  ) : null}
-                </div>
-              }
-            />
-            <Pagination
+            {compact ? (
+              items.length > 0 ? (
+                <ul className="divide-y divide-line-soft" data-testid="task-mobile-list">
+                  {items.map((task) => {
+                    const rawSubmitter = task.submitted_by || ''
+                    const submitterName = nameOf(rawSubmitter)
+                    return (
+                      <li key={task.id} data-testid={`task-mobile-card-${task.id}`}>
+                        <Link
+                          to={`/tasks/${task.id}`}
+                          className="block px-5 py-4 outline-none transition-colors duration-150 hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50"
+                        >
+                          <div className="flex items-start gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="break-words font-medium leading-5 text-fg">{task.name}</div>
+                              <div className="mt-0.5 break-all font-mono text-2xs leading-4 text-fg-3">{task.id}</div>
+                            </div>
+                            <ChevronRight className="mt-0.5 size-4 shrink-0 text-fg-4" aria-hidden />
+                          </div>
+                          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
+                            <TaskStatusDot status={task.status} />
+                            <ProgressCell task={task} />
+                          </div>
+                          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-fg-3">
+                            {rawSubmitter ? (
+                              <span className="min-w-0 break-words" title={rawSubmitter}>
+                                {submitterName === rawSubmitter ? rawSubmitter.replace(/^user:/, '') : submitterName}
+                              </span>
+                            ) : null}
+                            <span title={formatRelative(task.submitted_at)}>提交 {formatDateTime(task.submitted_at)}</span>
+                            <span>耗时 {formatDuration(runDuration(task))}</span>
+                          </div>
+                        </Link>
+                      </li>
+                    )
+                  })}
+                </ul>
+              ) : emptyNode
+            ) : (
+              <DataTable
+                columns={columns}
+                data={items}
+                rowTestId={(task) => `task-row-${task.id}`}
+                /* 整行可点（鼠标）：点在链接 / 按钮上不重复处理；正在拖选文字时也不跳 */
+                rowProps={(task) => ({
+                  /* group：行 hover 时，名称下划线 + 行尾 › 提亮一档（同一次 hover 只做这两处反馈） */
+                  className: 'group cursor-pointer',
+                  onClick: (event: MouseEvent<HTMLTableRowElement>) => {
+                    const target = event.target as HTMLElement | null
+                    if (target?.closest('a, button, input, select, textarea, label, summary, [role="button"], [role="option"]')) return
+                    if (window.getSelection()?.toString()) return
+                    navigate(`/tasks/${encodeURIComponent(task.id)}`)
+                  },
+                })}
+                empty={emptyNode}
+              />
+            )}            <Pagination
               total={total}
               page={page}
               pageSize={pageSize}
