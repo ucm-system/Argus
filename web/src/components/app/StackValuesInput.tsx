@@ -82,16 +82,17 @@ export function StackValuesInput({
   }
   const current = parsed.view
 
-  const commit = (changes: YamlChange[]) => {
+  const commit = (changes: YamlChange[]): boolean => {
     const result = editYamlDocument(value, changes)
     if (!result.ok) {
       toast({ title: '这次修改没有写入', description: result.message, tone: 'warn' })
-      return
+      return false
     }
     const next = stackView(result.text)
     lastEmitted.current = result.text
     if (next.ok) setParsed(next)
     onChange(result.text)
+    return true
   }
 
   const roleNames = current.roles.map((role) => role.name)
@@ -385,6 +386,9 @@ export function StackValuesInput({
             </div>
           ) : (
             <StackRolesEditor
+              // 按下标挂载：切换角色时重置「待添加」的输入草稿（端口 / 文件 / 资源键），不会串到别的角色；
+              // 改名不换下标，所以「管理角色」面板不会因为改名被重置
+              key={index}
               roles={current.roles}
               index={index}
               values={current.values}

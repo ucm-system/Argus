@@ -3,14 +3,15 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input, Select } from '@/components/ui/input'
 import { ParamHelp } from '@/components/app/param-field-shared'
-import { StackCheck, StackChipToggle, StackField, StackGrid } from '@/components/app/stack-form'
+import { StackCheck, StackChipToggle, StackField } from '@/components/app/stack-form'
 import type { StackRole, YamlChange, YamlPath } from '@/lib/yaml-doc'
 
 /**
  * 角色的存储挂载（`roles[].storage`）：每个挂载是「卷名 + 容器内路径 + 一种卷来源」。
  *
  * 覆盖 7 种卷来源的常用字段；来源里不认识的参数原样保留，不认识的来源整条留给「其他字段」的字段树。
- * 提交仍是往同一份原文上打 `YamlChange`：只写变化的键，没动过的键（及其注释）不受影响。
+ * 提交仍是往同一份原文上打 `YamlChange`：**只写真正改动的键**——没动过的字段连原值与原类型
+ * （显式空串、数字、空数组、`readOnly: false`）一起保留，因为缺省与显式空值在上游语义不同。
  */
 
 interface SourceField {
@@ -20,7 +21,7 @@ interface SourceField {
 }
 
 /** 卷来源 → 字段（字段名就是 YAML 键；`csi.x` 表示 `csi` 下的 `x`） */
-const SOURCES: Record<string, SourceField[]> = {
+const SOURCES: Record<string, SourceField[] | undefined> = {
   emptyDir: [
     { key: 'medium', placeholder: 'Memory' },
     { key: 'sizeLimit', placeholder: '32Gi' },
@@ -81,6 +82,16 @@ function canEdit(mount: Mount): boolean {
   return type !== undefined && isPlainObject(mount[type])
 }
 
+/**
+ * `roles[].storage` 是否由专用控件接管：
+ * 未声明 → 接管（页面只给「添加挂载」入口）；是挂载列表且每条的来源都认识 → 接管；
+ * 列表里有不认识的来源（configMap / secret / projected …）或结构不是挂载列表 → 交回通用字段树。
+ */
+export function canEditStorage(storage: unknown): boolean {
+  if (storage === undefined) return true
+  return Array.isArray(storage) && storage.every((mount) => isPlainObject(mount) && canEdit(mount))
+}
+
 /** 列表里的一行来源摘要：`nfs · 192.168.3.6:/public_model`、`dynamicPVC · a800 · 10Ti · RWX`。 */
 function sourceSummary(mount: Mount): string {
   const type = sourceOf(mount)
@@ -129,7 +140,10 @@ interface Draft {
   name: string
   mountPath: string
   type: string
+  /** 来源字段的当前输入：标量是文本，pvcAccessMode 是选中的模式列表 */
   fields: Record<string, string | string[]>
+  /** 来源字段的原始值（未改动时原样写回，保留类型与显式空值） */
+  orig: Record<string, unknown>
   scope: Scope
   subPath: string
   subPathExpr: string
@@ -138,9 +152,14 @@ interface Draft {
   extra: Mount
 }
 
+function scopeOf(mount: Mount): Scope {
+  return mount['subPathExpr'] !== undefined ? 'subPathExpr' : mount['subPath'] !== undefined ? 'subPath' : 'whole'
+}
+
 function draftFrom(mount: Mount, type: string): Draft {
   const spec = isPlainObject(mount[type]) ? (mount[type] as Mount) : {}
   const fields: Draft['fields'] = {}
+  const orig: Draft['orig'] = {}
   const extra: Mount = { ...spec }
   for (const field of SOURCES[type] ?? []) {
     const [outer = field.key, inner] = field.key.split('.')
@@ -153,6 +172,7 @@ function draftFrom(mount: Mount, type: string): Draft {
     } else if (!inner) {
       delete extra[outer]
     }
+    orig[field.key] = value
     fields[field.key] = Array.isArray(value) ? value.map(String) : value === undefined || value === null ? '' : String(value)
   }
   return {
@@ -160,7 +180,8 @@ function draftFrom(mount: Mount, type: string): Draft {
     mountPath: typeof mount['mountPath'] === 'string' ? mount['mountPath'] : '',
     type,
     fields,
-    scope: mount['subPathExpr'] !== undefined ? 'subPathExpr' : mount['subPath'] !== undefined ? 'subPath' : 'whole',
+    orig,
+    scope: scopeOf(mount),
     subPath: typeof mount['subPath'] === 'string' ? mount['subPath'] : '',
     subPathExpr: typeof mount['subPathExpr'] === 'string' ? mount['subPathExpr'] : '',
     readOnly: mount['readOnly'] === true,
@@ -176,7 +197,8 @@ export function StackRoleStorage({
 }: {
   role: StackRole
   rolePath: (key: string) => YamlPath
-  commit: (changes: YamlChange[]) => void
+  /** 返回是否写入成功：失败时弹窗保持打开，草稿不丢 */
+  commit: (changes: YamlChange[]) => boolean
   testId: string
 }) {
   const [editing, setEditing] = useState<number | 'new' | null>(null)
@@ -211,7 +233,8 @@ export function StackRoleStorage({
       return
     }
     const changes = editing === 'new' ? [{ path: [...path, list.length], value: mount }] : diffObject([...path, pos], original, mount)
-    if (changes.length > 0) commit(changes)
+    // 没改动就关；有改动但没写进去（锚点共享等）就保持打开，让用户看到提示后再决定
+    if (changes.length > 0 && !commit(changes)) return
     close()
   }
 
@@ -227,39 +250,63 @@ export function StackRoleStorage({
       setError('mountPath 须为绝对路径。')
       return
     }
+
     const spec: Mount = { ...draft.extra }
+    const setNested = (key: string, value: unknown) => {
+      const [outer = key, inner] = key.split('.')
+      if (inner) spec[outer] = { ...(isPlainObject(spec[outer]) ? spec[outer] : {}), [inner]: value }
+      else spec[outer] = value
+    }
     for (const field of SOURCES[draft.type] ?? []) {
-      const value = draft.fields[field.key]
-      const [outer = field.key, inner] = field.key.split('.')
+      const orig = draft.orig[field.key]
+      const input = draft.fields[field.key]
       if (field.key === 'pvcAccessMode') {
-        const modes = Array.isArray(value) ? value : value ? [value] : []
-        if (modes.length > 0) spec[outer] = modes
-        continue
-      }
-      const text = String(value ?? '').trim()
-      if (!text) {
-        if (field.required) {
-          setError(`请填写 ${field.key}。`)
-          return
+        const modes = Array.isArray(input) ? input : input ? [input] : []
+        const origModes = Array.isArray(orig) ? (orig as unknown[]).map(String) : []
+        if (JSON.stringify(modes) === JSON.stringify(origModes)) {
+          // 没动：原样保留（包括显式空数组）；原来就没有就不写
+          if (orig !== undefined) spec[field.key] = orig
+        } else if (modes.length > 0) {
+          spec[field.key] = modes
         }
         continue
       }
-      if (inner) spec[outer] = { ...(isPlainObject(spec[outer]) ? spec[outer] : {}), [inner]: text }
-      else spec[outer] = text
-    }
-    if (draft.scope !== 'whole' && !draft[draft.scope].trim()) {
-      setError(`请填写 ${draft.scope}，或选择挂载整个卷。`)
-      return
+      const text = String(input ?? '').trim()
+      if (!text && field.required) {
+        setError(`请填写 ${field.key}。`)
+        return
+      }
+      const origText = orig === undefined || orig === null ? '' : String(orig).trim()
+      if (text === origText) {
+        // 没动：原值原类型写回（显式空串 / 数字都保留）；原来就没有就不写
+        if (orig !== undefined) setNested(field.key, orig)
+        continue
+      }
+      if (!text) {
+        continue // 用户清空了：不写 → diffObject 删掉该键
+      }
+      setNested(field.key, text)
     }
 
-    const mount: Mount = { ...original, name, mountPath }
+    const mount: Mount = { ...original }
+    if (name !== String(original['name'] ?? '')) mount['name'] = name
+    if (mountPath !== String(original['mountPath'] ?? '')) mount['mountPath'] = mountPath
     for (const key of Object.keys(SOURCES)) delete mount[key]
     mount[draft.type] = spec
-    delete mount['subPath']
-    delete mount['subPathExpr']
-    if (draft.scope !== 'whole') mount[draft.scope] = draft[draft.scope].trim()
-    if (draft.readOnly) mount['readOnly'] = true
-    else delete mount['readOnly']
+    if (draft.scope !== scopeOf(original)) {
+      delete mount['subPath']
+      delete mount['subPathExpr']
+    }
+    if (draft.scope !== 'whole') {
+      const text = draft[draft.scope].trim()
+      if (!text) {
+        setError(`请填写 ${draft.scope}，或选择挂载整个卷。`)
+        return
+      }
+      if (text !== String(original[draft.scope] ?? '').trim()) mount[draft.scope] = text
+    }
+    // readOnly：显式 false 与缺省不同——没改就保留原样
+    if (draft.readOnly !== (original['readOnly'] === true)) mount['readOnly'] = draft.readOnly
     save(mount)
   }
 
@@ -340,8 +387,9 @@ export function StackRoleStorage({
             </>
           }
         >
+          {/* 弹窗走 Portal 挂到 body，没有 @container 可依赖：用视口断点 */}
           <div className="flex flex-col gap-3">
-            <StackGrid>
+            <div className="grid gap-3 sm:grid-cols-2">
               <StackField label="name" required>
                 <Input
                   aria-label="挂载 name"
@@ -358,7 +406,7 @@ export function StackRoleStorage({
                   onChange={(event) => patch({ mountPath: event.target.value })}
                 />
               </StackField>
-            </StackGrid>
+            </div>
 
             <span className="flex items-center gap-1">
               <StackCheck checked={draft.readOnly} onChange={(checked) => patch({ readOnly: checked })}>
@@ -373,7 +421,7 @@ export function StackRoleStorage({
                 value={draft.type}
                 onChange={(event) => {
                   // 换来源：旧来源的参数不带过来
-                  patch({ type: event.target.value, fields: {}, extra: {} })
+                  patch({ type: event.target.value, fields: {}, orig: {}, extra: {} })
                 }}
               >
                 {Object.keys(SOURCES).map((key) => (
@@ -382,10 +430,10 @@ export function StackRoleStorage({
               </Select>
             </StackField>
 
-            <StackGrid>
+            <div className="grid gap-3 sm:grid-cols-2">
               {(SOURCES[draft.type] ?? []).map((field) =>
                 field.key === 'pvcAccessMode' ? (
-                  <StackField key={field.key} group label={field.key} hint={ACCESS_MODE_HINT} className="@md:col-span-2">
+                  <StackField key={field.key} group label={field.key} hint={ACCESS_MODE_HINT} className="sm:col-span-2">
                     <div className="flex flex-wrap gap-1.5">
                       {ACCESS_MODES.map((mode) => {
                         const selected = Array.isArray(draft.fields[field.key]) ? (draft.fields[field.key] as string[]) : []
@@ -412,16 +460,16 @@ export function StackRoleStorage({
                   <StackField key={field.key} label={field.key} required={field.required}>
                     <Input
                       aria-label={`${draft.type} ${field.key}`}
-                      placeholder={field.placeholder}
+                      placeholder={draft.orig[field.key] === '' ? '显式空串：保持不动即保留' : field.placeholder}
                       value={String(draft.fields[field.key] ?? '')}
                       onChange={(event) => patch({ fields: { ...draft.fields, [field.key]: event.target.value } })}
                     />
                   </StackField>
                 ),
               )}
-            </StackGrid>
+            </div>
 
-            <StackGrid>
+            <div className="grid gap-3 sm:grid-cols-2">
               <StackField label="挂载内容">
                 <Select aria-label="挂载内容" value={draft.scope} onChange={(event) => patch({ scope: event.target.value as Scope })}>
                   <option value="whole">整个卷</option>
@@ -441,7 +489,7 @@ export function StackRoleStorage({
                   />
                 </StackField>
               ) : null}
-            </StackGrid>
+            </div>
 
             {error ? (
               <p role="alert" className="text-xs text-danger-text">

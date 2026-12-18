@@ -657,6 +657,7 @@ type facts struct {
 	MaxPodsPerInstance     int         `json:"max_pods_per_instance"`
 	HasEngineLikeRole      bool        `json:"has_engine_like_role"`
 	PodDefaultsAccelerator bool        `json:"pod_defaults_accelerator_declared"`
+	AnyRoleAccelerator     bool        `json:"any_role_accelerator_declared"`
 	Roles                  []roleFacts `json:"roles,omitempty"`
 	// ModelPath 是从 roles[].files 脚本体解析出的模型路径（issue #310/#315B 的简易解析器，
 	// 变量名无关：建赋值表 → 解析 serve 命令首参/行内变量引用 → 落到绝对路径）。
@@ -732,6 +733,9 @@ func extractFacts(raw string) *facts {
 			}
 			if rf.HasPorts {
 				f.AnyRolePorts = true
+			}
+			if res, ok := item.mapGet("resources"); ok && subtreeHasKey(res, "huawei.com/Ascend910") {
+				f.AnyRoleAccelerator = true
 			}
 			switch strings.ToLower(rf.Name) {
 			case "engine", "prefill", "decode":

@@ -30,7 +30,7 @@ export function StackTopology({
 }: {
   roles: StackRole[]
   values: Record<string, unknown>
-  commit: (changes: YamlChange[]) => void
+  commit: (changes: YamlChange[]) => boolean
   testId: string
   /** runner.yaml placeholder 解析出的示例（示例值来源） */
   example: StackExample | null

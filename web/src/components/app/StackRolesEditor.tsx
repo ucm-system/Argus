@@ -23,7 +23,7 @@ import { Input, Select, Textarea } from '@/components/ui/input'
 import { Tabs, tabPanelProps } from '@/components/ui/tabs'
 import { StackFieldTree } from '@/components/app/StackFieldTree'
 import { StackImagePicker } from '@/components/app/StackImagePicker'
-import { StackRoleStorage } from '@/components/app/StackRoleStorage'
+import { StackRoleStorage, canEditStorage } from '@/components/app/StackRoleStorage'
 import {
   STACK_ROW_ACTION_CLASS,
   StackField,
@@ -156,7 +156,8 @@ export function StackRolesEditor({
   index: number
   /** 顶层值（改名时要同步 gang / service.role / monitoring.roles 里的引用） */
   values: Record<string, unknown>
-  commit: (changes: YamlChange[]) => void
+  /** 返回是否写入成功（失败时外层已弹提示） */
+  commit: (changes: YamlChange[]) => boolean
   testId: string
   /** runner.yaml placeholder 解析出的示例（示例值与「按示例补全」的数据来源） */
   example: StackExample | null
@@ -224,13 +225,22 @@ export function StackRolesEditor({
   const examplePorts = example?.ports ?? []
   const resourceKeySuggestions = [...new Set([...(example?.resourceKeys ?? []), ...RESOURCE_KEY_SUGGESTIONS])]
 
-  /** 按示例补全**当前角色缺失**的键（已填的不覆盖）。 */
+  /** 按示例补全**当前角色缺失**的键（已填的不覆盖）。示例按角色名取同名角色——拿别的角色来补会填错。 */
   const fillFromExample = () => {
-    if (!exampleRole) return
+    if (!example) return
+    const source = example.view.roles.find((item) => item.name === role.name)
+    if (!source) {
+      toast({
+        title: `示例里没有叫 ${role.name} 的角色`,
+        description: `示例角色：${example.view.roles.map((item) => item.name).join('、')}`,
+        tone: 'warn',
+      })
+      return
+    }
     const changes: YamlChange[] = []
     for (const key of ROLE_FILL_KEYS) {
       if (role[key] !== undefined && role[key] !== null && role[key] !== '') continue
-      const value = exampleRole[key]
+      const value = source[key]
       if (value === undefined) continue
       changes.push({ path: rolePath(key), value })
     }
@@ -258,9 +268,9 @@ export function StackRolesEditor({
   const activeFile =
     selectedFile && selectedFile in files ? selectedFile : (scriptPaths.find((path) => path in files) ?? filePaths[0] ?? null)
   const pods = podSummary(role)
-  /** storage 有专用控件时不让它在字段树里重复出现；结构不合法时退回字段树。 */
+  /** storage 有专用控件时不让它在字段树里重复出现；结构不合法或有不认识的来源时退回字段树。 */
   const storage = role['storage']
-  const storageEditable = storage === undefined || (Array.isArray(storage) && storage.every(isPlainObject))
+  const storageEditable = canEditStorage(storage)
 
   const setPorts = (next: unknown[]) => commit([{ path: [...rolePath('http'), 'ports'], value: next.length > 0 ? next : undefined }])
   const addPorts = () => {
@@ -355,7 +365,7 @@ export function StackRolesEditor({
               variant="secondary"
               icon={<Wand2 className="size-3" aria-hidden />}
               data-testid={`${testId}-fill-from-example`}
-              title="用实测跑通的示例值补全这个角色还没填的字段（已填的不覆盖）"
+              title="用示例里同名角色的值补全这个角色还没填的字段（已填的不覆盖）"
               onClick={fillFromExample}
             >
               按示例补全这个角色
@@ -484,7 +494,7 @@ export function StackRolesEditor({
           <StackField group label={copy('http').label} hint={copy('http').hint} hintName="roles[].http.ports">
             <div className="flex flex-col gap-1.5">
               {/* 已有端口在左，添加框靠右；端口多时自动换行 */}
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-end gap-1.5">
                 {ports.map((port, portIndex) => (
                   <span
                     key={`${String(port)}-${portIndex}`}
@@ -502,28 +512,30 @@ export function StackRolesEditor({
                     </button>
                   </span>
                 ))}
-                <div className="ml-auto flex items-center gap-1.5">
-                  <Input
-                    id={`${testId}-add-port-input`}
-                    aria-label="添加 HTTP 端口"
-                    className="w-36"
-                    placeholder={examplePorts.length > 0 ? `示例 ${examplePorts[0]}, 7101` : '示例 7100, 7101'}
-                    value={portInput}
-                    onChange={(event) => {
-                      setPortInput(event.target.value)
-                      setPortError('')
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                        event.preventDefault()
-                        addPorts()
-                      }
-                    }}
-                  />
-                  <Button size="sm" variant="ghost" data-testid={`${testId}-add-port`} disabled={!portInput.trim()} onClick={addPorts}>
-                    添加端口
-                  </Button>
-                </div>
+                <StackField label="添加 HTTP 端口" controlId={`${testId}-add-port-input`} className="ml-auto">
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      id={`${testId}-add-port-input`}
+                      aria-label="添加 HTTP 端口"
+                      className="w-36"
+                      placeholder={examplePorts.length > 0 ? `示例 ${examplePorts[0]}, 7101` : '示例 7100, 7101'}
+                      value={portInput}
+                      onChange={(event) => {
+                        setPortInput(event.target.value)
+                        setPortError('')
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                          event.preventDefault()
+                          addPorts()
+                        }
+                      }}
+                    />
+                    <Button size="sm" variant="ghost" data-testid={`${testId}-add-port`} disabled={!portInput.trim()} onClick={addPorts}>
+                      添加端口
+                    </Button>
+                  </div>
+                </StackField>
               </div>
               {portError ? (
                 <p role="alert" className="text-2xs leading-4 text-danger-text">
@@ -662,24 +674,27 @@ export function StackRolesEditor({
               ) : null}
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Input
-              aria-label="新文件路径"
-              className="min-w-48 flex-1"
-              placeholder={copy('files').placeholder}
-              value={newFilePath}
-              onChange={(event) => setNewFilePath(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  addFile()
-                }
-              }}
-            />
-            <Button size="sm" variant="ghost" data-testid={`${testId}-add-file`} disabled={!newFilePath.trim()} onClick={addFile}>
-              添加文件
-            </Button>
-          </div>
+          <StackField label="新文件路径" controlId={`${testId}-new-file-path`} className="max-w-96">
+            <div className="flex items-center gap-1.5">
+              <Input
+                id={`${testId}-new-file-path`}
+                aria-label="新文件路径"
+                className="flex-1"
+                placeholder={copy('files').placeholder}
+                value={newFilePath}
+                onChange={(event) => setNewFilePath(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    addFile()
+                  }
+                }}
+              />
+              <Button size="sm" variant="ghost" data-testid={`${testId}-add-file`} disabled={!newFilePath.trim()} onClick={addFile}>
+                添加文件
+              </Button>
+            </div>
+          </StackField>
         </StackTask>
       </div>
 
@@ -751,18 +766,20 @@ export function StackRolesEditor({
 
             {/* 新增行：键（常用键候选）+ requests + limits + 添加 */}
             <div className={RESOURCE_ROW}>
-              <Combobox
-                id={`${testId}-new-resource-key`}
-                ariaLabel="新资源键"
-                testId={`${testId}-new-resource-key`}
-                className={CELL_KEY}
-                placeholder="资源键，如 huawei.com/Ascend910"
-                value={newResourceKey}
-                onChange={setNewResourceKey}
-                options={resourceKeySuggestions}
-                toggleLabel="资源键候选"
-                emptyText="没有匹配的资源键，可直接使用当前输入"
-              />
+              <div className={cn(CELL_KEY, 'flex flex-col gap-1')}>
+                <span className={CELL_CAPTION}>资源键</span>
+                <Combobox
+                  id={`${testId}-new-resource-key`}
+                  ariaLabel="新资源键"
+                  testId={`${testId}-new-resource-key`}
+                  placeholder="资源键，如 huawei.com/Ascend910"
+                  value={newResourceKey}
+                  onChange={setNewResourceKey}
+                  options={resourceKeySuggestions}
+                  toggleLabel="资源键候选"
+                  emptyText="没有匹配的资源键，可直接使用当前输入"
+                />
+              </div>
               <Button
                 size="sm"
                 variant="ghost"

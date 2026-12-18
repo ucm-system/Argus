@@ -37,6 +37,10 @@ async function fillDeployYaml(page: Page, text: string): Promise<void> {
 }
 
 async function toStructured(page: Page, yaml: string): Promise<void> {
+  // 已在结构化视图时先切回原文：原文编辑器在结构化视图下是隐藏的
+  if (await page.getByTestId('stack-values-input').isVisible()) {
+    await page.getByTestId('deploy-input-mode').getByRole('button', { name: '原文 YAML' }).click()
+  }
   await fillDeployYaml(page, yaml)
   await page.getByTestId('deploy-input-mode').getByRole('button', { name: '结构化' }).click()
   await expect(page.getByTestId('stack-values-input')).toBeVisible()
@@ -227,15 +231,28 @@ test('顶部摘要：提交前提示条数；「查看生成的 YAML」跟随编
   await expect(yaml).toContainText('replicas: 3')
 })
 
-test('按示例补全角色：只补没填的字段', async ({ page }) => {
+test('按示例补全角色：取示例里的同名角色，只补没填的字段；没有同名角色就不补', async ({ page }) => {
   await openSubmit(page)
-  await fillDeployYaml(page, 'roles:\n  - name: engine\n')
-  await page.getByTestId('deploy-input-mode').getByRole('button', { name: '结构化' }).click()
-
-  await page.getByTestId('stack-values-input-roles-fill-from-example').click()
+  await toStructured(page, 'roles:\n  - name: prefill\n    image: keep-me\n')
   const raw = page.getByTestId('stack-values-input-value')
-  await expect(raw).toHaveValue(/image:/)
-  await expect(raw).toHaveValue(/name: engine/)
+
+  // 示例里的同名角色是 prefill：补上缺的字段，已填的 image 不覆盖
+  await page.getByTestId('stack-values-input-roles-fill-from-example').click()
+  await expect(raw).toHaveValue(/image: keep-me/)
+  await expect(raw).toHaveValue(/replicas: 1/)
+  await expect(raw).not.toHaveValue(/name: decode/)
+
+  // decode 角色取 decode 的示例（不是第一个角色 prefill 的）
+  await toStructured(page, 'roles:\n  - name: decode\n')
+  await page.getByTestId('stack-values-input-roles-fill-from-example').click()
+  await expect(raw).toHaveValue(/- 28283/)
+  await expect(raw).not.toHaveValue(/- 28281/)
+
+  // 示例里没有的角色名：不补，提示里列出示例角色
+  await toStructured(page, 'roles:\n  - name: engine\n')
+  await page.getByTestId('stack-values-input-roles-fill-from-example').click()
+  await expect(page.getByText('示例里没有叫 engine 的角色')).toBeVisible()
+  await expect(raw).not.toHaveValue(/image:/)
 })
 
 test('提交前提示：缺 service.role / 缺端口时提醒，但不拦截提交', async ({ page }) => {
@@ -712,7 +729,7 @@ test('空白方案：提示还没有角色，「添加第一个角色」后进�
 
 test('状态配色：有待补的项标琥珀色，齐了标绿色（顶部摘要 / 导航 / 页签）', async ({ page }) => {
   await openSubmit(page)
-  await toStructured(page, 'roles:\n  - name: engine\n')
+  await toStructured(page, 'roles:\n  - name: prefill\n')
 
   // 有提示：顶部摘要是琥珀色；方案关系与角色带琥珀色状态点；缺项的页签带点，没缺的不带
   await expect(page.getByTestId('stack-values-input-summary')).toHaveAttribute('data-tone', 'warn')
@@ -724,7 +741,7 @@ test('状态配色：有待补的项标琥珀色，齐了标绿色（顶部摘�
   // 必填没填：字段下方标「未填」
   await expect(page.getByTestId('stack-values-input-roles')).toContainText('未填')
 
-  // 角色补齐：角色与页签的状态点变绿 / 消失（方案关系还缺 service.role 与队列，摘要仍是琥珀色）
+  // 角色补齐：角色与页签的状态点变绿 / 消失（方案关系还缺 service.role，摘要仍是琥珀色）
   await page.getByTestId('stack-values-input-roles-fill-from-example').click()
   await expect(page.getByTestId('stack-values-input-roles-role-0').locator('[data-tone]')).toHaveAttribute('data-tone', 'ok')
   await expect(page.getByRole('tab', { name: '运行与镜像' }).locator('[data-tone]')).toHaveCount(0)
@@ -732,8 +749,7 @@ test('状态配色：有待补的项标琥珀色，齐了标绿色（顶部摘�
 
   // 方案关系补齐：摘要与「方案关系」都变绿
   await page.getByTestId('stack-values-input-topology').click()
-  await page.getByTestId('stack-values-input-service-role').selectOption('engine')
-  await page.getByTestId('stack-values-input-queue').fill('genet-exclusive')
+  await page.getByTestId('stack-values-input-service-role').selectOption('prefill')
   await expect(page.getByTestId('stack-values-input-summary')).toHaveAttribute('data-tone', 'ok')
   await expect(page.getByTestId('stack-values-input-topology').locator('[data-tone]')).toHaveAttribute('data-tone', 'ok')
 })
@@ -891,4 +907,141 @@ test('布局回归：角色摘要不溢出、端口与添加框同行、资源�
   const pane = page.getByTestId('stack-values-input-roles')
   await expect(pane).toContainText('cpu')
   await expect(pane).not.toContainText('华为 NPU')
+})
+
+test('字段树：重选当前类型不清空值，也不把还没写的键写成显式空对象', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, 'roles:\n  - name: engine\n    affinity: keepme\n')
+  const raw = page.getByTestId('stack-values-input-value')
+  await openRoleTab(page, 'Pod 设置', 'pod')
+  await page.getByTestId('stack-values-input-roles-role-other').locator('summary').click()
+
+  // 文本 → 重选「文本」：值不动
+  await page.getByRole('button', { name: 'roles[0].affinity 类型与删除' }).click()
+  await page.getByRole('menuitemradio', { name: '文本' }).click()
+  await expect(raw).toHaveValue(/affinity: keepme/)
+
+  // 还没写的 podDefaults：重选「对象」不写入显式空对象
+  await page.getByTestId('stack-values-input-topology').click()
+  await page.getByTestId('stack-values-input-advanced').locator('> summary').click()
+  await page.getByTestId('stack-values-input-podDefaults').locator('summary').click()
+  await page.getByRole('button', { name: 'podDefaults 类型与删除' }).click()
+  await page.getByRole('menuitemradio', { name: '对象' }).click()
+  await expect(raw).not.toHaveValue(/podDefaults/)
+})
+
+test('存储挂载：不认识的来源整条留给「其他字段」的字段树', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(
+    page,
+    'roles:\n  - name: engine\n    storage:\n      - name: cfg\n        mountPath: /etc/cfg\n        configMap:\n          name: app-config\nservice:\n  role: engine\n',
+  )
+  const storage = page.getByTestId('stack-values-input-roles-storage')
+  await openRoleTab(page, '存储挂载', 'storage')
+  await expect(storage).toContainText('不认识的来源')
+  await expect(page.getByRole('button', { name: '编辑挂载 cfg' })).toHaveCount(0)
+
+  // 字段树里能看到并修改 storage（不是死路）
+  await openRoleTab(page, 'Pod 设置', 'pod')
+  await page.getByTestId('stack-values-input-roles-role-other').locator('summary').click()
+  const roleTree = page.getByTestId('stack-values-input-roles-role-tree')
+  await expect(roleTree).toContainText('storage')
+  await expect(roleTree).toContainText('configMap')
+  await page.getByLabel('roles[0].storage[0].configMap.name 内容', { exact: true }).fill('app-config-v2')
+  await expect(page.getByTestId('stack-values-input-value')).toHaveValue(/name: app-config-v2/)
+})
+
+const TRICKY_STORAGE = `roles:
+  - name: engine
+    storage:
+      - name: cache
+        mountPath: /mnt/cache
+        readOnly: false
+        dynamicPVC:
+          storageClass: ""
+          pvcStorage: 10
+          pvcAccessMode: []
+      - name: shm
+        mountPath: /dev/shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 32Gi
+service:
+  role: engine
+`
+
+test('存储挂载：只改 mountPath 时，其余键连原值与原类型一起保留', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, TRICKY_STORAGE)
+  const raw = page.getByTestId('stack-values-input-value')
+  await openRoleTab(page, '存储挂载', 'storage')
+
+  await page.getByRole('button', { name: '编辑挂载 cache' }).click()
+  await page.getByLabel('挂载 mountPath').fill('/mnt/cache2')
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+  await expect(raw).toHaveValue(/mountPath: \/mnt\/cache2/)
+  // 显式空串、数字、空数组、显式 false：一个都不能被改写或删掉
+  await expect(raw).toHaveValue(/storageClass: ""/)
+  await expect(raw).toHaveValue(/pvcStorage: 10\b/)
+  await expect(raw).toHaveValue(/pvcAccessMode: \[\]/)
+  await expect(raw).toHaveValue(/readOnly: false/)
+
+  // 勾上 readOnly：写入 true
+  await page.getByRole('button', { name: '编辑挂载 cache' }).click()
+  await page.getByRole('checkbox', { name: 'readOnly' }).click()
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+  await expect(raw).toHaveValue(/readOnly: true/)
+  await expect(raw).toHaveValue(/storageClass: ""/)
+
+  // 真的清空一个已有值的可选字段：那个键才被删掉，同来源的其他键不动
+  await page.getByRole('button', { name: '编辑挂载 shm' }).click()
+  await page.getByLabel('emptyDir medium').fill('')
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+  await expect(raw).not.toHaveValue(/medium/)
+  await expect(raw).toHaveValue(/sizeLimit: 32Gi/)
+})
+
+test('切换角色时「待添加」的输入草稿不串到别的角色；待添加输入有可见标签', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, MULTI_ROLE)
+  const addPort = page.getByLabel('添加 HTTP 端口', { exact: true })
+  await addPort.fill('7100')
+  await expect(page.locator('label', { hasText: /^添加 HTTP 端口$/ })).toBeVisible()
+
+  await page.getByTestId('stack-values-input-roles-role-1').click()
+  await expect(page.getByTestId('stack-values-input-roles')).toContainText('角色 proxy')
+  await expect(page.getByLabel('添加 HTTP 端口', { exact: true })).toHaveValue('')
+
+  await openRoleTab(page, '启动与文件', 'files')
+  await expect(page.locator('label', { hasText: /^新文件路径$/ })).toBeVisible()
+  await page.getByLabel('新文件路径', { exact: true }).fill('/uc-stack/x.sh')
+  await page.getByTestId('stack-values-input-roles-role-0').click()
+  await expect(page.getByLabel('新文件路径', { exact: true })).toHaveValue('')
+})
+
+test('存储挂载：写入失败（锚点共享的子树）时弹窗保持打开，草稿不丢', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(
+    page,
+    'x-m: &m\n  name: shm\n  mountPath: /dev/shm\n  emptyDir: {}\nroles:\n  - name: engine\n    storage: [*m]\nservice:\n  role: engine\n',
+  )
+  const raw = page.getByTestId('stack-values-input-value')
+  await openRoleTab(page, '存储挂载', 'storage')
+  await page.getByRole('button', { name: '编辑挂载 shm' }).click()
+  await page.getByLabel('挂载 mountPath').fill('/dev/shm2')
+  await page.getByTestId('stack-values-input-roles-storage-save').click()
+
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByLabel('挂载 mountPath')).toHaveValue('/dev/shm2')
+  await expect(raw).toHaveValue(/mountPath: \/dev\/shm\b/)
+})
+
+test('无障碍：显式 id 的必填控件也带 aria-required，「未填」通过 aria-describedby 关联', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, 'roles:\n  - name: engine\n')
+  const image = page.getByLabel('镜像', { exact: true })
+  await expect(image).toHaveAttribute('aria-required', 'true')
+  const describedBy = await image.getAttribute('aria-describedby')
+  expect(describedBy).toBeTruthy()
+  await expect(page.locator(`[id="${describedBy}"]`)).toContainText('未填')
 })

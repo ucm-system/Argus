@@ -68,7 +68,7 @@ export interface StackFieldTreeProps {
   /** 该节点在文档里的路径；根节点传 [] */
   path: YamlPath
   value: unknown
-  commit: (changes: YamlChange[]) => void
+  commit: (changes: YamlChange[]) => boolean
   /** 该节点的问号说明（markdown）；空串 = 不显示问号 */
   hint?: string
   /** 由专用控件管理的键：不在树里显示、也不能新增同名键 */
@@ -168,7 +168,11 @@ export function StackFieldTree({
           </DropdownMenuPrimitive.Label>
           <DropdownMenuPrimitive.RadioGroup
             value={kind}
-            onValueChange={(next) => setSelf(initialValue(next as FieldKind))}
+            onValueChange={(next) => {
+              // 重选当前类型不算切换：Radix 点已选项也会触发 onValueChange，
+              // 不挡住的话值会被静默重置（还没写的键还会被写成显式空对象）
+              if (next !== kind) setSelf(initialValue(next as FieldKind))
+            }}
           >
             {KIND_OPTIONS.map((option) => (
               <DropdownMenuPrimitive.RadioItem key={option.value} value={option.value} className={MENU_ITEM}>

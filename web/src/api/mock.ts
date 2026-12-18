@@ -620,7 +620,7 @@ const RUNNERS: RunnerWire[] = [
       "          \"kv_connector\": \"MooncakeHybridConnector\",",
       "          \"kv_role\": \"kv_consumer\",",
       "          \"kv_port\": \"29452\",",
-      "          \"engine_id\": \"0\",",
+      "          \"engine_id\": \"1\",",
       "          \"kv_connector_extra_config\": {",
       "            \"prefill\": {\"dp_size\": 2, \"tp_size\": 4},",
       "            \"decode\": {\"dp_size\": 8, \"tp_size\": 1}",
@@ -651,7 +651,7 @@ const RUNNERS: RunnerWire[] = [
       "        --prefiller-hosts ${prefill_hosts:?} \\",
       "        --prefiller-ports ${prefill_ports:?} \\",
       "        --decoder-hosts ${decode_hosts:?} \\",
-      "        --decoder-ports ${decode_ports?:}",
+      "        --decoder-ports ${decode_ports:?}",
       "gang:",
       "- prefill",
       "- decode",
@@ -4711,4 +4711,3 @@ export const mockApi: Api = {
     }
   },
 }
-

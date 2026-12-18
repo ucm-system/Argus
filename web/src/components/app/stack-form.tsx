@@ -1,4 +1,4 @@
-import { cloneElement, isValidElement, useId, type ReactElement, type ReactNode } from 'react'
+import { Children, cloneElement, isValidElement, useId, type ReactElement, type ReactNode } from 'react'
 import { ParamHelp } from '@/components/app/param-field-shared'
 import { Input, Label, Select, Textarea } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
@@ -19,6 +19,48 @@ import { cn } from '@/lib/utils'
 const CONTROL_TAGS = ['input', 'select', 'textarea']
 /** 直接子节点是这些控件时自动注入 id（自有组件原样透传到 DOM） */
 const CONTROL_COMPONENTS: unknown[] = [Input, Select, Textarea]
+
+type ControlProps = { id?: string; 'aria-required'?: unknown; 'aria-describedby'?: string; children?: ReactNode }
+
+function isControlType(type: unknown): boolean {
+  return (typeof type === 'string' && CONTROL_TAGS.includes(type)) || CONTROL_COMPONENTS.includes(type)
+}
+
+/** children 里的第一个控件（最多往下找 3 层：「输入框 + 按钮」这类一行布局会包一层容器）。 */
+function findControl(node: ReactNode, depth = 0): ReactElement<ControlProps> | null {
+  let found: ReactElement<ControlProps> | null = null
+  Children.forEach(node, (item) => {
+    if (found || !isValidElement(item)) return
+    const element = item as ReactElement<ControlProps>
+    if (isControlType(element.type)) {
+      found = element
+      return
+    }
+    if (depth < 3 && element.props.children !== undefined) found = findControl(element.props.children, depth + 1)
+  })
+  return found
+}
+
+/** 给第一个控件注入属性，其余节点原样返回。 */
+function injectIntoControl(
+  node: ReactNode,
+  inject: (props: ControlProps) => Partial<ControlProps> & Record<string, unknown>,
+  depth = 0,
+): ReactNode {
+  let done = false
+  const walk = (current: ReactNode, level: number): ReactNode =>
+    Children.map(current, (item) => {
+      if (done || !isValidElement(item)) return item
+      const element = item as ReactElement<ControlProps>
+      if (isControlType(element.type)) {
+        done = true
+        return cloneElement(element, inject(element.props))
+      }
+      if (level >= 3 || element.props.children === undefined) return item
+      return cloneElement(element, undefined, walk(element.props.children, level + 1))
+    })
+  return walk(node, depth)
+}
 
 /** 面板标题行：左侧标题，右侧操作。 */
 export function StackPaneHeading({ title, actions }: { title: ReactNode; actions?: ReactNode }) {
@@ -78,7 +120,9 @@ export function StackGrid({ className, children }: { className?: string; childre
 /**
  * 一个带标签的字段格。
  *
- * `children` 直接是控件（input / select / textarea）时自动注入 `id` 与 `aria-required`；
+ * `children` 里的第一个控件（input / select / textarea，最多包 3 层容器）自动注入 `id`、
+ * `aria-required`，并把下方的错误 / 「未填」/ 说明用 `aria-describedby` 关联到它（读屏走到字段时
+ * 听得到原因）；控件自己带 `id` 或用 `controlId` 指定时，标签指向那个 id。
  * 控件包在容器里（输入框 + 按钮一行）时用 `controlId` 显式关联。一组控件（复选框）用 `group`。
  */
 export function StackField({
@@ -113,19 +157,17 @@ export function StackField({
   children: ReactNode
 }) {
   const autoId = useId()
-  const id = controlId ?? autoId
-  const child = isValidElement(children) ? (children as ReactElement<Record<string, unknown>>) : null
-  const isControl =
-    child !== null &&
-    ((typeof child.type === 'string' && CONTROL_TAGS.includes(child.type)) || CONTROL_COMPONENTS.includes(child.type))
-  const childProps = (child?.props ?? {}) as { id?: string; 'aria-required'?: unknown }
-  const control =
-    child && isControl && childProps.id == null
-      ? cloneElement(child, {
-          id,
-          ...(required && childProps['aria-required'] === undefined ? { 'aria-required': true } : {}),
-        })
-      : children
+  const target = group ? null : findControl(children)
+  const id = controlId ?? target?.props.id ?? autoId
+  const descId = `${autoId}-desc`
+  const hasTail = Boolean(error || missing || note)
+  const content = target
+    ? injectIntoControl(children, (props) => ({
+        ...(props.id == null ? { id } : {}),
+        ...(required && props['aria-required'] === undefined ? { 'aria-required': true } : {}),
+        ...(hasTail && !props['aria-describedby'] ? { 'aria-describedby': descId } : {}),
+      }))
+    : children
 
   const help = hint ? <ParamHelp name={hintName ?? label} text={hint} /> : null
   const title = (
@@ -139,13 +181,17 @@ export function StackField({
     </>
   )
   const tail = error ? (
-    <p role="alert" className="text-2xs leading-4 text-danger-text">
+    <p id={descId} role="alert" className="text-2xs leading-4 text-danger-text">
       {error}
     </p>
   ) : missing ? (
-    <p className={cn('text-2xs leading-4', note ? 'text-fg-3' : 'text-warn-text')}>{note ?? '未填'}</p>
+    <p id={descId} className={cn('text-2xs leading-4', note ? 'text-fg-3' : 'text-warn-text')}>
+      {note ?? '未填'}
+    </p>
   ) : note ? (
-    <p className="text-2xs leading-4 text-fg-3">{note}</p>
+    <p id={descId} className="text-2xs leading-4 text-fg-3">
+      {note}
+    </p>
   ) : null
 
   if (group) {
@@ -169,7 +215,7 @@ export function StackField({
         </Label>
         {help}
       </div>
-      {control}
+      {content}
       {tail}
     </div>
   )
