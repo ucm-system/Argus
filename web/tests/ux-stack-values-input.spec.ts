@@ -710,3 +710,31 @@ test('空白方案：提示还没有角色，「添加第一个角色」后进�
   await page.getByTestId('stack-values-input-roles-new-role-name').press('Enter')
   await expect(page.getByTestId('stack-values-input-roles-field-image')).toBeVisible()
 })
+
+test('状态配色：有待补的项标琥珀色，齐了标绿色（顶部摘要 / 导航 / 页签）', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, 'roles:\n  - name: engine\n')
+
+  // 有提示：顶部摘要是琥珀色；方案关系与角色带琥珀色状态点；缺项的页签带点，没缺的不带
+  await expect(page.getByTestId('stack-values-input-summary')).toHaveAttribute('data-tone', 'warn')
+  await expect(page.getByTestId('stack-values-input-topology').locator('[data-tone]')).toHaveAttribute('data-tone', 'warn')
+  await expect(page.getByTestId('stack-values-input-roles-role-0').locator('[data-tone]')).toHaveAttribute('data-tone', 'warn')
+  await expect(page.getByRole('tab', { name: '运行与镜像' }).locator('[data-tone]')).toHaveAttribute('data-tone', 'warn')
+  await expect(page.getByRole('tab', { name: '计算资源' }).locator('[data-tone]')).toHaveAttribute('data-tone', 'warn')
+  await expect(page.getByRole('tab', { name: 'Pod 设置' }).locator('[data-tone]')).toHaveCount(0)
+  // 必填没填：字段下方标「未填」
+  await expect(page.getByTestId('stack-values-input-roles')).toContainText('未填')
+
+  // 角色补齐：角色与页签的状态点变绿 / 消失（方案关系还缺 service.role 与队列，摘要仍是琥珀色）
+  await page.getByTestId('stack-values-input-roles-fill-from-example').click()
+  await expect(page.getByTestId('stack-values-input-roles-role-0').locator('[data-tone]')).toHaveAttribute('data-tone', 'ok')
+  await expect(page.getByRole('tab', { name: '运行与镜像' }).locator('[data-tone]')).toHaveCount(0)
+  await expect(page.getByTestId('stack-values-input-summary')).toHaveAttribute('data-tone', 'warn')
+
+  // 方案关系补齐：摘要与「方案关系」都变绿
+  await page.getByTestId('stack-values-input-topology').click()
+  await page.getByTestId('stack-values-input-service-role').selectOption('engine')
+  await page.getByTestId('stack-values-input-queue').fill('genet-exclusive')
+  await expect(page.getByTestId('stack-values-input-summary')).toHaveAttribute('data-tone', 'ok')
+  await expect(page.getByTestId('stack-values-input-topology').locator('[data-tone]')).toHaveAttribute('data-tone', 'ok')
+})

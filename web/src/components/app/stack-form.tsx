@@ -38,22 +38,35 @@ export function StackTask({
   title,
   description,
   summary,
+  icon,
   className,
   children,
 }: {
   title: ReactNode
   /** 标题下的一句解释（说人话：这个东西是什么、填什么） */
   description?: ReactNode
-  /** 标题右侧的实时汇总（如「共 4 个 Pod」） */
+  /** 标题右侧的实时汇总（如「共 4 个 Pod」）；可以传带配色的节点 */
   summary?: ReactNode
+  /** 标题前的图标（放进蓝色小块里，做视觉锚点） */
+  icon?: ReactNode
   className?: string
   children: ReactNode
 }) {
   return (
     <section className={cn('flex flex-col gap-3 border-t border-line-soft pt-4 first:border-t-0 first:pt-0', className)}>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h4 className="text-sm font-medium text-fg">{title}</h4>
-        {summary ? <span className="text-xs text-fg-3">{summary}</span> : null}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <h4 className="flex items-center gap-2 text-sm font-medium text-fg">
+          {icon ? (
+            <span
+              aria-hidden
+              className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary-weak text-primary-text [&_svg]:size-3.5"
+            >
+              {icon}
+            </span>
+          ) : null}
+          {title}
+        </h4>
+        {summary ? <span className="rounded-md bg-surface-2 px-2 py-0.5 text-xs text-fg-2">{summary}</span> : null}
       </div>
       {description ? <p className="max-w-[66ch] text-xs leading-5 text-fg-3">{description}</p> : null}
       {children}
@@ -79,6 +92,7 @@ export function StackField({
   required = false,
   note,
   error,
+  missing = false,
   group = false,
   controlId,
   className,
@@ -93,6 +107,8 @@ export function StackField({
   /** 控件下方的一行补充说明（如"留空 = 不写这个键"） */
   note?: ReactNode
   error?: ReactNode
+  /** 必填但还没填：控件下方用琥珀色标出「未填」 */
+  missing?: boolean
   /** 一组控件（复选框等）：用 fieldset / legend 表达，不用 label */
   group?: boolean
   /** 控件不在直接子节点里时，显式给出控件 id */
@@ -130,6 +146,8 @@ export function StackField({
     <p role="alert" className="text-2xs leading-4 text-danger-text">
       {error}
     </p>
+  ) : missing ? (
+    <p className={cn('text-2xs leading-4', note ? 'text-fg-3' : 'text-warn-text')}>{note ?? '未填'}</p>
   ) : note ? (
     <p className="text-2xs leading-4 text-fg-3">{note}</p>
   ) : null
@@ -193,6 +211,20 @@ export function StackChecks({ className, children }: { className?: string; child
 export function examplePlaceholder(example: string | undefined, fallback?: string): string | undefined {
   const text = example ?? fallback
   return text ? `示例 ${text}` : undefined
+}
+
+/**
+ * 状态点：绿 = 齐了，琥珀 = 有待补的项。
+ * 纯视觉（`aria-hidden`）：同样的信息在顶部提示清单里有文字，颜色只是让人一眼看到。
+ */
+export function StackStatusDot({ tone }: { tone: 'ok' | 'warn' }) {
+  return (
+    <span
+      aria-hidden
+      data-tone={tone}
+      className={cn('size-2 shrink-0 rounded-full', tone === 'ok' ? 'bg-success' : 'bg-warn')}
+    />
+  )
 }
 
 /** 行尾图标按钮的公共属性（固定一列，不随内容伸缩）。 */

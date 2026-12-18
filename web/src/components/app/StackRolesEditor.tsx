@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Box, Cpu, FileCode, Gauge, Link2, Play, Plus, SlidersHorizontal, Trash2, Wand2, X, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/ui/toast'
 import { Input, Select, Textarea } from '@/components/ui/input'
@@ -11,6 +11,7 @@ import {
   StackField,
   StackGrid,
   StackPaneHeading,
+  StackStatusDot,
   StackTask,
   examplePlaceholder,
 } from '@/components/app/stack-form'
@@ -25,7 +26,7 @@ import {
   SERVING_PODS_LABELS,
   SERVING_PODS_OPTIONS,
 } from '@/components/app/stack-field-copy'
-import { ROLE_FILL_KEYS, type StackExample } from '@/components/app/stack-guidance'
+import { ROLE_FILL_KEYS, type StackExample, type StackHint } from '@/components/app/stack-guidance'
 import { cn } from '@/lib/utils'
 import type { StackRole, YamlChange, YamlPath } from '@/lib/yaml-doc'
 
@@ -49,6 +50,14 @@ export const STACK_ROLE_TABS: Array<{ value: StackRoleTab; label: string }> = [
   { value: 'resources', label: '计算资源' },
   { value: 'pod', label: 'Pod 设置' },
 ]
+
+/** 页签图标（蓝色只给「当前在哪」，图标只是锚点） */
+const TAB_ICONS: Record<StackRoleTab, LucideIcon> = {
+  runtime: Box,
+  files: Play,
+  resources: Cpu,
+  pod: SlidersHorizontal,
+}
 
 function copy(key: string) {
   // noUncheckedIndexedAccess：文案表按 key 取，缺项回退到键名（不猜语义）。
@@ -120,6 +129,7 @@ export function StackRolesEditor({
   tab,
   onTab,
   onSelect,
+  roleHints,
 }: {
   roles: StackRole[]
   /** 当前选中的角色下标（由上层持有：导航与提示跳转都要用它） */
@@ -133,6 +143,8 @@ export function StackRolesEditor({
   tab: StackRoleTab
   onTab: (tab: StackRoleTab) => void
   onSelect: (index: number) => void
+  /** 指向当前角色各页签的提交前提示：对应页签标琥珀色状态点 */
+  roleHints: StackHint[]
 }) {
   const toast = useToast()
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -285,6 +297,20 @@ export function StackRolesEditor({
   }
 
   const tabBase = `${testId}-tab`
+  const tabItems = STACK_ROLE_TABS.map((item) => {
+    const Icon = TAB_ICONS[item.value]
+    const warn = roleHints.some((hint) => hint.target === item.value)
+    return {
+      value: item.value,
+      label: (
+        <span className="flex items-center gap-1.5">
+          <Icon className="size-3.5" aria-hidden />
+          {item.label}
+          {warn ? <StackStatusDot tone="warn" /> : null}
+        </span>
+      ),
+    }
+  })
   /** 面板都挂载、只隐藏非当前的：切页签不丢正在输入的内容。 */
   const panel = (value: StackRoleTab) => ({
     ...tabPanelProps(tabBase, value),
@@ -297,14 +323,15 @@ export function StackRolesEditor({
       <StackPaneHeading
         title={
           <>
-            角色 <strong className="font-mono">{role.name}</strong>
+            角色 <strong className="rounded bg-primary-weak px-1.5 py-0.5 font-mono text-primary-text">{role.name}</strong>
           </>
         }
         actions={
           exampleRole ? (
             <Button
               size="sm"
-              variant="ghost"
+              variant="secondary"
+              icon={<Wand2 className="size-3" aria-hidden />}
               data-testid={`${testId}-fill-from-example`}
               title="用实测跑通的示例值补全这个角色还没填的字段（已填的不覆盖）"
               onClick={fillFromExample}
@@ -377,7 +404,7 @@ export function StackRolesEditor({
         </StackField>
       </div>
       <div className="hidden @md:block">
-        <Tabs value={tab} onChange={onTab} items={STACK_ROLE_TABS} ariaLabel="角色配置" idBase={tabBase} />
+        <Tabs value={tab} onChange={onTab} items={tabItems} ariaLabel="角色配置" idBase={tabBase} />
       </div>
 
       {/* ---- 运行与镜像 ---- */}
@@ -385,10 +412,12 @@ export function StackRolesEditor({
         <StackTask
           title="这个角色要运行哪个镜像？"
           description="镜像装着程序和运行它需要的软件。可以输入完整名称，也可以从镜像仓里选。"
+          icon={<Box />}
         >
           <StackField
             label={copy('image').label}
             required
+            missing={typeof role['image'] !== 'string' || !role['image'].trim()}
             hint={copy('image').hint}
             hintName="roles[].image"
             controlId={`${testId}-field-image`}
@@ -410,7 +439,7 @@ export function StackRolesEditor({
           </StackField>
         </StackTask>
 
-        <StackTask title="运行多少份？" summary={pods.text}>
+        <StackTask title="运行多少份？" summary={pods.text} icon={<Gauge />}>
           <StackGrid>
             {(['replicas', 'podsPerInstance'] as const).map((key) => (
               <StackField key={key} label={copy(key).label} hint={copy(key).hint} hintName={`roles[].${key}`}>
@@ -439,6 +468,7 @@ export function StackRolesEditor({
         <StackTask
           title="这个角色对外提供哪些端口？"
           description="hostNetwork 下端口就是节点端口，同节点的两个 Pod 不能用同一个端口。"
+          icon={<Link2 />}
         >
           <StackField group label={copy('http').label} hint={copy('http').hint} hintName="roles[].http.ports">
             <div className="flex flex-col gap-2">
@@ -449,14 +479,14 @@ export function StackRolesEditor({
                   {ports.map((port, portIndex) => (
                     <span
                       key={`${String(port)}-${portIndex}`}
-                      className="inline-flex items-center gap-1 rounded-md bg-surface-2 py-1 pl-2 pr-1 font-mono text-xs text-fg-2"
+                      className="inline-flex items-center gap-1 rounded-md bg-primary-weak py-1 pl-2 pr-1 font-mono text-xs text-primary-text"
                     >
                       {String(port)}
                       <button
                         type="button"
                         aria-label={`移除端口 ${String(port)}`}
                         title={`移除端口 ${String(port)}`}
-                        className="inline-flex size-6 items-center justify-center rounded-sm text-fg-3 outline-none hover:bg-line-soft hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50"
+                        className="inline-flex size-6 items-center justify-center rounded-sm outline-none hover:bg-primary-chip focus-visible:ring-2 focus-visible:ring-ring/50"
                         onClick={() => setPorts(ports.filter((_, i) => i !== portIndex))}
                       >
                         <X className="size-3" aria-hidden />
@@ -523,7 +553,7 @@ export function StackRolesEditor({
 
       {/* ---- 启动与文件 ---- */}
       <div {...panel('files')}>
-        <StackTask title="这个角色怎么启动？" description="启动命令是脚本在容器里的绝对路径，必须是下面某个文件的路径。">
+        <StackTask title="这个角色怎么启动？" description="启动命令是脚本在容器里的绝对路径，必须是下面某个文件的路径。" icon={<Play />}>
           {isPlainObject(script) ? (
             <StackGrid>
               {(['leader', 'worker'] as const).map((slot) => (
@@ -564,7 +594,7 @@ export function StackRolesEditor({
           )}
         </StackTask>
 
-        <StackTask title="容器里要放哪些文件？" description="点文件名编辑正文；启动脚本、模型配置都放这里。">
+        <StackTask title="容器里要放哪些文件？" description="点文件名编辑正文；启动脚本、模型配置都放这里。" icon={<FileCode />}>
           {filePaths.length === 0 ? (
             <p className="text-xs text-fg-3">还没有文件。</p>
           ) : (
@@ -644,8 +674,9 @@ export function StackRolesEditor({
           title="每个 Pod 的计算资源"
           description="申请量是 Pod 至少要拿到的资源，上限是它最多能用到的。推理角色通常要写加速卡。"
           summary={pods.pods === null ? undefined : `共 ${pods.pods} 个 Pod`}
+          icon={<Cpu />}
         >
-          <p className="text-2xs text-fg-3">
+          <p className={cn('text-2xs', resourceKeys.length === 0 ? 'text-fg-3' : 'text-primary-text')}>
             {resourceKeys.length === 0 ? '不写则沿用 podDefaults。填写后只对当前角色生效。' : '当前角色单独设置。'}
           </p>
           {/* requests 与 limits 合成一张表：同一资源键一行，新增行与已有行同一套列宽 */}
@@ -686,7 +717,7 @@ export function StackRolesEditor({
                       />
                       {total ? (
                         <span className="text-2xs text-fg-3">
-                          共 {total}（{String(requests[key])} × {pods.pods} 个 Pod）
+                          共 <strong className="font-medium text-fg-2">{total}</strong>（{String(requests[key])} × {pods.pods} 个 Pod）
                         </span>
                       ) : null}
                     </div>
@@ -767,7 +798,7 @@ export function StackRolesEditor({
 
       {/* ---- Pod 设置 ---- */}
       <div {...panel('pod')}>
-        <StackTask title="这个角色的 Pod 怎样运行？" description="一般不用改。脚本调用方式决定平台怎么调起启动脚本。">
+        <StackTask title="这个角色的 Pod 怎样运行？" description="一般不用改。脚本调用方式决定平台怎么调起启动脚本。" icon={<SlidersHorizontal />}>
           <StackField label={copy('launch').label} hint={copy('launch').hint} hintName="roles[].launch" className="max-w-80">
             <Select
               aria-label="脚本调用方式"

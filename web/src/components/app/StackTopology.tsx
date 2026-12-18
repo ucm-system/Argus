@@ -1,3 +1,4 @@
+import { Gauge, GitFork, Link2, Network } from 'lucide-react'
 import { StackFieldTree } from '@/components/app/StackFieldTree'
 import {
   StackCheck,
@@ -11,6 +12,7 @@ import {
 import { MANAGED_TOP_KEYS, TOP_FIELD_COPY } from '@/components/app/stack-field-copy'
 import type { StackExample } from '@/components/app/stack-guidance'
 import { Input, Select } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 import type { StackRole, YamlChange } from '@/lib/yaml-doc'
 
 /**
@@ -35,6 +37,7 @@ export function StackTopology({
 }) {
   const roleNames = roles.map((role) => role.name)
   const service = asObject(values['service'])
+  const serviceRole = typeof service['role'] === 'string' ? (service['role'] as string) : ''
   const monitoring = asObject(values['monitoring'])
   const serviceMonitor = asObject(monitoring['serviceMonitor'])
   const environment = asObject(values['environment'])
@@ -57,12 +60,19 @@ export function StackTopology({
       <StackTask
         title="对外服务入口"
         description="平台按它找到对外提供服务的那个角色；不声明的话部署会一直等不到就绪。"
-        summary={routePreview(roles, service)}
+        icon={<Network />}
+        summary={
+          <span className={cn('inline-flex items-center gap-1', serviceRole ? 'text-primary-text' : 'text-warn-text')}>
+            <Link2 className="size-3" aria-hidden />
+            {routePreview(roles, service)}
+          </span>
+        }
       >
         <StackGrid className="@2xl:grid-cols-3">
           <StackField
             label="服务入口角色"
             required
+            missing={roleNames.length > 0 && !serviceRole}
             hint={topCopy('service').hint}
             hintName="service"
             controlId={`${testId}-service-role`}
@@ -119,11 +129,12 @@ export function StackTopology({
         </StackGrid>
       </StackTask>
 
-      <StackTask title="调度与监控" description="队列决定 Pod 提交到哪；联合调度成员必须同时启动。">
+      <StackTask title="调度与监控" description="队列决定 Pod 提交到哪；联合调度成员必须同时启动。" icon={<Gauge />}>
         <StackGrid>
           <StackField
             label={topCopy('queue').label}
             required
+            missing={typeof environment['queue'] !== 'string' || !environment['queue']}
             hint={topCopy('queue').hint}
             hintName="environment.queue"
             controlId={`${testId}-queue`}
@@ -172,7 +183,7 @@ export function StackTopology({
         </StackGrid>
       </StackTask>
 
-      <StackTask title="启动依赖" description="一个角色要等哪些角色先起来；PD 分离的 proxy 通常依赖 prefill 与 decode。">
+      <StackTask title="启动依赖" description="一个角色要等哪些角色先起来；PD 分离的 proxy 通常依赖 prefill 与 decode。" icon={<GitFork />}>
         {roles.length === 0 ? (
           <p className="text-xs text-fg-3">—</p>
         ) : roles.length === 1 ? (

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Plus } from 'lucide-react'
+import { AlertTriangle, CircleCheck, Plus } from 'lucide-react'
 import { ParamHelp } from '@/components/app/param-field-shared'
 import { StackRolesEditor, type StackRoleTab } from '@/components/app/StackRolesEditor'
 import { StackTopology } from '@/components/app/StackTopology'
+import { StackStatusDot } from '@/components/app/stack-form'
 import { exampleFromPlaceholder, stackHints, type StackExample, type StackHint } from '@/components/app/stack-guidance'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -97,6 +98,7 @@ export function StackValuesInput({
   const index = Math.min(selected, Math.max(current.roles.length - 1, 0))
   const hints = stackHints(current)
   const hasGuide = Boolean(runnerDescription?.trim())
+  const warned = hints.length > 0
 
   /** 点一条提示：跳到对应的面板 / 角色 / 页签，并把光标放进要填的控件。 */
   const locate = (hint: StackHint) => {
@@ -154,10 +156,24 @@ export function StackValuesInput({
       />
 
       {/* 顶部摘要：还缺什么（点一条跳过去）+ 怎么填 / 看生成的 YAML；详细内容都收在下面，不占首屏 */}
-      <div className="flex flex-col gap-2 rounded-md border border-line bg-surface-2 px-3 py-2">
+      <div
+        data-testid={`${testId}-summary`}
+        data-tone={warned ? 'warn' : 'ok'}
+        className={cn(
+          'flex flex-col gap-2 rounded-md border px-3 py-2',
+          warned ? 'border-warn/30 bg-warn-weak' : 'border-success/25 bg-success-weak',
+        )}
+      >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <p className="text-xs text-fg-2">{hints.length > 0 ? `提交前提示：${hints.length} 条` : '没有提交前提示'}</p>
-          <span className="text-2xs text-fg-3">{hints.length > 0 ? '不拦截提交，点一条跳到对应位置' : '不拦截提交'}</span>
+          {warned ? (
+            <AlertTriangle className="size-4 shrink-0 text-warn-text" aria-hidden />
+          ) : (
+            <CircleCheck className="size-4 shrink-0 text-success-text" aria-hidden />
+          )}
+          <p className={cn('text-xs font-medium', warned ? 'text-warn-text' : 'text-success-text')}>
+            {warned ? `提交前提示：${hints.length} 条` : '没有提交前提示'}
+          </p>
+          <span className="text-2xs text-fg-3">{warned ? '不拦截提交，点一条跳到对应位置' : '不拦截提交'}</span>
           <div className="ml-auto flex items-center gap-1">
             {hasGuide ? (
               <Button
@@ -231,20 +247,21 @@ export function StackValuesInput({
         {/* 方案导航：方案关系 + 角色列表；窄容器是一行 tab，宽容器是左侧栏 */}
         <nav
           aria-label="方案导航"
-          className="flex flex-wrap items-center gap-1.5 @2xl:w-40 @2xl:shrink-0 @2xl:flex-col @2xl:items-stretch @2xl:sticky @2xl:top-2"
+          className="flex flex-wrap items-center gap-1.5 rounded-lg bg-surface p-2 ring-1 ring-inset ring-line-soft @2xl:w-40 @2xl:shrink-0 @2xl:flex-col @2xl:items-stretch @2xl:sticky @2xl:top-2"
         >
           <button
             type="button"
             aria-pressed={view === 'topology'}
             data-testid={`${testId}-topology`}
             className={cn(
-              'rounded-md border px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+              'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               view === 'topology'
                 ? 'border-transparent bg-primary-chip text-primary-text'
                 : 'border-line text-fg-2 hover:bg-line-soft',
             )}
             onClick={() => setView('topology')}
           >
+            <StackStatusDot tone={hints.some((hint) => hint.target === 'topology') ? 'warn' : 'ok'} />
             方案关系
           </button>
           <span className="ml-1 flex items-center gap-1 text-2xs text-fg-3 @2xl:ml-0 @2xl:mt-2">
@@ -271,7 +288,10 @@ export function StackValuesInput({
                   setView('roles')
                 }}
               >
-                <span className="max-w-full truncate font-mono text-xs">{item.name}</span>
+                <span className="flex max-w-full items-center gap-1.5">
+                  <StackStatusDot tone={hints.some((hint) => hint.role === item.name) ? 'warn' : 'ok'} />
+                  <span className="truncate font-mono text-xs">{item.name}</span>
+                </span>
                 <span className={cn('max-w-full truncate text-2xs', active ? 'text-primary-text/80' : 'text-fg-3')}>
                   {roleSummary(item)}
                 </span>
@@ -376,6 +396,7 @@ export function StackValuesInput({
               tab={tab}
               onTab={setTab}
               onSelect={setSelected}
+              roleHints={hints.filter((hint) => hint.role === current.roles[index]?.name)}
             />
           )}
         </div>
