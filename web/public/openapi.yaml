@@ -2649,15 +2649,19 @@ paths:
         返回 400（`VALIDATION_ERROR`，`detail.field=image`）。失败一律 200 + `available:false`
         并给出准确归因：
         - `not_found`：项目不存在（`message` 指明 project）、仓库不存在（`message` 指明 repository），
-          或项目不存在/当前账号无权访问（Harbor 对非管理员不区分这两种情况）；不再误报为凭据问题；
-        - `auth_failed`：401 认证失败，或 403 账号无权读取该项目/仓库（文案指向账号的项目授权，
-          而不是凭据无效）；
+          项目不存在/当前账号无权访问（Harbor 对非管理员不区分这两种情况），或项目可见但 artifacts
+          与仓库元数据都被掩码成 401/403（无法区分仓库不存在与无仓库读权限，message 同时提示两种可能）；
+          这些情况都不再误报为凭据问题；
+        - `auth_failed`：401 认证失败，或 403 账号无权读取 artifacts **且仓库元数据 200 确认仓库存在**
+          （文案指向账号的项目授权，而不是凭据无效）；若仓库元数据也被掩码为 401/403，则归 `not_found`
+          的不确定文案，不归 `auth_failed`；
         - `registry_not_configured` / `tls_error` / `unreachable` / `upstream_error` 的语义与
           `/images` 一致（降级即数据）。
 
         artifacts 返回空页时，argusd 会再探测仓库元数据
         `GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}`：只有确认仓库存在才返回
-        `available:true` + 空 `tags`；仓库不存在返回 `not_found`，不把缺失仓库伪装成可用空仓库。
+        `available:true` + 空 `tags`；仓库不存在返回 `not_found`，元数据探测被 401/403 掩码时同样归
+        `not_found` 的“不存在或无权访问”文案，不把缺失仓库或无法确认的仓库伪装成可用空仓库。
       tags: [images]
       parameters:
         - name: image
@@ -8171,9 +8175,11 @@ components:
           type: string
           enum: [registry_not_configured, auth_failed, tls_error, unreachable, upstream_error, not_found]
           description: |
-            available=false 时的原因。`not_found` 表示项目或仓库不存在（`message` 会指出具体对象）；
-            由于 Harbor 对无权访问的私有项目可能与不存在表现相同，文案可能同时提示两种可能。
-            403 权限不足也归入 `auth_failed`，其 `message` 指向账号的项目授权而不是凭据无效。
+            available=false 时的原因。`not_found` 表示项目或仓库不存在（`message` 会指出具体对象），
+            或 Harbor 对当前账号把缺失/无权访问的项目、仓库（含元数据端点）掩码成 401/403，文案可能同时提示
+            “不存在或无权访问”两种可能。`auth_failed` 仅用于 401 认证失败，或已确认项目与仓库都存在后的
+            403 授权不足（`message` 指向账号的项目授权而不是凭据无效）；仓库元数据也返回 401/403 时归
+            `not_found`，不归 `auth_failed`。
         message:
           type: string
         registry:
