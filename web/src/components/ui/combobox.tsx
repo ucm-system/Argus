@@ -21,6 +21,10 @@ export interface ComboboxProps {
   /** 错误定位锚点 / 外部需要直接操作输入框时用 */
   inputRef?: (el: HTMLInputElement | null) => void
   className?: string
+  /** 右侧展开按钮的无障碍名称（默认「模型候选」） */
+  toggleLabel?: string
+  /** 过滤后没有候选时的提示（默认按模型目录的口径） */
+  emptyText?: string
 }
 
 /**
@@ -50,6 +54,8 @@ export function Combobox({
   testId,
   inputRef,
   className,
+  toggleLabel = '模型候选',
+  emptyText = '没有匹配的模型，可直接使用当前输入',
 }: ComboboxProps) {
   const listboxId = useId()
   const anchorRef = useRef<HTMLDivElement | null>(null)
@@ -200,7 +206,7 @@ export function Combobox({
             <button
               type="button"
               tabIndex={-1}
-              aria-label={expanded ? '收起模型候选' : '展开模型候选'}
+              aria-label={expanded ? `收起${toggleLabel}` : `展开${toggleLabel}`}
               data-testid={testId ? `${testId}-toggle` : undefined}
               disabled={disabled}
               onMouseDown={(event) => event.preventDefault()}
@@ -246,6 +252,11 @@ export function Combobox({
             // 点输入框 / 展开按钮不算「点外面」：否则已聚焦的输入框不会再次触发 focus，浮层再也打不开
             if (anchorRef.current?.contains(event.target as Node)) event.preventDefault()
           }}
+          onFocusOutside={(event) => {
+            // 同上，针对焦点：聚焦输入框的那一刻浮层才挂载，同一个 focusin 事件冒泡到 document 时
+            // 会被当成「焦点落到浮层外」而立刻收起（表现为点一下没反应，要再点一次）
+            if (anchorRef.current?.contains(event.target as Node)) event.preventDefault()
+          }}
           className={cn(
             'z-50 overflow-hidden rounded-lg border border-line bg-surface text-fg shadow-overlay',
             'w-[var(--radix-popover-trigger-width)] min-w-[16rem] max-w-[calc(100vw-2rem)]',
@@ -261,7 +272,7 @@ export function Combobox({
           >
             {filtered.length === 0 ? (
               <p data-testid={testId ? `${testId}-empty` : undefined} className="px-2 py-3 text-xs text-fg-3">
-                没有匹配的模型，可直接使用当前输入
+                {emptyText}
               </p>
             ) : (
               filtered.map((option, index) => (

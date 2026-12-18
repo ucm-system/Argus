@@ -10,8 +10,9 @@
 # 镜像却是旧的（:1.0.11）→ 「修复静默不生效」，现场排查半天。CI 在 PR（runners/**）
 # 与发版 discover 阶段各拦一次，让这类失配在最便宜的位置爆炸。
 #
-# 范围：只断言 image tag == version（全部 runner 通用）。run.sh 的 VERSION= 语义
-# 各 runner 不一（agentx 的 VERSION 是独立的脚本版本号），不做统一断言。
+# 范围：断言 image tag == version（全部 runner 通用）；genet-deploy 另断言 run.sh 的
+# VERSION= 与 runner.yaml version 一致（它在启动 / 诊断日志里打印这个版本号，漂移了会
+# 误导排障）。其余 runner 的 run.sh VERSION 语义不一，不做统一断言。
 # =============================================================================
 set -uo pipefail
 
@@ -33,6 +34,15 @@ for f in runners/*/runner.yaml; do
     fail=1
   else
     echo "OK   ${name}: image tag == version == ${ver}"
+  fi
+  if [ "${name}" = "genet-deploy" ]; then
+    sh_ver="$(sed -n 's/^VERSION="\([^"]*\)".*/\1/p' "runners/${name}/run.sh" | head -n1)"
+    if [ "${sh_ver}" != "${ver}" ]; then
+      echo "FAIL ${name}: run.sh VERSION=${sh_ver:-<空>} != runner.yaml version=${ver}（runners/${name}/run.sh；启动日志会打印错误版本）"
+      fail=1
+    else
+      echo "OK   ${name}: run.sh VERSION == version == ${ver}"
+    fi
   fi
 done
 exit ${fail}

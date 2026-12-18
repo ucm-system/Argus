@@ -10,6 +10,15 @@
 - 测试：stub Genet 新增 `--queue-services-fail-after`、`--queue-services-empty-after`、`--pod-restarts`；新增 S47–S54 覆盖 queued 超阈值不触发、running 后超阈值收口、接口 500/item 消失保留锚点、旧 Genet/无 item 不启动、阈值内成功、0/off 关闭、总窗口优先。
 - 内容发生变化，`version` 与 `image` tag 同步从 1.0.22 升到 1.0.23；新镜像需由下一次 Runner 发布流水线构建（本次未发布）。
 
+## 1.0.24（2026-12-18）
+
+- `runner.yaml` 的 `placeholder` 换成 PD 分离模板（prefill + decode + proxy，A2 双机 16 卡，UCM）：三个角色各自的 `storage`（emptyDir / NFS / dynamicPVC）、local-dp 多端口与脚本原样保留，注释精简到 4 行。
+- 示例修正（PR #406 评审）：decode 的 Mooncake `engine_id` 改为 `"1"`（与上游参考模板一致，原来和 prefill 同为 `"0"`，重复值会影响 P/D KV 传输配对）；proxy 脚本的 `${decode_ports?:}` 改回上游的 `${decode_ports:?}`。
+- `description` 里 `environment.queue` 一句改为「由 Genet 按独占池注入，values 里不用写」（Genet 按独占池改写 `environment.queue`，见其 `stack_placement.go`）。
+- values 预检的加速卡告警不再只看 `podDefaults`：`roles[].resources` 里已声明 `huawei.com/Ascend910` 时不再告警「未声明加速卡资源」（新增事实 `any_role_accelerator_declared`，自检补一条向量）。values 仍是原文透传，预检仍为 warn-only。
+- `run.sh` 的 `VERSION` 同步抬到 1.0.24（启动 / 诊断日志打印的就是它）；`scripts/check-runner-image-tag.sh` 增加 genet-deploy 的 run.sh `VERSION` == runner.yaml `version` 断言。
+- 内容发生变化，`version` 与 `image` tag 同步从 1.0.23 升到 1.0.24；新镜像需由下一次 Runner 发布流水线构建。
+
 ## 1.0.22（2026-12-16）
 
 - 修复 Genet 403 一律报成 `genet_auth_failed`/“检查 API Key”的问题（issue #377）：现在只有 401 以及响应体明确指向 API Key/令牌/凭据的 403 才算认证失败（`genet_auth_failed`，退出码 2，下一步检查 API Key）。
@@ -79,7 +88,7 @@ A2. roles[].http.ports（hostNetwork 下就是节点端口）。direct 写 1 个
     localDP 写 N 个（一进程一端口）；多实例同节点必须端口不同。
 A3. roles[].resources —— 不写会继承 podDefaults 的 huawei.com/Ascend910: "8"。
     推理角色就写整机：requests/limits {huawei.com/Ascend910: "8", cpu: "32", memory: 256Gi}。
-A4. environment.queue —— Volcano 队列名（现场 genet-exclusive），队列不存在 Pod 永久 Pending。
+A4. environment.queue —— 不必写：Genet 按独占池改写该键（`stack_placement.go`），values 里不写也不会 Pending。
 A5. model_path —— **终极约定（优先级最高的约定）**：values 顶层显式写
     model_path: /mnt/model/<模型目录>。纯结构化、不依赖任何脚本启发式，是唯一可靠
     来源；不写也不会出错——runner 降级到 values-check 简易解析器（沿 serve 命令解析

@@ -131,6 +131,23 @@ func selfTest() error {
 			},
 		},
 		{
+			// 角色自己声明了加速卡（无 podDefaults）：不应再按「未声明加速卡」告警
+			name: "roles[].resources 声明 Ascend910（无 podDefaults）",
+			yaml: "roles:\n" +
+				"  - name: prefill\n" +
+				"    resources:\n" +
+				"      requests:\n" +
+				"        huawei.com/Ascend910: \"8\"\n" +
+				"    http:\n" +
+				"      ports:\n" +
+				"        - 28281\n",
+			want: facts{
+				RolesPresent: true, RoleCount: 1, AnyRolePorts: true,
+				HasEngineLikeRole: true, AnyRoleAccelerator: true,
+				Roles: []roleFacts{{Name: "prefill", HasPorts: true}},
+			},
+		},
+		{
 			name: "行尾注释与引号标量",
 			yaml: "service:\n" +
 				"  role: \"engine\"   # 注意引号内不能有 # 号的干扰\n" +
@@ -240,7 +257,8 @@ func selfTest() error {
 		if got.AnyRolePorts != v.want.AnyRolePorts || got.MaxPodsPerInstance != v.want.MaxPodsPerInstance {
 			return errors.New("[" + v.name + "] ports/podsPerInstance 汇总不符")
 		}
-		if got.HasEngineLikeRole != v.want.HasEngineLikeRole || got.PodDefaultsAccelerator != v.want.PodDefaultsAccelerator {
+		if got.HasEngineLikeRole != v.want.HasEngineLikeRole || got.PodDefaultsAccelerator != v.want.PodDefaultsAccelerator ||
+			got.AnyRoleAccelerator != v.want.AnyRoleAccelerator {
 			return errors.New("[" + v.name + "] engine 类角色/Ascend910 声明不符")
 		}
 		if got.ModelPath != v.want.ModelPath {

@@ -87,7 +87,7 @@ export const TOP_FIELD_COPY: Record<string, StackFieldCopy> = {
   },
   queue: {
     label: 'Volcano 队列',
-    hint: 'Pod 提交到哪个 Volcano 队列。队列不存在的话 Pod 会一直 Pending。\n\n例：`genet-exclusive`',
+    hint: 'Pod 提交到哪个 Volcano 队列。Genet 按独占池改写这个键，values 里一般不用写。',
     placeholder: 'genet-exclusive',
   },
   podDefaults: {
@@ -107,8 +107,30 @@ export const TOP_FIELD_COPY: Record<string, StackFieldCopy> = {
 /** `roles[].launch` 取值。 */
 export const LAUNCH_OPTIONS = ['direct', 'localDP', 'pdProxy'] as const
 
+/** `roles[].launch` 的中文标签（下拉里显示中文，值仍是原始枚举）。 */
+export const LAUNCH_OPTION_LABELS: Record<string, string> = {
+  direct: '直接启动（direct）',
+  localDP: '本机数据并行（localDP）',
+  pdProxy: 'PD 分离代理（pdProxy）',
+}
+
 /** `roles[].http.servingPods` 取值。 */
 export const SERVING_PODS_OPTIONS = ['allPods', 'leaderOnly'] as const
+
+/** `roles[].http.servingPods` 的中文标签。 */
+export const SERVING_PODS_LABELS: Record<string, string> = {
+  allPods: '全部 Pod',
+  leaderOnly: '仅主 Pod（leader）',
+}
+
+/** 资源数量的填写提示（按资源键；没列出的用通用提示）。 */
+export const RESOURCE_KEY_HINTS: Record<string, string> = {
+  cpu: '核数，如 8 或 500m',
+  memory: '如 256Gi',
+  'ephemeral-storage': '如 100Gi',
+  'huawei.com/Ascend910': '卡数，如 8',
+  'nvidia.com/gpu': '卡数，如 8',
+}
 
 /** 资源键的常用候选（只是建议，键可以随便填）。 */
 export const RESOURCE_KEY_SUGGESTIONS = [

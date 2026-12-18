@@ -65,7 +65,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.23"
+VERSION="1.0.24"
 RUNNER_NAME="genet-deploy"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
@@ -381,7 +381,8 @@ values_precheck() {
           precheck_warn "podsPerInstance > 1 时多个实例共用同一 HTTP 端口，可能因端口冲突调度失败；建议降低实例数或为每实例使用独立端口。" \
             "podsPerInstance > 1 shares http.ports; Genet webhook forces hostNetwork=true -> port conflict (issue #244)"
         fi
-        if [ "$(jq -r '.has_engine_like_role' <<<"${vc}")" = "true" ] && [ "$(jq -r '.pod_defaults_accelerator_declared' <<<"${vc}")" != "true" ]; then
+        if [ "$(jq -r '.has_engine_like_role' <<<"${vc}")" = "true" ] && [ "$(jq -r '.pod_defaults_accelerator_declared' <<<"${vc}")" != "true" ] \
+           && [ "$(jq -r '.any_role_accelerator_declared' <<<"${vc}")" != "true" ]; then
           precheck_warn "values 未声明加速卡资源 huawei.com/Ascend910，engine/prefill/decode 角色默认按 8 卡申请；请确认符合预期。" \
             "values behind huawei.com/Ascend910: engine/prefill/decode inherit 8 cards via podDefaults.resources (issue #244)"
         fi
