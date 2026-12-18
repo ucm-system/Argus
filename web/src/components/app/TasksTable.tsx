@@ -32,15 +32,15 @@ import { cn, formatDateTime, formatDuration, formatRelative, runDuration } from 
  * 状态全进 URL：`page` / `page_size` / `status` / `submitter` / `runner` / `q`。
  * 改筛选一律**重置到第 1 页**，否则会停在空页上。
  *
- * 搜索语义（#113）：`GET /tasks` 契约只有 status/runner/submitter 过滤，**没有名称/ID 查询**；
- * 在不改契约的前提下，`q` 是**页内查找**——输入框、结果计数与空态都必须把范围写在明面上，
- * 不伪装成全库搜索，也不能让"另一个页里存在的 ID"被读成"Task 不存在"。
+ * 搜索语义（#118）：`q` 走服务端 `GET /tasks` / `facets` 的跨分页子串搜索
+ * （Task ID / name / submitted_by，不区分大小写），与列筛选/分页正交；改关键字回到第 1 页，
+ * 结果计数（total）与 facets 都由服务端按同一条件计算。
  *
  * 交互：
  *  - `refreshKey`（页头「刷新」）变化 → 列表与列筛选候选值一起重拉；表格本身不自动刷新（§2.4）；
  *  - 行可点：点在非交互元素上就进详情（鼠标用户的整行热区）；键盘走名称链接，
  *    刻意不给 `tr` 加 tabIndex——否则每行两个 Tab 站，密集表格里反而更慢；
- *  - `/` 聚焦页内查找框（焦点不在输入控件时），Esc 清空。
+ *  - `/` 聚焦搜索框（焦点不在输入控件时），Esc 清空。
  */
 
 const DEFAULT_PAGE_SIZE = 20
@@ -141,6 +141,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
   const submitterRaw = params.get('submitter')
   const runnerRaw = params.get('runner')
   const search = params.get('q') ?? ''
+  const effectiveSearch = search.trim()
 
   /**
    * 查找框的本地草稿：URL 是真源，但 URL 更新走的是 transition（低优先级），
@@ -150,6 +151,12 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
   const [searchDraft, setSearchDraft] = useState(search)
   useEffect(() => {
     setSearchDraft(search)
+  }, [search])
+  // 连续输入只在停顿后请求服务端（250ms），避免每个按键都打一次列表 + facets。
+  const [debouncedSearch, setDebouncedSearch] = useState(search)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 250)
+    return () => window.clearTimeout(timer)
   }, [search])
 
   const filters = useMemo(
@@ -193,8 +200,9 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
       status: filters.status.join(',') || undefined,
       submitter: filters.submitter.join(',') || undefined,
       runner: filters.runner.join(',') || undefined,
+      q: debouncedSearch.trim() || undefined,
     }),
-    [filters],
+    [filters, debouncedSearch],
   )
 
   // 列表：page / page_size / 过滤条件 / 页头刷新信号任何一个变都重拉
@@ -240,7 +248,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
     }
   }, [query, reloadToken, refreshKey])
 
-  /* 快捷键：`/` 聚焦页内查找框（焦点已在输入控件里时不插手）；查找框里 Esc 清空 */
+  /* 快捷键：`/` 聚焦搜索框（焦点已在输入控件里时不插手）；搜索框里 Esc 清空 */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
@@ -253,19 +261,12 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  /** 本页内的关键字查找（服务端没有全文搜索；文案已写清"在当前页内查找"） */
-  const visible = useMemo(() => {
-    const keyword = search.trim().toLowerCase()
-    if (!keyword) return items
-    return items.filter((task) => `${task.id} ${task.name} ${task.submitted_by} ${nameOf(task.submitted_by)}`.toLowerCase().includes(keyword))
-  }, [items, search])
-
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const outOfRange = total > 0 && page > totalPages
   const activeChips = (Object.keys(filters) as FacetKey[]).flatMap((key) =>
     filters[key].map((value) => ({ key, value })),
   )
-  const anyFilter = activeChips.length > 0 || Boolean(search)
+  const anyFilter = activeChips.length > 0 || Boolean(effectiveSearch)
 
   const columns = useMemo<ColumnDef<Task, unknown>[]>(
     () => [
@@ -401,7 +402,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                   }}
                   placeholder="搜索名称 / ID"
                   aria-label="搜索名称 / ID"
-                  title="只在当前页内查找（契约没有跨页搜索）；按 / 快速聚焦"
+                  title="跨分页搜索 Task ID / 名称 / 提交人（按 / 快速聚焦）"
                   className="h-9 w-60 pl-9 pr-8"
                 />
                 <kbd
@@ -431,14 +432,14 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                 <X className="size-3" aria-hidden />
               </button>
             ))}
-            {search ? (
+            {effectiveSearch ? (
               <button
                 type="button"
-                onClick={() => updateQuery({ q: null })}
-                aria-label="清除页内查找"
+                onClick={() => updateQuery({ q: null }, { resetPage: true })}
+                aria-label="清除搜索"
                 className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-xs text-fg-2 shadow-xs transition-colors duration-150 hover:border-line-strong hover:bg-surface-2 hover:text-fg"
               >
-                <span>搜索：{search}</span>
+                <span>搜索：{effectiveSearch}</span>
                 <X className="size-3" aria-hidden />
               </button>
             ) : null}
@@ -478,7 +479,7 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
           <>
             <DataTable
               columns={columns}
-              data={visible}
+              data={items}
               rowTestId={(task) => `task-row-${task.id}`}
               /* 整行可点（鼠标）：点在链接 / 按钮上不重复处理；正在拖选文字时也不跳 */
               rowProps={(task) => ({
@@ -492,22 +493,15 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                 },
               })}
               empty={
-                /**
-                 * 空态按条件组合分文案（#113）：
-                 *  - 只有关键字：绝不提示"放宽列筛选"——范围说明讲清"只在当前页找，
-                 *    该 Task 可能不在这一页"，并给翻页提示；
-                 *  - 有关键字 + 列筛选：两种条件都说；
-                 *  - 只有列筛选：保留"放宽列筛选"。
-                 */
+                /** 空态按条件组合分文案：搜索覆盖全部分页，不再是页内查找（#118）。 */
                 <div className="flex flex-col items-center gap-2 py-4" data-testid="tasks-empty">
-                  {search ? (
-                    <>
-                      <span className="text-sm font-medium text-fg-2">
-                        当前页没有匹配「{search}」的 Task
+      {effectiveSearch ? (
+        <>
+          <span className="text-sm font-medium text-fg-2">
+            没有匹配「{effectiveSearch}」的 Task
                       </span>
                       <span className="max-w-md text-2xs leading-[18px] text-fg-3" data-testid="empty-search-scope">
-                        查找只在当前页 {items.length} 条内进行，不跨页；找不到可翻页或清除查找。
-                        {activeChips.length > 0 ? '也可放宽列筛选。' : ''}
+                        已跨全部分页搜索 Task ID、名称与提交人；{activeChips.length > 0 ? '也可放宽列筛选。' : '可换个关键字或清除搜索。'}
                       </span>
                     </>
                   ) : (
@@ -526,12 +520,12 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
                       data-testid="empty-clear-filters"
                       onClick={() =>
                         updateQuery(
-                          search ? { q: null } : { status: null, submitter: null, runner: null },
+              effectiveSearch ? { q: null } : { status: null, submitter: null, runner: null },
                           { resetPage: true },
                         )
                       }
                     >
-                      {search ? '清除页内查找' : '清除过滤'}
+          {effectiveSearch ? '清除搜索' : '清除过滤'}
                     </Button>
                   ) : null}
                 </div>
@@ -550,9 +544,9 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
           </>
         )}
 
-        {search && items.length > 0 ? (
+        {effectiveSearch && items.length > 0 ? (
           <div className="border-t border-line-soft px-5 py-2 text-2xs text-fg-3" data-testid="search-scope-note">
-            本页 {items.length} 条里命中 {visible.length} 条（页内查找，不跨页）
+            搜索「{effectiveSearch}」跨全部分页共命中 {total} 条
           </div>
         ) : null}
 

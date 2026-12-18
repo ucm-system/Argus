@@ -1226,6 +1226,8 @@ export interface TaskListQuery {
   runner?: string
   /** 多值，逗号分隔（`submitter=dev,qa`） */
   submitter?: string
+  /** 跨分页子串搜索：Task ID / name / submitted_by（不区分大小写，issue #118） */
+  q?: string
   /** 游标分页（agent / CLI 用）；与 page 互斥，给了 page 就忽略 cursor（D-61） */
   cursor?: string | null
   limit?: number
@@ -1256,6 +1258,8 @@ export interface TaskFacetsQuery {
   status?: string
   runner?: string
   submitter?: string
+  /** 与 listTasks 同名同义：facets 计数也受关键字搜索约束 */
+  q?: string
 }
 
 export interface RunnerListQuery {
