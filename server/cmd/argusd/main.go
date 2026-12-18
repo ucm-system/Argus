@@ -184,6 +184,14 @@ func run() error {
 			logger.Warn("写 report.written 事件失败", "err", err, "task_id", taskID)
 		}
 	})
+	// Runner 落终态（succeeded/failed/skipped/canceled）后增量更新该 Runner 的产物索引，
+	// Task 运行中即可查看已完成 Runner 的产物（#390）；Task 终态报告的全量重建仍是兜底。
+	st.SetRunnerFinishedHook(func(ctx context.Context, taskID string, attemptNo, seq int) {
+		if err := reportWriter.IndexRunnerArtifacts(ctx, taskID, attemptNo, seq); err != nil {
+			logger.Warn("runner 产物索引增量更新失败（可重建，不推进状态）",
+				"err", err, "task_id", taskID, "attempt_no", attemptNo, "seq", seq)
+		}
+	})
 	resultValidator := &report.Validator{MaxBytes: cfg.ResultMaxBytes}
 
 	// ---- 编排器（线性管道推进器；执行器不可用时只跑 api）----

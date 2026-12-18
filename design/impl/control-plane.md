@@ -843,7 +843,8 @@ Task `report.json` 严格按 §8.4：`attempt_no` + runner 汇总（`seq`/`name`
 
 ### C-7.5 产物索引与下载
 
-- runner 执行记录结束后扫描 `attempts/<n>/`（含 `input/`、`exports/`、`runners/<seq>/`），落 `artifacts`（size；sha256 惰性/可选）；
+- Runner 落终态（succeeded/failed/skipped/canceled）后增量扫描该 Runner 的产物目录（新可读布局 `runners/<runner>/`、`input/<runner>/`、`exports/<runner>.exports.env`；旧布局 `attempts/<n>/` 对应子目录），按 `(task_id, path)` 幂等 upsert 进 `artifacts`（size；sha256 惰性/可选）；Task 运行中即可通过 Runner 级 / Task 级 `/artifacts` 看到已完成 Runner 的产物；
+- `/artifacts` 查询已终态 Runner 时先从磁盘做同样的增量补全（与 `/result` 直接读盘一致），覆盖异步日志晚落盘、进程重启错过回调等情况；Task 终态报告仍全量重建索引作为兜底，去重由 `(task_id, path)` 唯一约束保证；
 - 下载接口按 `artifacts.path` 白名单读取，**不拼接用户输入**；路径校验拒绝 `..`、绝对路径、符号链接穿越；
 - 大文件支持 `Range`；日志用尾部读取（`offset`/`limit`/`tail`），不整文件入内存。
 
