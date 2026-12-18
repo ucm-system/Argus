@@ -327,10 +327,8 @@ interface MockSkill {
 }
 
 const SKILL_KINDS: SkillKind[] = ['runner', 'deploy', 'test-design', 'troubleshooting']
-const SKILL_REF_KINDS: SkillRefKind[] = ['deploy_yaml', 'runner', 'issue', 'profile', 'dataset', 'url']
+const SKILL_REF_KINDS: SkillRefKind[] = ['deploy_yaml', 'issue', 'profile', 'dataset', 'url']
 const SKILL_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const SKILL_RUNNER_VERSION_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
-const SKILL_RANGE_TERM_RE = /^(>=|<=|>|<|=)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
 
 function skillValidation(issues: ValidationIssue[]): ApiClientError {
   return new ApiClientError(400, {
@@ -351,74 +349,6 @@ function skillConflict(message: string): ApiClientError {
   })
 }
 
-function parseSkillRange(range: string): Array<{ op: string; ver: [number, number, number] }> | null {
-  const trimmed = range.trim()
-  if (!trimmed || trimmed === '*') return []
-  const terms = trimmed.replace(/,/g, ' ').split(/\s+/).filter(Boolean)
-  const out: Array<{ op: string; ver: [number, number, number] }> = []
-  for (const term of terms) {
-    if (term === '*') return null
-    const m = SKILL_RANGE_TERM_RE.exec(term)
-    if (!m) return null
-    out.push({ op: m[1] || '=', ver: skillVersionParts(m[2] ?? '') })
-  }
-  return out
-}
-
-function skillVersionParts(version: string): [number, number, number] {
-  const core = version.split('-')[0] ?? ''
-  const nums = core.split('.').map((n) => Number.parseInt(n, 10))
-  return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0]
-}
-
-function compareSkillVersions(a: [number, number, number], b: [number, number, number]): number {
-  for (let i = 0; i < 3; i += 1) {
-    const av = a[i] ?? 0
-    const bv = b[i] ?? 0
-    if (av !== bv) return av < bv ? -1 : 1
-  }
-  return 0
-}
-
-function skillRangeMatches(range: string | null | undefined, version: string): boolean {
-  const rng = (range ?? '').trim()
-  if (!SKILL_RUNNER_VERSION_RE.test(version)) return false
-  if (!rng || rng === '*') return true
-  const terms = parseSkillRange(rng)
-  if (!terms) return false
-  const nums = skillVersionParts(version)
-  for (const t of terms) {
-    const c = compareSkillVersions(nums, t.ver)
-    const ok =
-      (t.op === '>=' && c >= 0) ||
-      (t.op === '<=' && c <= 0) ||
-      (t.op === '>' && c > 0) ||
-      (t.op === '<' && c < 0) ||
-      (t.op === '=' && c === 0)
-    if (!ok) return false
-  }
-  return true
-}
-
-function validateSkillRange(range: string | null | undefined, issues: ValidationIssue[]): string | null {
-  if (range === null || range === undefined) return null
-  const trimmed = range.trim()
-  if (!trimmed || trimmed === '*') return null
-  if (byteLength(trimmed) > 100) {
-    issues.push({ path: 'runner_version_range', code: 'TOO_LONG', message: 'runner_version_range 不得超过 100 字节' })
-    return null
-  }
-  if (!parseSkillRange(trimmed)) {
-    issues.push({
-      path: 'runner_version_range',
-      code: 'INPUT_SYNTAX',
-      message: '版本约束无法解析（支持 [>=|<=|>|<|=]x.y.z，多个条件用空格或逗号分隔）',
-    })
-    return null
-  }
-  return trimmed
-}
-
 function validateSkillRefs(refs: SkillRef[] | undefined, issues: ValidationIssue[]): SkillRef[] {
   const list = refs ?? []
   if (list.length > 50) issues.push({ path: 'refs', code: 'INPUT_TOO_LARGE', message: 'refs 最多 50 项' })
@@ -427,7 +357,7 @@ function validateSkillRefs(refs: SkillRef[] | undefined, issues: ValidationIssue
     const kind = ref.kind.trim()
     if (!kind) issues.push({ path: `${base}.kind`, code: 'REQUIRED', message: `${base}.kind 不能为空` })
     else if (!SKILL_REF_KINDS.includes(kind as SkillRefKind)) {
-      issues.push({ path: `${base}.kind`, code: 'ENUM', message: `${base}.kind 只能是 deploy_yaml|runner|issue|profile|dataset|url` })
+      issues.push({ path: `${base}.kind`, code: 'ENUM', message: `${base}.kind 只能是 deploy_yaml|issue|profile|dataset|url` })
     }
     const text = ref.ref.trim()
     if (!text) issues.push({ path: `${base}.ref`, code: 'REQUIRED', message: `${base}.ref 不能为空` })
@@ -449,12 +379,11 @@ function validateSkillMeta(
     kind: string
     owner: string
     runners: string[]
-    runnerVersionRange?: string | null
     tags: string[]
   },
   checkSlug: boolean,
   issues: ValidationIssue[],
-): { title: string; summary: string; kind: SkillKind; owner: string; runners: string[]; range: string | null; tags: string[]; slug?: string } {
+): { title: string; summary: string; kind: SkillKind; owner: string; runners: string[]; tags: string[]; slug?: string } {
   const checkText = (path: string, raw: string, max: number) => {
     const v = raw.trim()
     if (!v) issues.push({ path, code: 'REQUIRED', message: `${path} 不能为空` })
@@ -494,14 +423,12 @@ function validateSkillMeta(
     else if (byteLength(tag) > 50) issues.push({ path: `tags[${i}]`, code: 'TOO_LONG', message: `tags[${i}] 不得超过 50 字节` })
     else if (!tags.includes(tag)) tags.push(tag)
   })
-  const range = validateSkillRange(meta.runnerVersionRange, issues)
   return {
     title,
     summary,
     kind: (SKILL_KINDS.includes(kind as SkillKind) ? kind : 'runner') as SkillKind,
     owner,
     runners,
-    range,
     tags,
     slug,
   }
@@ -597,10 +524,21 @@ function validSkillFilePath(path: string): boolean {
   return path.split('/').every((seg) => seg !== '.' && seg !== '..')
 }
 
-/** 校验附加文件（不含 SKILL.md）：最多 50 个、路径安全且不重复、仅 UTF-8 文本、单文件 ≤200 KiB。 */
+function base64ByteLength(b64: string): number {
+  const clean = b64.trim()
+  if (!clean) return 0
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding)
+}
+
+function skillFileBytes(f: { content?: string; encoding?: 'utf-8' | 'base64' }): number {
+  const content = f.content ?? ''
+  return f.encoding === 'base64' ? base64ByteLength(content) : byteLength(content)
+}
+
+/** 校验附加文件（不含 SKILL.md）：路径安全且不重复；文本或 base64 二进制；只受单包 10 MiB 技术上限约束。 */
 function validateSkillFiles(inputs: SkillFileInput[] | undefined, issues: ValidationIssue[]): SkillFile[] {
   const list = inputs ?? []
-  if (list.length > 50) issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'files 最多 50 个' })
   const seen = new Set<string>()
   const out: SkillFile[] = []
   list.forEach((file, i) => {
@@ -620,16 +558,20 @@ function validateSkillFiles(inputs: SkillFileInput[] | undefined, issues: Valida
     } else {
       seen.add(path)
     }
-    if (file.content.includes('\u0000')) {
-      issues.push({ path: `${base}.content`, code: 'INPUT_SYNTAX', message: `${base}.content 必须是文本文件（二进制资源暂不支持）` })
-    } else if (byteLength(file.content) > 200 * 1024) {
-      issues.push({ path: `${base}.content`, code: 'INPUT_TOO_LARGE', message: `${base}.content 超过 200 KiB 上限` })
+    const encoding = file.encoding ?? 'utf-8'
+    if (encoding !== 'utf-8' && encoding !== 'base64') {
+      issues.push({ path: `${base}.encoding`, code: 'ENUM', message: `${base}.encoding 只能是 utf-8 或 base64` })
+    } else if (encoding === 'utf-8' && file.content.includes('\u0000')) {
+      issues.push({ path: `${base}.content`, code: 'INPUT_SYNTAX', message: `${base}.content 含 NUL 字节；二进制内容请用 encoding=base64` })
+    } else if (encoding === 'base64' && !/^[A-Za-z0-9+/]*={0,2}$/.test(file.content.trim()) && file.content.trim() !== '') {
+      issues.push({ path: `${base}.content`, code: 'INPUT_SYNTAX', message: `${base}.content 不是合法的 base64` })
     }
     out.push({
       path,
-      size_bytes: byteLength(file.content),
+      size_bytes: skillFileBytes({ content: file.content, encoding }),
       sha256: mockSha256(file.content),
       content: file.content,
+      encoding,
     })
   })
   return out.sort((a, b) => a.path.localeCompare(b.path))
@@ -687,7 +629,6 @@ function seedSkills(): MockSkill[] {
       status,
       owner,
       runners,
-      runner_version_range: null,
       tags,
       latest_version: 1,
       published_version: status === 'published' ? 1 : null,
@@ -769,16 +710,11 @@ function seedSkills(): MockSkill[] {
     mk(1, 'genet-deploy', 'genet-deploy 部署指南', 'genet-deploy 的提交前检查、排队语义与常见失败排查。', 'deploy', 'published',
       ['genet-deploy'], ['deploy', 'genet', 'troubleshooting'], genetContent,
       [
-        { kind: 'runner', ref: 'genet-deploy', label: 'Runner 目录' },
         { kind: 'deploy_yaml', ref: 'dye_mock_0001', label: '最小 Genet values 示例' },
       ], [{ path: 'scripts/check-placeholders.sh', content: placeholderScript }]),
     mk(2, 'aisbench-acc-perf-sla', 'AISBench 测试设计指南', 'aisbench-acc / perf / sla 的数据集、预算与结果解读。', 'test-design', 'published',
       ['aisbench-acc', 'aisbench-perf', 'aisbench-sla'], ['aisbench', 'accuracy', 'performance', 'sla'], aisContent,
-      [
-        { kind: 'runner', ref: 'aisbench-acc', label: 'Runner 目录' },
-        { kind: 'runner', ref: 'aisbench-perf', label: 'Runner 目录' },
-        { kind: 'runner', ref: 'aisbench-sla', label: 'Runner 目录' },
-      ]),
+      []),
     mk(3, 'evalscope-acc', 'evalscope-acc 使用指南（草稿）', '等待评审的精度评测操作指南。', 'runner', 'draft',
       ['evalscope-acc'], ['accuracy'], draftContent, []),
   ]
@@ -795,10 +731,10 @@ function skillVersionPublished(v: SkillVersion): SkillVersion {
   return { ...v, files: (v.files ?? []).map(skillFileMeta) }
 }
 
-function skillPackageEntries(version: SkillVersion): Array<{ path: string; content: string }> {
+function skillPackageEntries(version: SkillVersion): Array<{ path: string; content: string; encoding?: 'utf-8' | 'base64' }> {
   return [
     { path: 'SKILL.md', content: version.content ?? '' },
-    ...(version.files ?? []).map((f) => ({ path: f.path, content: f.content ?? '' })),
+    ...(version.files ?? []).map((f) => ({ path: f.path, content: f.content ?? '', encoding: f.encoding })),
   ]
 }
 
@@ -826,12 +762,6 @@ function mockListSkills(query: SkillListQuery | undefined, publishedOnly: boolea
   if (q.kind && !SKILL_KINDS.includes(q.kind)) {
     issues.push({ path: 'kind', code: 'ENUM', message: 'kind 只能是 runner|deploy|test-design|troubleshooting' })
   }
-  if (q.runner_version) {
-    if (!q.runner) issues.push({ path: 'runner_version', code: 'REQUIRED', message: 'runner_version 需要同时提供 runner' })
-    else if (!SKILL_RUNNER_VERSION_RE.test(q.runner_version)) {
-      issues.push({ path: 'runner_version', code: 'INPUT_SYNTAX', message: 'runner_version 必须是 x.y.z 形式的三段版本号' })
-    }
-  }
   if ((q.ref_kind === undefined) !== (q.ref === undefined)) {
     issues.push({ path: 'ref', code: 'REQUIRED', message: 'ref_kind 与 ref 必须同时提供' })
   }
@@ -845,7 +775,6 @@ function mockListSkills(query: SkillListQuery | undefined, publishedOnly: boolea
       if (statuses && !statuses.includes(skill.status)) return false
       if (q.kind && skill.kind !== q.kind) return false
       if (q.runner && !skill.runners.includes(q.runner)) return false
-      if (q.runner_version && !skillRangeMatches(skill.runner_version_range, q.runner_version)) return false
       if (q.tag && !skill.tags.includes(q.tag)) return false
       if (needle && ![skill.slug, skill.title, skill.summary, skill.owner].some((s) => s.toLowerCase().includes(needle))) {
         return false
@@ -861,14 +790,13 @@ function mockListSkills(query: SkillListQuery | undefined, publishedOnly: boolea
 }
 
 /** mock 的 Runner related_skills 摘要（D-91 可发现性增强，口径同后端 applicableRunnerSkills）。 */
-function mockRelatedSkills(name: string, version: string): RunnerSkillRef[] {
+function mockRelatedSkills(name: string, _version: string): RunnerSkillRef[] {
   return state.skills
     .filter(
       ({ skill }) =>
         skill.status === 'published' &&
         skill.published_version != null &&
-        skill.runners.includes(name) &&
-        (!skill.runner_version_range || skillRangeMatches(skill.runner_version_range, version)),
+        skill.runners.includes(name),
     )
     .slice(0, 5)
     .map(({ skill }) => ({
@@ -5016,7 +4944,6 @@ export const mockApi: Api = {
         kind: body.kind,
         owner: body.owner,
         runners: body.runners ?? [],
-        runnerVersionRange: body.runner_version_range,
         tags: body.tags ?? [],
       },
       true,
@@ -5029,9 +4956,9 @@ export const mockApi: Api = {
     let content = body.content
     if (issues.length === 0) {
       content = normalizeSkillMarkdown(body.content, meta.slug ?? '', meta.summary, meta.owner, meta.kind, issues)
-      const total = byteLength(content) + files.reduce((n, f) => n + byteLength(f.content ?? ''), 0)
-      if (total > 512 * 1024) {
-        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 512 KiB 上限（SKILL.md + files）' })
+      const total = byteLength(content) + files.reduce((n, f) => n + skillFileBytes(f), 0)
+      if (total > 10 * 1024 * 1024) {
+        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 10 MiB 上限（SKILL.md + files）' })
       }
     }
     if (issues.length > 0) throw skillValidation(issues)
@@ -5065,7 +4992,6 @@ export const mockApi: Api = {
       status: 'draft',
       owner: meta.owner,
       runners: meta.runners,
-      runner_version_range: meta.range,
       tags: meta.tags,
       latest_version: 1,
       published_version: null,
@@ -5095,8 +5021,6 @@ export const mockApi: Api = {
         kind: body.kind ?? item.skill.kind,
         owner: body.owner ?? item.skill.owner,
         runners: body.runners ?? item.skill.runners,
-        runnerVersionRange:
-          body.runner_version_range !== undefined ? body.runner_version_range : item.skill.runner_version_range,
         tags: body.tags ?? item.skill.tags,
       },
       false,
@@ -5109,7 +5033,6 @@ export const mockApi: Api = {
       kind: meta.kind,
       owner: meta.owner,
       runners: meta.runners,
-      runner_version_range: meta.range,
       tags: meta.tags,
       updated_by: getCurrentUser(),
       updated_at: nowIso(),
@@ -5136,9 +5059,9 @@ export const mockApi: Api = {
         item.skill.kind,
         issues,
       )
-      const total = byteLength(content) + files.reduce((n, f) => n + byteLength(f.content ?? ''), 0)
-      if (total > 512 * 1024) {
-        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 512 KiB 上限（SKILL.md + files）' })
+      const total = byteLength(content) + files.reduce((n, f) => n + skillFileBytes(f), 0)
+      if (total > 10 * 1024 * 1024) {
+        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 10 MiB 上限（SKILL.md + files）' })
       }
     }
     if (issues.length > 0) throw skillValidation(issues)
@@ -5194,9 +5117,9 @@ export const mockApi: Api = {
         item.skill.kind,
         issues,
       )
-      const total = byteLength(content) + files.reduce((n, f) => n + byteLength(f.content ?? ''), 0)
-      if (total > 512 * 1024) {
-        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 512 KiB 上限（SKILL.md + files）' })
+      const total = byteLength(content) + files.reduce((n, f) => n + skillFileBytes(f), 0)
+      if (total > 10 * 1024 * 1024) {
+        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 10 MiB 上限（SKILL.md + files）' })
       }
     }
     if (issues.length > 0) throw skillValidation(issues)
@@ -5326,6 +5249,7 @@ export const mockApi: Api = {
       version,
       path: file.path,
       content: file.content ?? '',
+      encoding: file.encoding ?? 'utf-8',
       size_bytes: file.size_bytes,
       sha256: file.sha256,
     })
@@ -5359,6 +5283,7 @@ export const mockApi: Api = {
       version: version.version,
       path: file.path,
       content: file.content ?? '',
+      encoding: file.encoding ?? 'utf-8',
       size_bytes: file.size_bytes,
       sha256: file.sha256,
     })

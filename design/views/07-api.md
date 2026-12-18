@@ -682,11 +682,12 @@ Harbor 未配置（`AG_HARBOR_URL` 为空）时两个端点都直接回 `availab
 Skill 是**建议性、可版本化**的操作知识。D-93 起按 [Agent Skills 规范](https://agentskills.io/specification)
 组织为**多文件包快照**：一条 Skill 版本 = 根文件 **`SKILL.md`**（YAML frontmatter 的 `name` 必填且
 必须等于 `slug`、`description` 必填 1–1024 字符；可选 `license` / `compatibility`（≤500 字符）/
-`metadata`（字符串到字符串）/ `allowed-tools`；后接 Markdown 正文）+ 可选的**附加文本文件**
-（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/数据等；≤50 个、单文件 ≤200 KiB、
-整包 ≤512 KiB；MVP 仅 UTF-8 文本，二进制资源暂不支持）。另有平台元数据（`slug` / 标题 / 摘要 /
-`kind` ∈ `runner`·`deploy`·`test-design`·`troubleshooting` / `owner` / 适用 `runners[]` / 可选
-`runner_version_range` / `tags[]`）与版本的 `refs[]` 关联对象、变更说明、`sha256`（SKILL.md 原文摘要）。
+`metadata`（字符串到字符串）/ `allowed-tools`；后接 Markdown 正文）+ 可选的**附加文件**
+（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/图片等；文本或二进制；D-101 起不再限制
+文件个数 / 单文件大小，仅保留平台单包技术上限 10 MiB）。另有平台元数据（`slug` / 标题 / 摘要 /
+`kind` ∈ `runner`·`deploy`·`test-design`·`troubleshooting` / `owner` / 适用 `runners[]` / `tags[]`；
+D-101 移除 `runner_version_range`，Runner 关系只由 `runners[]` 表达）与版本的 `refs[]` 关联对象
+（移除 `runner` kind，避免和 `runners[]` 重复）、变更说明、`sha256`（SKILL.md 原文摘要）。
 **不是运行时配置，也不替代校验器**：强制约束仍在 `runner.yaml`、OpenAPI、提交校验与后端逻辑里；
 Skill 内容不参与 Task 提交校验，平台**不执行** Skill 内的脚本（脚本只是随包文件），
 不保存密钥 / 真实任务数据 / 内网地址。不提供物理删除；`slug` / `seq` 稳定，`slug` 创建后不可改，
@@ -695,7 +696,8 @@ Skill 内容不参与 Task 提交校验，平台**不执行** Skill 内的脚本
 `content` 字段即 **SKILL.md 全文**（frontmatter + Markdown）；只写 Markdown 正文（不以 `---` 开头）
 时服务端按元数据自动补齐规范 frontmatter（name=slug、description=summary、metadata.argus_owner /
 argus_kind），已有 frontmatter 则严格校验。`files[]` 是附加文件：版本详情 / 列表只回清单
-（`path` / `size_bytes` / `sha256`，不含正文）；管理面单版本（编辑用）与写入响应带 `files[].content`。
+（`path` / `size_bytes` / `sha256`，不含正文）；管理面单版本（编辑用）与写入响应带 `files[].content`
+与 `encoding`（D-101：`utf-8` 为文本，`base64` 为二进制；写入时 `encoding` 缺省 `utf-8`）。
 
 **版本可编辑范围（D-97）**：版本不再是「一律追加后不可变」——**发布过的版本永久不可变**
 （`locked = true`）、非最新版本不可改；只有**最新版本且从未发布过**（`locked = false`）的草稿 /
@@ -712,7 +714,7 @@ argus_kind），已有 frontmatter 则严格校验。`files[]` 是附加文件�
 `publish {version}` 把 `published_version` 钉到某个已存在版本（可发布旧版本 / 重新启用
 deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本。写操作与 `audit_log`
 同事务提交（`object_type = skill`，action：`skill_created` / `skill_updated` /
-`skill_version_added` / `skill_version_updated` / `skill_published` / `skill_deprecated`）。
+`skill_version_added` / `skill_version_updated` / `skill_version_discarded` / `skill_published` / `skill_deprecated`）。
 
 **两套读面**：
 
@@ -725,18 +727,18 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/skills` | 管理面列表（默认全部状态，按 `seq` 升序；只回元数据）。过滤：`status`（可逗号分隔多个）、`kind`、`runner`、`runner_version`（需同时给 `runner`）、`tag`、`q`（slug/title/summary/owner 子串）、`ref_kind`+`ref` |
+| `GET` | `/skills` | 管理面列表（默认全部状态，按 `seq` 升序；只回元数据）。过滤：`status`（可逗号分隔多个）、`kind`、`runner`、`tag`、`q`（slug/title/summary/owner 子串）、`ref_kind`+`ref`（D-101 无 `runner_version` 过滤） |
 | `GET` | `/skills/{skill_id}` | 管理面详情：元数据 + 全部版本元数据（不含 `content`） |
 | `GET` | `/skills/{skill_id}/versions/{version}` | 单版本（`content` = SKILL.md 全文、`files` **含 content**、`refs`；管理面可含草稿版本，供编辑器复制修改） |
-| `GET` | `/skills/{skill_id}/versions/{version}/files?path=` | 管理面按需读取某版本的一个附加文件全文（返回 skill_id/version/path/content/size_bytes/sha256） |
+| `GET` | `/skills/{skill_id}/versions/{version}/files?path=` | 管理面按需读取某版本的一个附加文件全文（返回 skill_id/version/path/content/encoding/size_bytes/sha256；二进制为 base64） |
 | `GET` | `/skills/{skill_id}/versions/{version}/package.zip` | 管理面下载任意版本的完整 Skill 包（`application/zip`：根 `SKILL.md` + 附件按相对路径平铺，`scripts/` 下文件带可执行位；响应头 `Content-Disposition: <slug>-v<version>.zip`、`X-Skill-Version`、`X-Package-Sha256`；可含未发布草稿版本） |
-| `GET` | `/skills/published` | Agent 只读面列表：只回 `status=published` 的 Skill 元数据；过滤 `runner` / `runner_version` / `kind` / `tag` / `q` / `ref_kind`+`ref`（匹配 published_version 的 refs） |
+| `GET` | `/skills/published` | Agent 只读面列表：只回 `status=published` 的 Skill 元数据；过滤 `runner` / `kind` / `tag` / `q` / `ref_kind`+`ref`（匹配 published_version 的 refs；D-101 无版本范围过滤） |
 | `GET` | `/skills/published/{slug}` | Agent 只读面详情：`source`（`skill:<slug>@<published_version>`）+ `skill` 元数据 + **published_version** 的 `content`（SKILL.md 全文）、`files` 清单（**不含 content**）、`refs`；草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND` |
 | `GET` | `/skills/published/{slug}/files?path=` | Agent 只读面按需读取 published_version 的一个附加文件全文（草稿版本的文件 404；SKILL.md 走详情 `version.content`，不能走本端点） |
 | `GET` | `/skills/published/{slug}/package.zip` | Agent 只读面下载 published_version 的完整 Skill 包（同上 ZIP 结构 / 响应头；只读已发布版本，草稿 / 已废弃 / 不存在统一 404；同版本内容稳定，`X-Package-Sha256` 可校验） |
 | `POST` | `/skills` | 建 Skill 并写入首版包（v1：`content` = SKILL.md 全文 + `files` 可选附加文件），状态 `draft`；`slug` 冲突 → 409 `CONFLICT` |
-| `POST` | `/skills/import` | **multipart/form-data**（`file` = 标准 Agent Skills ZIP；可选 `title` / `summary` / `kind` / `owner` / `runners` / `runner_version_range` / `tags` / `note`）：一次请求解析并创建草稿 v1（D-98）。`slug` 取 frontmatter `name`；`summary` 默认取 `description`（≤500 字节截断）；`kind` / `owner` 默认取 metadata 的 `argus_kind` / `argus_owner`（否则 `runner` / 当前操作人）；返回 `Skill`（201）；ZIP 结构问题 `issues[].path = file`，frontmatter / 元数据 / 文件问题同创建接口；重复 slug → 409 |
-| `PATCH` | `/skills/{skill_id}` | 只改元数据（`title`/`summary`/`kind`/`owner`/`runners`/`runner_version_range`/`tags`）；请求体带 `slug`/`status`/`content`/`refs`/`files`/`version`/`published_version`/`latest_version`/`note` 一律 400 `UNSUPPORTED` |
+| `POST` | `/skills/import` | **multipart/form-data**（`file` = 标准 Agent Skills ZIP；可选 `title` / `summary` / `kind` / `owner` / `runners` / `tags` / `note`）：一次请求解析并创建草稿 v1（D-98；D-101 支持二进制附件、单包 ≤10 MiB）。`slug` 取 frontmatter `name`；`summary` 默认取 `description`（≤500 字节截断）；`kind` / `owner` 默认取 metadata 的 `argus_kind` / `argus_owner`（否则 `runner` / 当前操作人）；返回 `Skill`（201）；ZIP 结构问题 `issues[].path = file`，frontmatter / 元数据 / 文件问题同创建接口；重复 slug → 409 |
+| `PATCH` | `/skills/{skill_id}` | 只改元数据（`title`/`summary`/`kind`/`owner`/`runners`/`tags`；D-101 移除 `runner_version_range`）；请求体带 `slug`/`status`/`content`/`refs`/`files`/`version`/`published_version`/`latest_version`/`note` 一律 400 `UNSUPPORTED` |
 | `POST` | `/skills/{skill_id}/versions` | 追加一个新版本包（`content` + `files` + `refs` + `note`；初始为未发布候选，最新草稿可原地修改，发布后永久不可变；不自动上线） |
 | `PUT` | `/skills/{skill_id}/versions/{version}` | 原地替换**最新且未发布过的草稿版本**（请求体同追加版本；版本号不变，D-97）；已发布过 → 409 `VERSION_LOCKED`，非最新 → 409 `NOT_LATEST`；写审计 `skill_version_updated` |
 | `DELETE` | `/skills/{skill_id}/versions/{version}` | 丢弃最新且未发布过的草稿版本（204，D-99）：N>1 删除 vN 及附件并回退 `latest_version`；N=1（从未发布过的唯一草稿）删除整个草稿 Skill；写审计 `skill_version_discarded`；已发布过 → 409 `VERSION_LOCKED` / 非最新 → 409 `NOT_LATEST` |
@@ -744,15 +746,14 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 | `POST` | `/skills/{skill_id}/deprecate` | 已发布 → 已废弃（`{note?}` ≤500 字节）；非 published → 409 `CONFLICT` |
 
 校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`slug`, `title`, `summary`, `kind`,
-`owner`, `runners[i]`, `runner_version_range`, `tags[i]`, `content`, `content.name`,
+`owner`, `runners[i]`, `tags[i]`, `content`, `content.name`,
 `content.description`, `content.compatibility`, `content.metadata.<key>`, `files[i].path`,
-`files[i].content`, `refs[i].kind`, `refs[i].ref`, `refs[i].label`, `note`}，`code` ∈
+`files[i].content`, `files[i].encoding`, `refs[i].kind`, `refs[i].ref`, `refs[i].label`, `note`}，`code` ∈
 {`REQUIRED`, `TOO_LONG`, `INPUT_TOO_LARGE`, `INPUT_SYNTAX`, `ENUM`, `UNSUPPORTED`}。
-`content` ≤200 KiB；`files` ≤50 个、路径为安全相对路径（不含 `SKILL.md`、`..`、绝对路径）、仅 UTF-8
-文本（NUL 拒绝）、单文件 ≤200 KiB、整包 ≤512 KiB（请求体总上限仍为 1 MiB → 413）；
-`runner_version_range` 语法为 `[>=|<=|>|<|=]x.y.z` 条件用空格或逗号分隔（AND），空 / `*` = 任意，
-不支持 `||`/`^`/`~`，版本比较只看三段数字（与 Runner 目录排序同口径）。
-`refs[].kind` ∈ `deploy_yaml` / `runner` / `issue` / `profile` / `dataset` / `url`，平台不校验被引用
+`content` ≤200 KiB；`files` 路径为安全相对路径（不含 `SKILL.md`、`..`、绝对路径），文本为 UTF-8
+（NUL 拒绝），二进制用 `encoding=base64`；D-101 起不限制文件个数 / 单文件大小，只保留单包技术上限
+10 MiB（携带 files 的 Skill JSON 写请求上限 11 MiB → 413；普通管理 JSON 仍 1 MiB）。
+`refs[].kind` ∈ `deploy_yaml` / `issue` / `profile` / `dataset` / `url`（D-101 移除 `runner`），平台不校验被引用
 对象是否存在。查询参数非法 → 400 `VALIDATION_ERROR`（`detail.field` 标明参数名）。
 
 **可发现性增强（D-91）**：`GET /meta` 的 `features.skill_library=true` 与 `agent_caps.skills`
@@ -774,25 +775,25 @@ Prompt 由前端按 `window.location.origin` 生成，包含：发布面 ZIP 地
 附加文件清单与解压 / 校验步骤；**不嵌入任何 Token**，由 Agent 使用自己的 `AG_TOKEN` 凭据下载。
 `GET /meta` 的 `agent_caps.skills.package` 同步给出发布面 ZIP 入口。
 
-**从 ZIP 导入（D-96，Web；D-98 增加 API 上传）**：Web 端由浏览器读取上传的 `.zip`，解包得到 `SKILL.md`
-与附加文本文件，自动带出 `slug`（frontmatter `name`，必须合法且保持不变）、`summary`
+**从 ZIP / 文件夹导入（D-96，Web；D-98 增加 API 上传；D-101 支持二进制）**：Web 端由浏览器读取上传的 `.zip`
+或文件夹，解包得到 `SKILL.md` 与附加文件，自动带出 `slug`（frontmatter `name`，必须合法且保持不变）、`summary`
 （`description`，超过平台 500 字节时截断到 500 字节）、`owner` / `kind`（来自
 `metadata.argus_owner` / `metadata.argus_kind`，否则默认当前用户 / `runner`），用户确认标题、
 类型、Runner、标签等后，走既有 `POST /skills` 保存为草稿并打开抽屉。支持根目录 `SKILL.md` 与
-GitHub 常见的单层包装目录 `foo/SKILL.md`；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；只接受
-store / deflate 压缩的普通 ZIP，拒绝加密、ZIP64、路径越界、二进制与超限包（≤50 个附加文件、
-单文件 ≤200 KiB、整包 ≤512 KiB），保存时仍由服务端再权威校验一遍。已存在的 Skill 在「追加版本」
-弹窗里可用「从 ZIP 填充本版本」替换 `SKILL.md` + 全部附加文件（保留当前变更说明 / 关联对象），
-保存仍走 `POST /skills/{id}/versions`（不自动上线）。
+GitHub 常见的单层包装目录 `foo/SKILL.md`；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；接受
+store / deflate 压缩的普通 ZIP，拒绝加密、ZIP64、路径越界与超过 10 MiB 的包；文本按 UTF-8，二进制按
+base64 保存原始字节；保存时仍由服务端再权威校验一遍。新建 / 编辑为全页编辑器（D-100），顶部上传区可
+拖拽 ZIP / 选择 ZIP / 文件夹；追加版本弹窗里仍可用「从 ZIP 填充本版本」替换 `SKILL.md` + 全部附加文件
+（保留当前变更说明 / 关联对象），保存仍走 `POST /skills/{id}/versions`（不自动上线）。
 
 **API 上传导入（D-98）**：新增 `POST /api/v1/skills/import`（operator+，`multipart/form-data`）——
-`file` 为 ZIP（标准结构 / 限制同 `package.zip`；也支持单层包装目录 `foo/SKILL.md`，忽略
-`__MACOSX` / `.DS_Store` / `Thumbs.db`，不支持加密 / 分卷 / ZIP64 / 二进制附件）。表单可选字段
-`title` / `summary` / `kind` / `owner` / `runners`（逗号或空格分隔）/ `runner_version_range` /
+`file` 为 ZIP（标准结构同 `package.zip`；也支持单层包装目录 `foo/SKILL.md`，忽略
+`__MACOSX` / `.DS_Store` / `Thumbs.db`，不支持加密 / 分卷 / ZIP64；支持文本与二进制附件，解压后整包 ≤10 MiB）。表单可选字段
+`title` / `summary` / `kind` / `owner` / `runners`（逗号或空格分隔）/
 `tags`（逗号或空格分隔）/ `note` 覆盖自动推导；`slug` 永远取 frontmatter `name`。成功 201 返回与
 `POST /skills` 同形的 `Skill`（草稿 v1，写审计 `skill_created` 且 `source=zip_import`）；不自动发布。
 ZIP 解析 / 大小 / 结构错误统一 400 `VALIDATION_ERROR` + `detail.issues[].path = "file"`；
-frontmatter / 元数据 / 文件字段错误同创建接口；请求体总上限仍为 1 MiB（→ 413）。
+frontmatter / 元数据 / 文件字段错误同创建接口；请求体总上限 11 MiB（→ 413）。
 
 ---
 

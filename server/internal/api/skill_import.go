@@ -11,8 +11,8 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -39,12 +39,12 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 			}})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	if err := r.ParseMultipartForm(maxBodyBytes); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, skillRequestBodyMaxBytes)
+	if err := r.ParseMultipartForm(skillRequestBodyMaxBytes); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) || strings.Contains(strings.ToLower(err.Error()), "too large") {
 			fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
-				"请求体超过 1 MiB", map[string]any{"limit_bytes": maxBodyBytes}, false)
+				"请求体超过 11 MiB", map[string]any{"limit_bytes": skillRequestBodyMaxBytes}, false)
 			return
 		}
 		fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
@@ -63,15 +63,15 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxBodyBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, skillRequestBodyMaxBytes+1))
 	if err != nil {
 		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "读取上传文件失败",
 			map[string]any{"field": "file"}, false)
 		return
 	}
-	if len(data) > maxBodyBytes {
+	if len(data) > skillRequestBodyMaxBytes {
 		fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
-			"请求体超过 1 MiB", map[string]any{"limit_bytes": maxBodyBytes}, false)
+			"请求体超过 11 MiB", map[string]any{"limit_bytes": skillRequestBodyMaxBytes}, false)
 		return
 	}
 	skillMd, fileInputs, issues := parseImportedSkillZip(data)
@@ -118,11 +118,6 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	runners := importSkillListField(r, "runners")
 	tags := importSkillListField(r, "tags")
-	rangeValue := strings.TrimSpace(r.FormValue("runner_version_range"))
-	var rangePtr *string
-	if rangeValue != "" {
-		rangePtr = &rangeValue
-	}
 	var note *string
 	if n := strings.TrimSpace(r.FormValue("note")); n != "" {
 		note = &n
@@ -130,7 +125,7 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 
 	meta, metaIssues := validateSkillMeta(skillMetaInput{
 		Slug: slug, Title: title, Summary: summary, Kind: kind, Owner: owner,
-		Runners: runners, RunnerVersionRange: rangePtr, Tags: tags,
+		Runners: runners, Tags: tags,
 	}, true)
 	issues = append(metaIssues, validateSkillNote(note)...)
 	files, fileIssues := validateSkillFiles(fileInputs)
@@ -163,7 +158,7 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 	sk := &store.Skill{
 		ID: store.NewSkillID(time.Now()), Slug: meta.Slug, Title: meta.Title, Summary: meta.Summary,
 		Kind: meta.Kind, Status: domain.SkillStatusDraft, Owner: meta.Owner,
-		Runners: meta.Runners, RunnerVersionRange: meta.RunnerVersionRange, Tags: meta.Tags,
+		Runners: meta.Runners, Tags: meta.Tags,
 		CreatedBy: Actor(ctx), UpdatedBy: Actor(ctx),
 	}
 	version := &store.SkillVersion{Content: content, Files: files, Refs: []store.SkillRef{}, Note: note, CreatedBy: Actor(ctx)}
@@ -283,12 +278,12 @@ func parseImportedSkillZip(data []byte) (string, []skillFileInput, []map[string]
 			totalBytes += len(b)
 			if totalBytes > skillPackageMaxBytes {
 				issues = append(issues, skillIssue("file", domain.IssueCodeInputTooLarge,
-					"Skill 包总大小超过 512 KiB 上限（SKILL.md + 附加文件）"))
+					"Skill 包总大小超过 10 MiB 上限（SKILL.md + 附加文件）"))
 				break
 			}
 			if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
 				issues = append(issues, skillIssue("file", domain.IssueCodeInputSyntax,
-					"SKILL.md 不是 UTF-8 文本文件（目前只支持文本：脚本 / Markdown / YAML / JSON 等）"))
+					"SKILL.md 必须是 UTF-8 文本文件"))
 				continue
 			}
 			hasSkillMd = true
@@ -299,32 +294,27 @@ func parseImportedSkillZip(data []byte) (string, []skillFileInput, []map[string]
 			issues = append(issues, skillIssue("file", domain.IssueCodeInputSyntax, "ZIP 内有非法文件路径："+rel))
 			continue
 		}
-		if len(inputs) >= skillFilesMaxCount {
-			issues = append(issues, skillIssue("file", domain.IssueCodeInputTooLarge,
-				fmt.Sprintf("附加文件超过 %d 个上限", skillFilesMaxCount)))
-			break
-		}
-		b, rerr := readEntry(e.f, skillFileMaxBytes)
+		b, rerr := readEntry(e.f, skillPackageMaxBytes)
 		if rerr != nil {
 			issues = append(issues, skillIssue("file", domain.IssueCodeInputSyntax, "读取 "+rel+" 失败："+rerr.Error()))
 			continue
 		}
-		if len(b) > skillFileMaxBytes {
-			issues = append(issues, skillIssue("file", domain.IssueCodeInputTooLarge, "文件 "+rel+" 超过 200 KiB 上限"))
+		if len(b) > skillPackageMaxBytes {
+			issues = append(issues, skillIssue("file", domain.IssueCodeInputTooLarge,
+				"Skill 包总大小超过 10 MiB 上限（SKILL.md + 附加文件）"))
 			continue
 		}
 		totalBytes += len(b)
 		if totalBytes > skillPackageMaxBytes {
 			issues = append(issues, skillIssue("file", domain.IssueCodeInputTooLarge,
-				"Skill 包总大小超过 512 KiB 上限（SKILL.md + 附加文件）"))
+				"Skill 包总大小超过 10 MiB 上限（SKILL.md + 附加文件）"))
 			break
 		}
-		if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
-			issues = append(issues, skillIssue("file", domain.IssueCodeInputSyntax,
-				"文件 "+rel+" 不是 UTF-8 文本文件（目前只支持文本：脚本 / Markdown / YAML / JSON 等）"))
-			continue
+		if utf8.Valid(b) && bytes.IndexByte(b, 0) < 0 {
+			inputs = append(inputs, skillFileInput{Path: rel, Content: string(b)})
+		} else {
+			inputs = append(inputs, skillFileInput{Path: rel, Encoding: "base64", Content: base64.StdEncoding.EncodeToString(b)})
 		}
-		inputs = append(inputs, skillFileInput{Path: rel, Content: string(b)})
 	}
 	if len(issues) == 0 && !hasSkillMd {
 		issues = append(issues, skillIssue("file", domain.IssueCodeRequired, "ZIP 里找不到 SKILL.md"))

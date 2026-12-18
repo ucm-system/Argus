@@ -34,7 +34,6 @@ type skillSeedSpec struct {
 	kind        string
 	owner       string
 	runners     []string
-	rangeText   string
 	tags        []string
 	file        string
 	files       []seedSkillFile
@@ -52,20 +51,18 @@ func strPtr(v string) *string { return &v }
 func skillSeedSpecs() []skillSeedSpec {
 	return []skillSeedSpec{
 		{
-			slug:      "genet-deploy",
-			title:     "genet-deploy 部署指南：values、队列与排障",
-			summary:   "genet-deploy 的部署操作知识：队列与部署窗口、service.role 与 HTTP 端口、model_path、内存与 shm 约束、提交前与排障清单、最小 values 示例及验收口径。强制校验以 runner.yaml 与提交校验为准。",
-			kind:      domain.SkillKindDeploy,
-			owner:     "argus-platform",
-			runners:   []string{"genet-deploy"},
-			rangeText: ">=1.0.22 <1.1.0",
-			tags:      []string{"genet-deploy", "deploy", "values", "queue", "troubleshooting"},
-			file:      "seeds/skills/genet-deploy.md",
+			slug:    "genet-deploy",
+			title:   "genet-deploy 部署指南：values、队列与排障",
+			summary: "genet-deploy 的部署操作知识：队列与部署窗口、service.role 与 HTTP 端口、model_path、内存与 shm 约束、提交前与排障清单、最小 values 示例及验收口径。强制校验以 runner.yaml 与提交校验为准。",
+			kind:    domain.SkillKindDeploy,
+			owner:   "argus-platform",
+			runners: []string{"genet-deploy"},
+			tags:    []string{"genet-deploy", "deploy", "values", "queue", "troubleshooting"},
+			file:    "seeds/skills/genet-deploy.md",
 			files: []seedSkillFile{
 				{Path: "scripts/check-placeholders.sh", File: "seeds/skills/genet-deploy-check-placeholders.sh"},
 			},
 			refs: []SkillRef{
-				{Kind: domain.SkillRefRunner, Ref: "genet-deploy@1.0.22", Label: strPtr("genet-deploy Runner 规格（强制校验与默认值）")},
 				{Kind: domain.SkillRefIssue, Ref: "ucm-system/Argus#404", Label: strPtr("可版本化 Skill 管理能力")},
 				{Kind: domain.SkillRefURL, Ref: "https://github.com/ucm-system/Argus/blob/main/runners/genet-deploy/README.md", Label: strPtr("行为契约、队列观测与排障")},
 				{Kind: domain.SkillRefURL, Ref: "https://github.com/ucm-system/Argus/blob/main/runners/genet-deploy/CHANGELOG.md", Label: strPtr("values 编写要点与历史故障")},
@@ -82,9 +79,6 @@ func skillSeedSpecs() []skillSeedSpec {
 			tags:    []string{"aisbench", "accuracy", "performance", "prefix-cache", "sla", "test-design"},
 			file:    "seeds/skills/aisbench-test-design.md",
 			refs: []SkillRef{
-				{Kind: domain.SkillRefRunner, Ref: "aisbench-acc@3.0.4", Label: strPtr("acc 参数、默认值与产物契约")},
-				{Kind: domain.SkillRefRunner, Ref: "aisbench-perf@3.0.4", Label: strPtr("perf/prefix 参数与负载口径")},
-				{Kind: domain.SkillRefRunner, Ref: "aisbench-sla@0.8.6", Label: strPtr("SLA 搜索、降级与结果口径")},
 				{Kind: domain.SkillRefIssue, Ref: "ucm-system/Argus#404", Label: strPtr("可版本化 Skill 管理能力")},
 				{Kind: domain.SkillRefURL, Ref: "https://github.com/ucm-system/Argus/blob/main/runners/aisbench-perf/README.md", Label: strPtr("perf/prefix 指标口径、退出码与排障")},
 				{Kind: domain.SkillRefURL, Ref: "https://github.com/ucm-system/Argus/blob/main/runners/aisbench-sla/README.md", Label: strPtr("SLA 策略、并发有效性与已知限制")},
@@ -161,14 +155,10 @@ func (s *Store) seedSkillLibrary(ctx context.Context, tx pgx.Tx) error {
 			refs = append([]SkillRef{{Kind: domain.SkillRefDeployYaml, Ref: seedDeployYamlID,
 				Label: strPtr("最小 Genet values 模板")}}, refs...)
 		}
-		var rangePtr *string
-		if spec.rangeText != "" {
-			rangePtr = strPtr(spec.rangeText)
-		}
 		skill := &Skill{
 			ID: NewSkillID(now), Slug: spec.slug, Title: spec.title, Summary: spec.summary,
 			Kind: spec.kind, Status: domain.SkillStatusDraft, Owner: spec.owner,
-			Runners: spec.runners, RunnerVersionRange: rangePtr, Tags: spec.tags,
+			Runners: spec.runners, Tags: spec.tags,
 			CreatedBy: seedActor, UpdatedBy: seedActor,
 		}
 		if err := s.Skills.Create(ctx, tx, skill); err != nil {
@@ -183,7 +173,7 @@ func (s *Store) seedSkillLibrary(ctx context.Context, tx pgx.Tx) error {
 			if err != nil {
 				return fmt.Errorf("store: seed: read skill file %s: %w", sf.File, err)
 			}
-			version.Files = append(version.Files, SkillFile{Path: sf.Path, Content: string(fileBytes)})
+			version.Files = append(version.Files, SkillFile{Path: sf.Path, Content: fileBytes})
 		}
 		if err := s.Skills.AppendVersion(ctx, tx, version); err != nil {
 			return fmt.Errorf("store: seed: append skill version %s: %w", spec.slug, err)

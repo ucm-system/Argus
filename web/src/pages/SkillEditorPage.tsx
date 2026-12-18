@@ -58,13 +58,13 @@ function draftFromVersion(version: {
   content?: string
   refs?: SkillRef[]
   note?: string | null
-  files?: Array<{ path: string; content?: string }>
+  files?: Array<{ path: string; content?: string; encoding?: 'utf-8' | 'base64' }>
 }): VersionDraft {
   return {
     content: version.content ?? '',
     refsText: refsToText(version.refs ?? []),
     note: version.note ?? '',
-    files: (version.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '')),
+    files: (version.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '', f.encoding ?? 'utf-8')),
   }
 }
 
@@ -163,7 +163,6 @@ export function SkillEditorPage() {
         kind,
         owner: ownerMeta || getCurrentUser(),
         runnersText: '',
-        range: '',
         tagsText: '',
       })
       statusName = name
@@ -174,7 +173,7 @@ export function SkillEditorPage() {
     setVersionDraft((prev) => ({
       ...prev,
       content: pkg.skillMd,
-      files: pkg.files.map((f) => newFileDraft(f.path, f.content)),
+      files: pkg.files.map((f) => newFileDraft(f.path, f.content, f.encoding)),
     }))
     setFieldErrors({})
     setSaveError(null)
@@ -233,7 +232,6 @@ export function SkillEditorPage() {
           kind: meta.kind,
           owner: meta.owner.trim(),
           runners: splitList(meta.runnersText),
-          runner_version_range: meta.range.trim() || null,
           tags: splitList(meta.tagsText),
           content: versionDraft.content,
           refs: checked.refs,
@@ -253,7 +251,6 @@ export function SkillEditorPage() {
         meta.kind !== base.meta.kind ||
         meta.owner.trim() !== base.meta.owner.trim() ||
         splitList(meta.runnersText).join(',') !== splitList(base.meta.runnersText).join(',') ||
-        meta.range.trim() !== base.meta.range.trim() ||
         splitList(meta.tagsText).join(',') !== splitList(base.meta.tagsText).join(',')
       const versionChanged =
         versionDraft.content !== base.draft.content ||
@@ -268,7 +265,6 @@ export function SkillEditorPage() {
           kind: meta.kind,
           owner: meta.owner.trim(),
           runners: splitList(meta.runnersText),
-          runner_version_range: meta.range.trim(),
           tags: splitList(meta.tagsText),
         })
       }
@@ -380,7 +376,7 @@ export function SkillEditorPage() {
               </span>
               <p className="text-sm font-medium text-fg">拖拽 Skill ZIP 包到此处</p>
               <p className="text-2xs leading-5 text-fg-3">
-                包内需包含 SKILL.md；支持标准 ZIP（≤50 个附加文件、整包 ≤512 KiB、UTF-8 文本）
+                包内需包含 SKILL.md；支持标准 ZIP（文本 / 二进制附件；单包技术上限 10 MiB）
               </p>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                 <input

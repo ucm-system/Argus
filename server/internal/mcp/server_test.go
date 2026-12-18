@@ -620,7 +620,7 @@ func TestToolsCallSkills(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/skills/published":
 			q := r.URL.Query()
-			if q.Get("runner") != "genet-deploy" || q.Get("runner_version") != "1.2.3" ||
+			if q.Get("runner") != "genet-deploy" || q.Get("runner_version") != "" ||
 				q.Get("kind") != "deploy" || q.Get("tag") != "values" || q.Get("q") != "队列" ||
 				q.Get("ref_kind") != "deploy_yaml" || q.Get("ref") != "dye_x" {
 				t.Errorf("查询参数不对: %v", q)
@@ -644,7 +644,7 @@ func TestToolsCallSkills(t *testing.T) {
 	resp := h.call(t, 30, "tools/call", map[string]any{
 		"name": "argus_list_skills",
 		"arguments": map[string]any{
-			"runner": "genet-deploy", "runner_version": "1.2.3", "kind": "deploy",
+			"runner": "genet-deploy", "kind": "deploy",
 			"tag": "values", "q": "队列", "ref_kind": "deploy_yaml", "ref": "dye_x",
 		},
 	})
@@ -704,13 +704,13 @@ func TestToolsCallSkills(t *testing.T) {
 	if resp.Error == nil || resp.Error.Code != codeInvalidParams {
 		t.Errorf("缺 slug 应 -32602，得到 %+v", resp.Error)
 	}
-	// runner_version 缺 runner → -32602。
+	// runner_version 已随 D-101 移除，传了按未知参数处理 → -32602。
 	resp = h.call(t, 33, "tools/call", map[string]any{
 		"name":      "argus_list_skills",
 		"arguments": map[string]any{"runner_version": "1.2.3"},
 	})
 	if resp.Error == nil || resp.Error.Code != codeInvalidParams {
-		t.Errorf("runner_version 缺 runner 应 -32602，得到 %+v", resp.Error)
+		t.Errorf("已移除的 runner_version 应按未知参数返回 -32602，得到 %+v", resp.Error)
 	}
 	resp = h.call(t, 35, "tools/call", map[string]any{
 		"name":      "argus_get_skill_file",

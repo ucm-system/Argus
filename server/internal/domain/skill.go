@@ -25,7 +25,6 @@ const (
 // SkillRefKind* 是版本里关联对象（refs[].kind）的白名单取值。
 const (
 	SkillRefDeployYaml = "deploy_yaml"
-	SkillRefRunner     = "runner"
 	SkillRefIssue      = "issue"
 	SkillRefProfile    = "profile"
 	SkillRefDataset    = "dataset"
@@ -53,7 +52,7 @@ func ValidSkillStatus(s string) bool {
 // ValidSkillRefKind 报告 refs[].kind 是否在白名单内。
 func ValidSkillRefKind(k string) bool {
 	switch k {
-	case SkillRefDeployYaml, SkillRefRunner, SkillRefIssue, SkillRefProfile, SkillRefDataset, SkillRefURL:
+	case SkillRefDeployYaml, SkillRefIssue, SkillRefProfile, SkillRefDataset, SkillRefURL:
 		return true
 	}
 	return false

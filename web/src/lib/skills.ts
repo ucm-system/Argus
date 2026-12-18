@@ -19,7 +19,6 @@ export const SKILL_STATUS_LABEL: Record<SkillStatus, string> = {
 /** Skill 关联对象类型的中文标签。 */
 export const SKILL_REF_KIND_LABEL: Record<SkillRefKind, string> = {
   deploy_yaml: '部署 YAML',
-  runner: 'Runner',
   issue: 'Issue',
   profile: 'Profile',
   dataset: '数据集',

@@ -50,14 +50,23 @@ function assembleSkillEntries(raw: Array<{ path: string; data: Uint8Array }>): I
   }
 
   const decoder = new TextDecoder('utf-8', { fatal: true })
-  const decodeText = (data: Uint8Array, path: string): string => {
+  const decodeText = (data: Uint8Array, path: string): string | null => {
     try {
       const text = decoder.decode(data)
-      if (text.includes('\u0000')) throw new Error('binary')
+      if (text.includes('\u0000')) return null
       return text
     } catch {
-      throw new Error(`文件 ${path} 不是 UTF-8 文本文件；目前只支持脚本 / Markdown / YAML / JSON 等文本资源`)
+      void path
+      return null
     }
+  }
+  const encodeBase64 = (data: Uint8Array): string => {
+    let binary = ''
+    const chunk = 0x8000
+    for (let i = 0; i < data.length; i += chunk) {
+      binary += String.fromCharCode(...data.subarray(i, i + chunk))
+    }
+    return btoa(binary)
   }
 
   let skillMd: string | null = null
@@ -71,18 +80,20 @@ function assembleSkillEntries(raw: Array<{ path: string; data: Uint8Array }>): I
       if (skillMd !== null) throw new Error('包内有重复的 SKILL.md')
       if (entry.data.length > 200 * 1024) throw new Error('SKILL.md 超过 200 KiB 上限')
       totalBytes += entry.data.length
-      skillMd = decodeText(entry.data, path)
+      const decoded = decodeText(entry.data, path)
+      if (decoded === null) throw new Error('SKILL.md 必须是 UTF-8 文本文件（不能含 NUL 字节）')
+      skillMd = decoded
       continue
     }
     if (!safePath(path)) throw new Error(`包内有非法文件路径：${path}`)
-    if (entry.data.length > 200 * 1024) throw new Error(`文件 ${path} 超过 200 KiB 上限`)
-    if (files.length >= 50) throw new Error('附加文件超过 50 个上限')
     totalBytes += entry.data.length
-    if (totalBytes > 512 * 1024) throw new Error('Skill 包总大小超过 512 KiB 上限（SKILL.md + 附加文件）')
-    files.push({ path, content: decodeText(entry.data, path) })
+    if (totalBytes > 10 * 1024 * 1024) throw new Error('Skill 包总大小超过 10 MiB 上限（SKILL.md + 附加文件）')
+    const text = decodeText(entry.data, path)
+    if (text !== null) files.push({ path, content: text })
+    else files.push({ path, content: encodeBase64(entry.data), encoding: 'base64' })
   }
   if (skillMd === null) throw new Error('缺少根目录 SKILL.md')
-  if (totalBytes > 512 * 1024) throw new Error('Skill 包总大小超过 512 KiB 上限（SKILL.md + 附加文件）')
+  if (totalBytes > 10 * 1024 * 1024) throw new Error('Skill 包总大小超过 10 MiB 上限（SKILL.md + 附加文件）')
   files.sort((a, b) => a.path.localeCompare(b.path))
   return { skillMd, files }
 }

@@ -113,8 +113,8 @@ tags:
     description: |
       Skill 库（D-91；D-93 起按 Agent Skills 规范）：**建议性、可版本化**的操作知识包——根文件 `SKILL.md`
       （YAML frontmatter 的 `name` 必须等于 slug、`description` 必填 ≤1024 字符；后接 Markdown 正文）
-      + 可选附加文本文件（`scripts/` 可执行脚本、`references/` 引用文档、`assets/` 模板/数据）。
-      已发布过的版本永久不可变（`locked=true`）；最新且未发布过的草稿版本可原地修改（D-97）。Agent 按 progressive disclosure 读取：先元数据，再 SKILL.md，再按需 `files?path=` 取单个文件。
+      + 可选附加文件（`scripts/` 可执行脚本、`references/` 引用文档、`assets/` 模板/数据等，文本或二进制）。二进制文件在 JSON 里以 `encoding: "base64"` 表示（D-101）。
+      已发布过的版本永久不可变（`locked=true`）；最新且未发布过的草稿版本可原地修改 / 丢弃（D-97 / D-99）。Agent 按 progressive disclosure 读取：先元数据，再 SKILL.md，再按需 `files?path=` 取单个文件。
       Skill 不是运行时配置，也不替代 `runner.yaml` / OpenAPI / 提交校验 / 后端逻辑里的强制约束。
       读 viewer+、写 operator+；发布过的版本永久不可变，最新未发布草稿可原地修改 / 丢弃（D-97/D-99）；生命周期 draft → published → deprecated，已发布历史无物理删除（仅从未发布过的唯一草稿可丢弃删除）。
       `GET /skills*` 是管理面（可读全部状态）；`GET /skills/published*` 是 Agent 只读面，
@@ -2118,7 +2118,7 @@ paths:
       summary: Runner 目录（含 entry / input_format / 参数 schema，只读）
       description: |
         按 `role`、`orphaned` 过滤。**默认每个 name 只回最新版本**；`include_retired=true` 时返回全部版本，条目的 `latest` / `retired` 说明是否最新、是否已退役。`parameters` 是 jsonl 输入的结构校验 schema（平台在提交期校验类型与 required）；枚举值、范围、跨字段约束由 Runner 自行处理。`exports[]` / `consumes[]` 用于组合期校验。`orphaned=true` 表示目录中已移除、但历史 Task 仍引用的 Runner；该标记持久保存，重启不丢。
-        **`related_skills`**（D-91）：每项附带适用该 Runner 名 + 该条目版本（按 Skill 的 `runner_version_range`）的**已发布** Skill 摘要数组（最多 5 条，不含正文；空数组 = 没有相关已发布指南）。Agent 可据此再调 `GET /api/v1/skills/published/{slug}` 或 MCP `argus_get_skill` 取正文；这只是发现性提示，不参与 Runner 校验。
+        **`related_skills`**（D-91）：每项附带适用该 Runner 名的**已发布** Skill 摘要数组（最多 5 条，不含正文；空数组 = 没有相关已发布指南；D-101 起不再按版本范围过滤）。Agent 可据此再调 `GET /api/v1/skills/published/{slug}` 或 MCP `argus_get_skill` 取正文；这只是发现性提示，不参与 Runner 校验。
       tags: [runners]
       parameters:
         - name: role
@@ -2208,7 +2208,7 @@ paths:
       description: |
         返回 `name + version` 精确命中的 Runner（含 `parameters` / `env` 声明）。
         版本不存在 → `RUNNER_NOT_FOUND`（404）。版本不可覆盖语义同 `/runners/{name}`。
-        响应带 `related_skills`（D-91）：按该版本与 Skill 的 `runner_version_range` 过滤后的已发布 Skill 摘要。
+        响应带 `related_skills`（D-91）：按适用 Runner 名匹配的已发布 Skill 摘要（D-101 起不再有版本范围过滤）。
       tags: [runners]
       parameters:
         - name: name
@@ -3134,14 +3134,16 @@ paths:
       description: |
         一次 multipart 请求完成「上传 ZIP → 解析 SKILL.md 与全部附加文件 → 创建 Skill 草稿（v1）」。
         ZIP 结构同 `package.zip`：根目录 `SKILL.md`（也支持 GitHub 常见的单层包装目录 `foo/SKILL.md`）
-        + `scripts/` / `references/` / `assets/` 等 UTF-8 文本文件；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；
-        普通 ZIP（store / deflate；不支持加密 / 分卷 / ZIP64 / 二进制附件）；≤50 个附加文件、单文件 ≤200 KiB、整包 ≤512 KiB。
+        + `scripts/` / `references/` / `assets/` 等任意附加文件（UTF-8 文本或二进制，D-101；二进制按原始字节保存，
+        JSON 里以 `encoding: "base64"` 表示）；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；
+        普通 ZIP（store / deflate；不支持加密 / 分卷 / ZIP64）；不再限制文件个数 / 单文件大小 / 文本类型，
+        只保留平台单包技术上限 10 MiB（解压后总字节；请求体上限 11 MiB）。
 
         `slug` 取自 `SKILL.md` frontmatter 的 `name`（必须合法且等于包内目录名，导入后不可改）；`summary`
         默认取 `description`（超过平台 500 字节时按 UTF-8 边界截断）；`kind` / `owner` 默认取
         `metadata.argus_kind` / `metadata.argus_owner`，缺失时回退 `runner` / 当前操作人；`title` 默认取 slug。
         可用同名表单字段覆盖：`title`、`summary`、`kind`、`owner`、`runners`（逗号或空格分隔）、
-        `runner_version_range`、`tags`（逗号或空格分隔）、`note`。不自动发布；校验失败 → 400
+        `tags`（逗号或空格分隔）、`note`。不自动发布；校验失败 → 400
         `VALIDATION_ERROR`（ZIP 结构问题 `issues[].path = file`；frontmatter 问题 `content.name` 等；
         元数据 / 文件同 `POST /skills`）。slug 已存在 → 409 `CONFLICT`；写审计 `skill_created`
         （`source=zip_import`）。成功返回与 `POST /skills` 同形的 `Skill`（draft）。
@@ -3160,7 +3162,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: 标准 Agent Skills ZIP 包（≤1 MiB 请求体；解压后整包 ≤512 KiB）
+                  description: 标准 Agent Skills ZIP 包（请求体 ≤11 MiB；解压后整包 ≤10 MiB；支持文本与二进制文件）
                 title:
                   type: string
                   description: 可选；覆盖默认标题（默认 = slug）
@@ -3177,9 +3179,6 @@ paths:
                 runners:
                   type: string
                   description: 可选；适用 Runner 名，逗号或空格分隔
-                runner_version_range:
-                  type: string
-                  description: 可选；版本范围语法同 POST /skills
                 tags:
                   type: string
                   description: 可选；标签，逗号或空格分隔
@@ -3216,8 +3215,7 @@ paths:
       description: |
         管理面列表：默认返回全部状态（draft / published / deprecated），按稳定序号 `seq` 升序；
         只回元数据，不含正文（取正文用 `/skills/{skill_id}/versions/{version}`）。
-        过滤条件全部 AND 组合：`status`（可逗号分隔多个）、`kind`、`runner`（精确命中 `runners` 数组）、
-        `runner_version`（需同时给 `runner`；按 Skill 的 `runner_version_range` 过滤，约束为空 = 任意版本）、
+        过滤条件全部 AND 组合：`status`（可逗号分隔多个）、`kind`、`runner`（精确命中 `runners` 数组；不再有版本范围过滤，D-101）、
         `tag`、`q`（slug/title/summary/owner 大小写不敏感子串）、`ref_kind`+`ref`（只匹配已发布版本的 refs）。
         **Agent 应使用 `/skills/published*`，不要读管理面（草稿/未发布版本不可用于指导执行）。**
       tags: [skills]
@@ -3240,12 +3238,6 @@ paths:
           schema:
             type: string
           description: 适用 Runner 名（精确命中 runners 数组；小写字母/数字/连字符，≤63）
-        - name: runner_version
-          in: query
-          required: false
-          schema:
-            type: string
-          description: Runner 版本 x.y.z；需同时提供 runner；按 runner_version_range 过滤
         - name: tag
           in: query
           required: false
@@ -3261,7 +3253,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [deploy_yaml, runner, issue, profile, dataset, url]
+            enum: [deploy_yaml, issue, profile, dataset, url]
         - name: ref
           in: query
           required: false
@@ -3288,16 +3280,14 @@ paths:
         建 Skill 并写入首版 v1 包（Agent Skills 规范；发布前可原地编辑，发布后永久不可变）。`content` 是 SKILL.md 全文：符合规范时以
         YAML frontmatter 开头（name 必填且必须等于 slug、description 必填 1–1024 字符；可选 license /
         compatibility / metadata / allowed-tools），后接 Markdown 正文；只写 Markdown 正文时服务端按
-        slug / 摘要 / owner / kind 自动补齐规范 frontmatter。`files` 是可选附加文本文件
-        （scripts/ / references/ / assets/ …；不含 SKILL.md；≤50 个、单文件 ≤200 KiB、整包 ≤512 KiB）。
+        slug / 摘要 / owner / kind 自动补齐规范 frontmatter。`files` 是可选附加文件
+        （scripts/ / references/ / assets/ …；不含 SKILL.md；文本或 base64 二进制；不限制文件个数 / 单文件大小，整包 ≤10 MiB 技术上限，D-101）。
         初始 `status=draft`（不会出现在 Agent 只读面）。
         校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`slug`, `title`, `summary`, `kind`,
-        `owner`, `runners[i]`, `runner_version_range`, `tags[i]`, `content`, `content.name`,
+        `owner`, `runners[i]`, `tags[i]`, `content`, `content.name`,
         `content.description`, `content.compatibility`, `content.metadata.<key>`, `files[i].path`,
-        `files[i].content`, `refs[i].kind`, `refs[i].ref`, `refs[i].label`, `note`}。
+        `files[i].content`, `files[i].encoding`, `refs[i].kind`, `refs[i].ref`, `refs[i].label`, `note`}。
         slug 全局唯一（冲突 → 409 `CONFLICT`）；创建后 slug 不可改。`content` 非空、≤200 KiB，计算 `sha256`。
-        `runner_version_range` 语法：空 / `*` = 任意；否则 `[>=|<=|>|<|=]x.y.z` 条件用空格或逗号分隔（AND），
-        不支持 `||` / `^` / `~`；版本比较与 Runner 目录排序同口径（只看三段数字）。
         写审计 `skill_created`（`object_type=skill`）。
       tags: [skills]
       parameters:
@@ -3338,7 +3328,7 @@ paths:
       description: |
         **Agent / CLI / MCP 的检索入口**：只返回 `status=published` 的 Skill 元数据（不含正文），
         按稳定序号升序；草稿、已废弃、未发布的新版本一律不可见。
-        过滤条件同管理面（不含 status）：`runner`、`runner_version`（需同时给 `runner`）、`kind`、`tag`、`q`、
+        过滤条件同管理面（不含 status）：`runner`、`kind`、`tag`、`q`、
         `ref_kind`+`ref`（匹配 **published_version** 的 refs）。
         返回条目的 `latest_version` 可能大于 `published_version`（有未发布候选版本）；
         正文必须通过 `/skills/published/{slug}` 取 `published_version`，不要用 `latest_version`。
@@ -3350,12 +3340,6 @@ paths:
           schema:
             type: string
           description: 适用 Runner 名（精确命中 runners 数组）
-        - name: runner_version
-          in: query
-          required: false
-          schema:
-            type: string
-          description: Runner 版本 x.y.z；需同时提供 runner
         - name: kind
           in: query
           required: false
@@ -3377,7 +3361,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [deploy_yaml, runner, issue, profile, dataset, url]
+            enum: [deploy_yaml, issue, profile, dataset, url]
         - name: ref
           in: query
           required: false
@@ -3560,8 +3544,8 @@ paths:
       operationId: updateSkill
       summary: 修改 Skill 元数据（operator+；版本正文不可改）
       description: |
-        只改元数据：`title` / `summary` / `kind` / `owner` / `runners` / `runner_version_range` / `tags`；
-        省略的字段保留旧值；`runners: []` / `tags: []` 清空；`runner_version_range: ""` 清空为任意版本。
+        只改元数据：`title` / `summary` / `kind` / `owner` / `runners` / `tags`；
+        省略的字段保留旧值；`runners: []` / `tags: []` 清空。D-101 起移除 `runner_version_range`（不再有版本范围约束）。
         请求体出现 `slug` / `status` / `content` / `refs` / `files` / `version` / `published_version` /
         `latest_version` / `note` 一律 400 `VALIDATION_ERROR`（`detail.issues[].code = UNSUPPORTED`），
         绝不静默忽略。要改正文/refs 请 `POST /skills/{skill_id}/versions` 追加新版本；
@@ -3609,11 +3593,11 @@ paths:
       summary: 追加一个新的未发布版本（operator+；最新草稿可原地编辑，发布后冻结）
       description: |
         版本号 = Skill `latest_version` + 1（同事务回写）；新版本初始 `locked=false` 且是最新的未发布候选，
-        发布前可由 `PUT /skills/{id}/versions/{version}` 原地修改；发布过的版本永久不可变，且没有删除端点的能力。
+        发布前可由 `PUT /skills/{id}/versions/{version}` 原地修改或 `DELETE` 丢弃（D-99）；发布过的版本永久不可变。
         新版追加后**不会自动上线**：`published_version` 保持不变，新版是未发布候选；
         需要 `POST /skills/{skill_id}/publish` 才切换。校验：`content` 是 SKILL.md 全文（规则同建 Skill：
         frontmatter name 必须等于该 Skill 的 slug、description 必填；缺 frontmatter 时按当前元数据补齐，
-        已有 frontmatter 不合法 → 400）；`files` 是附加文本文件（≤50 个、不含 SKILL.md、整包 ≤512 KiB）；
+        已有 frontmatter 不合法 → 400）；`files` 是附加文件（不含 SKILL.md；文本或 base64 二进制；不限制个数 / 单文件大小，整包 ≤10 MiB，D-101）；
         `refs` ≤50 条；`note` ≤500 字节。写审计 `skill_version_added`（带真实 version / sha256 / file_count）。
       tags: [skills]
       parameters:
@@ -3659,8 +3643,8 @@ paths:
       operationId: getSkillVersion
       summary: 读取单个版本（SKILL.md + 附加文件全文；viewer+，管理面；可含未发布草稿版本）
       description: |
-        返回该版本的 `content`（SKILL.md 全文）与 `refs`，并带 `files`（附加文件**含 content**，供编辑器复制修改；
-        最多 50 个，单文件 ≤200 KiB、整包 ≤512 KiB）。管理面可见草稿版本。
+        返回该版本的 `content`（SKILL.md 全文）与 `refs`，并带 `files`（附加文件**含 content 与 encoding**，供编辑器复制修改；
+        文本为 UTF-8，二进制为 base64；不限制文件个数 / 单文件大小，整包 ≤10 MiB，D-101）。管理面可见草稿版本。
         Agent 应走 `/skills/published/{slug}`，不要用本端点读未发布内容。
         Skill 或版本不存在 → 404 `NOT_FOUND`；`version` 非 ≥1 的整数 → 400。
       tags: [skills]
@@ -3707,7 +3691,7 @@ paths:
         已发布过的版本永久 `locked = true`：再改 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`），
         包括回滚发布旧版本后再次尝试改曾经发布过的最新版本；非最新版本 → 409 `CONFLICT`
         （`detail.reason = NOT_LATEST`）。只能追加新版本。校验规则与 `POST /skills/{skill_id}/versions`
-        相同（frontmatter name 必须等于 slug、description 必填、files ≤50 / 整包 ≤512 KiB 等）。
+        相同（frontmatter name 必须等于 slug、description 必填、files 不超过单包 10 MiB 等）。
         Skill 或版本不存在 → 404 `NOT_FOUND`；校验失败 → 400 `VALIDATION_ERROR`。
       tags: [skills]
       parameters:
@@ -7734,10 +7718,11 @@ components:
       properties:
         kind:
           type: string
-          enum: [deploy_yaml, runner, issue, profile, dataset, url]
+          enum: [deploy_yaml, issue, profile, dataset, url]
           description: |
-            引用类型：`deploy_yaml`（部署 YAML 库条目 id）、`runner`（`name` 或 `name@version`）、
-            `issue`（issue 编号或链接）、`profile`（Execution Profile 名）、`dataset`（数据集标识）、`url`。
+            引用类型：`deploy_yaml`（部署 YAML 库条目 id）、`issue`（issue 编号或链接）、
+            `profile`（Execution Profile 名）、`dataset`（数据集标识）、`url`。D-101 起移除 `runner`：
+            Skill 与 Runner 的关系只由 `runners[]` 表达。
         ref:
           type: string
           description: 引用值（非空、≤500 字节）
@@ -7787,11 +7772,6 @@ components:
           items:
             type: string
           description: 适用的 Runner 名列表（≤20 项；空数组 = 通用/不绑定具体 Runner）
-        runner_version_range:
-          type: [string, 'null']
-          description: |
-            可选版本约束（≤100 字节；null = 任意版本）。语法：`[>=|<=|>|<|=]x.y.z` 条件用空格或逗号分隔（AND）；
-            也接受 `*`。版本比较与 Runner 目录排序同口径（只看三段数字）。
         tags:
           type: array
           items:
@@ -7800,7 +7780,7 @@ components:
         latest_version:
           type: integer
           minimum: 0
-          description: 已追加的最大版本号（只增不减）
+          description: 当前最新版本号（追加 +1；丢弃最新未发布草稿时回退；D-99 / D-101）
         published_version:
           type: [integer, 'null']
           minimum: 1
@@ -7846,7 +7826,7 @@ components:
 
     SkillFileInput:
       type: object
-      description: 写入请求里的一个附加文本文件（Agent Skills 包：scripts/ / references/ / assets/ …）
+      description: 写入请求里的一个附加文件（Agent Skills 包：scripts/ / references/ / assets/ …；文本或 base64 二进制，D-101）
       required: [path, content]
       additionalProperties: false
       properties:
@@ -7855,14 +7835,19 @@ components:
           description: 相对 Skill 根目录的 POSIX 路径（如 scripts/run.sh、references/REFERENCE.md、assets/template.yaml）；不能是 SKILL.md，不能有 .. / 绝对路径 / 反斜杠
         content:
           type: string
-          description: UTF-8 文本内容（≤200 KiB/文件；NUL 字节 / 二进制资源暂不支持）
+          description: 文件内容；encoding=utf-8（缺省）时为 UTF-8 文本（不能含 NUL 字节），encoding=base64 时为原始字节的标准 base64。不再限制文件个数 / 单文件大小
+        encoding:
+          type: string
+          enum: [utf-8, base64]
+          default: utf-8
+          description: 内容编码；二进制文件用 base64（D-101）
 
     SkillFile:
       type: object
       description: |
         Skill 包里的一个附加文件（不含 SKILL.md——SKILL.md 是 `content`）。
         版本详情 / files 清单里只回元数据（path / size_bytes / sha256）；
-        管理面单版本编辑（withContent=true 的端点）、写入响应与单文件端点带 `content`。
+        管理面单版本编辑（withContent=true 的端点）、写入响应与单文件端点带 `content` 与 `encoding`。
       required: [path, size_bytes, sha256]
       additionalProperties: true
       properties:
@@ -7877,12 +7862,16 @@ components:
           description: content 原文的 SHA-256 hex
         content:
           type: string
-          description: 文件原文（只在单版本管理读取 / 写入响应 / 单文件端点里出现；清单与已发布详情不含）
+          description: 文件内容（只在单版本管理读取 / 写入响应 / 单文件端点里出现；清单与已发布详情不含）；encoding=base64 时为 base64 文本
+        encoding:
+          type: string
+          enum: [utf-8, base64]
+          description: content 的编码（utf-8 文本或 base64 二进制；D-101）；仅带 content 的响应返回
 
     SkillFileContent:
       type: object
       description: 按需读取单个附加文件的响应（GET .../files?path=…；D-93 progressive disclosure）
-      required: [skill_id, version, path, content, size_bytes, sha256]
+      required: [skill_id, version, path, content, encoding, size_bytes, sha256]
       additionalProperties: true
       properties:
         skill_id:
@@ -7894,6 +7883,10 @@ components:
           type: string
         content:
           type: string
+          description: encoding=utf-8 时为文本，encoding=base64 时为原始字节的 base64
+        encoding:
+          type: string
+          enum: [utf-8, base64]
         size_bytes:
           type: integer
           minimum: 0
@@ -7931,7 +7924,7 @@ components:
         files:
           type: array
           description: |
-            附加文件清单（不含 SKILL.md；按 path 升序；最多 50 个；单文件 ≤200 KiB、整包 ≤512 KiB）。
+            附加文件清单（不含 SKILL.md；按 path 升序；不限制文件个数 / 单文件大小，整包 ≤10 MiB；D-101 支持文本与 base64 二进制）。
             已发布详情 / 版本列表里只回元数据（无 content）；管理面单版本与写入响应带 content。
           items:
             $ref: '#/components/schemas/SkillFile'
@@ -7944,7 +7937,7 @@ components:
           description: content 原文字节数
         locked:
           type: boolean
-          description: 是否已永久冻结（曾发布过 = true）；仅最新且 locked=false 的草稿版本可原地修改
+          description: 是否已永久冻结（曾发布过 = true）；仅最新且 locked=false 的草稿版本可原地修改 / 丢弃
         created_by:
           type: string
         created_at:
@@ -8010,9 +8003,6 @@ components:
           items:
             type: string
           description: 适用 Runner 名（每项小写字母/数字/连字符、≤63；最多 20 项；可空）
-        runner_version_range:
-          type: [string, 'null']
-          description: 可选版本约束（≤100 字节；空 / `*` / null = 任意版本）
         tags:
           type: array
           items:
@@ -8028,7 +8018,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SkillFileInput'
-          description: 附加文本文件（≤50 个；scripts/ / references/ / assets/ …；不含 SKILL.md）
+          description: 附加文件（不限制个数 / 单文件大小，整包 ≤10 MiB；文本或 base64 二进制；scripts/ / references/ / assets/ …；不含 SKILL.md）
         refs:
           type: array
           items:
@@ -8042,8 +8032,8 @@ components:
       type: object
       description: |
         PATCH 的请求体：只改元数据，省略的字段保留旧值；slug / 状态 / 正文 / refs / files / 版本不可改
-        （请求体带这些字段一律 400 UNSUPPORTED）。`runners: []` / `tags: []` 清空；
-        `runner_version_range: ""` 清空为任意版本。
+        （请求体带这些字段一律 400 UNSUPPORTED）。`runners: []` / `tags: []` 清空。
+        D-101 起不再有 `runner_version_range`。
       additionalProperties: false
       properties:
         title:
@@ -8059,9 +8049,6 @@ components:
           type: array
           items:
             type: string
-        runner_version_range:
-          type: string
-          description: 版本约束；空串 = 清空（任意版本）
         tags:
           type: array
           items:
@@ -8082,7 +8069,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SkillFileInput'
-          description: 新版附加文本文件（≤50 个；不含 SKILL.md；整包 ≤512 KiB）
+          description: 新版附加文件（不限制个数 / 单文件大小，整包 ≤10 MiB；文本或 base64 二进制；不含 SKILL.md；D-101）
         refs:
           type: array
           items:

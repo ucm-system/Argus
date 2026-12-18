@@ -841,12 +841,12 @@ func TestSkillsPublishedListJSONAndHuman(t *testing.T) {
 		gotQuery = r.URL.RawQuery
 		_, _ = io.WriteString(w, `{"items":[{"id":"sk_1","seq":1,"slug":"genet-deploy","title":"genet-deploy 部署指南","summary":"队列与排障\n第二行","kind":"deploy","status":"published","owner":"argus-platform","runners":["genet-deploy"],"tags":["values"],"latest_version":2,"published_version":1}],"has_more":false}`)
 	})
-	code, stdout, stderr := runCLI(t, srv.URL, "skills", "--runner", "genet-deploy", "--runner-version", "1.2.3",
+	code, stdout, stderr := runCLI(t, srv.URL, "skills", "--runner", "genet-deploy",
 		"--kind", "deploy", "--tag", "values", "--q", "队列", "--json")
 	if code != exitOK {
 		t.Fatalf("退出码 = %d，stderr=%s", code, stderr)
 	}
-	for _, want := range []string{"runner=genet-deploy", "runner_version=1.2.3", "kind=deploy", "tag=values"} {
+	for _, want := range []string{"runner=genet-deploy", "kind=deploy", "tag=values"} {
 		if !strings.Contains(gotQuery, want) {
 			t.Errorf("查询参数缺少 %q: %q", want, gotQuery)
 		}

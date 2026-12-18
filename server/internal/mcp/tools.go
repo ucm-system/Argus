@@ -141,15 +141,14 @@ func toolList() []Tool {
 		},
 		{
 			Name:        "argus_list_skills",
-			Description: "列出**已发布**的 Skill（GET /api/v1/skills/published），只回元数据（slug / title / summary / kind / owner / runners / tags / published_version）。草稿、已废弃与未发布的新版本不可见。可按 runner、runner_version、kind、tag、q、ref_kind+ref 检索；需要正文时再用 argus_get_skill 取 published_version。Agent Skills 规范包（D-93）：SKILL.md 是 version.content，其他文件（scripts/ / references/ / assets/ …）在 version.files 里只回清单（path / size_bytes / sha256），按需用 argus_get_skill_file 取单个文件。提交前的快捷入口：argus_list_runners 的 related_skills 已给出适用该 Runner 的摘要；提交校验失败的错误 detail.related_skills 也带同样提示。",
+			Description: "列出**已发布**的 Skill（GET /api/v1/skills/published），只回元数据（slug / title / summary / kind / owner / runners / tags / published_version）。草稿、已废弃与未发布的新版本不可见。可按 runner、kind、tag、q、ref_kind+ref 检索；需要正文时再用 argus_get_skill 取 published_version。Agent Skills 规范包（D-93）：SKILL.md 是 version.content，其他文件（scripts/ / references/ / assets/ …）在 version.files 里只回清单（path / size_bytes / sha256），按需用 argus_get_skill_file 取单个文件（D-101 支持二进制：encoding=base64 时 content 为 base64）。提交前的快捷入口：argus_list_runners 的 related_skills 已给出适用该 Runner 的摘要；提交校验失败的错误 detail.related_skills 也带同样提示。",
 			InputSchema: schemaObject(map[string]any{
-				"runner":         schemaString("适用 Runner 名（精确命中 runners 数组）"),
-				"runner_version": schemaString("Runner 版本（x.y.z；需同时给 runner；按 Skill 的 runner_version_range 过滤，约束为空视为任意版本）"),
-				"kind":           schemaEnum("按类型过滤", "runner", "deploy", "test-design", "troubleshooting"),
-				"tag":            schemaString("按标签过滤"),
-				"q":              schemaString("关键字（大小写不敏感子串，匹配 slug/title/summary/owner）"),
-				"ref_kind":       schemaEnum("按已发布版本引用的关联对象类型过滤（需同时给 ref）", "deploy_yaml", "runner", "issue", "profile", "dataset", "url"),
-				"ref":            schemaString("关联对象引用值（如部署 YAML 条目 id）；需同时给 ref_kind"),
+				"runner":   schemaString("适用 Runner 名（精确命中 runners 数组）"),
+				"kind":     schemaEnum("按类型过滤", "runner", "deploy", "test-design", "troubleshooting"),
+				"tag":      schemaString("按标签过滤"),
+				"q":        schemaString("关键字（大小写不敏感子串，匹配 slug/title/summary/owner）"),
+				"ref_kind": schemaEnum("按已发布版本引用的关联对象类型过滤（需同时给 ref）", "deploy_yaml", "issue", "profile", "dataset", "url"),
+				"ref":      schemaString("关联对象引用值（如部署 YAML 条目 id）；需同时给 ref_kind"),
 			}),
 		},
 		{
@@ -161,7 +160,7 @@ func toolList() []Tool {
 		},
 		{
 			Name:        "argus_get_skill_file",
-			Description: "按需读取已发布 Skill（Agent Skills 规范包）里的一个附加文本文件（GET /api/v1/skills/published/{slug}/files?path=…），例如 scripts/run.sh、references/REFERENCE.md、assets/template.yaml。只读 published_version 的文件；SKILL.md 本身用 argus_get_skill。返回 JSON：skill_id / version / path / content / size_bytes / sha256。",
+			Description: "按需读取已发布 Skill（Agent Skills 规范包）里的一个附加文件（GET /api/v1/skills/published/{slug}/files?path=…），例如 scripts/run.sh、references/REFERENCE.md、assets/template.yaml。只读 published_version 的文件；SKILL.md 本身用 argus_get_skill。返回 JSON：skill_id / version / path / content / encoding（utf-8 或 base64）/ size_bytes / sha256；二进制文件的 content 为 base64。",
 			InputSchema: schemaObject(map[string]any{
 				"slug": schemaString("Skill 的稳定 slug（来自 argus_list_skills）"),
 				"path": schemaString("文件相对路径（来自 argus_get_skill 的 version.files[].path，如 scripts/run.sh）"),
@@ -772,22 +771,17 @@ func (s *Server) toolListProfiles(ctx context.Context, _ json.RawMessage) (any, 
 
 func (s *Server) toolListSkills(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
 	var a struct {
-		Runner        string `json:"runner"`
-		RunnerVersion string `json:"runner_version"`
-		Kind          string `json:"kind"`
-		Tag           string `json:"tag"`
-		Q             string `json:"q"`
-		RefKind       string `json:"ref_kind"`
-		Ref           string `json:"ref"`
+		Runner  string `json:"runner"`
+		Kind    string `json:"kind"`
+		Tag     string `json:"tag"`
+		Q       string `json:"q"`
+		RefKind string `json:"ref_kind"`
+		Ref     string `json:"ref"`
 	}
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, invalidParams("argus_list_skills: " + err.Error())
 	}
 	runner := strings.TrimSpace(a.Runner)
-	runnerVersion := strings.TrimSpace(a.RunnerVersion)
-	if runnerVersion != "" && runner == "" {
-		return nil, invalidParams("argus_list_skills: runner_version 需要同时提供 runner")
-	}
 	kind := strings.TrimSpace(a.Kind)
 	switch kind {
 	case "", "runner", "deploy", "test-design", "troubleshooting":
@@ -800,13 +794,13 @@ func (s *Server) toolListSkills(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, invalidParams("argus_list_skills: ref_kind 与 ref 必须同时提供")
 	}
 	switch refKind {
-	case "", "deploy_yaml", "runner", "issue", "profile", "dataset", "url":
+	case "", "deploy_yaml", "issue", "profile", "dataset", "url":
 	default:
-		return nil, invalidParams("argus_list_skills: ref_kind 只能是 deploy_yaml|runner|issue|profile|dataset|url")
+		return nil, invalidParams("argus_list_skills: ref_kind 只能是 deploy_yaml|issue|profile|dataset|url")
 	}
 	q := url.Values{}
 	for k, v := range map[string]string{
-		"runner": runner, "runner_version": runnerVersion, "kind": kind,
+		"runner": runner, "kind": kind,
 		"tag": strings.TrimSpace(a.Tag), "q": strings.TrimSpace(a.Q),
 		"ref_kind": refKind, "ref": ref,
 	} {

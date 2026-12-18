@@ -124,7 +124,6 @@ function skillListQs(query?: SkillListQuery): string {
     status: query.status,
     kind: query.kind,
     runner: query.runner,
-    runner_version: query.runner_version,
     tag: query.tag,
     q: query.q,
     ref_kind: query.ref_kind,

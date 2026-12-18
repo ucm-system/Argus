@@ -214,7 +214,7 @@ export function RunnerDrawer({
 
           {/* 相关 Skill（D-91）：已发布、适用本 Runner（按当前版本约束过滤）的操作指南。 */}
           {name ? (
-            <RelatedSkills runners={[name]} runnerVersion={detail.data.version} className="flex flex-col gap-1.5 rounded-md border border-line-soft bg-surface-2 px-3 py-2" />
+            <RelatedSkills runners={[name]} className="flex flex-col gap-1.5 rounded-md border border-line-soft bg-surface-2 px-3 py-2" />
           ) : null}
 
           {detail.data.placeholder ? (

@@ -27,6 +27,14 @@ function crc32(data: Uint8Array): number {
 export interface ZipEntry {
   path: string
   content: string
+  encoding?: 'utf-8' | 'base64'
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64)
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i)
+  return out
 }
 
 /** 固定时间戳（2020-01-01 00:00）保证同内容 ZIP 字节稳定；文件名用 UTF-8（flag bit 11）。 */
@@ -41,7 +49,7 @@ export function makeZipBlob(entries: ZipEntry[]): Blob {
 
   for (const entry of entries) {
     const name = encoder.encode(entry.path)
-    const data = encoder.encode(entry.content)
+    const data = entry.encoding === 'base64' ? base64ToBytes(entry.content) : encoder.encode(entry.content)
     const crc = crc32(data)
 
     const local = new Uint8Array(30 + name.length)
@@ -184,7 +192,7 @@ export async function unzipBytes(buffer: ArrayBuffer): Promise<UnzippedEntry[]> 
     if (data.length !== uncompSize) throw new Error(`ZIP 成员 ${name} 解压后大小不一致`)
     if (crc32(data) !== crcExpected) throw new Error(`ZIP 成员 ${name} 校验失败，文件可能已损坏`)
     totalSize += data.length
-    if (totalSize > 4 * 1024 * 1024) throw new Error('ZIP 解压后内容超过 4 MiB，不是有效的 Skill 包')
+    if (totalSize > 10 * 1024 * 1024) throw new Error('ZIP 解压后内容超过 10 MiB，不是有效的 Skill 包')
     out.push({ path: name.replace(/\\/g, '/').replace(/^\.\//, ''), data })
   }
   return out

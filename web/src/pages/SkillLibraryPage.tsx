@@ -46,7 +46,6 @@ export interface MetaDraft {
   kind: SkillKind
   owner: string
   runnersText: string
-  range: string
   tagsText: string
 }
 
@@ -54,6 +53,7 @@ export interface SkillFileDraft {
   key: number
   path: string
   content: string
+  encoding?: 'utf-8' | 'base64'
 }
 
 export interface VersionDraft {
@@ -70,17 +70,16 @@ export const EMPTY_META: MetaDraft = {
   kind: 'runner',
   owner: '',
   runnersText: '',
-  range: '',
   tagsText: '',
 }
 export const EMPTY_VERSION: VersionDraft = { content: '', refsText: '', note: '', files: [] }
 let fileDraftSeq = 0
-export function newFileDraft(path = '', content = ''): SkillFileDraft {
+export function newFileDraft(path = '', content = '', encoding: 'utf-8' | 'base64' = 'utf-8'): SkillFileDraft {
   fileDraftSeq += 1
-  return { key: fileDraftSeq, path, content }
+  return { key: fileDraftSeq, path, content, encoding }
 }
 export const SKILL_KINDS: SkillKind[] = ['runner', 'deploy', 'test-design', 'troubleshooting']
-const SKILL_REF_KINDS: SkillRefKind[] = ['deploy_yaml', 'runner', 'issue', 'profile', 'dataset', 'url']
+const SKILL_REF_KINDS: SkillRefKind[] = ['deploy_yaml', 'issue', 'profile', 'dataset', 'url']
 const STATUS_TONE: Record<SkillStatus, 'info' | 'ok' | 'muted'> = {
   draft: 'info',
   published: 'ok',
@@ -127,7 +126,6 @@ export function metaFromSkill(skill: Skill): MetaDraft {
     kind: skill.kind,
     owner: skill.owner,
     runnersText: skill.runners.join(', '),
-    range: skill.runner_version_range ?? '',
     tagsText: skill.tags.join(', '),
   }
 }
@@ -173,7 +171,8 @@ function filesFromDraft(draft: VersionDraft): { files: SkillFileInput[]; errors:
       return
     }
     seen.add(path)
-    files.push({ path, content: f.content })
+    if (f.encoding === 'base64') files.push({ path, content: f.content, encoding: 'base64' })
+    else files.push({ path, content: f.content })
   })
   return { files, errors }
 }
@@ -263,20 +262,6 @@ export function SkillMetaFields({
             data-testid="skill-runners"
           />
         </Field>
-        <Field
-          label="Runner 版本范围"
-          hint="可空 = 任意版本；如 >=1.0.0 <2.0.0（空格或逗号分隔即 AND，不支持 || / ^ / ~）"
-          error={errors.runner_version_range}
-        >
-          <AutoGrowTextarea
-            singleLine
-            rows={1}
-            value={draft.range}
-            placeholder=">=1.0.0 <2.0.0"
-            onChange={(e) => onChange({ ...draft, range: e.target.value })}
-            data-testid="skill-range"
-          />
-        </Field>
         <Field label="标签" hint="逗号分隔的场景 / 主题词" error={errors.tags}>
           <AutoGrowTextarea
             rows={2}
@@ -318,7 +303,7 @@ function SkillZipFillButton({
       onChange({
         ...draft,
         content: parsed.skillMd,
-        files: parsed.files.map((f) => newFileDraft(f.path, f.content)),
+        files: parsed.files.map((f) => newFileDraft(f.path, f.content, f.encoding)),
       })
     } catch (e) {
       setError(e instanceof Error ? e.message : '读取 ZIP 失败')
@@ -393,13 +378,13 @@ export function SkillVersionFields({
 
       {create ? null : <SkillZipFillButton draft={draft} onChange={onChange} />}
 
-      {/* Agent Skills 规范包（D-93）：scripts/ / references/ / assets/ 等附加文本文件。 */}
+          {/* Agent Skills 规范包（D-93 / D-101）：scripts/ / references/ / assets/ 等附加文件，支持文本与二进制。 */}
       <div className="flex flex-col gap-2" data-testid="skill-files-editor">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <p className="text-xs font-medium text-fg-2">附加文件（scripts/ / references/ / assets/ …）</p>
             <p className="text-2xs leading-[16px] text-fg-3">
-              Agent Skills 规范包的可选资源：脚本、引用文档、模板等 UTF-8 文本文件；每个 ≤200 KiB、整包 ≤512 KiB，按需加载。
+            Agent Skills 规范包的可选资源：脚本、引用文档、模板、图片等任意文件；文本直接编辑，二进制可通过 ZIP / 文件夹上传替换，按需加载。
             </p>
           </div>
           <Button
@@ -453,21 +438,36 @@ export function SkillVersionFields({
                 移除
               </Button>
             </div>
-            <Field label="文件内容" hint="UTF-8 文本；脚本请写清用法 / 参数 / 失败退出方式">
-              <AutoGrowTextarea
-                rows={4}
-                value={file.content}
-                onChange={(e) =>
-                  onChange({
-                    ...draft,
-                    files: draft.files.map((f, i) => (i === index ? { ...f, content: e.target.value } : f)),
-                  })
-                }
-                className="max-h-[40vh] font-mono text-xs leading-5"
-                placeholder={'#!/usr/bin/env bash\nset -euo pipefail\n…'}
-                data-testid={`skill-file-content-${index}`}
-              />
-            </Field>
+            {file.encoding === 'base64' ? (
+              <div
+                className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-2xs leading-5 text-fg-2"
+                data-testid={`skill-file-binary-${index}`}
+              >
+                二进制文件（base64，约{' '}
+                {Math.max(
+                  0,
+                  Math.ceil((file.content.length * 3) / 4) -
+                    (file.content.endsWith('==') ? 2 : file.content.endsWith('=') ? 1 : 0),
+                )}{' '}
+                字节）。此处不直接编辑二进制内容；可通过顶部 ZIP / 文件夹上传替换，或移除。
+              </div>
+            ) : (
+              <Field label="文件内容" hint="UTF-8 文本；脚本请写清用法 / 参数 / 失败退出方式">
+                <AutoGrowTextarea
+                  rows={4}
+                  value={file.content}
+                  onChange={(e) =>
+                    onChange({
+                      ...draft,
+                      files: draft.files.map((f, i) => (i === index ? { ...f, content: e.target.value } : f)),
+                    })
+                  }
+                  className="max-h-[40vh] font-mono text-xs leading-5"
+                  placeholder={'#!/usr/bin/env bash\nset -euo pipefail\n…'}
+                  data-testid={`skill-file-content-${index}`}
+                />
+              </Field>
+            )}
           </div>
         ))}
       </div>
@@ -475,14 +475,14 @@ export function SkillVersionFields({
       <Field
         label="关联对象"
         error={errors.refs}
-        hint="每行一条：类型 | 引用 | 标签（标签可省略）。类型：deploy_yaml / runner / issue / profile / dataset / url；不校验引用是否存在"
+        hint="每行一条：类型 | 引用 | 标签（标签可省略）。类型：deploy_yaml / issue / profile / dataset / url；不校验引用是否存在（Runner 关系请填上方「适用 Runner」）"
       >
         <AutoGrowTextarea
           rows={3}
           value={draft.refsText}
           onChange={(e) => onChange({ ...draft, refsText: e.target.value })}
           className="font-mono text-xs leading-5"
-          placeholder={'deploy_yaml | dye_… | 最小 Genet values\nrunner | genet-deploy | Runner 目录'}
+          placeholder={'deploy_yaml | dye_… | 最小 Genet values\nurl | https://example.com | 参考文档'}
           data-testid={create ? 'skill-create-refs' : 'skill-version-refs'}
         />
       </Field>
@@ -532,9 +532,6 @@ function SkillDrawerMeta({ skill }: { skill: Skill }) {
           ) : (
             <span className="text-fg-3">通用</span>
           )}
-          {skill.runner_version_range ? (
-            <span className="font-mono text-2xs text-fg-3">{skill.runner_version_range}</span>
-          ) : null}
         </dd>
         {skill.tags.length > 0 ? (
           <>
@@ -576,9 +573,6 @@ function SkillRefs({ refs }: { refs: SkillRef[] }) {
           let link: { to: string; external?: boolean } | null = null
           if (ref.kind === 'deploy_yaml') {
             link = { to: `/deploy-yamls?open=${encodeURIComponent(ref.ref)}` }
-          } else if (ref.kind === 'runner') {
-            const runnerName = ref.ref.split('@')[0] ?? ref.ref
-            link = { to: `/runners?open=${encodeURIComponent(runnerName)}` }
           } else if (ref.kind === 'url' && /^https?:\/\//.test(ref.ref)) {
             link = { to: ref.ref, external: true }
           }
@@ -682,8 +676,14 @@ function SkillVersionView({
 
   const files = version.files ?? []
   const entries = [
-    { path: 'SKILL.md', content: version.content ?? '', size: version.size_bytes, sha256: version.sha256 },
-    ...files.map((f) => ({ path: f.path, content: f.content ?? '', size: f.size_bytes, sha256: f.sha256 })),
+    { path: 'SKILL.md', content: version.content ?? '', size: version.size_bytes, sha256: version.sha256, encoding: 'utf-8' as const },
+    ...files.map((f) => ({
+      path: f.path,
+      content: f.content ?? '',
+      size: f.size_bytes,
+      sha256: f.sha256,
+      encoding: f.encoding ?? 'utf-8',
+    })),
   ]
   const selected = entries.find((entry) => entry.path === selectedPath) ?? entries[0]
   const orderedVersions = [...versions].sort((a, b) => b.version - a.version)
@@ -772,12 +772,22 @@ function SkillVersionView({
                   sha256 {selected.sha256.slice(0, 12)}… · {formatNumber(selected.size)} B
                 </span>
               </div>
-              <pre
-                className="max-h-[28rem] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-2xs leading-[18px] text-fg-2"
-                data-testid="skill-file-preview"
-              >
-                {selected.content || '（空文件）'}
-              </pre>
+              {selected.encoding === 'base64' ? (
+                <div className="flex flex-col gap-2 p-3 text-xs leading-5 text-fg-2" data-testid="skill-file-preview">
+                  <p className="font-medium text-fg">二进制文件</p>
+                  <p>
+                    大小 {formatNumber(selected.size)} B。平台已完整保存原始字节（base64 传输）；二进制内容不在浏览器里按文本预览，请下载 Skill ZIP 后查看或使用。
+                  </p>
+                  <p className="break-all font-mono text-2xs text-fg-3">sha256 {selected.sha256}</p>
+                </div>
+              ) : (
+                <pre
+                  className="max-h-[28rem] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-2xs leading-[18px] text-fg-2"
+                  data-testid="skill-file-preview"
+                >
+                  {selected.content || '（空文件）'}
+                </pre>
+              )}
             </div>
           ) : null}
         </div>
@@ -1136,13 +1146,13 @@ const skillAdapter: LibraryWorkbenchAdapter<
     content: version?.content ?? '',
     refsText: refsToText(version?.refs ?? []),
     note: '',
-    files: (version?.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '')),
+    files: (version?.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '', f.encoding ?? 'utf-8')),
   }),
   versionEditDraftFrom: (_skill, version) => ({
     content: version.content ?? '',
     refsText: refsToText(version.refs ?? []),
     note: version.note ?? '',
-    files: (version.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '')),
+    files: (version.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '', f.encoding ?? 'utf-8')),
   }),
   versionIssues: (draft) => versionIssues(draft).errors,
   renderVersionFields: ({ mode, draft, onChange, errors }) => (

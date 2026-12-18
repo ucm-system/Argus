@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -85,7 +86,7 @@ func skillCreateBody(slug string, overrides map[string]any) string {
 		"runners": []string{"genet-deploy"},
 		"tags":    []string{"deploy", "genet"},
 		"content": "# 标题\n\n正文第一版\n",
-		"refs":    []map[string]any{{"kind": "runner", "ref": "genet-deploy", "label": "Runner 目录"}},
+		"refs":    []map[string]any{{"kind": "deploy_yaml", "ref": "dye_demo", "label": "部署 YAML 示例"}},
 		"note":    "首版",
 	}
 	for k, v := range overrides {
@@ -259,9 +260,9 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 		t.Fatalf("发布 v1 后 Agent 应拿到 v1 正文: %v", got)
 	}
 
-	// PATCH 只改元数据：不改版本、不改状态；支持清空版本约束。
+	// PATCH 只改元数据：不改版本、不改状态；D-101 起不再有 runner_version_range。
 	rec = e.do(http.MethodPatch, "/api/v1/skills/"+id,
-		`{"title":"新标题","summary":"新摘要","owner":"运维组","kind":"troubleshooting","tags":["troubleshoot"],"runners":["genet-deploy","aisbench-acc"],"runner_version_range":">=1.0.0 <2.0.0"}`,
+		`{"title":"新标题","summary":"新摘要","owner":"运维组","kind":"troubleshooting","tags":["troubleshoot"],"runners":["genet-deploy","aisbench-acc"]}`,
 		"ops")
 	patched := requireStatus(t, rec, http.StatusOK)
 	if patched["title"] != "新标题" || patched["kind"] != "troubleshooting" || patched["owner"] != "运维组" {
@@ -271,25 +272,19 @@ func TestSkills_LifecyclePublishedSurfaceAndAudit(t *testing.T) {
 		patched["status"] != "published" {
 		t.Fatalf("PATCH 不应改版本/状态: %v", patched)
 	}
-	if patched["runner_version_range"] != ">=1.0.0 <2.0.0" {
-		t.Fatalf("runner_version_range 未生效: %v", patched)
+	if _, exists := patched["runner_version_range"]; exists {
+		t.Fatalf("runner_version_range 已移除，不应出现在响应: %v", patched)
 	}
-	rec = e.do(http.MethodPatch, "/api/v1/skills/"+id, `{"runner_version_range":""}`, "ops")
-	if got := requireStatus(t, rec, http.StatusOK)["runner_version_range"]; got != nil {
-		t.Fatalf("runner_version_range 传空串应清空: %v", got)
-	}
-
-	// 按 runner_version 检索：先把范围设为 >=1.0.0 <2.0.0。
-	requireStatus(t, e.do(http.MethodPatch, "/api/v1/skills/"+id, `{"runner_version_range":">=1.0.0 <2.0.0"}`, "ops"), http.StatusOK)
+	// 只按 Runner 命中，不再有版本范围 / runner_version 过滤。
 	matchList := requireStatus(t, e.do(http.MethodGet,
-		"/api/v1/skills/published?runner=genet-deploy&runner_version=1.5.0", "", "viewer"), http.StatusOK)
+		"/api/v1/skills/published?runner=genet-deploy&runner_version=2.0.0", "", "viewer"), http.StatusOK)
 	if listItemByID(matchList, id) == nil {
-		t.Fatal("版本约束 >=1.0.0 <2.0.0 应命中 1.5.0")
+		t.Fatal("适用 Runner 命中即应返回，不应再被 runner_version 过滤")
 	}
 	missList := requireStatus(t, e.do(http.MethodGet,
-		"/api/v1/skills/published?runner=genet-deploy&runner_version=2.0.0", "", "viewer"), http.StatusOK)
+		"/api/v1/skills/published?runner=other-runner", "", "viewer"), http.StatusOK)
 	if listItemByID(missList, id) != nil {
-		t.Fatal("版本约束 >=1.0.0 <2.0.0 不应命中 2.0.0")
+		t.Fatal("未命中 runners 的 Runner 不应返回")
 	}
 
 	// 按标签 / 关键字检索。
@@ -393,11 +388,10 @@ func TestSkills_ValidationAndErrors(t *testing.T) {
 		{"runner 非法", func(m map[string]any) { m["runners"] = []string{"Bad_Runner"} }, "runners[0]", "INPUT_SYNTAX"},
 		{"runner 为空", func(m map[string]any) { m["runners"] = []string{" "} }, "runners[0]", "REQUIRED"},
 		{"tag 超长", func(m map[string]any) { m["tags"] = []string{strings.Repeat("t", 51)} }, "tags[0]", "TOO_LONG"},
-		{"范围非法", func(m map[string]any) { m["runner_version_range"] = ">=abc" }, "runner_version_range", "INPUT_SYNTAX"},
 		{"refs kind 非法", func(m map[string]any) { m["refs"] = []map[string]any{{"kind": "nope", "ref": "x"}} }, "refs[0].kind", "ENUM"},
-		{"refs ref 为空", func(m map[string]any) { m["refs"] = []map[string]any{{"kind": "runner", "ref": " "}} }, "refs[0].ref", "REQUIRED"},
+		{"refs ref 为空", func(m map[string]any) { m["refs"] = []map[string]any{{"kind": "deploy_yaml", "ref": " "}} }, "refs[0].ref", "REQUIRED"},
 		{"refs label 超长", func(m map[string]any) {
-			m["refs"] = []map[string]any{{"kind": "runner", "ref": "x", "label": strings.Repeat("l", 201)}}
+			m["refs"] = []map[string]any{{"kind": "deploy_yaml", "ref": "x", "label": strings.Repeat("l", 201)}}
 		}, "refs[0].label", "TOO_LONG"},
 		{"SKILL.md name 与 slug 不一致", func(m map[string]any) {
 			m["content"] = "---\nname: other-skill\ndescription: 说明\n---\n\n# x\n"
@@ -417,19 +411,12 @@ func TestSkills_ValidationAndErrors(t *testing.T) {
 		{"附加文件路径重复", func(m map[string]any) {
 			m["files"] = []map[string]any{{"path": "scripts/run.sh", "content": "a"}, {"path": "scripts/run.sh", "content": "b"}}
 		}, "files[1].path", "INPUT_SYNTAX"},
-		{"附加文件超过 50 个", func(m map[string]any) {
-			files := make([]map[string]any, 0, 51)
-			for i := 0; i < 51; i++ {
-				files = append(files, map[string]any{"path": fmt.Sprintf("scripts/f%d.sh", i), "content": "x"})
-			}
-			m["files"] = files
-		}, "files", "INPUT_TOO_LARGE"},
 		{"附加文件含 NUL（二进制）", func(m map[string]any) {
 			m["files"] = []map[string]any{{"path": "assets/logo.png", "content": "a\u0000b"}}
 		}, "files[0].content", "INPUT_SYNTAX"},
-		{"附加文件超过 200 KiB", func(m map[string]any) {
-			m["files"] = []map[string]any{{"path": "scripts/big.sh", "content": strings.Repeat("x", 200*1024+1)}}
-		}, "files[0].content", "INPUT_TOO_LARGE"},
+		{"refs.kind=runner 已移除（Runner 关系只走 runners）", func(m map[string]any) {
+			m["refs"] = []map[string]any{{"kind": "runner", "ref": "genet-deploy"}}
+		}, "refs[0].kind", "ENUM"},
 	}
 	for _, c := range cases {
 		m := map[string]any{}
@@ -494,7 +481,6 @@ func TestSkills_ValidationAndErrors(t *testing.T) {
 	// 查询参数校验。
 	for _, q := range []string{
 		"status=bogus", "kind=bogus", "runner=Bad_Runner",
-		"runner_version=1.2.3", "runner=genet-deploy&runner_version=abc",
 		"ref_kind=deploy_yaml", "ref_kind=bogus&ref=x",
 	} {
 		rec := e.do(http.MethodGet, "/api/v1/skills?"+q, "", "viewer")
@@ -1018,7 +1004,7 @@ func TestSkills_EditDraftVersion(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{
 		"content": "# 修改后的草稿正文\n\n直接改 v1，不新增版本。\n",
 		"files":   []map[string]any{{"path": "scripts/fixed.sh", "content": "#!/usr/bin/env bash\necho fixed\n"}},
-		"refs":    []map[string]any{{"kind": "runner", "ref": "genet-deploy"}},
+		"refs":    []map[string]any{{"kind": "deploy_yaml", "ref": "dye_demo"}},
 		"note":    "原地修正",
 	})
 	updated := requireStatus(t, e.do(http.MethodPut, "/api/v1/skills/"+id+"/versions/1", string(body), "ops"), http.StatusOK)
@@ -1260,5 +1246,79 @@ func TestSkills_DiscardDraftVersion(t *testing.T) {
 	sk = detail["skill"].(map[string]any)
 	if sk["status"] != "published" || sk["published_version"] != float64(1) || sk["latest_version"] != float64(1) {
 		t.Fatalf("丢弃 v2 后应回到已发布 v1: %v", sk)
+	}
+}
+
+// TestSkills_BinaryAttachmentsAndNoArbitraryLimits 验证 D-101：
+// 附件支持 base64 二进制；不再限制 50 个文件 / 单文件 200 KiB（只受单包 10 MiB 技术上限约束）；
+// 二进制在写入响应、单文件读取、已发布读取与 ZIP 下载中保持原始字节。
+func TestSkills_BinaryAttachmentsAndNoArbitraryLimits(t *testing.T) {
+	e := newAdminTestEnv(t)
+	slug := uniqueSkillSlug("binary-limits")
+	files := make([]map[string]any, 0, 53)
+	for i := 0; i < 51; i++ {
+		files = append(files, map[string]any{"path": fmt.Sprintf("notes/f%02d.txt", i), "content": "ok"})
+	}
+	files = append(files, map[string]any{"path": "scripts/large.sh", "content": strings.Repeat("x", 300*1024)})
+	png := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+	pngB64 := base64.StdEncoding.EncodeToString(png)
+	files = append(files, map[string]any{"path": "assets/logo.png", "content": pngB64, "encoding": "base64"})
+
+	rec := e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, map[string]any{"files": files}), "ops")
+	created := requireStatus(t, rec, http.StatusCreated)
+	id := created["id"].(string)
+	version := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer"), http.StatusOK)
+	foundLogo := false
+	foundLarge := false
+	for _, raw := range version["files"].([]any) {
+		f := raw.(map[string]any)
+		switch f["path"] {
+		case "assets/logo.png":
+			foundLogo = true
+			if f["encoding"] != "base64" || f["content"] != pngB64 || f["size_bytes"] != float64(len(png)) {
+				t.Fatalf("二进制附件元数据/内容不对: %v", f)
+			}
+		case "scripts/large.sh":
+			foundLarge = true
+			if f["encoding"] != "utf-8" || len(f["content"].(string)) != 300*1024 {
+				t.Fatalf("超过 200 KiB 的文本附件应被接受: path=%v encoding=%v", f["path"], f["encoding"])
+			}
+		}
+	}
+	if !foundLogo || !foundLarge {
+		t.Fatalf("缺少 logo/large 文件: foundLogo=%v foundLarge=%v", foundLogo, foundLarge)
+	}
+	fileResp := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1/files?path=assets/logo.png", "", "viewer"), http.StatusOK)
+	if fileResp["encoding"] != "base64" || fileResp["content"] != pngB64 {
+		t.Fatalf("单文件端点应返回 base64 + encoding: %v", fileResp)
+	}
+
+	zipRec := e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1/package.zip", "", "viewer")
+	if zipRec.Code != http.StatusOK {
+		t.Fatalf("ZIP 下载状态 = %d", zipRec.Code)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipRec.Body.Bytes()), int64(zipRec.Body.Len()))
+	if err != nil {
+		t.Fatalf("ZIP 无法解析: %v", err)
+	}
+	var gotLogo []byte
+	for _, f := range zr.File {
+		if f.Name == "assets/logo.png" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("打开 logo: %v", err)
+			}
+			gotLogo, _ = io.ReadAll(rc)
+			_ = rc.Close()
+		}
+	}
+	if !bytes.Equal(gotLogo, png) {
+		t.Fatalf("ZIP 内二进制字节应保持原始 PNG，得到 %x", gotLogo)
+	}
+
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	pubFile := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/files?path=assets/logo.png", "", "viewer"), http.StatusOK)
+	if pubFile["encoding"] != "base64" || pubFile["content"] != pngB64 {
+		t.Fatalf("已发布面单文件端点应返回 base64: %v", pubFile)
 	}
 }

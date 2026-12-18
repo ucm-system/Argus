@@ -20,8 +20,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"regexp"
@@ -29,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -52,7 +56,6 @@ const (
 	skillSummaryMaxLen   = 500
 	skillOwnerMaxLen     = 200
 	skillNoteMaxLen      = 500
-	skillRangeMaxLen     = 100
 	skillContentMaxLen   = 200 * 1024
 	skillRunnersMaxCount = 20
 	skillTagsMaxCount    = 20
@@ -63,10 +66,10 @@ const (
 	skillSlugMaxLen      = 64
 	skillQueryMaxLen     = 200
 	// Agent Skills 规范包（D-93）：SKILL.md 是 content；其余文件放 files（scripts/ / references/ / assets/ …）。
-	skillFilesMaxCount   = 50
-	skillFilePathMaxLen  = 255
-	skillFileMaxBytes    = 200 * 1024
-	skillPackageMaxBytes = 512 * 1024
+	skillFilePathMaxLen = 255
+	// D-101：只保留平台单包技术上限（10 MiB）；不再限制文件个数 / 单文件大小 / UTF-8 文本。
+	skillPackageMaxBytes     = 10 * 1024 * 1024
+	skillRequestBodyMaxBytes = skillPackageMaxBytes + (1 << 20)
 
 	// runnerRelatedSkillsLimit 是 Runner 目录 / 详情里 related_skills 摘要的条数上限
 	// （只回元数据摘要，不把正文塞进目录；Agent 需要正文时再调 argus_get_skill）。
@@ -76,28 +79,27 @@ const (
 // ---- DTO ------------------------------------------------------------------
 
 type skillDTO struct {
-	ID                 string     `json:"id"`
-	Seq                int        `json:"seq"`
-	Slug               string     `json:"slug"`
-	Title              string     `json:"title"`
-	Summary            string     `json:"summary"`
-	Kind               string     `json:"kind"`
-	Status             string     `json:"status"`
-	Owner              string     `json:"owner"`
-	Runners            []string   `json:"runners"`
-	RunnerVersionRange *string    `json:"runner_version_range"`
-	Tags               []string   `json:"tags"`
-	LatestVersion      int        `json:"latest_version"`
-	PublishedVersion   *int       `json:"published_version"`
-	PublishedBy        *string    `json:"published_by"`
-	PublishedAt        *time.Time `json:"published_at"`
-	DeprecatedBy       *string    `json:"deprecated_by"`
-	DeprecatedAt       *time.Time `json:"deprecated_at"`
-	DeprecatedNote     *string    `json:"deprecated_note"`
-	CreatedBy          string     `json:"created_by"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedBy          string     `json:"updated_by"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	ID               string     `json:"id"`
+	Seq              int        `json:"seq"`
+	Slug             string     `json:"slug"`
+	Title            string     `json:"title"`
+	Summary          string     `json:"summary"`
+	Kind             string     `json:"kind"`
+	Status           string     `json:"status"`
+	Owner            string     `json:"owner"`
+	Runners          []string   `json:"runners"`
+	Tags             []string   `json:"tags"`
+	LatestVersion    int        `json:"latest_version"`
+	PublishedVersion *int       `json:"published_version"`
+	PublishedBy      *string    `json:"published_by"`
+	PublishedAt      *time.Time `json:"published_at"`
+	DeprecatedBy     *string    `json:"deprecated_by"`
+	DeprecatedAt     *time.Time `json:"deprecated_at"`
+	DeprecatedNote   *string    `json:"deprecated_note"`
+	CreatedBy        string     `json:"created_by"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedBy        string     `json:"updated_by"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 type skillVersionDTO struct {
@@ -123,6 +125,7 @@ type skillFileDTO struct {
 	SizeBytes int     `json:"size_bytes"`
 	SHA256    string  `json:"sha256"`
 	Content   *string `json:"content,omitempty"`
+	Encoding  string  `json:"encoding,omitempty"`
 }
 
 // skillFileContentDTO 是“按需读取单个文件”的响应（GET .../files?path=…）。
@@ -133,6 +136,7 @@ type skillFileContentDTO struct {
 	Content   string `json:"content"`
 	SizeBytes int    `json:"size_bytes"`
 	SHA256    string `json:"sha256"`
+	Encoding  string `json:"encoding"`
 }
 
 type skillDetailDTO struct {
@@ -161,7 +165,7 @@ func toSkillDTO(sk *store.Skill) skillDTO {
 	return skillDTO{
 		ID: sk.ID, Seq: sk.Seq, Slug: sk.Slug, Title: sk.Title, Summary: sk.Summary,
 		Kind: sk.Kind, Status: sk.Status, Owner: sk.Owner, Runners: runners,
-		RunnerVersionRange: sk.RunnerVersionRange, Tags: tags,
+		Tags:          tags,
 		LatestVersion: sk.LatestVersion, PublishedVersion: sk.PublishedVersion,
 		PublishedBy: sk.PublishedBy, PublishedAt: sk.PublishedAt,
 		DeprecatedBy: sk.DeprecatedBy, DeprecatedAt: sk.DeprecatedAt, DeprecatedNote: sk.DeprecatedNote,
@@ -194,10 +198,27 @@ func toSkillVersionDTO(v *store.SkillVersion, withContent, withFileContent bool)
 func toSkillFileDTO(f *store.SkillFile, withContent bool) skillFileDTO {
 	dto := skillFileDTO{Path: f.Path, SizeBytes: f.SizeBytes, SHA256: f.SHA256}
 	if withContent {
-		content := f.Content
+		content, encoding := encodeSkillFileContent(f.Content)
+		dto.Encoding = encoding
 		dto.Content = &content
 	}
 	return dto
+}
+
+// skillFileEncoding 判断附件按文本（UTF-8、无 NUL）还是 base64 传输 / 展示。
+func skillFileEncoding(content []byte) string {
+	if utf8.Valid(content) && bytes.IndexByte(content, 0) < 0 {
+		return "utf-8"
+	}
+	return "base64"
+}
+
+func encodeSkillFileContent(data []byte) (string, string) {
+	enc := skillFileEncoding(data)
+	if enc == "base64" {
+		return base64.StdEncoding.EncodeToString(data), enc
+	}
+	return string(data), enc
 }
 
 // runnerSkillRefDTO 是 Runner 目录 / 详情里的 related_skills 摘要（D-91 可发现性增强）：
@@ -224,12 +245,11 @@ type runnerSkillSubject struct {
 	Version string
 }
 
-// applicableRunnerSkills 从已发布 Skill 列表里挑出适用于 (runner, version) 的摘要：
+// applicableRunnerSkills 从已发布 Skill 列表里挑出适用于 runner 的摘要：
 //   - Skill.runners 必须精确包含 runner（runners=[] 的通用 Skill 不在此处出现）；
-//   - runner_version_range 为空 = 任意版本；非空时要求 version 满足约束（三段数字比较）；
 //   - 按传入顺序（seq 升序）输出，最多 limit 条；
 //   - 未发布 / 已废弃 / 无 published_version 的条目一律不出现在摘要里。
-func applicableRunnerSkills(published []store.Skill, runner, version string, limit int) []runnerSkillRefDTO {
+func applicableRunnerSkills(published []store.Skill, runner string, limit int) []runnerSkillRefDTO {
 	out := make([]runnerSkillRefDTO, 0)
 	if limit <= 0 {
 		limit = runnerRelatedSkillsLimit
@@ -248,12 +268,6 @@ func applicableRunnerSkills(published []store.Skill, runner, version string, lim
 		}
 		if !matched {
 			continue
-		}
-		if sk.RunnerVersionRange != nil {
-			rng := strings.TrimSpace(*sk.RunnerVersionRange)
-			if rng != "" && !domain.VersionRangeMatches(rng, version) {
-				continue
-			}
 		}
 		out = append(out, toRunnerSkillRef(sk))
 		if len(out) >= limit {
@@ -276,7 +290,7 @@ func (s *Server) relatedSkillsForRunner(ctx context.Context, runner, version str
 			"err", err, "runner", runner)
 		return []runnerSkillRefDTO{}
 	}
-	return applicableRunnerSkills(published, runner, version, runnerRelatedSkillsLimit)
+	return applicableRunnerSkills(published, runner, runnerRelatedSkillsLimit)
 }
 
 // relatedSkillsForSubjects 汇总多个 Runner 引用命中的已发布 Skill（按 slug 去重、总数 ≤ limit）。
@@ -295,7 +309,7 @@ func (s *Server) relatedSkillsForSubjects(ctx context.Context, subjects []runner
 	out := make([]runnerSkillRefDTO, 0)
 	seen := map[string]bool{}
 	for _, sub := range subjects {
-		for _, hint := range applicableRunnerSkills(published, sub.Runner, sub.Version, limit) {
+		for _, hint := range applicableRunnerSkills(published, sub.Runner, limit) {
 			if seen[hint.Slug] {
 				continue
 			}
@@ -347,30 +361,28 @@ func (s *Server) failErrWithSkillHints(w http.ResponseWriter, r *http.Request, e
 // ---- 请求体 ---------------------------------------------------------------
 
 type skillCreateRequest struct {
-	Slug               string           `json:"slug"`
-	Title              string           `json:"title"`
-	Summary            string           `json:"summary"`
-	Kind               string           `json:"kind"`
-	Owner              string           `json:"owner"`
-	Runners            []string         `json:"runners"`
-	RunnerVersionRange *string          `json:"runner_version_range"`
-	Tags               []string         `json:"tags"`
-	Content            string           `json:"content"`
-	Refs               []store.SkillRef `json:"refs"`
-	Files              []skillFileInput `json:"files"`
-	Note               *string          `json:"note"`
+	Slug    string           `json:"slug"`
+	Title   string           `json:"title"`
+	Summary string           `json:"summary"`
+	Kind    string           `json:"kind"`
+	Owner   string           `json:"owner"`
+	Runners []string         `json:"runners"`
+	Tags    []string         `json:"tags"`
+	Content string           `json:"content"`
+	Refs    []store.SkillRef `json:"refs"`
+	Files   []skillFileInput `json:"files"`
+	Note    *string          `json:"note"`
 }
 
 // skillUpdateRequest：PATCH 只改元数据；省略的字段保留旧值。
-// 要清空 runner_version_range 传空串；runners / tags 传 [] 清空。
+// runners / tags 传 [] 清空。
 type skillUpdateRequest struct {
-	Title              *string   `json:"title"`
-	Summary            *string   `json:"summary"`
-	Kind               *string   `json:"kind"`
-	Owner              *string   `json:"owner"`
-	Runners            *[]string `json:"runners"`
-	RunnerVersionRange *string   `json:"runner_version_range"`
-	Tags               *[]string `json:"tags"`
+	Title   *string   `json:"title"`
+	Summary *string   `json:"summary"`
+	Kind    *string   `json:"kind"`
+	Owner   *string   `json:"owner"`
+	Runners *[]string `json:"runners"`
+	Tags    *[]string `json:"tags"`
 }
 
 type skillVersionCreateRequest struct {
@@ -382,8 +394,9 @@ type skillVersionCreateRequest struct {
 
 // skillFileInput 是写入请求里的一个附加文本文件。
 type skillFileInput struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Path     string `json:"path"`
+	Content  string `json:"content"`
+	Encoding string `json:"encoding"`
 }
 
 type skillPublishRequest struct {
@@ -395,6 +408,33 @@ type skillDeprecateRequest struct {
 }
 
 // ---- 校验 -----------------------------------------------------------------
+
+// decodeSkillJSON 用于可能携带 files 的 Skill 写入请求：上限放宽到 skillRequestBodyMaxBytes（11 MiB），
+// 以容纳 10 MiB 的 Skill 包（D-101；普通管理 JSON 仍为 1 MiB）。
+func (s *Server) decodeSkillJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, skillRequestBodyMaxBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
+				"请求体超过 11 MiB", map[string]any{"limit_bytes": skillRequestBodyMaxBytes}, false)
+			return false
+		}
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "读取请求体失败", nil, false)
+		return false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "请求体不能为空", nil, false)
+		return false
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
+			"请求体不是合法 JSON", map[string]any{"reason": err.Error()}, false)
+		return false
+	}
+	return true
+}
 
 // hasSkillControlChar：拒绝控制字符（0x00–0x1F、0x7F）；allowNewlines 时放行 \n 与 \t。
 func hasSkillControlChar(s string, allowNewlines bool) bool {
@@ -426,25 +466,23 @@ func checkSkillText(path, v string, max int, allowNewlines bool) (string, map[st
 
 // skillMetaInput 是元数据校验的原始输入（创建与 PATCH 合并后共用一套校验）。
 type skillMetaInput struct {
-	Slug               string
-	Title              string
-	Summary            string
-	Kind               string
-	Owner              string
-	Runners            []string
-	RunnerVersionRange *string
-	Tags               []string
+	Slug    string
+	Title   string
+	Summary string
+	Kind    string
+	Owner   string
+	Runners []string
+	Tags    []string
 }
 
 type skillMeta struct {
-	Slug               string
-	Title              string
-	Summary            string
-	Kind               string
-	Owner              string
-	Runners            []string
-	RunnerVersionRange *string
-	Tags               []string
+	Slug    string
+	Title   string
+	Summary string
+	Kind    string
+	Owner   string
+	Runners []string
+	Tags    []string
 }
 
 // validateSkillMeta 校验并归一化 Skill 元数据。checkSlug=true 用于创建（slug 必填且合法）。
@@ -510,25 +548,6 @@ func validateSkillMeta(in skillMetaInput, checkSlug bool) (skillMeta, []map[stri
 		}
 	}
 
-	// runner_version_range：可空；非空时校验语法（见 domain.ParseVersionRange）。
-	if in.RunnerVersionRange != nil {
-		rng := strings.TrimSpace(*in.RunnerVersionRange)
-		switch {
-		case domain.IsAnyRangeText(rng):
-			out.RunnerVersionRange = nil
-		case len(rng) > skillRangeMaxLen:
-			issues = append(issues, skillIssue("runner_version_range", domain.IssueCodeTooLong,
-				fmt.Sprintf("runner_version_range 不得超过 %d 字节", skillRangeMaxLen)))
-		default:
-			if _, err := domain.ParseVersionRange(rng); err != nil {
-				issues = append(issues, skillIssue("runner_version_range", domain.IssueCodeInputSyntax,
-					err.Error()))
-			} else {
-				out.RunnerVersionRange = &rng
-			}
-		}
-	}
-
 	// tags：去首尾空白、非空、≤50 字节、无控制字符；去重；最多 20 项。
 	out.Tags = []string{}
 	if len(in.Tags) > skillTagsMaxCount {
@@ -584,14 +603,11 @@ func validSkillFilePath(p string) bool {
 }
 
 // validateSkillFiles 校验附加文件（SKILL.md 走 content，不放在 files 里）：
-// 最多 50 个；path 为安全相对路径且不重复；仅 UTF-8 文本（拒绝 NUL）；单文件 ≤200 KiB；按 path 排序返回。
+// path 为安全相对路径且不重复；content 默认为 UTF-8 文本，encoding=base64 时为二进制；
+// 不再限制文件个数 / 单文件大小（只受整个 Skill 包技术上限 10 MiB 约束）；按 path 排序返回。
 func validateSkillFiles(inputs []skillFileInput) ([]store.SkillFile, []map[string]any) {
 	var issues []map[string]any
 	out := make([]store.SkillFile, 0, len(inputs))
-	if len(inputs) > skillFilesMaxCount {
-		issues = append(issues, skillIssue("files", domain.IssueCodeInputTooLarge,
-			fmt.Sprintf("files 最多 %d 个", skillFilesMaxCount)))
-	}
 	seen := map[string]bool{}
 	for i, in := range inputs {
 		base := fmt.Sprintf("files[%d]", i)
@@ -611,14 +627,30 @@ func validateSkillFiles(inputs []skillFileInput) ([]store.SkillFile, []map[strin
 		default:
 			seen[path] = true
 		}
-		if strings.ContainsRune(in.Content, '\x00') {
-			issues = append(issues, skillIssue(base+".content", domain.IssueCodeInputSyntax,
-				base+".content 必须是文本文件（发现 NUL 字节；二进制资源暂不支持）"))
-		} else if len(in.Content) > skillFileMaxBytes {
-			issues = append(issues, skillIssue(base+".content", domain.IssueCodeInputTooLarge,
-				fmt.Sprintf("%s.content 超过 200 KiB 上限", base)))
+		var data []byte
+		encoding := strings.ToLower(strings.TrimSpace(in.Encoding))
+		switch encoding {
+		case "", "utf-8":
+			if strings.ContainsRune(in.Content, '\x00') {
+				issues = append(issues, skillIssue(base+".content", domain.IssueCodeInputSyntax,
+					base+".content 含 NUL 字节；二进制内容请用 encoding=base64"))
+				continue
+			}
+			data = []byte(in.Content)
+		case "base64":
+			decoded, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(in.Content))
+			if derr != nil {
+				issues = append(issues, skillIssue(base+".content", domain.IssueCodeInputSyntax,
+					base+".content 不是合法的 base64："+derr.Error()))
+				continue
+			}
+			data = decoded
+		default:
+			issues = append(issues, skillIssue(base+".encoding", domain.IssueCodeEnum,
+				base+".encoding 只能是 utf-8 或 base64"))
+			continue
 		}
-		out = append(out, store.SkillFile{Path: path, Content: in.Content, SizeBytes: len(in.Content)})
+		out = append(out, store.SkillFile{Path: path, Content: data, SizeBytes: len(data)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, issues
@@ -648,7 +680,7 @@ func normalizeSkillMarkdown(raw, slug, summary, owner, kind string) (string, []m
 	return content, nil
 }
 
-// skillPackageSizeIssues 校验整个 Skill 包（SKILL.md + 附加文件）不超过 512 KiB。
+// skillPackageSizeIssues 校验整个 Skill 包（SKILL.md + 附加文件）不超过平台技术上限 10 MiB。
 func skillPackageSizeIssues(content string, files []store.SkillFile) []map[string]any {
 	total := len(content)
 	for i := range files {
@@ -656,7 +688,7 @@ func skillPackageSizeIssues(content string, files []store.SkillFile) []map[strin
 	}
 	if total > skillPackageMaxBytes {
 		return []map[string]any{skillIssue("files", domain.IssueCodeInputTooLarge,
-			fmt.Sprintf("Skill 包总大小超过 %d KiB 上限（SKILL.md + files）", skillPackageMaxBytes/1024))}
+			fmt.Sprintf("Skill 包总大小超过 %d MiB 上限（SKILL.md + files）", skillPackageMaxBytes/(1024*1024)))}
 	}
 	return nil
 }
@@ -687,7 +719,7 @@ func validateSkillRefs(refs []store.SkillRef) ([]store.SkillRef, []map[string]an
 			issues = append(issues, skillIssue(base+".kind", domain.IssueCodeRequired, base+".kind 不能为空"))
 		case !domain.ValidSkillRefKind(kind):
 			issues = append(issues, skillIssue(base+".kind", domain.IssueCodeEnum,
-				base+".kind 只能是 deploy_yaml|runner|issue|profile|dataset|url"))
+				base+".kind 只能是 deploy_yaml|issue|profile|dataset|url"))
 		}
 		refText := strings.TrimSpace(ref.Ref)
 		switch {
@@ -761,15 +793,6 @@ func parseSkillListQuery(r *http.Request, forcePublished bool) (store.SkillFilte
 	if f.Runner != "" && !domain.ValidRunnerName(f.Runner) {
 		return f, "runner", "runner 必须是小写字母/数字/连字符，≤63 字符"
 	}
-	f.RunnerVersion = strings.TrimSpace(q.Get("runner_version"))
-	if f.RunnerVersion != "" {
-		if f.Runner == "" {
-			return f, "runner_version", "runner_version 需要同时提供 runner"
-		}
-		if !domain.ValidRunnerVersion(f.RunnerVersion) {
-			return f, "runner_version", "runner_version 必须是 x.y.z 形式的三段版本号"
-		}
-	}
 	f.Tag = strings.TrimSpace(q.Get("tag"))
 	if len(f.Tag) > skillTagMaxLen {
 		return f, "tag", fmt.Sprintf("tag 不得超过 %d 字节", skillTagMaxLen)
@@ -785,7 +808,7 @@ func parseSkillListQuery(r *http.Request, forcePublished bool) (store.SkillFilte
 			return f, "ref", "ref_kind 与 ref 必须同时提供"
 		}
 		if !domain.ValidSkillRefKind(f.RefKind) {
-			return f, "ref_kind", "ref_kind 只能是 deploy_yaml|runner|issue|profile|dataset|url"
+			return f, "ref_kind", "ref_kind 只能是 deploy_yaml|issue|profile|dataset|url"
 		}
 		if len(f.Ref) > skillRefMaxLen {
 			return f, "ref", fmt.Sprintf("ref 不得超过 %d 字节", skillRefMaxLen)
@@ -931,8 +954,9 @@ func (s *Server) handleGetSkillFile(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	content, encoding := encodeSkillFileContent(f.Content)
 	writeJSON(w, http.StatusOK, skillFileContentDTO{
-		SkillID: f.SkillID, Version: f.Version, Path: f.Path, Content: f.Content,
+		SkillID: f.SkillID, Version: f.Version, Path: f.Path, Content: content, Encoding: encoding,
 		SizeBytes: f.SizeBytes, SHA256: f.SHA256,
 	})
 }
@@ -1040,14 +1064,15 @@ func (s *Server) handleGetPublishedSkillFile(w http.ResponseWriter, r *http.Requ
 		s.failErr(w, r, err)
 		return
 	}
+	content, encoding := encodeSkillFileContent(f.Content)
 	writeJSON(w, http.StatusOK, skillFileContentDTO{
-		SkillID: f.SkillID, Version: f.Version, Path: f.Path, Content: f.Content,
+		SkillID: f.SkillID, Version: f.Version, Path: f.Path, Content: content, Encoding: encoding,
 		SizeBytes: f.SizeBytes, SHA256: f.SHA256,
 	})
 }
 
 // loadSkillVersionPackage 读取一个版本的完整包内容（SKILL.md + 每个附加文件的正文）。
-// 包总量有上限（≤512 KiB），在内存里组装 ZIP 足够；管理面可下载任意版本（含草稿）。
+// 包总量有技术上限（10 MiB），在内存里组装 ZIP 足够；管理面可下载任意版本（含草稿）。
 func (s *Server) loadSkillVersionPackage(ctx context.Context, skillID string, version int) (*store.SkillVersion, error) {
 	v, err := s.st.Skills.GetVersion(ctx, nil, skillID, version)
 	if err != nil {
@@ -1069,17 +1094,17 @@ func (s *Server) loadSkillVersionPackage(ctx context.Context, skillID string, ve
 func buildSkillPackageZip(v *store.SkillVersion) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	add := func(name, content string, mode fs.FileMode) error {
+	add := func(name string, content []byte, mode fs.FileMode) error {
 		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
 		hdr.SetMode(mode)
 		w, err := zw.CreateHeader(hdr)
 		if err != nil {
 			return err
 		}
-		_, err = w.Write([]byte(content))
+		_, err = w.Write(content)
 		return err
 	}
-	if err := add(domain.SkillMarkdownFileName, v.Content, 0o644); err != nil {
+	if err := add(domain.SkillMarkdownFileName, []byte(v.Content), 0o644); err != nil {
 		_ = zw.Close()
 		return nil, err
 	}
@@ -1185,12 +1210,12 @@ func (s *Server) handleGetPublishedSkillPackageZip(w http.ResponseWriter, r *htt
 func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req skillCreateRequest
-	if !s.decodeAdminJSON(w, r, &req) {
+	if !s.decodeSkillJSON(w, r, &req) {
 		return
 	}
 	meta, issues := validateSkillMeta(skillMetaInput{
 		Slug: req.Slug, Title: req.Title, Summary: req.Summary, Kind: req.Kind, Owner: req.Owner,
-		Runners: req.Runners, RunnerVersionRange: req.RunnerVersionRange, Tags: req.Tags,
+		Runners: req.Runners, Tags: req.Tags,
 	}, true)
 	refs, refIssues := validateSkillRefs(req.Refs)
 	files, fileIssues := validateSkillFiles(req.Files)
@@ -1227,7 +1252,7 @@ func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 	sk := &store.Skill{
 		ID: store.NewSkillID(time.Now()), Slug: meta.Slug, Title: meta.Title, Summary: meta.Summary,
 		Kind: meta.Kind, Status: domain.SkillStatusDraft, Owner: meta.Owner,
-		Runners: meta.Runners, RunnerVersionRange: meta.RunnerVersionRange, Tags: meta.Tags,
+		Runners: meta.Runners, Tags: meta.Tags,
 		CreatedBy: Actor(ctx), UpdatedBy: Actor(ctx),
 	}
 	version := &store.SkillVersion{Content: content, Files: files, Refs: refs, Note: req.Note, CreatedBy: Actor(ctx)}
@@ -1286,7 +1311,7 @@ func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	in := skillMetaInput{
 		Slug: cur.Slug, Title: cur.Title, Summary: cur.Summary, Kind: cur.Kind, Owner: cur.Owner,
-		Runners: cur.Runners, RunnerVersionRange: cur.RunnerVersionRange, Tags: cur.Tags,
+		Runners: cur.Runners, Tags: cur.Tags,
 	}
 	if req.Title != nil {
 		in.Title = *req.Title
@@ -1303,9 +1328,6 @@ func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 	if req.Runners != nil {
 		in.Runners = *req.Runners
 	}
-	if req.RunnerVersionRange != nil {
-		in.RunnerVersionRange = req.RunnerVersionRange
-	}
 	if req.Tags != nil {
 		in.Tags = *req.Tags
 	}
@@ -1317,7 +1339,7 @@ func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	next := &store.Skill{
 		ID: id, Title: meta.Title, Summary: meta.Summary, Kind: meta.Kind, Owner: meta.Owner,
-		Runners: meta.Runners, RunnerVersionRange: meta.RunnerVersionRange, Tags: meta.Tags,
+		Runners: meta.Runners, Tags: meta.Tags,
 		UpdatedBy: Actor(ctx),
 	}
 	err = s.st.InAuditedTx(ctx, s.auditEntry(r, actionSkillUpdated, objectTypeSkill, id,
@@ -1350,7 +1372,7 @@ func (s *Server) handleCreateSkillVersion(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req skillVersionCreateRequest
-	if !s.decodeAdminJSON(w, r, &req) {
+	if !s.decodeSkillJSON(w, r, &req) {
 		return
 	}
 	refs, issues := validateSkillRefs(req.Refs)
@@ -1425,7 +1447,7 @@ func (s *Server) handleUpdateSkillVersion(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req skillVersionCreateRequest
-	if !s.decodeAdminJSON(w, r, &req) {
+	if !s.decodeSkillJSON(w, r, &req) {
 		return
 	}
 	cur, err := s.st.Skills.Get(ctx, nil, id)

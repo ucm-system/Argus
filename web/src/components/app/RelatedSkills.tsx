@@ -16,14 +16,11 @@ import { useAsync } from '@/hooks/useAsync'
  */
 export function RelatedSkills({
   runners,
-  runnerVersion,
   refLink,
   limit = 4,
   className,
 }: {
   runners?: string[]
-  /** 单个 Runner 的版本（Runner 详情页用）：按 Skill 的 runner_version_range 过滤 */
-  runnerVersion?: string
   refLink?: { kind: SkillRefKind; ref: string }
   limit?: number
   className?: string
@@ -31,12 +28,9 @@ export function RelatedSkills({
   const runnerKey = (runners ?? []).join(',')
   const fetchKey = refLink
     ? `ref:${refLink.kind}:${refLink.ref}`
-    : `runners:${runnerKey}:${runnerVersion ?? ''}`
+    : `runners:${runnerKey}`
   const state = useAsync(async () => {
     if (runners && runners.length > 0) {
-      if (runners.length === 1 && runnerVersion) {
-        return api.listPublishedSkills({ runner: runners[0], runner_version: runnerVersion })
-      }
       const all = await api.listPublishedSkills()
       return all.filter((skill) => skill.runners.some((name) => runners.includes(name)))
     }

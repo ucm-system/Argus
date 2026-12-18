@@ -188,27 +188,26 @@ erDiagram
 | `skills.kind` | text | 否 | 创建 / PATCH | `runner` / `deploy` / `test-design` / `troubleshooting` |
 | `skills.status` | text | 否 | publish / deprecate | `draft` / `published` / `deprecated`；新建默认 `draft`；`deprecate` 仅对 `published` 生效 |
 | `skills.runners` | jsonb | 否 | 创建 / PATCH | 适用 Runner 名数组（每项 `^[a-z0-9-]{1,63}$`，≤20 项，去重；空数组 = 通用）；**不校验** Runner 是否已登记 |
-| `skills.runner_version_range` | text | 是 | 创建 / PATCH | 可选版本约束 ≤100 字节（如 `>=1.0.0 <2.0.0`）；空 / `*` = 任意；语法 `[>=|<=|>|<|=]x.y.z` 空格或逗号 AND，不支持 `||`/`^`/`~`；比较只看三段数字（与 Runner 目录排序同口径） |
 | `skills.tags` | jsonb | 否 | 创建 / PATCH | 场景 / 主题标签字符串数组（每项 ≤50 字节，≤20 项，去重） |
-| `skills.latest_version` | int | 否 | 追加版本 | 已追加的最大版本号；与版本表同事务回写；只增不减 |
+| `skills.latest_version` | int | 否 | 追加 / 丢弃草稿版本 | 当前最新版本号；追加 +1；丢弃最新未发布草稿版本时回退到 N-1（D-99；已发布版本永不删除 / 回退） |
 | `skills.published_version` | int | 是 | publish | 当前对 Agent 生效的版本；未发布过 = NULL；复合外键 `(id, published_version) → skill_versions(skill_id, version)` 保证目标版本真实存在；追加版本**不改**它 |
 | `skills.published_by` / `published_at` | text / timestamptz | 是 | publish | 最近一次发布的操作人 / 时间 |
 | `skills.deprecated_by` / `deprecated_at` / `deprecated_note` | text / timestamptz / text | 是 | deprecate | 废弃操作人 / 时间 / 说明（≤500 字节）；再次 publish 清空，历史在审计日志里 |
 | `skills.created_by` / `created_at` / `updated_by` / `updated_at` | text / timestamptz | 否 | 创建 / 每次写 | `updated_*` 在改元数据、追加版本、发布、废弃时刷新 |
 | `skill_versions.skill_id` + `version` | text + int | 否 | 追加 | `PRIMARY KEY (skill_id, version)`；版本号从 1 起递增；不级联删除 |
 | `skill_versions.content` | text | 否 | 追加 | **SKILL.md 全文**（YAML frontmatter + Markdown 正文；非空、≤200 KiB；D-93）。frontmatter 的 `name` 必填且等于 slug、`description` 必填 1–1024 字符；可选 license / compatibility / metadata / allowed-tools；只写 Markdown 时服务端按元数据补齐 frontmatter；`sha256` 是它的摘要 |
-| `skill_versions.refs` | jsonb | 否 | 追加 | `[{kind, ref, label?}]`：关联对象引用（≤50 条；`kind` ∈ `deploy_yaml`/`runner`/`issue`/`profile`/`dataset`/`url`）；**不校验**被引用对象是否存在 |
+| `skill_versions.refs` | jsonb | 否 | 追加 | `[{kind, ref, label?}]`：关联对象引用（≤50 条；`kind` ∈ `deploy_yaml`/`issue`/`profile`/`dataset`/`url`；D-101 移除 `runner`——Runner 关系只由 `skills.runners` 表达）；**不校验**被引用对象是否存在 |
 | `skill_versions.note` | text | 是 | 追加 | 变更说明 ≤500 字节 |
 | `skill_versions.sha256` | text | 否 | 追加 | `content` 原文的 SHA-256 hex |
 | `skill_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本首次创建者 / 时间；原地修改草稿版本不改变这两个值 |
 | `skill_versions.locked` | boolean | 否 | 追加（D-97） | 默认 `false`；`publish` 把目标版本永久置 `true`。只有**最新版本且 `locked=false`** 可由 `PUT /skills/{id}/versions/{version}` 原地替换；已发布过 / 历史版本不可改；回滚发布不会解锁。迁移 `0017` 对存量已发布 Skill 的全部既有版本保守回填 `locked=true` |
 | `skills.updated_by` / `updated_at` | text / timestamptz | 否 | 更新 | 原地修改草稿版本时更新为本次编辑人 / 时间（版本号、`latest_version`、`published_version` 不变） |
 | `skill_version_files.skill_id` + `version` + `path` | text + int + text | 否 | 追加 | `PRIMARY KEY (skill_id, version, path)`；附加文本文件相对路径（`scripts/`、`references/`、`assets/` …）；不能是 `SKILL.md`、不能含 `..` / 绝对路径（应用层校验）；发布过的版本随版本永久不可变，草稿版本原地修改时整组替换（D-97） |
-| `skill_version_files.content` / `sha256` | text + text | 否 | 追加 | UTF-8 文本文件原文（≤200 KiB/文件；整包 ≤512 KiB；平台只存不执行）与 SHA-256 hex（D-93，仅文本，二进制资源暂不支持） |
+| `skill_version_files.content` / `sha256` | bytea + text | 否 | 追加 | 任意文件的原始字节（D-101 从 text 迁为 bytea；文本按 UTF-8 保存，二进制按原始字节保存；不再限制文件个数 / 单文件大小，仅单包技术上限 10 MiB；平台只存不执行）与 SHA-256 hex；JSON 接口对二进制用 `encoding=base64` 表示 |
 
 > **`related_skills` 不落库**（D-91 可发现性增强）：Runner 目录/详情的 `related_skills[]` 与
 > `POST /tasks` 校验失败 `detail.related_skills[]` 都是查询期从已发布 Skill 元数据（`runners` +
-> `runner_version_range` + `published_version`）派生的只读摘要（最多 5 条、不含正文）；
+> `published_version`）派生的只读摘要（最多 5 条、不含正文；D-101 起不再有版本范围过滤）；
 > 不是新表 / 新列，也没有引用外键与版本快照；读库失败时降级为空数组，不影响 Runner 目录返回。
 
 ---
@@ -539,7 +538,6 @@ CREATE TABLE skills (
   status               text NOT NULL DEFAULT 'draft',        -- draft | published | deprecated
   owner                text NOT NULL,
   runners              jsonb NOT NULL DEFAULT '[]',          -- 适用 Runner 名数组
-  runner_version_range text,                                 -- 可选版本约束；NULL = 任意版本
   tags                 jsonb NOT NULL DEFAULT '[]',
   latest_version       int  NOT NULL DEFAULT 0,
   published_version    int,                                  -- 当前对 Agent 生效的版本
@@ -563,7 +561,6 @@ CREATE TABLE skills (
   CONSTRAINT skills_owner_ck CHECK (btrim(owner) <> '' AND length(owner) <= 200),
   CONSTRAINT skills_runners_ck CHECK (jsonb_typeof(runners) = 'array'),
   CONSTRAINT skills_tags_ck CHECK (jsonb_typeof(tags) = 'array'),
-  CONSTRAINT skills_runner_range_ck CHECK (runner_version_range IS NULL OR length(runner_version_range) <= 100),
   CONSTRAINT skills_latest_ck CHECK (latest_version >= 0),
   CONSTRAINT skills_published_version_ck CHECK (published_version IS NULL OR published_version >= 1),
   CONSTRAINT skills_deprecated_note_ck CHECK (deprecated_note IS NULL OR length(deprecated_note) <= 500)
@@ -592,18 +589,18 @@ ALTER TABLE skills
   ADD CONSTRAINT skills_published_version_fk FOREIGN KEY (id, published_version)
   REFERENCES skill_versions (skill_id, version);
 
--- D-93：Skill 附加文本文件（SKILL.md 之外的 scripts/ / references/ / assets/ …；随版本不可变）
+-- D-93 / D-101：Skill 附加文件（SKILL.md 之外的 scripts/ / references/ / assets/ …；文本或二进制 bytea）
 CREATE TABLE skill_version_files (
   skill_id text NOT NULL,
   version  int  NOT NULL,
   path     text NOT NULL,
-  content  text NOT NULL,
+  content  bytea NOT NULL,                                   -- D-101：原始字节（存量文本由迁移 0019 按 UTF-8 转为 bytea）
   sha256   text NOT NULL,
   PRIMARY KEY (skill_id, version, path),
   CONSTRAINT skill_version_files_version_fk FOREIGN KEY (skill_id, version)
     REFERENCES skill_versions (skill_id, version),
   CONSTRAINT skill_version_files_path_ck CHECK (path <> 'SKILL.md' AND btrim(path) <> '' AND length(path) <= 255),
-  CONSTRAINT skill_version_files_content_ck CHECK (length(content) <= 204800)
+  CONSTRAINT skill_version_files_content_ck CHECK (octet_length(content) <= 10485760)
 );
 
 -- 产物索引（可重建）：路径相对 <storage-root>/<task_id>/

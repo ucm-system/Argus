@@ -25,7 +25,7 @@ function testCrc32(data: Buffer): number {
 }
 
 /** 测试用 deflated ZIP（method 8，模拟 GitHub / SkillHub 下载的真实包）；浏览器侧用 DecompressionStream 解压。 */
-function makeDeflatedZip(entries: Array<{ path: string; content: string }>): Buffer {
+function makeDeflatedZip(entries: Array<{ path: string; content: string; encoding?: 'utf-8' | 'base64' }>): Buffer {
   const parts: Buffer[] = []
   const centrals: Buffer[] = []
   let offset = 0
@@ -34,7 +34,7 @@ function makeDeflatedZip(entries: Array<{ path: string; content: string }>): Buf
   const dosDate = (40 << 9) | (1 << 5) | 1
   for (const entry of entries) {
     const name = Buffer.from(entry.path, 'utf8')
-    const data = Buffer.from(entry.content, 'utf8')
+    const data = Buffer.from(entry.content, entry.encoding === 'base64' ? 'base64' : 'utf8')
     const compressed = deflateRawSync(data)
     const crc = testCrc32(data)
     const local = Buffer.alloc(30)
@@ -163,7 +163,7 @@ test('② 新建草稿 → 发布 → 编辑 → 追加版本（不自动上线�
   await page.getByTestId('skill-runners').fill('evalscope-acc, agentx')
   await page.getByTestId('skill-tags').fill('evalscope, accuracy')
   await page.getByTestId('skill-create-content').fill('# evalscope-acc 指南\n\n第一版正文。\n')
-  await page.getByTestId('skill-create-refs').fill('runner | evalscope-acc@1.0.0 | Runner 目录')
+  await page.getByTestId('skill-create-refs').fill('deploy_yaml | dye_mock_0001 | 部署 YAML 示例')
   await page.getByTestId('skill-create-save').click()
   await expect(page.getByTestId('skill-create-save')).toHaveCount(0)
 
@@ -176,7 +176,7 @@ test('② 新建草稿 → 发布 → 编辑 → 追加版本（不自动上线�
   const drawer = page.getByTestId('skill-drawer')
   await expect(drawer).toContainText('尚未发布，Agent 不可见')
   await expect(drawer.getByTestId('skill-version-view')).toContainText('第一版正文')
-  await expect(drawer).toContainText('evalscope-acc@1.0.0')
+  await expect(drawer).toContainText('dye_mock_0001')
 
   // 发布 v1。
   await drawer.getByTestId('skill-publish').click()
@@ -571,4 +571,52 @@ test('⑧ 草稿版本可原地编辑（版本号不变）；发布后永久锁�
   await expect(drawer.getByTestId('skill-version-view')).toContainText('编辑后的正文')
   await expect(drawer.getByTestId('skill-published-mark')).toBeVisible()
   await expect(drawer.getByTestId('skill-edit-version')).toHaveCount(0)
+})
+
+test('⑨ D-101：二进制附件 + 超过旧限制的包可导入（>50 文件 / >200 KiB 文本）', async ({ page }, testInfo) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  const md = [
+    '---',
+    'name: binary-demo',
+    'description: "二进制附件与放宽限制演示"',
+    '---',
+    '',
+    '# 二进制附件演示',
+    '',
+  ].join('\n')
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+  const pngB64 = png.toString('base64')
+  const entries: Array<{ path: string; content: string; encoding?: 'utf-8' | 'base64' }> = [
+    { path: 'SKILL.md', content: md },
+    { path: 'assets/logo.png', content: pngB64, encoding: 'base64' },
+    { path: 'scripts/large.sh', content: 'x'.repeat(300 * 1024) },
+  ]
+  for (let i = 0; i < 51; i += 1) {
+    entries.push({ path: `notes/f${String(i).padStart(2, '0')}.txt`, content: 'ok' })
+  }
+  const zipPath = testInfo.outputPath('binary-demo.zip')
+  writeFileSync(zipPath, makeDeflatedZip(entries))
+
+  await page.goto('/skills')
+  await expect(page.getByTestId('skill-row').first()).toBeVisible({ timeout: 20_000 })
+  await page.getByTestId('skill-create').click()
+  await expect(page.getByTestId('skill-editor-dropzone')).toBeVisible()
+  await page.getByTestId('skill-editor-zip-input').setInputFiles(zipPath)
+  await expect(page.getByTestId('skill-editor-upload-status')).toContainText('binary-demo')
+  await expect(page.getByTestId('skill-editor-upload-status')).toContainText('53 个附加文件')
+  await expect(page.getByTestId('skill-file-binary-0')).toBeVisible()
+  await expect(page.getByTestId('skill-file-content-0')).toHaveCount(0)
+  await page.getByTestId('skill-create-save').click()
+  await expect(page.getByTestId('skill-create-save')).toHaveCount(0)
+
+  const row = page.getByTestId('skill-row').filter({ hasText: 'binary-demo' })
+  await expect(row).toHaveCount(1)
+  await row.getByTestId('skill-title').click()
+  const drawer = page.getByTestId('skill-drawer')
+  await drawer.getByTestId('skill-tab-files').click()
+  await expect(drawer.getByTestId('skill-files')).toContainText('assets/logo.png')
+  await expect(drawer.getByTestId('skill-files')).toContainText('scripts/large.sh')
+  await drawer.getByTestId('skill-files').getByRole('button', { name: /assets\/logo\.png/ }).click()
+  await expect(drawer.getByTestId('skill-file-preview')).toContainText('二进制文件')
+  await expect(drawer.getByTestId('skill-file-preview')).not.toContainText(pngB64)
 })

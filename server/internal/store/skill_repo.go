@@ -34,28 +34,27 @@ type SkillRepo struct{ s *Store }
 
 // Skill 是 skills 的一行（条目元数据；不含正文）。
 type Skill struct {
-	ID                 string
-	Seq                int
-	Slug               string
-	Title              string
-	Summary            string
-	Kind               string
-	Status             string
-	Owner              string
-	Runners            []string
-	RunnerVersionRange *string
-	Tags               []string
-	LatestVersion      int
-	PublishedVersion   *int
-	PublishedBy        *string
-	PublishedAt        *time.Time
-	DeprecatedBy       *string
-	DeprecatedAt       *time.Time
-	DeprecatedNote     *string
-	CreatedBy          string
-	CreatedAt          time.Time
-	UpdatedBy          string
-	UpdatedAt          time.Time
+	ID               string
+	Seq              int
+	Slug             string
+	Title            string
+	Summary          string
+	Kind             string
+	Status           string
+	Owner            string
+	Runners          []string
+	Tags             []string
+	LatestVersion    int
+	PublishedVersion *int
+	PublishedBy      *string
+	PublishedAt      *time.Time
+	DeprecatedBy     *string
+	DeprecatedAt     *time.Time
+	DeprecatedNote   *string
+	CreatedBy        string
+	CreatedAt        time.Time
+	UpdatedBy        string
+	UpdatedAt        time.Time
 }
 
 // SkillRef 是版本里一条关联对象（refs[] 的元素）。
@@ -90,7 +89,7 @@ type SkillFile struct {
 	SkillID   string
 	Version   int
 	Path      string
-	Content   string
+	Content   []byte
 	SHA256    string
 	SizeBytes int
 }
@@ -100,11 +99,9 @@ type SkillFilter struct {
 	// Statuses 非空时按状态 IN 过滤。
 	Statuses []string
 	Kind     string
-	// Runner 精确命中 runners 数组里的一项；RunnerVersion 非空时再按版本约束过滤
-	// （约束为空的 Skill 视为任意版本）。RunnerVersion 只在 Runner 非空时有意义。
-	Runner        string
-	RunnerVersion string
-	Tag           string
+	// Runner 精确命中 runners 数组里的一项。
+	Runner string
+	Tag    string
 	// Q 是大小写不敏感的子串，匹配 slug / title / summary / owner。
 	Q string
 	// RefKind + Ref 同时非空时，只返回**已发布版本**的 refs 含该关联对象的 Skill
@@ -113,7 +110,7 @@ type SkillFilter struct {
 	Ref     string
 }
 
-const skillCols = `id, seq, slug, title, summary, kind, status, owner, runners, runner_version_range,
+const skillCols = `id, seq, slug, title, summary, kind, status, owner, runners,
 	tags, latest_version, published_version, published_by, published_at, deprecated_by, deprecated_at,
 	deprecated_note, created_by, created_at, updated_by, updated_at`
 
@@ -125,7 +122,7 @@ func scanSkill(row interface{ Scan(...any) error }) (*Skill, error) {
 	var sk Skill
 	var runners, tags []byte
 	if err := row.Scan(&sk.ID, &sk.Seq, &sk.Slug, &sk.Title, &sk.Summary, &sk.Kind, &sk.Status,
-		&sk.Owner, &runners, &sk.RunnerVersionRange, &tags, &sk.LatestVersion, &sk.PublishedVersion,
+		&sk.Owner, &runners, &tags, &sk.LatestVersion, &sk.PublishedVersion,
 		&sk.PublishedBy, &sk.PublishedAt, &sk.DeprecatedBy, &sk.DeprecatedAt, &sk.DeprecatedNote,
 		&sk.CreatedBy, &sk.CreatedAt, &sk.UpdatedBy, &sk.UpdatedAt); err != nil {
 		return nil, err
@@ -254,15 +251,6 @@ func (r *SkillRepo) List(ctx context.Context, tx pgx.Tx, f SkillFilter) ([]Skill
 		if err != nil {
 			return nil, fmt.Errorf("store: scan skill: %w", err)
 		}
-		if f.RunnerVersion != "" {
-			rng := ""
-			if sk.RunnerVersionRange != nil {
-				rng = *sk.RunnerVersionRange
-			}
-			if !domain.VersionRangeMatches(rng, f.RunnerVersion) {
-				continue
-			}
-		}
 		out = append(out, *sk)
 	}
 	return out, rows.Err()
@@ -320,12 +308,11 @@ func (r *SkillRepo) Create(ctx context.Context, tx pgx.Tx, sk *Skill) error {
 	}
 	if _, err := r.s.db(tx).Exec(ctx, `
 		INSERT INTO skills (id, seq, slug, title, summary, kind, status, owner, runners,
-		                    runner_version_range, tags, latest_version, created_by, created_at,
+		                    tags, latest_version, created_by, created_at,
 		                    updated_by, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $13, $14)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $12, $13)`,
 		sk.ID, sk.Seq, sk.Slug, sk.Title, sk.Summary, sk.Kind, sk.Status, sk.Owner,
-		string(marshalSkillStrings(sk.Runners)), sk.RunnerVersionRange,
-		string(marshalSkillStrings(sk.Tags)), sk.LatestVersion,
+		string(marshalSkillStrings(sk.Runners)), string(marshalSkillStrings(sk.Tags)), sk.LatestVersion,
 		actorOf(sk.CreatedBy), now); err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("store: skill %s: %w", sk.ID, domain.ErrConflict)
@@ -344,10 +331,10 @@ func (r *SkillRepo) UpdateMeta(ctx context.Context, tx pgx.Tx, sk *Skill) error 
 	tag, err := r.s.db(tx).Exec(ctx, `
 		UPDATE skills
 		   SET title = $2, summary = $3, kind = $4, owner = $5, runners = $6,
-		       runner_version_range = $7, tags = $8, updated_by = $9, updated_at = $10
+		       tags = $7, updated_by = $8, updated_at = $9
 		 WHERE id = $1`,
 		sk.ID, sk.Title, sk.Summary, sk.Kind, sk.Owner,
-		string(marshalSkillStrings(sk.Runners)), sk.RunnerVersionRange,
+		string(marshalSkillStrings(sk.Runners)),
 		string(marshalSkillStrings(sk.Tags)), actorOf(sk.UpdatedBy), now)
 	if err != nil {
 		return fmt.Errorf("store: update skill %s: %w", sk.ID, err)
@@ -394,7 +381,7 @@ func (r *SkillRepo) AppendVersion(ctx context.Context, tx pgx.Tx, v *SkillVersio
 	}
 	for i := range v.Files {
 		f := &v.Files[i]
-		sum := sha256.Sum256([]byte(f.Content))
+		sum := sha256.Sum256(f.Content)
 		f.SHA256 = hex.EncodeToString(sum[:])
 		f.SizeBytes = len(f.Content)
 		f.SkillID, f.Version = v.SkillID, v.Version
@@ -459,7 +446,7 @@ func (r *SkillRepo) UpdateDraftVersion(ctx context.Context, tx pgx.Tx, v *SkillV
 	}
 	for i := range v.Files {
 		f := &v.Files[i]
-		fsum := sha256.Sum256([]byte(f.Content))
+		fsum := sha256.Sum256(f.Content)
 		f.SHA256 = hex.EncodeToString(fsum[:])
 		f.SizeBytes = len(f.Content)
 		f.SkillID, f.Version = v.SkillID, v.Version

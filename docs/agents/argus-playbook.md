@@ -171,8 +171,8 @@ curl -sS "$API/api/v1/deploy-yamls/<entry_id>/versions/<n>" -H "Authorization: B
 
 Runner 用法、测试设计口径与排障经验沉淀为可版本化的 Skill，按 [Agent Skills 规范](https://agentskills.io/specification)
 打包：根文件 `SKILL.md`（YAML frontmatter 的 `name` 必须等于 slug、`description` 必填；后接 Markdown 正文）
-+ 可选附加文本文件（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/数据；≤50 个、单文件
-≤200 KiB、整包 ≤512 KiB）。**Skill 是建议性知识**：强制约束仍以 `runner.yaml`、提交校验与后端逻辑为准，
++ 可选附加文件（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/图片等；文本或二进制；D-101 起
+不再限制文件个数 / 单文件大小，只有平台单包技术上限 10 MiB）。**Skill 是建议性知识**：强制约束仍以 `runner.yaml`、提交校验与后端逻辑为准，
 不要把 Skill 当校验器，也不要因为 Skill 里写了什么就跳过参数校验。平台**不执行** Skill 内的脚本
 （脚本只是随包文件；如果 Agent 决定运行，请自行按可信边界处理）。
 
@@ -180,8 +180,8 @@ Runner 用法、测试设计口径与排障经验沉淀为可版本化的 Skill�
 # 先看能力与 Runner 目录：/meta 的 agent_caps.skills + Runner 条目的 related_skills
 curl -sS "$API/api/v1/meta" -H "Authorization: Bearer $TOKEN"
 curl -sS "$API/api/v1/runners/aisbench-acc" -H "Authorization: Bearer $TOKEN" | jq '.related_skills'
-# 按 Runner / 版本 / 类型 / 标签检索已发布的 Skill（只回元数据）
-curl -sS "$API/api/v1/skills/published?runner=genet-deploy&runner_version=1.0.22" \
+# 按 Runner / 类型 / 标签检索已发布的 Skill（只回元数据；D-101 起无版本范围过滤）
+curl -sS "$API/api/v1/skills/published?runner=genet-deploy" \
   -H "Authorization: Bearer $TOKEN"
 # 取已发布版本：SKILL.md 全文 + files 清单 + refs（source / version / owner / sha256 都在响应里）
 curl -sS "$API/api/v1/skills/published/genet-deploy" -H "Authorization: Bearer $TOKEN"
@@ -213,13 +213,12 @@ argus skill genet-deploy --file scripts/check-placeholders.sh
   （管理面端点）并**复制安装 Prompt**（仅已发布版本可用）；Prompt 含发布面 ZIP 地址、`source`、
   `version.sha256` 与附加文件清单，不嵌入 Token——Agent 用自己的 `AG_TOKEN` 下载并解压到 skills 目录，
   安装后重新扫描目录并读取 `SKILL.md`，运行 `scripts/` 前先审阅内容。
-- `runner_version` 必须和 `runner` 一起给，按 Skill 的 `runner_version_range` 过滤（空 = 任意版本；
-  语法 `[>=|<=|>|<|=]x.y.z`，空格或逗号分隔即 AND）。
+- D-101 起移除 `runner_version` / `runner_version_range`：`runners[]` 是 Skill 与 Runner 的唯一关系，命中任意一个适用 Runner 即相关；版本适用性写在正文里。
 - 引用 Skill 时标注 `source`（`skill:<slug>@<version>`）、`skill.owner` 与 `version.sha256`；
-  `refs[]` 可指向部署 YAML 条目（`deploy_yaml`）、Runner（`runner`）、issue、Profile、数据集或链接，
+  `refs[]` 可指向部署 YAML 条目（`deploy_yaml`）、issue、Profile、数据集或链接（D-101 移除 `runner` kind，Runner 关系只看 `runners[]`），
   引用对象是否存在由使用方核对（平台不校验）。
 - **发现性入口**：`GET /api/v1/meta` 的 `features.skill_library` 与 `agent_caps.skills`；Runner 目录 /
-  详情响应自带 `related_skills`（按该 Runner 名与版本范围过滤的已发布 Skill 摘要，最多 5 条、不含正文）；
+  详情响应自带 `related_skills`（按适用 Runner 名匹配的已发布 Skill 摘要，最多 5 条、不含正文）；
   `POST /api/v1/tasks` 校验失败的 `detail.related_skills` 也会给出同样提示（只是提示，不改变错误码 /
   issues，也不拿 Skill 当校验器）；MCP `initialize.instructions` 会提示先看这些入口。
 - 管理端写操作（新建 / 追加版本 / 发布 / 废弃）需 `operator+`；发布过的版本永久不可变，最新且未发布过的草稿可原地修改（D-97）；追加新版本**不会自动上线**，
@@ -231,8 +230,10 @@ argus skill genet-deploy --file scripts/check-placeholders.sh
   部署 YAML 同理：`PUT` / `DELETE /api/v1/deploy-yamls/{id}/versions/{version}`（`DeployYamlVersion.locked`；
   丢弃唯一草稿版本 = 归档整个条目）。
   自动化导入标准 Skills ZIP 包可用 `POST /api/v1/skills/import`（`multipart/form-data`，`file` 为 ZIP，
-  可选 `title` / `summary` / `kind` / `owner` / `runners` / `runner_version_range` / `tags` / `note`
+  可选 `title` / `summary` / `kind` / `owner` / `runners` / `tags` / `note`
   覆盖推导；`slug` 取 frontmatter `name`；返回 draft v1，不自动发布）。
+
+- **D-101**：Skill 附件支持二进制（JSON 用 `encoding: "base64"`；文本默认 `utf-8`；`argus_get_skill_file` / `content` 响应带 `encoding`）；去掉 50 文件 / 单文件 200 KiB / 整包 512 KiB 业务限制，仅保留平台单包 10 MiB 技术上限。Web 新建 / 编辑为全页编辑器（D-100），支持拖拽 ZIP、选择 ZIP / 文件夹。
 
 ## 3. 提交（不幂等！）
 

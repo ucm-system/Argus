@@ -1326,11 +1326,10 @@ func minDuration(a, b time.Duration) time.Duration {
 func (a *app) cmdSkills(args []string) int {
 	fs := flag.NewFlagSet("skills", flag.ContinueOnError)
 	runner := fs.String("runner", "", "按适用 Runner 过滤（精确命中 runners）")
-	runnerVersion := fs.String("runner-version", "", "Runner 版本 x.y.z（需同时给 --runner）")
 	kind := fs.String("kind", "", "按类型过滤：runner|deploy|test-design|troubleshooting")
 	tag := fs.String("tag", "", "按标签过滤")
 	qstr := fs.String("q", "", "关键字（slug/title/summary/owner 子串）")
-	refKind := fs.String("ref-kind", "", "按已发布版本引用的关联对象类型过滤：deploy_yaml|runner|issue|profile|dataset|url")
+	refKind := fs.String("ref-kind", "", "按已发布版本引用的关联对象类型过滤：deploy_yaml|issue|profile|dataset|url")
 	ref := fs.String("ref", "", "关联对象引用值（需同时给 --ref-kind）")
 	jsonOut := &a.jsonOut
 	fs.BoolVar(jsonOut, "json", a.jsonOut, "机器可读输出")
@@ -1340,9 +1339,6 @@ func (a *app) cmdSkills(args []string) int {
 	}
 	if len(pos) > 0 {
 		return a.usageError("skills 不接受位置参数")
-	}
-	if *runnerVersion != "" && strings.TrimSpace(*runner) == "" {
-		return a.usageError("--runner-version 需要同时提供 --runner")
 	}
 	switch *kind {
 	case "", "runner", "deploy", "test-design", "troubleshooting":
@@ -1354,8 +1350,8 @@ func (a *app) cmdSkills(args []string) int {
 	}
 	q := url.Values{}
 	for k, v := range map[string]string{
-		"runner": strings.TrimSpace(*runner), "runner_version": strings.TrimSpace(*runnerVersion),
-		"kind": *kind, "tag": strings.TrimSpace(*tag), "q": strings.TrimSpace(*qstr),
+		"runner": strings.TrimSpace(*runner), "kind": *kind,
+		"tag": strings.TrimSpace(*tag), "q": strings.TrimSpace(*qstr),
 		"ref_kind": strings.TrimSpace(*refKind), "ref": strings.TrimSpace(*ref),
 	} {
 		if v != "" {

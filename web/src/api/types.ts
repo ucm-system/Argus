@@ -841,7 +841,7 @@ export type SkillKind = 'runner' | 'deploy' | 'test-design' | 'troubleshooting'
 export type SkillStatus = 'draft' | 'published' | 'deprecated'
 
 /** `SkillRef.kind` 白名单：关联对象类型（平台不校验被引用对象是否存在）。 */
-export type SkillRefKind = 'deploy_yaml' | 'runner' | 'issue' | 'profile' | 'dataset' | 'url'
+export type SkillRefKind = 'deploy_yaml' | 'issue' | 'profile' | 'dataset' | 'url'
 
 /** `SkillRef` schema：Skill 版本里的一条关联对象引用。 */
 export interface SkillRef {
@@ -861,7 +861,6 @@ export interface Skill {
   status: SkillStatus
   owner: string
   runners: string[]
-  runner_version_range?: string | null
   tags: string[]
   /** 已追加的最大版本号（只增不减）。 */
   latest_version: number
@@ -885,12 +884,15 @@ export interface SkillFile {
   sha256: string
   /** 只在管理面单版本 / 写入响应 / 单文件端点出现；版本清单与已发布详情不含 */
   content?: string
+  /** D-101：utf-8 文本或 base64 二进制；有 content 时返回 */
+  encoding?: 'utf-8' | 'base64'
 }
 
 /** 写入请求里的一个附加文本文件（`SkillFileInput`）。 */
 export interface SkillFileInput {
   path: string
   content: string
+  encoding?: 'utf-8' | 'base64'
 }
 
 /** `SkillFileContent` schema：按需读取单个附加文件的响应。 */
@@ -899,6 +901,7 @@ export interface SkillFileContent {
   version: number
   path: string
   content: string
+  encoding: 'utf-8' | 'base64'
   size_bytes: number
   sha256: string
 }
@@ -941,7 +944,6 @@ export interface SkillCreateRequest {
   kind: SkillKind
   owner: string
   runners?: string[]
-  runner_version_range?: string | null
   tags?: string[]
   content: string
   refs?: SkillRef[]
@@ -956,7 +958,6 @@ export interface SkillUpdateRequest {
   kind?: SkillKind
   owner?: string
   runners?: string[]
-  runner_version_range?: string
   tags?: string[]
 }
 
@@ -983,7 +984,6 @@ export interface SkillListQuery {
   status?: string
   kind?: SkillKind
   runner?: string
-  runner_version?: string
   tag?: string
   q?: string
   ref_kind?: SkillRefKind

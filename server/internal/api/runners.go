@@ -63,7 +63,7 @@ func (s *Server) handleListRunners(w http.ResponseWriter, r *http.Request) {
 		}
 		dto := toRunnerDTO(row)
 		dto.Latest = latestByName[row.Name] == row.Version
-		dto.RelatedSkills = applicableRunnerSkills(publishedSkills, row.Name, row.Version, runnerRelatedSkillsLimit)
+		dto.RelatedSkills = applicableRunnerSkills(publishedSkills, row.Name, runnerRelatedSkillsLimit)
 		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, paged[runnerDTO]{Items: out, HasMore: false})
