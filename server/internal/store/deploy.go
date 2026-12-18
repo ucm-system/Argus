@@ -23,6 +23,25 @@ func (s *Store) RecordDeployState(ctx context.Context, taskID string, attemptNo 
 		if _, err := s.Tasks.Lock(ctx, tx, taskID); err != nil {
 			return err
 		}
+		t, err := s.Tasks.Get(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		// issue #334：只允许当前 attempt 更新 tasks.deploy 摘要。重试产生新 attempt 后，
+		// 旧 attempt 的延迟归档（postFinish / backfill / 取消收尾）不能再用 release_name /
+		// phase / failure 把新 attempt 的冻结值覆盖回旧值；旧 attempt 的归档引用仍可补记。
+		if attemptNo < t.CurrentAttempt {
+			if deployStateRef != "" {
+				if err := s.Attempts.SetRefs(ctx, tx, taskID, attemptNo, "", "", deployStateRef); err != nil {
+					return fmt.Errorf("store: record deploy %s: set historical attempt ref: %w", taskID, err)
+				}
+			}
+			return nil
+		}
+		if attemptNo > t.CurrentAttempt {
+			return fmt.Errorf("store: record deploy %s: attempt %d 超过当前 attempt %d: %w",
+				taskID, attemptNo, t.CurrentAttempt, domain.ErrPrecondition)
+		}
 		raw, err := json.Marshal(snap)
 		if err != nil {
 			return fmt.Errorf("store: record deploy: marshal: %w", err)
