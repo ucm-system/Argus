@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input, Select } from '@/components/ui/input'
-import { StackCheck, StackChecks, StackField, StackGrid } from '@/components/app/stack-form'
+import { ParamHelp } from '@/components/app/param-field-shared'
+import { StackCheck, StackChipToggle, StackField, StackGrid } from '@/components/app/stack-form'
 import type { StackRole, YamlChange, YamlPath } from '@/lib/yaml-doc'
 
 /**
@@ -59,6 +60,9 @@ const ACCESS_MODE_SHORT: Record<string, string> = {
   ReadWriteMany: 'RWX',
   ReadWriteOncePod: 'RWOP',
 }
+const ACCESS_MODE_HINT =
+  '卷的访问模式，可多选。ReadWriteOnce 单节点读写；ReadOnlyMany 多节点只读；ReadWriteMany 多节点读写；ReadWriteOncePod 单 Pod 读写。一个都不选 = 不写这个键。'
+const READ_ONLY_HINT = '挂载到容器里时只读。与 pvcAccessMode 无关；不勾 = 不写这个键。'
 
 type Mount = Record<string, unknown>
 type Scope = 'whole' | 'subPath' | 'subPathExpr'
@@ -356,6 +360,13 @@ export function StackRoleStorage({
               </StackField>
             </StackGrid>
 
+            <span className="flex items-center gap-1">
+              <StackCheck checked={draft.readOnly} onChange={(checked) => patch({ readOnly: checked })}>
+                readOnly
+              </StackCheck>
+              <ParamHelp name="readOnly" text={READ_ONLY_HINT} />
+            </span>
+
             <StackField label="卷来源">
               <Select
                 aria-label="卷来源"
@@ -374,12 +385,12 @@ export function StackRoleStorage({
             <StackGrid>
               {(SOURCES[draft.type] ?? []).map((field) =>
                 field.key === 'pvcAccessMode' ? (
-                  <StackField key={field.key} group label={field.key} className="@md:col-span-2">
-                    <StackChecks>
+                  <StackField key={field.key} group label={field.key} hint={ACCESS_MODE_HINT} className="@md:col-span-2">
+                    <div className="flex flex-wrap gap-1.5">
                       {ACCESS_MODES.map((mode) => {
                         const selected = Array.isArray(draft.fields[field.key]) ? (draft.fields[field.key] as string[]) : []
                         return (
-                          <StackCheck
+                          <StackChipToggle
                             key={mode}
                             checked={selected.includes(mode)}
                             onChange={(checked) =>
@@ -392,10 +403,10 @@ export function StackRoleStorage({
                             }
                           >
                             {mode}
-                          </StackCheck>
+                          </StackChipToggle>
                         )
                       })}
-                    </StackChecks>
+                    </div>
                   </StackField>
                 ) : (
                   <StackField key={field.key} label={field.key} required={field.required}>
@@ -431,10 +442,6 @@ export function StackRoleStorage({
                 </StackField>
               ) : null}
             </StackGrid>
-
-            <StackCheck checked={draft.readOnly} onChange={(checked) => patch({ readOnly: checked })}>
-              readOnly
-            </StackCheck>
 
             {error ? (
               <p role="alert" className="text-xs text-danger-text">

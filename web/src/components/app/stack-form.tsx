@@ -203,6 +203,34 @@ export function StackChecks({ className, children }: { className?: string; child
   return <div className={cn('flex flex-wrap gap-x-4 gap-y-1.5', className)}>{children}</div>
 }
 
+/**
+ * 多选值里的一个（chip 形态）。和单选布尔用的复选框区分开：
+ * chip 回答「这个值要不要」，复选框回答「是 / 否」。
+ */
+export function StackChipToggle({
+  checked,
+  onChange,
+  children,
+}: {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={checked}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        'rounded-md border px-2 py-1 text-xs outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/50',
+        checked ? 'border-transparent bg-primary-chip text-primary-text' : 'border-line text-fg-2 hover:bg-line-soft',
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
 /** 把示例值写成占位文本：标明它是"示例"而不是当前值。 */
 export function examplePlaceholder(example: string | undefined, fallback?: string): string | undefined {
   const text = example ?? fallback
