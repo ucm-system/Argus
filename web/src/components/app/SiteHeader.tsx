@@ -18,6 +18,8 @@ const TITLES: Array<{ test: (path: string) => boolean; title: string; sub: strin
   { test: (p) => p === '/runners' || p === '/testers', title: 'Runner 目录', sub: '平台启动时自动发现可用的 Runner' },
   { test: (p) => p === '/clusters', title: '集群概览', sub: '资源池、队列与集群状态' },
   { test: (p) => p === '/deploy-yamls', title: '部署 YAML 库', sub: '序号 / 模型 / 框架 / UCM / 机型 + 多版本部署 yaml（只增不改）' },
+  { test: (p) => p === '/skills/new', title: '新建 Skill', sub: '上传 ZIP / 文件夹或手动填写' },
+  { test: (p) => /^\/skills\/[^/]+\/edit$/.test(p), title: '编辑 Skill', sub: '修改基础信息与 Skill 内容' },
   { test: (p) => p === '/skills', title: 'Skill 库', sub: '可版本化的操作指南；发布后 Agent 可按 Runner 检索' },
   { test: (p) => p === '/admin', title: '管理台', sub: 'Profile / 集群 / Secret 引用 / 审计（仅 admin）' },
   { test: (p) => p === '/404', title: '页面不存在', sub: '这个地址没有对应的页面' },

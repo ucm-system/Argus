@@ -254,10 +254,13 @@ export function LibraryWorkbench<
 
   const [params, setParams] = useSearchParams()
   const openId = params.get('open')
+  const versionParam = params.get('version')
+  const openVersion = versionParam && /^[1-9]\d*$/.test(versionParam) ? Number.parseInt(versionParam, 10) : null
   const setOpenId = (id: string | null) => {
     const next = new URLSearchParams(params)
     if (id) next.set('open', id)
     else next.delete('open')
+    next.delete('version')
     setParams(next, { replace: true })
   }
 
@@ -577,6 +580,7 @@ export function LibraryWorkbench<
       <LibraryDrawer
         key={openId ?? 'closed'}
         entryId={openId}
+        initialVersion={openVersion}
         refreshKey={refreshKey}
         blocked={blocked}
         adapter={adapter}
@@ -768,6 +772,7 @@ function LibraryDrawer<
   TVersionDraft,
 >({
   entryId,
+  initialVersion,
   refreshKey,
   blocked,
   adapter,
@@ -779,6 +784,7 @@ function LibraryDrawer<
   onReload,
 }: {
   entryId: string | null
+  initialVersion: number | null
   refreshKey: number
   blocked: string | null
   adapter: LibraryWorkbenchAdapter<TItem, TVersion, TListVersion, TMetaDraft, TVersionDraft>
@@ -815,9 +821,9 @@ function LibraryDrawer<
   // 首次打开：默认看已发布版本（没有已发布则看最新候选）。
   useEffect(() => {
     if (!item || version !== null) return
-    const initial = item.published_version ?? item.latest_version
+    const initial = initialVersion ?? item.published_version ?? item.latest_version
     if (initial >= 1) setVersion(initial)
-  }, [item, version])
+  }, [item, version, initialVersion])
 
   // 丢弃最新候选后 latest_version 回退：若当前选中的版本已不存在，切回已发布版本 / 新最新版本。
   useEffect(() => {
@@ -945,7 +951,7 @@ function LibraryDrawer<
                 size="sm"
                 variant="ghost"
                 data-testid={`${prefix}-add-version`}
-                disabled={Boolean(blocked)}
+                disabled={Boolean(blocked) || !current}
                 title={blocked ?? '基于当前选中版本追加一个新版本（不自动上线）'}
                 onClick={() => onAppend(item, current)}
               >

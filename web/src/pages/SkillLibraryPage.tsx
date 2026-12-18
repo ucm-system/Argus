@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { ChevronRight } from 'lucide-react'
 import { api, toApiError } from '@/api'
-import { getCurrentUser } from '@/api/client'
 import type {
-  ApiErrorBody,
   Skill,
   SkillFileInput,
   SkillKind,
@@ -14,15 +13,12 @@ import type {
 } from '@/api/types'
 import {
   LibraryWorkbench,
-  libraryIssueSummary,
   type LibraryWorkbenchAdapter,
 } from '@/components/app/library/LibraryWorkbench'
 import { AutoGrowTextarea, Field, Input, Select } from '@/components/ui/input'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
 import { MarkdownView } from '@/components/ui/markdown-view'
-import { ErrorState } from '@/components/ui/states'
 import { useToast } from '@/components/ui/toast'
 import {
   SKILL_KIND_LABEL,
@@ -43,7 +39,7 @@ import { importSkillZip } from '@/lib/skill-zip'
  * 新建 / 编辑 / 追加版本 / 发布 / 废弃确认流程统一复用 LibraryWorkbench。
  */
 
-interface MetaDraft {
+export interface MetaDraft {
   slug: string
   title: string
   summary: string
@@ -54,20 +50,20 @@ interface MetaDraft {
   tagsText: string
 }
 
-interface SkillFileDraft {
+export interface SkillFileDraft {
   key: number
   path: string
   content: string
 }
 
-interface VersionDraft {
+export interface VersionDraft {
   content: string
   refsText: string
   note: string
   files: SkillFileDraft[]
 }
 
-const EMPTY_META: MetaDraft = {
+export const EMPTY_META: MetaDraft = {
   slug: '',
   title: '',
   summary: '',
@@ -77,13 +73,13 @@ const EMPTY_META: MetaDraft = {
   range: '',
   tagsText: '',
 }
-const EMPTY_VERSION: VersionDraft = { content: '', refsText: '', note: '', files: [] }
+export const EMPTY_VERSION: VersionDraft = { content: '', refsText: '', note: '', files: [] }
 let fileDraftSeq = 0
-function newFileDraft(path = '', content = ''): SkillFileDraft {
+export function newFileDraft(path = '', content = ''): SkillFileDraft {
   fileDraftSeq += 1
   return { key: fileDraftSeq, path, content }
 }
-const SKILL_KINDS: SkillKind[] = ['runner', 'deploy', 'test-design', 'troubleshooting']
+export const SKILL_KINDS: SkillKind[] = ['runner', 'deploy', 'test-design', 'troubleshooting']
 const SKILL_REF_KINDS: SkillRefKind[] = ['deploy_yaml', 'runner', 'issue', 'profile', 'dataset', 'url']
 const STATUS_TONE: Record<SkillStatus, 'info' | 'ok' | 'muted'> = {
   draft: 'info',
@@ -91,26 +87,11 @@ const STATUS_TONE: Record<SkillStatus, 'info' | 'ok' | 'muted'> = {
   deprecated: 'muted',
 }
 
-function splitList(text: string): string[] {
+export function splitList(text: string): string[] {
   return text
     .split(/[\s,，]+/)
     .map((s) => s.trim())
     .filter(Boolean)
-}
-
-/** 把 UTF-8 文本截到 maxBytes 内（不切坏多字节字符）；导入 ZIP 时用于 description → 平台摘要（≤500 字节）。 */
-function clipUtf8(text: string, maxBytes: number): string {
-  const encoder = new TextEncoder()
-  if (encoder.encode(text).length <= maxBytes) return text
-  let out = ''
-  let used = 0
-  for (const char of text) {
-    const size = encoder.encode(char).length
-    if (used + size > maxBytes) break
-    out += char
-    used += size
-  }
-  return out
 }
 
 function parseRefsText(text: string): { refs: SkillRef[]; error: string | null } {
@@ -132,13 +113,13 @@ function parseRefsText(text: string): { refs: SkillRef[]; error: string | null }
   return { refs, error: null }
 }
 
-function refsToText(refs: SkillRef[]): string {
+export function refsToText(refs: SkillRef[]): string {
   return refs
     .map((ref) => [ref.kind, ref.ref, ref.label ?? ''].filter((part, i) => i < 2 || part).join(' | '))
     .join('\n')
 }
 
-function metaFromSkill(skill: Skill): MetaDraft {
+export function metaFromSkill(skill: Skill): MetaDraft {
   return {
     slug: skill.slug,
     title: skill.title,
@@ -151,7 +132,7 @@ function metaFromSkill(skill: Skill): MetaDraft {
   }
 }
 
-function metaIssues(draft: MetaDraft, includeSlug: boolean): Record<string, string> {
+export function metaIssues(draft: MetaDraft, includeSlug: boolean): Record<string, string> {
   const out: Record<string, string> = {}
   if (includeSlug) {
     if (!draft.slug.trim()) out.slug = '必填'
@@ -197,7 +178,7 @@ function filesFromDraft(draft: VersionDraft): { files: SkillFileInput[]; errors:
   return { files, errors }
 }
 
-function versionIssues(draft: VersionDraft): { errors: Record<string, string>; refs: SkillRef[]; files: SkillFileInput[] } {
+export function versionIssues(draft: VersionDraft): { errors: Record<string, string>; refs: SkillRef[]; files: SkillFileInput[] } {
   const errors: Record<string, string> = {}
   if (!draft.content.trim()) errors.content = '必填'
   const parsed = parseRefsText(draft.refsText)
@@ -207,7 +188,7 @@ function versionIssues(draft: VersionDraft): { errors: Record<string, string>; r
   return { errors, refs: parsed.refs, files: fileCheck.files }
 }
 
-function SkillMetaFields({
+export function SkillMetaFields({
   draft,
   onChange,
   errors,
@@ -380,7 +361,7 @@ function SkillZipFillButton({
   )
 }
 
-function SkillVersionFields({
+export function SkillVersionFields({
   mode,
   draft,
   onChange,
@@ -506,248 +487,16 @@ function SkillVersionFields({
         />
       </Field>
 
-      {create ? null : (
-        <Field label="变更说明" hint="可空；写清这一版改了什么，方便评审与回滚" error={errors.note}>
-          <AutoGrowTextarea
-            singleLine
-            rows={1}
-            value={draft.note}
-            onChange={(e) => onChange({ ...draft, note: e.target.value })}
-            data-testid="skill-version-note"
-          />
-        </Field>
-      )}
+      <Field label="变更说明" hint="可空；写清这一版改了什么，方便评审与回滚" error={errors.note}>
+        <AutoGrowTextarea
+          singleLine
+          rows={1}
+          value={draft.note}
+          onChange={(e) => onChange({ ...draft, note: e.target.value })}
+          data-testid={create ? 'skill-create-note' : 'skill-version-note'}
+        />
+      </Field>
     </div>
-  )
-}
-
-/** 工具栏「从 ZIP 导入」：读标准 Agent Skills 包 → 自动带出 slug / 摘要 / owner / kind，保存为草稿。 */
-function SkillZipImportButton({
-  blocked,
-  onImported,
-}: {
-  blocked: string | null
-  onImported: (skillId: string) => void
-}) {
-  const toast = useToast()
-  const fileRef = useRef<HTMLInputElement>(null)
-  const [open, setOpen] = useState(false)
-  const [fileName, setFileName] = useState('')
-  const [parsed, setParsed] = useState<{ skillMd: string; files: SkillFileInput[] } | null>(null)
-  const [meta, setMeta] = useState<MetaDraft>({ ...EMPTY_META })
-  const [metaErrors, setMetaErrors] = useState<Record<string, string>>({})
-  const [dialogError, setDialogError] = useState<ApiErrorBody | string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [reading, setReading] = useState(false)
-
-  const reset = () => {
-    setFileName('')
-    setParsed(null)
-    setMeta({ ...EMPTY_META })
-    setMetaErrors({})
-    setDialogError(null)
-    setSaving(false)
-    setReading(false)
-  }
-  const close = () => {
-    setOpen(false)
-    reset()
-  }
-
-  const handleFile = async (file: File) => {
-    setReading(true)
-    setParsed(null)
-    setMetaErrors({})
-    setDialogError(null)
-    setFileName(file.name)
-    try {
-      const pkg = await importSkillZip(await file.arrayBuffer())
-      const { frontmatter } = splitSkillMarkdown(pkg.skillMd)
-      if (!frontmatter) throw new Error('SKILL.md 缺少 YAML frontmatter（--- ... ---）')
-      const name = typeof frontmatter['name'] === 'string' ? frontmatter['name'].trim() : ''
-      if (!name) throw new Error('SKILL.md frontmatter 缺少必填字段 name')
-      if (name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
-        throw new Error('SKILL.md 的 name 不合法：必须是 1–64 位小写字母/数字，用单个连字符分隔，不能以连字符开头/结尾或连续连字符')
-      }
-      const description = typeof frontmatter['description'] === 'string' ? frontmatter['description'].trim() : ''
-      if (!description) throw new Error('SKILL.md frontmatter 缺少必填字段 description')
-      if ([...description].length > 1024) throw new Error('SKILL.md 的 description 超过 1024 个字符上限')
-      const rawMeta =
-        frontmatter['metadata'] && typeof frontmatter['metadata'] === 'object'
-          ? (frontmatter['metadata'] as Record<string, unknown>)
-          : {}
-      const ownerMeta = typeof rawMeta['argus_owner'] === 'string' ? rawMeta['argus_owner'].trim() : ''
-      const kindMeta = typeof rawMeta['argus_kind'] === 'string' ? rawMeta['argus_kind'].trim() : ''
-      const kind = SKILL_KINDS.includes(kindMeta as SkillKind) ? (kindMeta as SkillKind) : 'runner'
-      setParsed({ skillMd: pkg.skillMd, files: pkg.files })
-      setMeta({
-        slug: name,
-        title: name,
-        summary: clipUtf8(description, 500),
-        kind,
-        owner: ownerMeta || getCurrentUser(),
-        runnersText: '',
-        range: '',
-        tagsText: '',
-      })
-    } catch (e) {
-      setDialogError(e instanceof Error ? e.message : '读取 ZIP 失败')
-    } finally {
-      setReading(false)
-      if (fileRef.current) fileRef.current.value = ''
-    }
-  }
-
-  const save = async () => {
-    if (!parsed) return
-    const errors = metaIssues(meta, false)
-    setMetaErrors(errors)
-    if (Object.keys(errors).length > 0) return
-    setSaving(true)
-    setDialogError(null)
-    try {
-      const created = await api.createSkill({
-        slug: meta.slug.trim(),
-        title: meta.title.trim(),
-        summary: meta.summary.trim(),
-        kind: meta.kind,
-        owner: meta.owner.trim(),
-        runners: splitList(meta.runnersText),
-        runner_version_range: meta.range.trim() || null,
-        tags: splitList(meta.tagsText),
-        content: parsed.skillMd,
-        refs: [],
-        files: parsed.files,
-        note: null,
-      })
-      toast({
-        title: `已导入 Skill「${created.title}」`,
-        description: `草稿 · SKILL.md + ${parsed.files.length} 个附加文件`,
-        tone: 'ok',
-      })
-      setOpen(false)
-      reset()
-      onImported(created.id)
-    } catch (e) {
-      setDialogError(toApiError(e))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const issueSummary = typeof dialogError === 'string' ? null : libraryIssueSummary(dialogError)
-
-  return (
-    <>
-      <Button
-        variant="secondary"
-        data-testid="skill-import-zip"
-        disabled={Boolean(blocked)}
-        title={blocked ?? '从标准 Agent Skills ZIP 包导入（SKILL.md + 附加文件，保存为草稿）'}
-        onClick={() => {
-          reset()
-          setOpen(true)
-        }}
-      >
-        从 ZIP 导入
-      </Button>
-      <Dialog
-        open={open}
-        onClose={close}
-        title="从 ZIP 导入 Skill"
-        description="读取标准 Agent Skills 压缩包：根目录（或单层文件夹）包含 SKILL.md，其余 scripts/ / references/ / assets/ 等文本文件一并导入，保存为草稿。"
-        size="lg"
-        initialFocus="field"
-        footer={
-          <>
-            <Button onClick={close}>取消</Button>
-            <Button
-              variant="primary"
-              loading={saving}
-              disabled={!parsed || reading}
-              data-testid="skill-import-save"
-              onClick={() => void save()}
-            >
-              导入为草稿
-            </Button>
-          </>
-        }
-      >
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".zip,application/zip"
-              className="sr-only"
-              aria-label="选择 Skill ZIP 包"
-              data-testid="skill-import-file"
-              onChange={(event) => {
-                const file = event.target.files?.[0]
-                if (file) void handleFile(file)
-              }}
-            />
-            <Button
-              type="button"
-              variant="secondary"
-              loading={reading}
-              data-testid="skill-import-pick"
-              onClick={() => fileRef.current?.click()}
-            >
-              选择 ZIP 文件
-            </Button>
-            {fileName ? <span className="font-mono text-2xs text-fg-3">{fileName}</span> : null}
-          </div>
-          <p className="text-2xs leading-5 text-fg-3">
-            标准结构：根目录（或单层文件夹）有一个 SKILL.md，其余文件按相对路径导入（≤50 个附加文件、仅
-            UTF-8 文本、整包 ≤512 KiB）。也可直接使用 Argus 下载的包，或 GitHub 常见的
-            <span className="font-mono"> foo/SKILL.md</span> 单层目录结构。
-          </p>
-
-          {dialogError ? (
-            typeof dialogError === 'string' ? (
-              <p role="alert" className="text-xs leading-5 text-danger-text" data-testid="skill-import-error">
-                {dialogError}
-              </p>
-            ) : (
-              <div className="flex flex-col gap-1">
-                <ErrorState error={dialogError} compact />
-                {issueSummary ? (
-                  <p role="alert" className="text-xs leading-5 text-danger-text" data-testid="skill-import-error">
-                    {issueSummary}
-                  </p>
-                ) : null}
-              </div>
-            )
-          ) : null}
-
-          {parsed ? (
-            <>
-              <div
-                className="rounded-lg border border-line-soft bg-surface-2 px-3 py-2 text-2xs"
-                data-testid="skill-import-summary"
-              >
-                <p className="text-fg-2">
-                  已读取 <span className="font-mono">{meta.slug}</span>：SKILL.md + {parsed.files.length} 个附加文件
-                </p>
-                <p className="mt-1 break-all font-mono text-fg-3">
-                  {['SKILL.md', ...parsed.files.map((f) => f.path)].join(' · ')}
-                </p>
-              </div>
-              <p className="text-2xs text-fg-3">
-                slug：<span className="font-mono text-fg-2">{meta.slug}</span>（来自 SKILL.md 的
-                <span className="font-mono"> name</span>，导入后不可改；owner / kind 取自 metadata，可在这里调整）
-              </p>
-              <SkillMetaFields draft={meta} onChange={setMeta} errors={metaErrors} showSlug={false} />
-            </>
-          ) : !reading && !dialogError ? (
-            <p className="rounded-lg border border-dashed border-line-strong px-3 py-4 text-center text-2xs text-fg-3">
-              还没有选择 ZIP 文件
-            </p>
-          ) : null}
-        </div>
-      </Dialog>
-    </>
   )
 }
 
@@ -1166,6 +915,51 @@ function SkillPackageActions({
   )
 }
 
+function SkillNewButton({ blocked }: { blocked: string | null }) {
+  const navigate = useNavigate()
+  return (
+    <Button
+      variant="primary"
+      data-testid="skill-create"
+      disabled={Boolean(blocked)}
+      title={blocked ?? '新建 / 导入 Skill'}
+      onClick={() => navigate('/skills/new')}
+    >
+      新建 Skill
+    </Button>
+  )
+}
+
+function SkillEditButton({
+  skill,
+  blocked,
+  testId,
+  label,
+  variant = 'ghost',
+  draftMode = false,
+}: {
+  skill: Skill
+  blocked: string | null
+  testId: string
+  label: string
+  variant?: 'ghost' | 'secondary'
+  draftMode?: boolean
+}) {
+  const navigate = useNavigate()
+  return (
+    <Button
+      size="sm"
+      variant={variant}
+      data-testid={testId}
+      disabled={Boolean(blocked)}
+      title={blocked ?? label}
+      onClick={() => navigate(`/skills/${encodeURIComponent(skill.id)}/edit${draftMode ? '?draft=1' : ''}`)}
+    >
+      {label}
+    </Button>
+  )
+}
+
 const skillAdapter: LibraryWorkbenchAdapter<
   Skill,
   SkillVersion,
@@ -1209,17 +1003,17 @@ const skillAdapter: LibraryWorkbenchAdapter<
     filteredDescription: '换个关键字，或清空状态 / 类型筛选。',
   },
   createLabel: '新建 Skill',
-  renderToolbarActions: ({ reload, openItem, blocked }) => (
-    <SkillZipImportButton
-      blocked={blocked}
-      onImported={(id) => {
-        reload()
-        openItem(id)
-      }}
-    />
-  ),
+  renderToolbarActions: ({ blocked }) => <SkillNewButton blocked={blocked} />,
   rowEditLabel: '编辑',
   rowEditTitle: '改元数据（正文请新增版本）',
+  rowActions: ({ item, blocked }) => (
+    <div className="inline-flex items-center gap-0.5 whitespace-nowrap">
+      <SkillEditButton skill={item} blocked={blocked} testId={`skill-edit-${item.seq}`} label="编辑" />
+      <span className="text-fg-3" aria-hidden>
+        <ChevronRight className="size-4" />
+      </span>
+    </div>
+  ),
   columns: [
     {
       key: 'title',
@@ -1296,33 +1090,6 @@ const skillAdapter: LibraryWorkbenchAdapter<
     return { item: detail.skill, versions: detail.versions }
   },
   getVersion: (id, version) => api.getSkillVersion(id, version),
-  create: (meta, draft) => {
-    const parsed = versionIssues(draft)
-    return api.createSkill({
-      slug: meta.slug.trim(),
-      title: meta.title.trim(),
-      summary: meta.summary.trim(),
-      kind: meta.kind,
-      owner: meta.owner.trim(),
-      runners: splitList(meta.runnersText),
-      runner_version_range: meta.range.trim() || null,
-      tags: splitList(meta.tagsText),
-      content: draft.content,
-      refs: parsed.refs,
-      files: parsed.files,
-      note: draft.note.trim() ? draft.note : null,
-    })
-  },
-  updateMeta: (skill, meta) =>
-    api.updateSkill(skill.id, {
-      title: meta.title.trim(),
-      summary: meta.summary.trim(),
-      kind: meta.kind,
-      owner: meta.owner.trim(),
-      runners: splitList(meta.runnersText),
-      runner_version_range: meta.range.trim(),
-      tags: splitList(meta.tagsText),
-    }),
   createVersion: (skill, draft) => {
     const parsed = versionIssues(draft)
     return api.createSkillVersion(skill.id, {
@@ -1333,15 +1100,6 @@ const skillAdapter: LibraryWorkbenchAdapter<
     })
   },
   publish: (skill, version) => api.publishSkill(skill.id, { version }),
-  updateVersion: (skill, version, draft) => {
-    const parsed = versionIssues(draft)
-    return api.updateSkillVersion(skill.id, version, {
-      content: draft.content,
-      refs: parsed.refs,
-      files: parsed.files,
-      note: draft.note.trim() ? draft.note : null,
-    })
-  },
   discardVersion: (skill, version) => api.discardSkillVersion(skill.id, version),
   close: {
     key: 'deprecate',
@@ -1403,8 +1161,21 @@ const skillAdapter: LibraryWorkbenchAdapter<
       onSelectVersion={ctx.selectVersion}
     />
   ),
-  renderDrawerActions: ({ item, version, versionData, isPublished }) => (
-    <SkillPackageActions skill={item} version={version} versionData={versionData} isPublished={isPublished} />
+  renderDrawerActions: ({ item, version, versionData, isPublished, blocked }) => (
+    <>
+      <SkillEditButton skill={item} blocked={blocked} testId="skill-drawer-edit" label="编辑 Skill" />
+      {version !== null && version === item.latest_version && versionData && !versionData.locked ? (
+        <SkillEditButton
+          skill={item}
+          blocked={blocked}
+          testId="skill-edit-version"
+          label="编辑草稿版本"
+          variant="secondary"
+          draftMode
+        />
+      ) : null}
+      <SkillPackageActions skill={item} version={version} versionData={versionData} isPublished={isPublished} />
+    </>
   ),
   createDialog: {
     title: '新建 Skill',

@@ -15,6 +15,9 @@ const DeployYamlLibraryPage = lazy(() =>
 const SkillLibraryPage = lazy(() =>
   import('@/pages/SkillLibraryPage').then((m) => ({ default: m.SkillLibraryPage })),
 )
+const SkillEditorPage = lazy(() =>
+  import('@/pages/SkillEditorPage').then((m) => ({ default: m.SkillEditorPage })),
+)
 /** 报告页已并入 Task 详情的「结果」页签（D-74：report.json 只是产物之一）；旧链接重定向回详情 */
 const ReportRedirect = lazy(() => import('@/pages/ReportRedirect').then((m) => ({ default: m.ReportRedirect })))
 /** 文件查看弹窗：由 TaskDetailRoute 在 `/file` 后缀时叠加渲染（#176），背景详情页不卸载 */
@@ -93,7 +96,9 @@ export function App() {
             <Route path="submit" element={<SubmitPage />} />
             <Route path="runners" element={<RunnersPage />} />
             <Route path="deploy-yamls" element={<DeployYamlLibraryPage />} />
-            <Route path="skills" element={<SkillLibraryPage />} />
+        <Route path="skills" element={<SkillLibraryPage />} />
+        <Route path="skills/new" element={<SkillEditorPage />} />
+        <Route path="skills/:skillId/edit" element={<SkillEditorPage />} />
             {/* D-73：Tester → Runner 术语更名，旧链接重定向 */}
             <Route path="testers" element={<TestersRedirect />} />
             <Route path="clusters" element={<ClustersPage />} />

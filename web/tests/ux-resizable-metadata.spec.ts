@@ -63,7 +63,9 @@ test('Skill 库：编辑元数据的摘要 / Runner / 标签 / 标题可长高�
   expect(await runners.evaluate((el) => el.tagName)).toBe('TEXTAREA')
   expect(await resizable(runners)).toBe('vertical')
   const runnersBefore = await boxHeight(runners)
-  await runners.fill('genet-deploy, aisbench-acc, aisbench-perf, aisbench-sla, evalscope-acc, agentx, endpoint-probe')
+  await runners.fill(
+    'genet-deploy, aisbench-acc, aisbench-perf, aisbench-sla, evalscope-acc, agentx, endpoint-probe, '.repeat(3).slice(0, -2),
+  )
   await expect.poll(async () => boxHeight(runners)).toBeGreaterThan(runnersBefore)
 
   const tags = page.getByTestId('skill-tags')

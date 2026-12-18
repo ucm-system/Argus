@@ -208,6 +208,8 @@ const onFrame = (e: Envelope) => {
 
 **草稿版本操作（D-99）**：工作台内建「编辑草稿版本」「丢弃草稿版本」两个动作，两库共用一套编辑弹窗（复用 `versionEditDraftFrom` / `renderVersionFields` / `versionIssues`）、二次确认、toast 与版本回退逻辑；adapter 只提供 `updateVersion` / `discardVersion`（调用各自 PUT / DELETE 接口）与文案。只有最新且未发布过的版本（`locked=false`）显示按钮；已发布版本永久不可改 / 不可丢。
 
+**Skill 全页编辑器（D-100）**：Skill 的新建 / 导入 / 编辑不走 modal，改为 `/skills/new` 与 `/skills/:skillId/edit` 全页（`SkillEditorPage`）；顶部拖拽 / 选择 ZIP 或文件夹读包，复用 `SkillMetaFields` / `SkillVersionFields` 字段与校验。编辑最新未发布草稿原地保存；最新已发布（locked）时只改元数据不新增版本，内容有改动则追加新未发布草稿版本。保存后 `?open=<id>&version=<v>` 回抽屉并选中该版本；YAML 库仍使用工作台弹窗。
+
 ### 4 关键交互实现
 
 #### 4.1 提交页
