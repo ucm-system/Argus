@@ -2,6 +2,14 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.0.23（2026-12-17）
+
+- 新增排队完成后的服务就绪等待上限（issue #394）：任务级队列项（`GET /api/open/queue/services`）实际观测到 `running` / `completed` 时记录 `deploy-state.queue_done_at`（RFC3339 UTC，只写一次、单调保留；接口临时 5xx/超时/item 消失或旧布局都不重置）。超过 `AG_DEPLOY_POST_QUEUE_TIMEOUT`（秒，缺省 3600=1 小时；`0`/`off` 关闭）仍未就绪时提前结束部署等待：`phase=blocked`、`DEPLOY_BLOCKED`、`reason_code=post_queue_not_ready`、退出码 1，message 说明“排队已完成后的就绪等待超时”，保留发布/端点状态、Pod 进度与重启次数、Genet 提示与下一步建议；按 1/6（10 分钟）、1/2（30 分钟）、11/12（55 分钟）比例做渐进告警（小阈值测试同样生效）。
+- 计时只在确认排完队后开始：一直 `queued`/`blocked`、旧 Genet 无 `/api/open/queue/services`（404）、任务项缺失或持续不可用时都不启动该上限，不误杀仍在排队的部署；总窗口 `AG_DEPLOY_TIMEOUT` 先耗尽时仍按原有 `deploy_timeout` 收口。服务 ready 后 `genet-deploy` 立即成功退出，本计时随之结束，后续 precheck/test/clean 不受影响。
+- `deploy-state.json` 增加可选字段 `queue_done_at`；server `deploystate.Parse` / `Project` 与 `validate_deploystate.py` 同步校验并透传（旧快照缺省兼容）。
+- 测试：stub Genet 新增 `--queue-services-fail-after`、`--queue-services-empty-after`、`--pod-restarts`；新增 S47–S54 覆盖 queued 超阈值不触发、running 后超阈值收口、接口 500/item 消失保留锚点、旧 Genet/无 item 不启动、阈值内成功、0/off 关闭、总窗口优先。
+- 内容发生变化，`version` 与 `image` tag 同步从 1.0.22 升到 1.0.23；新镜像需由下一次 Runner 发布流水线构建（本次未发布）。
+
 ## 1.0.22（2026-12-16）
 
 - 修复 Genet 403 一律报成 `genet_auth_failed`/“检查 API Key”的问题（issue #377）：现在只有 401 以及响应体明确指向 API Key/令牌/凭据的 403 才算认证失败（`genet_auth_failed`，退出码 2，下一步检查 API Key）。

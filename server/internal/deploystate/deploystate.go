@@ -175,6 +175,9 @@ type DeployState struct {
 	Pods []PodRef `json:"pods,omitempty"`
 	// Queue 是队列观测：全局水位 + 可选任务级队列状态（见 QueueWatermark）。
 	Queue *QueueWatermark `json:"queue,omitempty"`
+	// QueueDoneAt 是 issue #394 的排队完成锚点：runner 实际观测到任务级队列项
+	// queueStatus=running/completed 的时刻（RFC3339 UTC，可选，旧 runner 不写）。
+	QueueDoneAt string `json:"queue_done_at,omitempty"`
 	// Exports 是 ready 时 service-deploy 导出的四件套副本
 	// （AG_SERVED_URL / AG_SERVED_MODEL_NAME / AG_MODEL_PATH / AG_DEPLOY_REF，§9.3 第 5 步）。
 	// 注意：真正注入下游的通道是 exports.env 收割（D-71），这里只是状态副本。
@@ -332,6 +335,11 @@ func (s *DeployState) validate() error {
 	}
 	if strings.ContainsAny(s.ServedModelName, "\n\r") {
 		return fmt.Errorf("deploystate: served_model_name contains a newline")
+	}
+	if s.QueueDoneAt != "" {
+		if _, err := time.Parse(time.RFC3339, s.QueueDoneAt); err != nil {
+			return fmt.Errorf("deploystate: queue_done_at %q is not RFC3339 (want UTC like 2026-12-17T12:00:00Z)", s.QueueDoneAt)
+		}
 	}
 	if f := s.Failure; f != nil {
 		if strings.ContainsAny(f.ReasonCode, "\n\r") {

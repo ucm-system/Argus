@@ -43,6 +43,7 @@ func (s *DeployState) Project(deployStateRef string) domain.DeployDoc {
 		ServedModelName: s.ServedModelName,
 		ModelPath:       s.ModelPath,
 		EndpointStatus:  s.EndpointStatus,
+		QueueDoneAt:     s.QueueDoneAt,
 	}
 	if deployStateRef != "" {
 		doc.DeployStateRef = deployStateRef

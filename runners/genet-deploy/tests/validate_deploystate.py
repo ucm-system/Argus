@@ -152,6 +152,11 @@ def main():
         v = doc.get(k)
         if v is not None and ("\n" in str(v) or "\r" in str(v)):
             fail(f"{k} contains a newline")
+    # issue #394：排队完成后的就绪等待锚点（可选，RFC3339）
+    qda = doc.get("queue_done_at")
+    if qda is not None:
+        if not isinstance(qda, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", qda):
+            fail(f"queue_done_at {qda!r} is not RFC3339")
 
     print(f"OK: deploy-state.json passes deploystate.Parse-equivalent validation "
           f"(phase={phase}, release_name={rel or '-'}, waited={waited}s, "

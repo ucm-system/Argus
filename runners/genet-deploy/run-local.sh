@@ -26,7 +26,7 @@
 # 也可以用 PARAMS_FILE=<路径> 指别的文件。产物默认写到 ./.local/out（AG_OUTPUT_DIR 可覆盖）。
 #
 # 环境变量：IMAGE / AG_OUTPUT_DIR / AG_GENET_BASE_URL / GENET_API_KEY /
-#           AG_DEPLOY_TIMEOUT / AG_DEPLOY_POLL_* / AG_TASK_ID / AG_ATTEMPT
+#           AG_DEPLOY_TIMEOUT / AG_DEPLOY_POST_QUEUE_TIMEOUT / AG_DEPLOY_POLL_* / AG_TASK_ID / AG_ATTEMPT
 #
 # ⚠ 凭据只经环境变量注入容器，本脚本不落盘、不回显 GENET_API_KEY（§12.4）。
 # =============================================================================
@@ -63,7 +63,7 @@ ENVARGS=(-e "AG_TASK_ID=${AG_TASK_ID:-local}" \
          -e "AG_OUTPUT_DIR=/workspace/output" \
          -e "AG_GENET_BASE_URL=${AG_GENET_BASE_URL}" \
          -e "GENET_API_KEY=${GENET_API_KEY}")
-for v in AG_DEPLOY_TIMEOUT AG_DEPLOY_POLL_FAST_INTERVAL AG_DEPLOY_POLL_FAST_WINDOW \
+for v in AG_DEPLOY_TIMEOUT AG_DEPLOY_POST_QUEUE_TIMEOUT AG_DEPLOY_POLL_FAST_INTERVAL AG_DEPLOY_POLL_FAST_WINDOW \
          AG_DEPLOY_POLL_SLOW_INTERVAL AG_DEPLOY_POLL_NOTFOUND_GRACE; do
   [ -n "${!v:-}" ] && ENVARGS+=(-e "${v}=${!v}")
 done

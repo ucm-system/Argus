@@ -41,6 +41,8 @@ type DeployDoc struct {
 
 	// ---- 队列观测：全局水位 + 任务级队列状态（旧平台/旧 runner 可能只有水位）----
 	Queue *DeployQueue `json:"queue,omitempty"`
+	// QueueDoneAt 是实际观测到任务级队列 running/completed 的时刻（RFC3339 UTC，issue #394，可选）。
+	QueueDoneAt string `json:"queue_done_at,omitempty"`
 
 	// ---- Endpoint（deploy exports 收割后回填，§4.3）----
 	Endpoint *Endpoint `json:"endpoint,omitempty"`

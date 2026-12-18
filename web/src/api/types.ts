@@ -251,6 +251,8 @@ export interface Deploy {
   /** 服务 Pod 的 label selector（collector 按 Pod 落盘日志的依据） */
   label_selector?: string | null
   queue?: DeployQueue | null
+  /** 观测到任务级队列 running/completed 的时刻（RFC3339 UTC；issue #394，可选） */
+  queue_done_at?: string | null
   endpoint?: Endpoint | null
   queued_at?: Timestamp | null
   ready_at?: Timestamp | null
