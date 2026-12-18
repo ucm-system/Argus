@@ -635,7 +635,7 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/images?keyword=&limit=` | 仓库树（`namespace` 目录 + `image` 仓库；标签不在树里）。关键字是**客户端**子串过滤（大小写不敏感，匹配仓库名与描述），`limit` 缺省 200 / 上限 1000（超限或非正整数 → 400）。仓库名命中 `AG_HARBOR_EXCLUDE_REPOSITORIES`（逗号分隔 glob，默认 `*/cache`）时从树里隐藏、且不占 `limit` 名额，隐藏数量见 `excluded_count`（#299：构建缓存仓库的 tag 是 sha256，不是可拉取版本）。一个仓库名同时是其他仓库前缀时，节点保持 `type=image` 且带 `children`（`is_leaf=false`），仍可选择。`truncated:true` = 命中 limit 或扫描页数上限仍有更多结果，提示收窄关键字。按 `(keyword, limit)` 缓存 `AG_HARBOR_CACHE_TTL`（默认 5m）+ 单飞 |
-| `GET` | `/images/tags?image=&page=` | 某个镜像（`project/repository`）某一页的标签名（去重）。`image` 必填且必须是合法的 `project/repository` 仓库名（缺或语法非法 → 400 `VALIDATION_ERROR`，`detail.field=image`；不含 registry host/tag/digest），`page` 从 1 开始（非法 → 400）。项目不存在、仓库不存在 → 200 + `available:false, reason:not_found`（`message` 指明具体对象，不误报为凭据问题）；Harbor 对非管理员不区分「项目不存在」与「项目无权访问」，此时 `message` 同时说明两种可能，仍归 `not_found`。账号无权限读取（可确认项目存在）→ `auth_failed` 且文案指向项目授权。`next_page` 缺省 = 没有下一页。按 `(image, page)` 缓存同一 TTL + 单飞。多级仓库名的 `/` 在 Harbor 路径里编码两次（`%252F`），否则 Harbor 路由会 404。artifacts 返回空页时再探测仓库元数据，确认仓库存在才返回 `available:true` + 空标签，不把缺失仓库当成可用空仓库 |
+| `GET` | `/images/tags?image=&page=` | 某个镜像（`project/repository`）某一页的标签名（去重）。`image` 必填且必须是合法的 `project/repository` 仓库名（缺或语法非法 → 400 `VALIDATION_ERROR`，`detail.field=image`；不含 registry host/tag/digest），`page` 从 1 开始（非法 → 400）。项目不存在、仓库不存在 → 200 + `available:false, reason:not_found`（`message` 指明具体对象，不误报为凭据问题）；Harbor 对非管理员不区分「项目不存在」与「项目无权访问」，此时 `message` 同时说明两种可能，仍归 `not_found`。账号无权限读取（可确认项目存在且仓库元数据 200 确认存在）→ `auth_failed` 且文案指向项目授权；项目可见但 artifacts 与仓库元数据都被掩码为 401/403（无法区分仓库不存在/无仓库读权限）→ `not_found` 且文案说明两种可能，不报凭据问题。`next_page` 缺省 = 没有下一页。按 `(image, page)` 缓存同一 TTL + 单飞。多级仓库名的 `/` 在 Harbor 路径里编码两次（`%252F`），否则 Harbor 路由会 404。artifacts 返回空页时再探测仓库元数据，确认仓库存在才返回 `available:true` + 空标签，不把缺失仓库或无法读取元数据的仓库当成可用空仓库 |
 
 失败**不缓存**（下次请求重打 Harbor）。上游路径：仓库列表 `GET {harbor}/api/v2.0/repositories`
 （分页），全局接口不可用且给了关键字时回退 `GET {harbor}/api/v2.0/search?q=`；标签走
@@ -643,8 +643,10 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 标签失败为 401/403/404 时按需探测 `GET {harbor}/api/v2.0/projects/{project}` 与
 `GET {harbor}/api/v2.0/projects?name={project}`（当前凭据可见的项目，精确名称过滤）来区分
 项目不存在 / 项目存在但无权限；artifacts 返回空页时探测
-`GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}` 确认仓库存在。探测本身失败则
-保留原始错误分类，不凭失败的探测编造结论。
+`GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}` 确认仓库存在。对已确认存在的项目，
+artifacts 的 401/403 还会用同一元数据探测区分：200 = 仓库存在（按原认证/授权错误），404 = 仓库不存在，
+401/403 = Harbor RBAC 掩码（`not_found` 的不确定文案，不报凭据问题）。探测本身其它失败则保留原始错误分类，
+不凭失败的探测编造结论；`requireRepository` 已拿到的元数据结果会复用，不重复请求。
 Harbor 未配置（`AG_HARBOR_URL` 为空）时两个端点都直接回 `available:false`，不做任何外呼。
 
 ---

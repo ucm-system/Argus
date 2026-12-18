@@ -169,6 +169,8 @@ func classifyImageError(err error) (reason, message string) {
 		return "not_found", "镜像项目不存在或当前账号无权访问（请确认 project 名称与账号的项目授权）"
 	case errors.Is(err, imagereg.ErrRepositoryNotFound):
 		return "not_found", "镜像仓库不存在（请确认 image 的 project/repository 名称）"
+	case errors.Is(err, imagereg.ErrRepositoryNotAccessible):
+		return "not_found", "镜像仓库不存在或当前账号无权访问（请确认 project/repository 名称与账号的项目授权）"
 	case errors.Is(err, imagereg.ErrNotFound):
 		return "not_found", "镜像项目或仓库不存在（请确认 image 的 project/repository 名称）"
 	case errors.Is(err, imagereg.ErrForbidden):
