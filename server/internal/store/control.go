@@ -336,6 +336,13 @@ func (s *Store) FinishRunnerRun(ctx context.Context, in RunnerFinish) (*RunnerFi
 	if err != nil {
 		return nil, err
 	}
+	// Runner 终态已提交：提交后异步增量索引该 Runner 的产物（#390，事务内禁止文件 IO）。
+	if out.RunnerApplied.To != "" && !out.RunnerApplied.Noop {
+		s.fireRunnerFinished(in.Key.TaskID, in.Key.AttemptNo, in.Key.Seq)
+	}
+	for _, k := range out.Skipped {
+		s.fireRunnerFinished(k.TaskID, k.AttemptNo, k.Seq)
+	}
 	// Task 终态已提交：触发报告生成等外部动作（事务内禁止文件 IO）。
 	if out.TaskTerminal {
 		s.fireTaskFinished(in.Key.TaskID)
@@ -617,6 +624,9 @@ func (s *Store) SkipRunnerRun(ctx context.Context, k domain.RunnerKey, actor str
 	})
 	if err != nil {
 		return nil, err
+	}
+	if out.Applied {
+		s.fireRunnerFinished(k.TaskID, k.AttemptNo, k.Seq)
 	}
 	if out.TaskTerminal {
 		s.fireTaskFinished(k.TaskID)

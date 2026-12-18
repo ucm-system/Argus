@@ -49,6 +49,8 @@ type Store struct {
 	clusterName string
 	// taskFinishedHook 在 Task 落终态**提交之后**异步触发（报告生成；事务内不做文件 IO）。
 	taskFinishedHook func(ctx context.Context, taskID string)
+	// runnerFinishedHook 在 Runner 落终态**提交之后**异步触发（增量产物索引；事务内不做文件 IO）。
+	runnerFinishedHook func(ctx context.Context, taskID string, attemptNo, seq int)
 	// clock 是业务时间来源（05 §6.5）：写库时间戳、超窗判定都走它，默认 SystemClock。
 	clock domain.Clock
 }
@@ -148,6 +150,24 @@ func (s *Store) fireTaskFinished(taskID string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		h(ctx, taskID)
+	}()
+}
+
+// SetRunnerFinishedHook 注册 Runner 终态回调（增量产物索引等外部动作，提交后异步执行）。
+func (s *Store) SetRunnerFinishedHook(h func(ctx context.Context, taskID string, attemptNo, seq int)) {
+	s.runnerFinishedHook = h
+}
+
+// fireRunnerFinished 在事务提交后异步触发 Runner 终态回调；事务内禁止外部 IO（C-2.5）。
+func (s *Store) fireRunnerFinished(taskID string, attemptNo, seq int) {
+	h := s.runnerFinishedHook
+	if h == nil || taskID == "" || attemptNo <= 0 || seq <= 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		h(ctx, taskID, attemptNo, seq)
 	}()
 }
 

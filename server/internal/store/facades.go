@@ -343,6 +343,10 @@ func (m *RunnerMachine) apply(ctx context.Context, k domain.RunnerKey, tr domain
 		return domain.Applied{}, err
 	}
 	afterCommit(m.notifier, applied, k.TaskID)
+	// Runner 落终态：提交后异步触发增量产物索引等外部动作（#390）。
+	if !applied.Noop && applied.To != "" && domain.RunnerStatus(applied.To).IsTerminal() {
+		m.s.fireRunnerFinished(k.TaskID, k.AttemptNo, k.Seq)
+	}
 	return applied, nil
 }
 

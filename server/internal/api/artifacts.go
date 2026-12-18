@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path"
@@ -12,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/ucm-system/testplane/server/internal/domain"
+	"github.com/ucm-system/testplane/server/internal/report"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
 
@@ -102,16 +104,23 @@ func producedResults(dir string) []string {
 // serveRunnerArtifacts 返回该 runner 的产物清单（索引表 + exports 落档）。
 func (s *Server) serveRunnerArtifacts(w http.ResponseWriter, r *http.Request, rr *store.RunnerRun) {
 	ctx := r.Context()
+	s.refreshTerminalRunnerArtifacts(ctx, rr)
 	rows, err := s.st.Artifacts.ListByRunner(ctx, nil, rr.TaskID, rr.AttemptNo, rr.Seq)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	out := groupArtifacts(rows)
-	// exports 落档不进索引表：直接从盘上列（attempts/<n>/exports/<seq>.exports.env）。
+	// 增量索引会把 exports 落档纳入 artifacts 行；这里保留「索引为空时从盘上补列」
+	// 的兜底，但必须按 path 去重，否则同一 exports 产物会在 items / by_kind /
+	// total_size_bytes 中重复计数（#390 评审）。
+	seen := make(map[string]bool, len(out.Items))
+	for _, item := range out.Items {
+		seen[item.Path] = true
+	}
 	if rr.ExportsRef != nil && *rr.ExportsRef != "" && s.cfg.StorageRoot != "" {
 		full := filepath.Join(s.cfg.StorageRoot, rr.TaskID, filepath.FromSlash(*rr.ExportsRef))
-		if st, serr := os.Stat(full); serr == nil && !st.IsDir() {
+		if st, serr := os.Stat(full); !seen[*rr.ExportsRef] && serr == nil && !st.IsDir() {
 			dto := artifactDTO{Path: *rr.ExportsRef, Kind: "export", SizeBytes: st.Size(),
 				AttemptNo: &rr.AttemptNo, RunnerSeq: &rr.Seq}
 			out.Items = append(out.Items, dto)
@@ -119,6 +128,10 @@ func (s *Server) serveRunnerArtifacts(w http.ResponseWriter, r *http.Request, rr
 			out.TotalSizeBytes += dto.SizeBytes
 		}
 	}
+	writeSortedArtifacts(w, out)
+}
+
+func writeSortedArtifacts(w http.ResponseWriter, out artifactListDTO) {
 	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Path < out.Items[j].Path })
 	writeJSON(w, http.StatusOK, out)
 }
@@ -131,9 +144,21 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "非法 task id", nil, false)
 		return
 	}
-	if _, err := s.st.Tasks.Get(ctx, nil, taskID); err != nil {
+	task, err := s.st.Tasks.Get(ctx, nil, taskID)
+	if err != nil {
 		s.failErr(w, r, err)
 		return
+	}
+	// Task 尚未终态时，先把已终态 Runner 的产物从磁盘补进索引，Task 级清单也能随
+	// Runner 完成而及时更新，而不是等整条 Task 结束才出现（#390）。
+	if !domain.TaskStatus(task.Status).IsTerminal() && s.cfg.StorageRoot != "" {
+		if runs, rerr := s.st.RunnerRuns.ListByAttempt(ctx, nil, taskID, task.CurrentAttempt); rerr == nil {
+			for i := range runs {
+				s.refreshTerminalRunnerArtifacts(ctx, &runs[i])
+			}
+		} else {
+			s.logger.Warn("artifacts: 读取执行记录失败（跳过索引补全）", "err", rerr, "task_id", taskID)
+		}
 	}
 	rows, err := s.st.Artifacts.ListByTask(ctx, nil, taskID)
 	if err != nil {
@@ -141,6 +166,10 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := groupArtifacts(rows)
+	seen := make(map[string]bool, len(out.Items))
+	for _, item := range out.Items {
+		seen[item.Path] = true
+	}
 	// exports 落档（attempts/<n>/exports/*.exports.env）从盘上列（D-70：索引可重建）。
 	if s.cfg.StorageRoot != "" {
 		if entries, rerr := os.ReadDir(filepath.Join(s.cfg.StorageRoot, taskID, "attempts")); rerr == nil {
@@ -166,6 +195,12 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					rel := "attempts/" + e.Name() + "/exports/" + f.Name()
+					// 旧布局（attempt>=2）的 exports 已由增量/全量索引写入 artifacts 行；
+					// 盘上补列仅兜底索引缺失的行，必须按 path 去重（#390 二轮评审）。
+					if seen[rel] {
+						continue
+					}
+					seen[rel] = true
 					noCopy := no
 					seq := seqOfExportFile(f.Name())
 					dto := artifactDTO{Path: rel, Kind: "export", SizeBytes: st.Size(),
@@ -176,10 +211,6 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-	}
-	seen := make(map[string]bool, len(out.Items))
-	for _, item := range out.Items {
-		seen[item.Path] = true
 	}
 	// 新布局：exports/<可读执行名>.exports.env；同一路径不因归属投影重复出现。
 	if files, rerr := os.ReadDir(filepath.Join(s.cfg.StorageRoot, taskID, "exports")); rerr == nil {
@@ -195,6 +226,7 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 			if seen[rel] {
 				continue
 			}
+			seen[rel] = true
 			dto := artifactDTO{Path: rel, Kind: "export", SizeBytes: st.Size()}
 			out.Items = append(out.Items, dto)
 			out.ByKind[dto.Kind] = append(out.ByKind[dto.Kind], dto)
@@ -203,6 +235,24 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Path < out.Items[j].Path })
 	writeJSON(w, http.StatusOK, out)
+}
+
+// refreshTerminalRunnerArtifacts 在读取产物清单前，对已终态 Runner 从磁盘增量补全索引（#390）。
+// 与 /result 直接读盘一致：result.json / 日志 / raw 一旦落盘即可见，不依赖 Task 终态报告重建；
+// 晚到的异步日志采集、进程重启错过的回调也能在下一次查询时补上。增量索引幂等且只写本
+// Runner 的行；失败不阻塞读取，照常返回索引里已有的行。
+func (s *Server) refreshTerminalRunnerArtifacts(ctx context.Context, rr *store.RunnerRun) {
+	if s.cfg == nil || s.cfg.StorageRoot == "" || rr == nil {
+		return
+	}
+	if !domain.RunnerStatus(rr.Status).IsTerminal() {
+		return
+	}
+	w := &report.Writer{Store: s.st, Root: s.cfg.StorageRoot, Logger: s.logger}
+	if err := w.IndexRunnerArtifacts(ctx, rr.TaskID, rr.AttemptNo, rr.Seq); err != nil {
+		s.logger.Warn("artifacts: 终态 Runner 索引补全失败（继续返回已有索引）",
+			"err", err, "task_id", rr.TaskID, "attempt_no", rr.AttemptNo, "seq", rr.Seq)
+	}
 }
 
 // seqOfExportFile 从 `<seq>.exports.env` 提取 seq（非该命名返回 nil）。
