@@ -39,12 +39,13 @@ import (
 
 const (
 	// 审计动作（03 §4.6.1）与对象类型。
-	actionSkillCreated      = "skill_created"
-	actionSkillUpdated      = "skill_updated"
-	actionSkillVersionAdded = "skill_version_added"
-	actionSkillPublished    = "skill_published"
-	actionSkillDeprecated   = "skill_deprecated"
-	objectTypeSkill         = "skill"
+	actionSkillCreated        = "skill_created"
+	actionSkillUpdated        = "skill_updated"
+	actionSkillVersionAdded   = "skill_version_added"
+	actionSkillVersionUpdated = "skill_version_updated"
+	actionSkillPublished      = "skill_published"
+	actionSkillDeprecated     = "skill_deprecated"
+	objectTypeSkill           = "skill"
 
 	skillTitleMaxLen     = 200
 	skillSummaryMaxLen   = 500
@@ -106,6 +107,7 @@ type skillVersionDTO struct {
 	Files     []skillFileDTO   `json:"files"`
 	SHA256    string           `json:"sha256"`
 	SizeBytes int              `json:"size_bytes"`
+	Locked    bool             `json:"locked"`
 	CreatedBy string           `json:"created_by"`
 	CreatedAt time.Time        `json:"created_at"`
 	// Content 只在单版本端点（GET .../versions/{version}）、已发布面详情与写入响应里出现；
@@ -179,7 +181,7 @@ func toSkillVersionDTO(v *store.SkillVersion, withContent, withFileContent bool)
 	dto := skillVersionDTO{
 		SkillID: v.SkillID, Version: v.Version, Note: v.Note, Refs: refs,
 		Files:  files,
-		SHA256: v.SHA256, SizeBytes: v.SizeBytes, CreatedBy: v.CreatedBy, CreatedAt: v.CreatedAt,
+		SHA256: v.SHA256, SizeBytes: v.SizeBytes, Locked: v.Locked, CreatedBy: v.CreatedBy, CreatedAt: v.CreatedAt,
 	}
 	if withContent {
 		content := v.Content
@@ -1401,6 +1403,109 @@ func (s *Server) handleCreateSkillVersion(w http.ResponseWriter, r *http.Request
 	}
 	s.logger.Info("skill version appended", "id", id, "version", version.Version, "sha256", version.SHA256)
 	writeJSON(w, http.StatusCreated, toSkillVersionDTO(version, true, true))
+}
+
+// handleUpdateSkillVersion 是 PUT /api/v1/skills/{skill_id}/versions/{version}（operator+，200）：
+// 原地替换**最新且从未发布过**的草稿版本（D-97）。请求体与追加版本相同（content / files / refs / note）；
+// 不改变版本号、latest_version 与 published_version。已发布过的版本永久 locked（409 CONFLICT，
+// detail.reason=VERSION_LOCKED），非最新版本不可改（detail.reason=NOT_LATEST）；只能追加新版本。
+func (s *Server) handleUpdateSkillVersion(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		s.rejectValidation(w, r, actionSkillVersionUpdated, objectTypeSkill, "",
+			"路径里的 skill_id 非法", map[string]any{"param": "skill_id"})
+		return
+	}
+	versionNo, ok := parseSkillVersionPath(r, "version")
+	if !ok {
+		s.rejectValidation(w, r, actionSkillVersionUpdated, objectTypeSkill, id,
+			"路径里的 version 必须是 ≥1 的整数", map[string]any{"param": "version"})
+		return
+	}
+	var req skillVersionCreateRequest
+	if !s.decodeAdminJSON(w, r, &req) {
+		return
+	}
+	cur, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionSkillVersionUpdated, objectTypeSkill, id,
+				http.StatusNotFound, domain.CodeNotFound, "Skill 不存在",
+				map[string]any{"skill_id": id}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	existing, err := s.st.Skills.GetVersion(ctx, nil, id, versionNo)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionSkillVersionUpdated, objectTypeSkill, id,
+				http.StatusNotFound, domain.CodeNotFound, "Skill 版本不存在",
+				map[string]any{"skill_id": id, "version": versionNo}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if versionNo != cur.LatestVersion || existing.Locked {
+		reason := "NOT_LATEST"
+		msg := "只能修改最新版本；要改历史版本请追加新版本"
+		if existing.Locked {
+			reason = "VERSION_LOCKED"
+			msg = "已发布过的版本不可修改；请追加新版本"
+		}
+		s.rejectWrite(w, r, actionSkillVersionUpdated, objectTypeSkill, id,
+			http.StatusConflict, domain.CodeConflict, msg,
+			map[string]any{
+				"skill_id": id, "version": versionNo, "latest_version": cur.LatestVersion,
+				"locked": existing.Locked, "reason": reason,
+			}, false)
+		return
+	}
+
+	refs, issues := validateSkillRefs(req.Refs)
+	files, fileIssues := validateSkillFiles(req.Files)
+	issues = append(validateSkillContent(req.Content), issues...)
+	issues = append(issues, fileIssues...)
+	issues = append(issues, validateSkillNote(req.Note)...)
+	content := req.Content
+	if len(issues) == 0 {
+		normalized, mdIssues := normalizeSkillMarkdown(req.Content, cur.Slug, cur.Summary, cur.Owner, cur.Kind)
+		if len(mdIssues) > 0 {
+			issues = append(issues, mdIssues...)
+		} else {
+			content = normalized
+			issues = append(issues, skillPackageSizeIssues(content, files)...)
+		}
+	}
+	if len(issues) > 0 {
+		s.rejectValidation(w, r, actionSkillVersionUpdated, objectTypeSkill, id,
+			"Skill 版本校验失败", map[string]any{"issues": issues})
+		return
+	}
+	existing.Content = content
+	existing.Files = files
+	existing.Refs = refs
+	existing.Note = req.Note
+	err = s.st.InTx(ctx, func(tx pgx.Tx) error {
+		if err := s.st.Skills.UpdateDraftVersion(ctx, tx, existing, Actor(ctx)); err != nil {
+			return err
+		}
+		if err := s.st.AppendAuditTx(ctx, tx, s.auditEntry(r, actionSkillVersionUpdated, objectTypeSkill, id,
+			map[string]any{"version": existing.Version, "sha256": existing.SHA256,
+				"size_bytes": len(content), "file_count": len(files)})); err != nil {
+			return fmt.Errorf("api: 审计写入失败，业务变更已回滚: %w: %w", domain.ErrTx, err)
+		}
+		return nil
+	})
+	if err != nil {
+		s.failSkillWrite(w, r, actionSkillVersionUpdated, id, err)
+		return
+	}
+	s.logger.Info("skill draft version updated", "id", id, "version", existing.Version, "sha256", existing.SHA256)
+	writeJSON(w, http.StatusOK, toSkillVersionDTO(existing, true, true))
 }
 
 // handlePublishSkill 是 POST /api/v1/skills/{skill_id}/publish（operator+，200）：

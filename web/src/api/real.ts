@@ -517,6 +517,13 @@ export const realApi: Api = {
     return request<SkillVersion>(`/skills/${encodeURIComponent(skillId)}/versions/${version}`)
   },
 
+  updateSkillVersion(skillId: string, version: number, body: SkillVersionCreateRequest): Promise<SkillVersion> {
+    return request<SkillVersion>(`/skills/${encodeURIComponent(skillId)}/versions/${version}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    })
+  },
+
   getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent> {
     return request<SkillFileContent>(
       `/skills/${encodeURIComponent(skillId)}/versions/${version}/files${qs({ path })}`,

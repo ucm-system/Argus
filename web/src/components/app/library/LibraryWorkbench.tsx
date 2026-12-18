@@ -189,6 +189,7 @@ export interface LibraryWorkbenchAdapter<
     versionData: TVersion | null
     isPublished: boolean
     blocked: string | null
+    reload: () => void
   }) => ReactNode
   renderDrawerFooter?: (ctx: {
     item: TItem
@@ -571,6 +572,7 @@ export function LibraryWorkbench<
           setPublishTarget({ item, version })
         }}
         onRequestClose={openClose}
+        onReload={reload}
       />
 
       {/* 新建：元数据 + 首版内容（带首版版本） */}
@@ -758,6 +760,7 @@ function LibraryDrawer<
   onAppend,
   onPublish,
   onRequestClose,
+  onReload,
 }: {
   entryId: string | null
   refreshKey: number
@@ -768,6 +771,7 @@ function LibraryDrawer<
   onAppend: (item: TItem, base: TVersion | null) => void
   onPublish: (item: TItem, version: number) => void
   onRequestClose: (item: TItem) => void
+  onReload: () => void
 }) {
   const prefix = adapter.testIdPrefix
   const detail = useAsync(
@@ -778,7 +782,6 @@ function LibraryDrawer<
   const [versionData, setVersionData] = useState<TVersion | null>(null)
   const [versionError, setVersionError] = useState<ApiErrorBody | null>(null)
   const [loadingVersion, setLoadingVersion] = useState(false)
-  const requested = useRef<number | null>(null)
   const requestSeq = useRef(0)
 
   const versions = detail.data?.versions ?? []
@@ -793,8 +796,6 @@ function LibraryDrawer<
 
   useEffect(() => {
     if (!entryId || version === null || !item) return
-    if (requested.current === version) return
-    requested.current = version
     setVersionData(null)
     setLoadingVersion(true)
     setVersionError(null)
@@ -812,7 +813,7 @@ function LibraryDrawer<
       })
     // adapter 为模块级常量；只随条目 / 版本 / 条目 id 变化重取
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entryId, version, item])
+  }, [entryId, version, item, refreshKey])
 
   const current = versionData && versionData.version === version ? versionData : null
   const currentMeta = versions.find((v) => v.version === version) ?? null
@@ -901,6 +902,7 @@ function LibraryDrawer<
               versionData: current,
               isPublished,
               blocked,
+              reload: onReload,
             })}
           </div>
 

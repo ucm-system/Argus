@@ -114,9 +114,9 @@ tags:
       Skill 库（D-91；D-93 起按 Agent Skills 规范）：**建议性、可版本化**的操作知识包——根文件 `SKILL.md`
       （YAML frontmatter 的 `name` 必须等于 slug、`description` 必填 ≤1024 字符；后接 Markdown 正文）
       + 可选附加文本文件（`scripts/` 可执行脚本、`references/` 引用文档、`assets/` 模板/数据）。
-      版本追加式不可变；Agent 按 progressive disclosure 读取：先元数据，再 SKILL.md，再按需 `files?path=` 取单个文件。
+      已发布过的版本永久不可变（`locked=true`）；最新且未发布过的草稿版本可原地修改（D-97）。Agent 按 progressive disclosure 读取：先元数据，再 SKILL.md，再按需 `files?path=` 取单个文件。
       Skill 不是运行时配置，也不替代 `runner.yaml` / OpenAPI / 提交校验 / 后端逻辑里的强制约束。
-      读 viewer+、写 operator+；版本追加式不可变；生命周期 draft → published → deprecated，无物理删除。
+      读 viewer+、写 operator+；发布过的版本永久不可变，最新未发布草稿可原地修改（D-97）；生命周期 draft → published → deprecated，无物理删除。
       `GET /skills*` 是管理面（可读全部状态）；`GET /skills/published*` 是 Agent 只读面，
       **只返回 status=published 的 `published_version`**——草稿、已废弃、未发布的新版本一律不可见。
   - name: images
@@ -3027,6 +3027,88 @@ paths:
   # ======================================================================
   # Skill 库（D-91；views/07 §5.10）
   # ======================================================================
+  /api/v1/skills/import:
+    post:
+      operationId: importSkillZip
+      summary: 从标准 Agent Skills ZIP 包导入 Skill（operator+，201，D-98）
+      description: |
+        一次 multipart 请求完成「上传 ZIP → 解析 SKILL.md 与全部附加文件 → 创建 Skill 草稿（v1）」。
+        ZIP 结构同 `package.zip`：根目录 `SKILL.md`（也支持 GitHub 常见的单层包装目录 `foo/SKILL.md`）
+        + `scripts/` / `references/` / `assets/` 等 UTF-8 文本文件；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；
+        普通 ZIP（store / deflate；不支持加密 / 分卷 / ZIP64 / 二进制附件）；≤50 个附加文件、单文件 ≤200 KiB、整包 ≤512 KiB。
+
+        `slug` 取自 `SKILL.md` frontmatter 的 `name`（必须合法且等于包内目录名，导入后不可改）；`summary`
+        默认取 `description`（超过平台 500 字节时按 UTF-8 边界截断）；`kind` / `owner` 默认取
+        `metadata.argus_kind` / `metadata.argus_owner`，缺失时回退 `runner` / 当前操作人；`title` 默认取 slug。
+        可用同名表单字段覆盖：`title`、`summary`、`kind`、`owner`、`runners`（逗号或空格分隔）、
+        `runner_version_range`、`tags`（逗号或空格分隔）、`note`。不自动发布；校验失败 → 400
+        `VALIDATION_ERROR`（ZIP 结构问题 `issues[].path = file`；frontmatter 问题 `content.name` 等；
+        元数据 / 文件同 `POST /skills`）。slug 已存在 → 409 `CONFLICT`；写审计 `skill_created`
+        （`source=zip_import`）。成功返回与 `POST /skills` 同形的 `Skill`（draft）。
+      tags: [skills]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              additionalProperties: false
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: 标准 Agent Skills ZIP 包（≤1 MiB 请求体；解压后整包 ≤512 KiB）
+                title:
+                  type: string
+                  description: 可选；覆盖默认标题（默认 = slug）
+                summary:
+                  type: string
+                  description: 可选；覆盖默认摘要（默认 = description，最多 500 字节）
+                kind:
+                  type: string
+                  enum: [runner, deploy, test-design, troubleshooting]
+                  description: 可选；默认取 metadata.argus_kind，否则 runner
+                owner:
+                  type: string
+                  description: 可选；默认取 metadata.argus_owner，否则当前操作人
+                runners:
+                  type: string
+                  description: 可选；适用 Runner 名，逗号或空格分隔
+                runner_version_range:
+                  type: string
+                  description: 可选；版本范围语法同 POST /skills
+                tags:
+                  type: string
+                  description: 可选；标签，逗号或空格分隔
+                note:
+                  type: string
+                  description: 可选；首版变更说明（≤500 字节）
+      responses:
+        '201':
+          description: 导入成功（Skill 草稿，v1）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/skills:
     get:
       operationId: listSkills
@@ -3101,9 +3183,9 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
     post:
       operationId: createSkill
-      summary: 新建 Skill 并写入首版正文（operator+，状态 draft）
+      summary: 新建 Skill 并写入首版包（operator+，状态 draft；v1 发布前可编辑）
       description: |
-        建 Skill 并写入不可变的 v1 包（Agent Skills 规范）。`content` 是 SKILL.md 全文：符合规范时以
+        建 Skill 并写入首版 v1 包（Agent Skills 规范；发布前可原地编辑，发布后永久不可变）。`content` 是 SKILL.md 全文：符合规范时以
         YAML frontmatter 开头（name 必填且必须等于 slug、description 必填 1–1024 字符；可选 license /
         compatibility / metadata / allowed-tools），后接 Markdown 正文；只写 Markdown 正文时服务端按
         slug / 摘要 / owner / kind 自动补齐规范 frontmatter。`files` 是可选附加文本文件
@@ -3424,9 +3506,10 @@ paths:
   /api/v1/skills/{skill_id}/versions:
     post:
       operationId: createSkillVersion
-      summary: 追加一个不可变的新版本（operator+）
+      summary: 追加一个新的未发布版本（operator+；最新草稿可原地编辑，发布后冻结）
       description: |
-        版本号 = Skill `latest_version` + 1（同事务回写）；已存在的版本**没有任何**改写或删除端点。
+        版本号 = Skill `latest_version` + 1（同事务回写）；新版本初始 `locked=false` 且是最新的未发布候选，
+        发布前可由 `PUT /skills/{id}/versions/{version}` 原地修改；发布过的版本永久不可变，且没有删除端点的能力。
         新版追加后**不会自动上线**：`published_version` 保持不变，新版是未发布候选；
         需要 `POST /skills/{skill_id}/publish` 才切换。校验：`content` 是 SKILL.md 全文（规则同建 Skill：
         frontmatter name 必须等于该 Skill 的 slug、description 必填；缺 frontmatter 时按当前元数据补齐，
@@ -3510,6 +3593,66 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+
+    put:
+      operationId: updateSkillVersion
+      summary: 原地修改最新且未发布过的草稿版本（operator+，D-97）
+      description: |
+        允许在发布前直接修改草稿 / 未发布候选，避免为改错字追加新版本：请求体与追加版本相同
+        （`content` 必填 = SKILL.md 全文；`files` / `refs` / `note` 可选，整包替换该版本快照）。
+        只有**最新版本**（`version = latest_version`）且**从未发布过**（`locked = false`）的版本可改；
+        写入后版本号、`latest_version`、`published_version` 都不变，`created_by` / `created_at` 保持首次创建，
+        更新 `skills.updated_by` / `updated_at`，写审计 `skill_version_updated`（带 version / sha256 / file_count）。
+
+        已发布过的版本永久 `locked = true`：再改 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`），
+        包括回滚发布旧版本后再次尝试改曾经发布过的最新版本；非最新版本 → 409 `CONFLICT`
+        （`detail.reason = NOT_LATEST`）。只能追加新版本。校验规则与 `POST /skills/{skill_id}/versions`
+        相同（frontmatter name 必须等于 slug、description 必填、files ≤50 / 整包 ≤512 KiB 等）。
+        Skill 或版本不存在 → 404 `NOT_FOUND`；校验失败 → 400 `VALIDATION_ERROR`。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillVersionCreateRequest'
+      responses:
+        '200':
+          description: 已原地更新（返回该版本，版本号不变）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /api/v1/skills/{skill_id}/versions/{version}/files:
     get:
@@ -7613,13 +7756,15 @@ components:
     SkillVersion:
       type: object
       description: |
-        Skill 的一个版本（Agent Skills 规范包快照，D-93）。**追加式不可变**：没有任何端点能改写或删除已存在的版本；
+        Skill 的一个版本（Agent Skills 规范包快照，D-93）。发布过的版本**永久不可变**（`locked=true`）、非最新版本不可改；
+        只有最新且从未发布过的草稿版本可由 `PUT /skills/{skill_id}/versions/{version}` 原地替换（D-97），
+        不存在删除版本的端点；
         `sha256` 是 `content` 的 SHA-256 hex。`content` 是 **SKILL.md 全文**（YAML frontmatter + Markdown 正文；
         frontmatter 的 name 必填且等于 slug、description 必填 ≤1024 字符）；`files` 是附加文件清单
         （scripts/ / references/ / assets/ …，不含 SKILL.md；清单里不含 content，按需走单文件端点）。
         `content` 只在单版本端点、已发布面详情与写入响应里出现；条目详情里的版本列表只回元数据。
         管理面单版本端点（`/skills/{skill_id}/versions/{version}`）里的 `files[].content` 也带上，供编辑器复制修改。
-      required: [skill_id, version, refs, files, sha256, size_bytes, created_by, created_at]
+      required: [skill_id, version, refs, files, sha256, size_bytes, locked, created_by, created_at]
       additionalProperties: true
       properties:
         skill_id:
@@ -7650,6 +7795,9 @@ components:
           type: integer
           minimum: 1
           description: content 原文字节数
+        locked:
+          type: boolean
+          description: 是否已永久冻结（曾发布过 = true）；仅最新且 locked=false 的草稿版本可原地修改
         created_by:
           type: string
         created_at:
@@ -7690,7 +7838,7 @@ components:
 
     SkillCreateRequest:
       type: object
-      description: 建 Skill 的请求体；必须带首版 `content`（SKILL.md 全文，成为不可变的 v1）与可选附加文件 `files`
+      description: 建 Skill 的请求体；必须带首版 `content`（SKILL.md 全文，成为 v1；发布前可原地编辑，发布后永久不可变）与可选附加文件 `files`
       required: [slug, title, summary, kind, owner, content]
       additionalProperties: false
       properties:

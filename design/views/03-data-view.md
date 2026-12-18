@@ -199,8 +199,10 @@ erDiagram
 | `skill_versions.refs` | jsonb | 否 | 追加 | `[{kind, ref, label?}]`：关联对象引用（≤50 条；`kind` ∈ `deploy_yaml`/`runner`/`issue`/`profile`/`dataset`/`url`）；**不校验**被引用对象是否存在 |
 | `skill_versions.note` | text | 是 | 追加 | 变更说明 ≤500 字节 |
 | `skill_versions.sha256` | text | 否 | 追加 | `content` 原文的 SHA-256 hex |
-| `skill_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本**不可变**：库里没有改写 / 删除版本的路径 |
-| `skill_version_files.skill_id` + `version` + `path` | text + int + text | 否 | 追加 | `PRIMARY KEY (skill_id, version, path)`；附加文本文件相对路径（`scripts/`、`references/`、`assets/` …）；不能是 `SKILL.md`、不能含 `..` / 绝对路径（应用层校验）；随版本不可变 |
+| `skill_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本首次创建者 / 时间；原地修改草稿版本不改变这两个值 |
+| `skill_versions.locked` | boolean | 否 | 追加（D-97） | 默认 `false`；`publish` 把目标版本永久置 `true`。只有**最新版本且 `locked=false`** 可由 `PUT /skills/{id}/versions/{version}` 原地替换；已发布过 / 历史版本不可改；回滚发布不会解锁。迁移 `0017` 对存量已发布 Skill 的全部既有版本保守回填 `locked=true` |
+| `skills.updated_by` / `updated_at` | text / timestamptz | 否 | 更新 | 原地修改草稿版本时更新为本次编辑人 / 时间（版本号、`latest_version`、`published_version` 不变） |
+| `skill_version_files.skill_id` + `version` + `path` | text + int + text | 否 | 追加 | `PRIMARY KEY (skill_id, version, path)`；附加文本文件相对路径（`scripts/`、`references/`、`assets/` …）；不能是 `SKILL.md`、不能含 `..` / 绝对路径（应用层校验）；发布过的版本随版本永久不可变，草稿版本原地修改时整组替换（D-97） |
 | `skill_version_files.content` / `sha256` | text + text | 否 | 追加 | UTF-8 文本文件原文（≤200 KiB/文件；整包 ≤512 KiB；平台只存不执行）与 SHA-256 hex（D-93，仅文本，二进制资源暂不支持） |
 
 > **`related_skills` 不落库**（D-91 可发现性增强）：Runner 目录/详情的 `related_skills[]` 与
@@ -505,8 +507,9 @@ CREATE TABLE deploy_yaml_versions (
   version    int  NOT NULL,
   yaml       text NOT NULL,                                     -- 部署描述原文（平台不解析语义）
   note       text,
-  sha256     text NOT NULL,
-  created_by text NOT NULL,
+sha256     text NOT NULL,
+locked     boolean NOT NULL DEFAULT false,                 -- D-97：发布过永久 true；仅最新且 false 可原地改
+created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (entry_id, version),
   CONSTRAINT deploy_yaml_versions_version_ck CHECK (version >= 1),

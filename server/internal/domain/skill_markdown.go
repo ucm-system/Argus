@@ -86,16 +86,16 @@ func SkillMarkdownBody(raw string) string {
 	return raw
 }
 
-// ParseSkillMarkdown 按 Agent Skills 规范解析并校验 SKILL.md：
+// ParseSkillFrontmatter 按 Agent Skills 规范解析并校验 SKILL.md 的 frontmatter：
 //   - 必须从 YAML frontmatter 开始并以 --- 闭合；
 //   - name 必填，1–64 字符，小写字母/数字/连字符，不能以连字符开头或结尾、不能连续连字符，
-//     且必须等于 Skill 的 slug（规范要求与父目录名一致）；
+//     并返回解析后的 name（是否等于 slug 由调用方用 ParseSkillMarkdown 校验）；
 //   - description 必填，1–1024 字符；
 //   - compatibility 可选，≤500 字符；metadata 可选，必须是字符串到字符串的映射；
 //   - license / allowed-tools 可选字符串；未知字段忽略（规范允许客户端扩展）。
 //
 // 失败返回 *SkillMarkdownIssue；成功返回解析后的 frontmatter。
-func ParseSkillMarkdown(raw, expectedSlug string) (SkillFrontmatter, string, *SkillMarkdownIssue) {
+func ParseSkillFrontmatter(raw string) (SkillFrontmatter, string, *SkillMarkdownIssue) {
 	frontText, body, ok := splitSkillFrontmatter(raw)
 	if !ok {
 		return SkillFrontmatter{}, "", skillMarkdownIssue("",
@@ -124,9 +124,6 @@ func ParseSkillMarkdown(raw, expectedSlug string) (SkillFrontmatter, string, *Sk
 	case !ValidSkillSlug(name):
 		return SkillFrontmatter{}, "", skillMarkdownIssue("name", IssueCodeInputSyntax,
 			"name 必须为 1–64 位小写字母/数字，用单个连字符分隔，不能以连字符开头或结尾、不能有连续连字符")
-	case name != expectedSlug:
-		return SkillFrontmatter{}, "", skillMarkdownIssue("name", IssueCodeInputSyntax,
-			fmt.Sprintf("name 必须等于 Skill 的 slug（%s）：规范要求 name 与父目录名一致", expectedSlug))
 	}
 
 	description := ""
@@ -161,6 +158,20 @@ func ParseSkillMarkdown(raw, expectedSlug string) (SkillFrontmatter, string, *Sk
 		Name: name, Description: description, License: fm.License,
 		Compatibility: fm.Compatibility, AllowedTools: fm.AllowedTools, Metadata: metadata,
 	}, body, nil
+}
+
+// ParseSkillMarkdown 在规范 frontmatter 校验之外，再校验 name 必须等于 Skill 的 slug（父目录名）。
+// 失败返回 *SkillMarkdownIssue；成功返回解析后的 frontmatter。
+func ParseSkillMarkdown(raw, expectedSlug string) (SkillFrontmatter, string, *SkillMarkdownIssue) {
+	fm, body, issue := ParseSkillFrontmatter(raw)
+	if issue != nil {
+		return SkillFrontmatter{}, "", issue
+	}
+	if fm.Name != expectedSlug {
+		return SkillFrontmatter{}, "", skillMarkdownIssue("name", IssueCodeInputSyntax,
+			fmt.Sprintf("name 必须等于 Skill 的 slug（%s）：规范要求 name 与父目录名一致", expectedSlug))
+	}
+	return fm, body, nil
 }
 
 // yamlDoubleQuoted 用 JSON 字节串表示一个 YAML 双引号标量：YAML 1.2 是 JSON 的超集，

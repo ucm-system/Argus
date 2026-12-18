@@ -35,7 +35,8 @@ import { importSkillZip } from '@/lib/skill-zip'
 
 /**
  * Skill 库（D-91；D-92 发布态；D-93 Agent Skills 多文件包；D-94 共用 LibraryWorkbench；
- * D-95 包预览 / 历史 / ZIP 下载 / 安装 Prompt；D-96 从 ZIP 导入与追加版本填充）。
+ * D-95 包预览 / 历史 / ZIP 下载 / 安装 Prompt；D-96 从 ZIP 导入与追加版本填充；
+ * D-97 草稿版本原地编辑；D-98 API 上传导入）。
  *
  * 页面只保留 Skill 特有的「表现形式」：元数据字段、SKILL.md + 附加文件编辑器、
  * frontmatter / Markdown / files 渲染与发布 / 废弃文案；列表、抽屉、版本切换、
@@ -1165,6 +1166,110 @@ function SkillPackageActions({
   )
 }
 
+/** D-97：原地编辑最新且未发布过的草稿版本（版本号不变）。发布过的版本不显示此入口。 */
+function SkillDraftEditAction({
+  skill,
+  version,
+  versionData,
+  onSaved,
+}: {
+  skill: Skill
+  version: number | null
+  versionData: SkillVersion | null
+  onSaved: () => void
+}) {
+  const toast = useToast()
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState<VersionDraft>({ ...EMPTY_VERSION, files: [] })
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  const [dialogError, setDialogError] = useState<ApiErrorBody | null>(null)
+  const [saving, setSaving] = useState(false)
+  if (version === null || !versionData || version !== skill.latest_version || versionData.locked) return null
+
+  const editableVersion = version
+  const openDialog = () => {
+    setDraft({
+      content: versionData.content ?? '',
+      refsText: refsToText(versionData.refs ?? []),
+      note: versionData.note ?? '',
+      files: (versionData.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '')),
+    })
+    setFieldErrors({})
+    setDialogError(null)
+    setOpen(true)
+  }
+  const save = async () => {
+    const checked = versionIssues(draft)
+    setFieldErrors(checked.errors)
+    if (Object.keys(checked.errors).length > 0) return
+    setSaving(true)
+    setDialogError(null)
+    try {
+      await api.updateSkillVersion(skill.id, editableVersion, {
+        content: draft.content,
+        refs: checked.refs,
+        files: checked.files,
+        note: draft.note.trim() ? draft.note : null,
+      })
+      toast({
+        title: `已保存草稿版本 v${editableVersion}`,
+        description: 'SKILL.md / 附加文件 / 关联对象已更新；版本号不变',
+        tone: 'ok',
+      })
+      setOpen(false)
+      onSaved()
+    } catch (e) {
+      setDialogError(toApiError(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+  const issue = libraryIssueSummary(dialogError)
+
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="secondary"
+        data-testid="skill-edit-version"
+        title="修改最新草稿版本的 SKILL.md / 附加文件 / 关联对象（发布后永久不可改）"
+        onClick={openDialog}
+      >
+        编辑草稿版本
+      </Button>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title={`编辑草稿版本：v${editableVersion}`}
+        description="只允许修改最新且从未发布过的版本；保存后版本号不变，发布后永久锁定。"
+        size="lg"
+        initialFocus="field"
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button
+              variant="primary"
+              loading={saving}
+              data-testid="skill-edit-version-save"
+              onClick={() => void save()}
+            >
+              保存草稿版本
+            </Button>
+          </>
+        }
+      >
+        {dialogError ? <ErrorState error={dialogError} compact className="mb-3" /> : null}
+        {issue ? (
+          <p role="alert" className="mb-3 text-xs leading-5 text-danger-text">
+            {issue}
+          </p>
+        ) : null}
+        <SkillVersionFields mode="append" draft={draft} onChange={setDraft} errors={fieldErrors} />
+      </Dialog>
+    </>
+  )
+}
+
 const skillAdapter: LibraryWorkbenchAdapter<
   Skill,
   SkillVersion,
@@ -1386,8 +1491,11 @@ const skillAdapter: LibraryWorkbenchAdapter<
       onSelectVersion={ctx.selectVersion}
     />
   ),
-  renderDrawerActions: ({ item, version, versionData, isPublished }) => (
-    <SkillPackageActions skill={item} version={version} versionData={versionData} isPublished={isPublished} />
+  renderDrawerActions: ({ item, version, versionData, isPublished, reload }) => (
+    <>
+      <SkillDraftEditAction skill={item} version={version} versionData={versionData} onSaved={reload} />
+      <SkillPackageActions skill={item} version={version} versionData={versionData} isPublished={isPublished} />
+    </>
   ),
   createDialog: {
     title: '新建 Skill',

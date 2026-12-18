@@ -222,8 +222,14 @@ argus skill genet-deploy --file scripts/check-placeholders.sh
   详情响应自带 `related_skills`（按该 Runner 名与版本范围过滤的已发布 Skill 摘要，最多 5 条、不含正文）；
   `POST /api/v1/tasks` 校验失败的 `detail.related_skills` 也会给出同样提示（只是提示，不改变错误码 /
   issues，也不拿 Skill 当校验器）；MCP `initialize.instructions` 会提示先看这些入口。
-- 管理端写操作（新建 / 追加版本 / 发布 / 废弃）需 `operator+`；版本追加式不可变，追加新版本**不会自动上线**，
+- 管理端写操作（新建 / 追加版本 / 发布 / 废弃）需 `operator+`；发布过的版本永久不可变，最新且未发布过的草稿可原地修改（D-97）；追加新版本**不会自动上线**，
   `POST /api/v1/skills/{id}/publish {"version":N}` 才切换 `published_version`。
+- **D-97 / D-98 管理端补充**：发布过的版本永久不可变；只有最新且未发布过的草稿版本可用
+  `PUT /api/v1/skills/{id}/versions/{version}` 原地修改（请求体同追加版本；`SkillVersion.locked`
+  标明冻结；非最新 → 409 `NOT_LATEST`，曾发布过 → 409 `VERSION_LOCKED`）。
+  自动化导入标准 Skills ZIP 包可用 `POST /api/v1/skills/import`（`multipart/form-data`，`file` 为 ZIP，
+  可选 `title` / `summary` / `kind` / `owner` / `runners` / `runner_version_range` / `tags` / `note`
+  覆盖推导；`slug` 取 frontmatter `name`；返回 draft v1，不自动发布）。
 
 ## 3. 提交（不幂等！）
 

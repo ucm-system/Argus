@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,55 @@ import (
 
 func uniqueSkillSlug(prefix string) string {
 	return fmt.Sprintf("%s-%d-%d", strings.ToLower(prefix), time.Now().UnixNano()%1e9, adminNameSeq.Add(1))
+}
+
+func makeTestSkillZip(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("创建 ZIP 成员 %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatalf("写入 ZIP 成员 %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("关闭 ZIP: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func importSkillZipRequest(t *testing.T, e *adminTestEnv, subject string, fields map[string]string, zipName string, zipData []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatalf("写 multipart 字段 %s: %v", k, err)
+		}
+	}
+	fw, err := mw.CreateFormFile("file", zipName)
+	if err != nil {
+		t.Fatalf("创建 multipart file: %v", err)
+	}
+	if _, err := fw.Write(zipData); err != nil {
+		t.Fatalf("写 multipart file: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("关闭 multipart: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/skills/import", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if subject == "" {
+		subject = "dev"
+	}
+	req.Header.Set("Authorization", "Bearer "+subject)
+	rec := httptest.NewRecorder()
+	e.srv.Handler().ServeHTTP(rec, req)
+	return rec
 }
 
 func skillCreateBody(slug string, overrides map[string]any) string {
@@ -501,6 +551,8 @@ func TestSkills_RBAC(t *testing.T) {
 		{http.MethodPost, "/api/v1/skills/sk_x/versions", skillVersionBody("# x\n", nil, "")},
 		{http.MethodPost, "/api/v1/skills/sk_x/publish", `{"version":1}`},
 		{http.MethodPost, "/api/v1/skills/sk_x/deprecate", `{}`},
+		{http.MethodPut, "/api/v1/skills/sk_x/versions/1", `{"content":"# x\n"}`},
+		{http.MethodPost, "/api/v1/skills/import", ""},
 	}
 	for _, c := range writeCases {
 		rec := do(c.method, c.path, c.body, viewer)
@@ -948,4 +1000,190 @@ func TestSkills_PackageZipDownload(t *testing.T) {
 	requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
 	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/99/package.zip", "", "viewer")
 	requireError(t, rec, http.StatusNotFound, "NOT_FOUND")
+}
+
+// TestSkills_EditDraftVersion 覆盖 D-97：只有最新且从未发布过的草稿版本能原地修改；
+// 发布即永久冻结（locked=true），回滚发布旧版本也不会解锁历史版本。
+func TestSkills_EditDraftVersion(t *testing.T) {
+	e := newAdminTestEnv(t)
+	slug := uniqueSkillSlug("edit-draft")
+	rec := e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, nil), "ops")
+	id := requireStatus(t, rec, http.StatusCreated)["id"].(string)
+
+	v1 := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer"), http.StatusOK)
+	if v1["locked"] != false {
+		t.Fatalf("新建的 v1 应为未锁定草稿: %v", v1["locked"])
+	}
+	body, _ := json.Marshal(map[string]any{
+		"content": "# 修改后的草稿正文\n\n直接改 v1，不新增版本。\n",
+		"files":   []map[string]any{{"path": "scripts/fixed.sh", "content": "#!/usr/bin/env bash\necho fixed\n"}},
+		"refs":    []map[string]any{{"kind": "runner", "ref": "genet-deploy"}},
+		"note":    "原地修正",
+	})
+	updated := requireStatus(t, e.do(http.MethodPut, "/api/v1/skills/"+id+"/versions/1", string(body), "ops"), http.StatusOK)
+	if updated["version"] != float64(1) || updated["locked"] != false {
+		t.Fatalf("原地修改不应改变版本号 / locked: %v", updated)
+	}
+	content, _ := updated["content"].(string)
+	if !strings.Contains(content, "# 修改后的草稿正文") {
+		t.Fatalf("更新后的 content 不对: %v", updated["content"])
+	}
+	if updated["sha256"] == v1["sha256"] {
+		t.Fatalf("原地修改后 sha256 应更新")
+	}
+	files, _ := updated["files"].([]any)
+	if len(files) != 1 {
+		t.Fatalf("更新后的 files 应有 1 个: %v", updated["files"])
+	}
+	f0 := files[0].(map[string]any)
+	if f0["path"] != "scripts/fixed.sh" || f0["content"] != "#!/usr/bin/env bash\necho fixed\n" {
+		t.Fatalf("更新后的 files[0] 不对: %v", f0)
+	}
+	if refs, _ := updated["refs"].([]any); len(refs) != 1 {
+		t.Fatalf("更新后的 refs 不对: %v", updated["refs"])
+	}
+	if updated["note"] != "原地修正" {
+		t.Fatalf("更新后的 note 不对: %v", updated["note"])
+	}
+	// 管理面读回 + 列表版本元数据同步（没有新增版本 / 没有 content 泄漏到版本列表）。
+	gotV1 := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer"), http.StatusOK)
+	if gotV1["content"] != updated["content"] || gotV1["sha256"] != updated["sha256"] {
+		t.Fatalf("读回的单版本不是更新后的内容: %v", gotV1)
+	}
+	detail := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id, "", "viewer"), http.StatusOK)
+	skillRow := detail["skill"].(map[string]any)
+	if skillRow["latest_version"] != float64(1) || skillRow["status"] != "draft" {
+		t.Fatalf("原地修改不应改 latest_version / status: %v", skillRow)
+	}
+	versions := detail["versions"].([]any)
+	if len(versions) != 1 || versions[0].(map[string]any)["locked"] != false {
+		t.Fatalf("版本列表元数据应带 locked: %v", versions)
+	}
+	// 审计：skill_version_updated。
+	foundAudit := false
+	for _, a := range e.auditRows(store.AuditFilter{ObjectType: objectTypeSkill, ObjectID: id}) {
+		if a.Action == actionSkillVersionUpdated {
+			foundAudit = true
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("原地修改应写审计 skill_version_updated")
+	}
+
+	// 非法 frontmatter 仍然走同一套校验。
+	requireError(t, e.do(http.MethodPut, "/api/v1/skills/"+id+"/versions/1",
+		`{"content":"---\nname: wrong-skill\ndescription: d\n---\nbody\n"}`, "ops"),
+		http.StatusBadRequest, "VALIDATION_ERROR")
+
+	// 发布 v1 → 永久锁定；再原地改 → 409 VERSION_LOCKED，内容保持原样。
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	lockedV1 := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer"), http.StatusOK)
+	if lockedV1["locked"] != true {
+		t.Fatalf("发布后版本应 locked=true: %v", lockedV1["locked"])
+	}
+	rec = e.do(http.MethodPut, "/api/v1/skills/"+id+"/versions/1", string(body), "ops")
+	errBody := requireError(t, rec, http.StatusConflict, "CONFLICT")
+	if d := errBody["detail"].(map[string]any); d["reason"] != "VERSION_LOCKED" {
+		t.Fatalf("已发布版本编辑冲突应带 reason=VERSION_LOCKED: %v", d)
+	}
+	stillV1 := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer"), http.StatusOK)
+	if stillV1["content"] != updated["content"] || stillV1["sha256"] != updated["sha256"] {
+		t.Fatalf("被拒绝的编辑不得修改已发布版本")
+	}
+
+	// 追加 v2（未发布候选）：仍可原地修改；修改 v2 不影响 v1。
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/versions", skillVersionBody("# v2 草稿\n", nil, "v2"), "ops")
+	v2 := requireStatus(t, rec, http.StatusCreated)
+	if v2["version"] != float64(2) || v2["locked"] != false {
+		t.Fatalf("新追加的候选版本应未锁定: %v", v2)
+	}
+	rec = e.do(http.MethodPut, "/api/v1/skills/"+id+"/versions/2",
+		`{"content":"# v2 原地修改后\n","note":"v2 原地改"}`, "ops")
+	updatedV2 := requireStatus(t, rec, http.StatusOK)
+	if updatedV2["version"] != float64(2) || !strings.Contains(updatedV2["content"].(string), "# v2 原地修改后") {
+		t.Fatalf("v2 原地修改失败: %v", updatedV2)
+	}
+	v1Again := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer"), http.StatusOK)
+	if v1Again["content"] != updated["content"] {
+		t.Fatalf("修改 v2 不得改变 v1")
+	}
+
+	// 发布 v2 后再回滚发布 v1：v2 虽然成为 latest，但它曾发布过 → 仍 locked，不可改。
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":2}`, "ops"), http.StatusOK)
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	rec = e.do(http.MethodPut, "/api/v1/skills/"+id+"/versions/2", `{"content":"# hack v2\n"}`, "ops")
+	errBody = requireError(t, rec, http.StatusConflict, "CONFLICT")
+	if d := errBody["detail"].(map[string]any); d["reason"] != "VERSION_LOCKED" {
+		t.Fatalf("回滚后曾经发布的 latest 版本仍应 VERSION_LOCKED: %v", d)
+	}
+
+	// 不存在版本 / 非 >=1 的 version 路径。
+	requireError(t, e.do(http.MethodPut, "/api/v1/skills/"+id+"/versions/99", `{"content":"x"}`, "ops"),
+		http.StatusNotFound, "NOT_FOUND")
+	requireError(t, e.do(http.MethodPut, "/api/v1/skills/"+id+"/versions/0", `{"content":"x"}`, "ops"),
+		http.StatusBadRequest, "VALIDATION_ERROR")
+}
+
+// TestSkills_ImportZipAPI 覆盖 D-98：POST /api/v1/skills/import（multipart ZIP 上传创建草稿）。
+func TestSkills_ImportZipAPI(t *testing.T) {
+	e := newAdminTestEnv(t)
+	slug := uniqueSkillSlug("import-zip")
+	md := fmt.Sprintf("---\nname: %s\ndescription: 从 API 导入的演示 Skill\nmetadata:\n  argus_owner: 导入组\n  argus_kind: test-design\n---\n\n# API 导入正文\n", slug)
+	zipData := makeTestSkillZip(t, map[string]string{
+		slug + "/SKILL.md":          md,
+		slug + "/scripts/run.sh":    "#!/usr/bin/env bash\necho imported\n",
+		slug + "/references/REF.md": "# REF\n",
+		slug + "/.DS_Store":         "junk",
+		"__MACOSX/._SKILL.md":       "junk",
+	})
+	rec := importSkillZipRequest(t, e, "ops", map[string]string{
+		"title": "API 导入示例", "runners": "genet-deploy, aisbench-acc", "tags": "api import",
+	}, "demo.zip", zipData)
+	created := requireStatus(t, rec, http.StatusCreated)
+	id := created["id"].(string)
+	if created["slug"] != slug || created["title"] != "API 导入示例" || created["summary"] != "从 API 导入的演示 Skill" ||
+		created["kind"] != "test-design" || created["owner"] != "导入组" || created["status"] != "draft" ||
+		created["latest_version"] != float64(1) {
+		t.Fatalf("导入后的 Skill 元数据不对: %v", created)
+	}
+	if runners, _ := created["runners"].([]any); len(runners) != 2 || runners[0] != "genet-deploy" || runners[1] != "aisbench-acc" {
+		t.Fatalf("runners 表单字段未正确解析: %v", created["runners"])
+	}
+	if tags, _ := created["tags"].([]any); len(tags) != 2 || tags[0] != "api" || tags[1] != "import" {
+		t.Fatalf("tags 表单字段未正确解析: %v", created["tags"])
+	}
+	v1 := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer"), http.StatusOK)
+	if v1["content"] != md || v1["locked"] != false {
+		t.Fatalf("导入的 SKILL.md 应原样保存且版本可编辑: %v", v1)
+	}
+	files, _ := v1["files"].([]any)
+	if len(files) != 2 {
+		t.Fatalf("导入应带 2 个附加文件（忽略 Mac 垃圾）: %v", v1["files"])
+	}
+	if p0 := files[0].(map[string]any); p0["path"] != "references/REF.md" || p0["content"] != "# REF\n" {
+		t.Fatalf("导入文件排序 / 内容不对: %v", files)
+	}
+	if p1 := files[1].(map[string]any); p1["path"] != "scripts/run.sh" || p1["content"] != "#!/usr/bin/env bash\necho imported\n" {
+		t.Fatalf("导入脚本内容不对: %v", files)
+	}
+	// 重复 slug → 409。
+	rec = importSkillZipRequest(t, e, "ops", nil, "demo.zip", zipData)
+	requireError(t, rec, http.StatusConflict, "CONFLICT")
+
+	// 无 SKILL.md / 缺 file / 非 multipart / viewer 无权限。
+	rec = importSkillZipRequest(t, e, "ops", nil, "no-skill.zip",
+		makeTestSkillZip(t, map[string]string{"README.md": "no skill"}))
+	body := requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	requireIssue(t, body, "file", "REQUIRED")
+
+	// 非 multipart / 缺少 file 字段 → 400。
+	rec = e.do(http.MethodPost, "/api/v1/skills/import", `{"file":"x"}`, "ops")
+	body = requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	requireIssue(t, body, "file", "INPUT_SYNTAX")
+
+	// ZIP 内 frontmatter 不合规 → 400（content.name）。
+	badMd := "---\nname: Wrong_Name\ndescription: d\n---\nbody\n"
+	rec = importSkillZipRequest(t, e, "ops", nil, "bad.zip", makeTestSkillZip(t, map[string]string{"SKILL.md": badMd}))
+	body = requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	requireIssue(t, body, "content.name", "INPUT_SYNTAX")
 }

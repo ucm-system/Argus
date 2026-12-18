@@ -258,6 +258,8 @@ export interface Api {
   getSkill(skillId: string): Promise<SkillDetail>
   /** `GET /skills/{skill_id}/versions/{version}`：单版本全文（含 content 与 refs；可含草稿版本） */
   getSkillVersion(skillId: string, version: number): Promise<SkillVersion>
+  /** `PUT /skills/{skill_id}/versions/{version}`：原地修改最新且未发布过的草稿版本（版本号不变，D-97） */
+  updateSkillVersion(skillId: string, version: number, body: SkillVersionCreateRequest): Promise<SkillVersion>
   /** `GET /skills/{skill_id}/versions/{version}/files?path=`：管理面按需读取附加文件全文 */
   getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent>
   /** `GET /skills/{skill_id}/versions/{version}/package.zip`：管理面下载任意版本的完整 Skill 包（含草稿） */

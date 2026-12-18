@@ -671,6 +671,7 @@ function seedSkills(): MockSkill[] {
       files,
       sha256: mockSha256(skillMd),
       size_bytes: byteLength(skillMd),
+      locked: status === 'published',
       created_by: 'user:mock',
       created_at: now,
       content: skillMd,
@@ -4981,6 +4982,7 @@ export const mockApi: Api = {
       files,
       sha256: mockSha256(content),
       size_bytes: byteLength(content),
+      locked: false,
       created_by: actor,
       created_at: now,
       content,
@@ -5082,6 +5084,7 @@ export const mockApi: Api = {
       files,
       sha256: mockSha256(content),
       size_bytes: byteLength(content),
+      locked: false,
       created_by: actor,
       created_at: now,
       content,
@@ -5093,11 +5096,64 @@ export const mockApi: Api = {
     return clone(version)
   },
 
+  async updateSkillVersion(skillId: string, version: number, body: SkillVersionCreateRequest): Promise<SkillVersion> {
+    await delay(160)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    if (version !== item.skill.latest_version || found.locked) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: found.locked ? '已发布过的版本不可修改；请追加新版本' : '只能修改最新版本；要改历史版本请追加新版本',
+        detail: { reason: found.locked ? 'VERSION_LOCKED' : 'NOT_LATEST' },
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const issues: ValidationIssue[] = []
+    const refs = validateSkillRefs(body.refs, issues)
+    const files = validateSkillFiles(body.files, issues)
+    mockValidateSkillContent(body.content, issues)
+    mockValidateSkillNote(body.note, issues)
+    let content = body.content
+    if (issues.length === 0) {
+      content = normalizeSkillMarkdown(
+        body.content,
+        item.skill.slug,
+        item.skill.summary,
+        item.skill.owner,
+        item.skill.kind,
+        issues,
+      )
+      const total = byteLength(content) + files.reduce((n, f) => n + byteLength(f.content ?? ''), 0)
+      if (total > 512 * 1024) {
+        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 512 KiB 上限（SKILL.md + files）' })
+      }
+    }
+    if (issues.length > 0) throw skillValidation(issues)
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(found, {
+      note: body.note ?? null,
+      refs,
+      files,
+      sha256: mockSha256(content),
+      size_bytes: byteLength(content),
+      content,
+    })
+    item.skill.updated_by = actor
+    item.skill.updated_at = now
+    return clone(found)
+  },
+
   async publishSkill(skillId: string, body: SkillPublishRequest): Promise<Skill> {
     await delay(140)
     const item = state.skills.find((row) => row.skill.id === skillId)
     if (!item) notFound(`Skill ${skillId}`)
     if (!item.versions.some((v) => v.version === body.version)) notFound(`Skill 版本 ${skillId}@${body.version}`)
+    const target = item.versions.find((v) => v.version === body.version)
+    if (target) target.locked = true
     const now = nowIso()
     const actor = getCurrentUser()
     Object.assign(item.skill, {

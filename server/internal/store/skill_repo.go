@@ -3,7 +3,8 @@ package store
 // Skill 库（D-91；views/03 §3.2 的 skills / skill_versions）。
 //
 // 语义要点：
-//   - 版本追加式不可变：本文件**只有** AppendVersion（INSERT），没有改写 / 删除版本的路径；
+//   - 版本历史不可变：已发布过的版本 locked 永久不可改、非最新版本不可改；只有最新且未发布过的
+//     草稿版本可由 UpdateDraftVersion 原地替换（D-97），其余版本只能 AppendVersion 追加新版本；
 //   - 生命周期 draft → published → deprecated：Publish 把 published_version 钉到某个已存在的
 //     不可变版本上；Deprecate 只改 lifecycle 标记，行与全部版本保留；
 //   - 不提供物理删除 / 归档：废弃即终态标记，可再次 Publish 重新启用；
@@ -78,6 +79,8 @@ type SkillVersion struct {
 	Note      *string
 	SHA256    string
 	SizeBytes int
+	// Locked 为 true 表示该版本曾经被发布过，永久不可修改；未发布的最新版本可原地替换（D-97）。
+	Locked    bool
 	CreatedBy string
 	CreatedAt time.Time
 }
@@ -114,9 +117,9 @@ const skillCols = `id, seq, slug, title, summary, kind, status, owner, runners, 
 	tags, latest_version, published_version, published_by, published_at, deprecated_by, deprecated_at,
 	deprecated_note, created_by, created_at, updated_by, updated_at`
 
-const skillVersionMetaCols = `skill_id, version, refs, note, sha256, octet_length(content), created_by, created_at`
+const skillVersionMetaCols = `skill_id, version, refs, note, sha256, octet_length(content), locked, created_by, created_at`
 
-const skillVersionCols = `skill_id, version, content, refs, note, sha256, octet_length(content), created_by, created_at`
+const skillVersionCols = `skill_id, version, content, refs, note, sha256, octet_length(content), locked, created_by, created_at`
 
 func scanSkill(row interface{ Scan(...any) error }) (*Skill, error) {
 	var sk Skill
@@ -158,10 +161,10 @@ func scanSkillVersion(row interface{ Scan(...any) error }, withContent bool) (*S
 	var err error
 	if withContent {
 		err = row.Scan(&v.SkillID, &v.Version, &v.Content, &refs, &v.Note, &v.SHA256, &v.SizeBytes,
-			&v.CreatedBy, &v.CreatedAt)
+			&v.Locked, &v.CreatedBy, &v.CreatedAt)
 	} else {
 		err = row.Scan(&v.SkillID, &v.Version, &refs, &v.Note, &v.SHA256, &v.SizeBytes,
-			&v.CreatedBy, &v.CreatedAt)
+			&v.Locked, &v.CreatedBy, &v.CreatedAt)
 	}
 	if err != nil {
 		return nil, err
@@ -408,6 +411,72 @@ func (r *SkillRepo) AppendVersion(ctx context.Context, tx pgx.Tx, v *SkillVersio
 	return nil
 }
 
+// UpdateDraftVersion 原地替换一个**最新且从未发布过**的版本（D-97）。
+//
+// 允许条件由 SQL 原子判断：版本号 = skills.latest_version 且 locked = false。
+// 已发布过的版本（locked = true）或非最新版本返回 domain.ErrConflict；版本不存在返回 ErrNotFound。
+// SKILL.md（content）、refs、note、sha256 与附加文件整体替换；created_by / created_at 保持首次创建值，
+// skills.updated_by / updated_at 记录本次编辑人。不改变版本号 / latest_version / published_version。
+func (r *SkillRepo) UpdateDraftVersion(ctx context.Context, tx pgx.Tx, v *SkillVersion, actor string) error {
+	now := r.s.now()
+	sum := sha256.Sum256([]byte(v.Content))
+	v.SHA256 = hex.EncodeToString(sum[:])
+	v.SizeBytes = len(v.Content)
+	tag, err := r.s.db(tx).Exec(ctx, `
+		UPDATE skill_versions v
+		   SET content = $3, refs = $4::jsonb, note = $5, sha256 = $6
+		  FROM skills s
+		 WHERE v.skill_id = $1 AND v.version = $2 AND s.id = v.skill_id
+		   AND v.version = s.latest_version AND v.locked = false`,
+		v.SkillID, v.Version, v.Content, string(marshalSkillRefs(v.Refs)), v.Note, v.SHA256)
+	if err != nil {
+		return fmt.Errorf("store: update skill version %s@%d: %w", v.SkillID, v.Version, err)
+	}
+	if tag.RowsAffected() == 0 {
+		var latest int
+		var locked bool
+		err := r.s.db(tx).QueryRow(ctx, `
+			SELECT s.latest_version, v.locked
+			  FROM skills s JOIN skill_versions v ON v.skill_id = s.id AND v.version = $2
+			 WHERE s.id = $1`, v.SkillID, v.Version).Scan(&latest, &locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("store: skill version %s@%d: %w", v.SkillID, v.Version, domain.ErrNotFound)
+		}
+		if err != nil {
+			return fmt.Errorf("store: inspect skill version %s@%d: %w", v.SkillID, v.Version, err)
+		}
+		if locked || latest != v.Version {
+			return fmt.Errorf("store: skill version %s@%d is locked or not latest: %w", v.SkillID, v.Version, domain.ErrConflict)
+		}
+		return fmt.Errorf("store: skill version %s@%d not editable: %w", v.SkillID, v.Version, domain.ErrConflict)
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `DELETE FROM skill_version_files WHERE skill_id = $1 AND version = $2`,
+		v.SkillID, v.Version); err != nil {
+		return fmt.Errorf("store: clear skill files %s@%d: %w", v.SkillID, v.Version, err)
+	}
+	if v.Files == nil {
+		v.Files = []SkillFile{}
+	}
+	for i := range v.Files {
+		f := &v.Files[i]
+		fsum := sha256.Sum256([]byte(f.Content))
+		f.SHA256 = hex.EncodeToString(fsum[:])
+		f.SizeBytes = len(f.Content)
+		f.SkillID, f.Version = v.SkillID, v.Version
+		if _, err := r.s.db(tx).Exec(ctx, `
+			INSERT INTO skill_version_files (skill_id, version, path, content, sha256)
+			VALUES ($1, $2, $3, $4, $5)`,
+			v.SkillID, v.Version, f.Path, f.Content, f.SHA256); err != nil {
+			return fmt.Errorf("store: update skill file %s@%d:%s: %w", v.SkillID, v.Version, f.Path, err)
+		}
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `UPDATE skills SET updated_by = $2, updated_at = $3 WHERE id = $1`,
+		v.SkillID, actorOf(actor), now); err != nil {
+		return fmt.Errorf("store: touch skill %s after version update: %w", v.SkillID, err)
+	}
+	return nil
+}
+
 // ListVersions 返回全部版本元数据（不含正文），按版本号升序。
 func (r *SkillRepo) ListVersions(ctx context.Context, tx pgx.Tx, skillID string) ([]SkillVersion, error) {
 	rows, err := r.s.db(tx).Query(ctx,
@@ -530,6 +599,11 @@ func (r *SkillRepo) Publish(ctx context.Context, tx pgx.Tx, id string, version i
 			return fmt.Errorf("store: skill %s version %d: %w", id, version, domain.ErrNotFound)
 		}
 		return fmt.Errorf("store: publish skill %s@%d: %w", id, version, err)
+	}
+	// 发布即冻结：该版本此后永久不可原地修改（回滚发布旧版本也不会解锁历史版本，D-97）。
+	if _, err := r.s.db(tx).Exec(ctx,
+		`UPDATE skill_versions SET locked = true WHERE skill_id = $1 AND version = $2`, id, version); err != nil {
+		return fmt.Errorf("store: lock published skill version %s@%d: %w", id, version, err)
 	}
 	return nil
 }

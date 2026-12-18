@@ -912,6 +912,8 @@ export interface SkillVersion {
   files: SkillFile[]
   sha256: string
   size_bytes: number
+  /** 曾发布过 = true（永久不可原地修改）；仅最新且 locked=false 的草稿版本可编辑（D-97） */
+  locked: boolean
   created_by: string
   created_at: Timestamp
   content?: string
