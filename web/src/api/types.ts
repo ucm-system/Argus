@@ -251,6 +251,8 @@ export interface Deploy {
   /** 服务 Pod 的 label selector（collector 按 Pod 落盘日志的依据） */
   label_selector?: string | null
   queue?: DeployQueue | null
+  /** 观测到任务级队列 running/completed 的时刻（RFC3339 UTC；issue #394，可选） */
+  queue_done_at?: string | null
   endpoint?: Endpoint | null
   queued_at?: Timestamp | null
   ready_at?: Timestamp | null
@@ -627,6 +629,16 @@ export interface ResourceRequest {
   memory: string
   shm?: string
   gpu?: { resource?: string; count?: number }
+}
+
+/**
+ * Manifest 的行级资源覆盖（issue #285）：只可提高、不可降低；未给字段沿用 Runner 默认值。
+ * 不支持非零 gpu 覆盖；gpu: {count: 0} 视为未覆盖（保留 Runner 默认 GPU）。
+ */
+export interface ResourceOverride {
+  cpu?: string
+  memory?: string
+  shm?: string
 }
 
 /** `ConcurrencyPolicy` schema：仅外接模式有效（§6.7，D-69）。 */
@@ -1099,7 +1111,7 @@ export interface ExecutionSpec {
 }
 
 /**
- * `RunnerSpec` schema：`runners[]` 一项。字段有 name/runner/version/execution/input/on_failure/timeout_seconds/env；
+ * `RunnerSpec` schema：`runners[]` 一项。字段有 name/runner/version/execution/input/on_failure/timeout_seconds/env/resources；
  * **没有 args（argv 恒空，D-66）、没有 retry（D-69）、没有 cleanup.policy（D-70）**。
  */
 export interface RunnerSpec {
@@ -1114,6 +1126,8 @@ export interface RunnerSpec {
   timeout_seconds?: number
   /** runner 级环境变量（issue #246，可选）：只对本行生效，优先于 task.env、低于平台 AG_*；键不得以 AG_ 开头 */
   env?: Record<string, string>
+  /** 可选（issue #285）：只升不降的资源覆盖；未给字段沿用 Runner 默认值 */
+  resources?: ResourceOverride
 }
 
 /** `PrecheckSpec` schema：显式指定 pre_check Runner 的形态（C-5.2）。 */

@@ -767,6 +767,21 @@ func (s *Store) RetryTask(ctx context.Context, taskID, actor, role string, attem
 			return err
 		}
 		attemptNo = a.AttemptNo
+		// issue #334：retry 是新 attempt（fresh deploy），release_name 必须按新 attempt
+		// 重新派生并覆盖 tasks.deploy，否则 orchestrator 注入的 AG_DEPLOY_RELEASE_NAME
+		// 仍是 attempt 1 的冻结值，runner 会沿用旧 release → 重试漂移。其余冻结键
+		// （runner/version/input/spec_digest）由 jsonb || 保留。
+		if len(t.Deploy) > 0 {
+			releasePayload, merr := json.Marshal(map[string]string{
+				"release_name": domain.ReleaseNameWithUser(taskID, next, t.SubmittedEmail, t.SubmittedBy),
+			})
+			if merr != nil {
+				return fmt.Errorf("store: retry task %s: marshal release_name: %w", taskID, merr)
+			}
+			if err := s.Tasks.SetDeploy(ctx, tx, taskID, releasePayload); err != nil {
+				return err
+			}
+		}
 		for _, rr := range prev {
 			fresh := rr // 复制定义快照
 			fresh.AttemptNo = next

@@ -3924,7 +3924,7 @@ components:
           description: |
             结构化细节，常见键：`task_id`、`attempt_no`、`seq`、`k8s_reason`、
             `exit_code`、`image_digest`、`http_status`（pre_check 用）、`reason`（deploy 用）。
-            部署失败还可带 `reason_code`（细分机器原因，如 `release_failed`、`terminated`、`deploy_timeout`）
+             部署失败还可带 `reason_code`（细分机器原因，如 `release_failed`、`terminated`、`deploy_timeout`、`post_queue_not_ready`）
             与 `next_action`（面向提交者的下一步建议）；`reason` 保留旧版归类 token。
             `RUNNER_TIMEOUT` 专有键：`timeout_seconds`（**到点的时限**，冻结值——来自提交体
             `runners[].timeout_seconds` 或平台默认 `AG_RUNNER_TIMEOUT`）、`platform_max_seconds`
@@ -4694,6 +4694,12 @@ components:
             - `block_reason`：调度器给出的阻塞原因原文（单行）；`pod_group_name` 为对应 PodGroup 名；`conditions` 为 PodGroup 条件数组，每项含 `type`/`status`/`reason`/`message`（已单行化，最多保留 16 条）。
             - `observed_at`：本次采集时间（RFC3339 UTC）；`source` 为来源标识：`genet:/api/open/queue` 仅全局水位，`genet:/api/open/queue+services` 含任务级队列项。
             任务级字段来自 Genet `GET /api/open/queue/services`（按 releaseName 与 namespace 匹配本任务）。该接口不可用、超时或响应异常时按 best-effort 降级，只保留全局水位（`position` 为 `null`），不影响部署结果；旧 runner 不写任务级字段。
+        queue_done_at:
+          type: [string, 'null']
+          description: |
+            排队完成后的就绪等待计时锚点（RFC3339 UTC，可选）：deploy runner 实际观测到
+            任务级队列状态 `running`/`completed` 的时刻，之后单调保留（接口失败或任务项消失不重置）；
+            旧 runner 不写。用于审计与重建 `AG_DEPLOY_POST_QUEUE_TIMEOUT` 的等待上限。
         endpoint:
           anyOf:
             - $ref: '#/components/schemas/Endpoint'
@@ -4712,7 +4718,7 @@ components:
           description: |
             部署失败详情：`code ∈ {DEPLOY_FAILED,DEPLOY_BLOCKED}`；
             `message` 为可读结论，`detail.reason ∈ {blocked,timeout,superseded,uninstalling,uninstalled}` 保留旧归类 token；
-            `detail.reason_code` 给细分机器原因，`detail.next_action` 给下一步建议。
+             `detail.reason_code` 给细分机器原因（如 `release_failed`、`post_queue_not_ready`），`detail.next_action` 给下一步建议。
         uninstall:
           anyOf:
             - $ref: '#/components/schemas/DeployUninstall'
@@ -5195,7 +5201,7 @@ components:
       type: object
       description: |
         `runners[]` 一项：一个 runner 的提交意图。
-        字段有 name / runner / version / execution / input / on_failure / timeout_seconds / env；
+        字段有 name / runner / version / execution / input / on_failure / timeout_seconds / env / resources；
         **没有 args（argv 恒空）、没有 retry（runner 级重试取消）、没有 cleanup.policy**。
       required: [runner, version, execution]
       additionalProperties: true
@@ -5239,6 +5245,31 @@ components:
           minimum: 1
           maximum: 86400
           description: "覆盖平台默认 runner 超时；Runner 不声明时限"
+        resources:
+          $ref: '#/components/schemas/ResourceOverride'
+
+    ResourceOverride:
+      type: object
+      description: |
+        Manifest 的 runner 行对 runner.yaml 默认资源的临时提高：只允许提高、不允许降低
+        （按 K8s quantity 比较）；未给字段沿用 Runner 默认值。当前支持 `cpu` / `memory` / `shm`，
+        给出的数量必须是大于 0 的 K8s quantity；Runner 未声明 `shm` 时 K8s 默认 64Mi 是隐式下界
+        （不能调小）；`shm` 不得超过合并后的 `memory`；暂不支持非零 `gpu` 覆盖（`gpu: {count: 0}`
+        视为未覆盖，保留 Runner 默认 GPU）。
+      additionalProperties: true
+      properties:
+        cpu:
+          type: string
+          description: "K8s quantity（须 >= Runner 默认 cpu）；只可提高"
+          example: '8'
+        memory:
+          type: string
+          description: "K8s quantity（须 >= Runner 默认 memory）；只可提高"
+          example: 32Gi
+        shm:
+          type: string
+          description: "K8s quantity（须 >0、>= Runner 默认 shm；未声明 shm 时以 64Mi 为下界；且 <= 合并后的 memory）；/dev/shm 卷大小"
+          example: 8Gi
 
     ExecutionSpec:
       type: object
@@ -5437,7 +5468,7 @@ components:
         resolved_preview:
           type: object
           additionalProperties: true
-          description: "预览（子集），例如注入的 precheck 与最终执行序"
+          description: "预览（子集）：注入的 precheck、最终执行序，以及每行合并后的 `resources`（Runner 默认 + Manifest 提高）"
           example:
             precheck:
               injected: true
@@ -5451,6 +5482,10 @@ components:
                 injected: true
               - seq: 3
                 name: accuracy-dataset-a
+                resources:
+                  cpu: "8"
+                  memory: 32Gi
+                  shm: 8Gi
         default_secrets:
           type: array
           description: |
