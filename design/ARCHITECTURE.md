@@ -1030,6 +1030,7 @@ Manifest 只描述评测意图、输入和执行环境。**不允许在 Manifest
 | `runners[].execution.profile` | 必填；引用已登记的 Execution Profile |
 | `runners[].on_failure` | `continue` / `abort_task`，默认 `continue`；**不能弱化** `runner.yaml.on_failure`（§7.3） |
 | `runners[].timeout_seconds` | 可选；覆盖平台默认 runner 超时（§6.6） |
+| `runners[].resources` | 可选（issue #285）：只允许提高 `runner.yaml` 默认的 `cpu` / `memory` / `shm`（按 K8s quantity 比较），不允许降低；须 >0；未给的字段沿用默认；未声明 `shm` 时隐式下界为 K8s 默认的 `64Mi`；`shm` 不得超过合并后的 `memory`；暂不支持非零 `gpu` 覆盖（`gpu: {count: 0}` 视为未覆盖，保留 Runner 默认 GPU） |
 | ~~`tests[].retry`~~ | **已取消**（§7.8）：runner 级重试不存在 |
 | ~~`cleanup.policy`~~ | **已取消**（§9.1）：有部署必有 clean（finally）；产物保留期由平台配置统一决定（D-33 保留） |
 
@@ -1040,6 +1041,7 @@ Manifest 只描述评测意图、输入和执行环境。**不允许在 Manifest
 3. exports/consumes 闭合：每个 runner 声明的 `consumes` key 必须有上游导出、静态值或 secret 来源；任何两个 runner 的 `exports` 不允许同名 key；
 4. `input` 通过该 Runner 的 `input_format` 校验（jsonl 结构校验见 §5.4）；
 5. 必填 env 检查（§12.4）。
+6. `runners[].resources`（issue #285）：按 K8s quantity 比较，`cpu` / `memory` / `shm` 须 >0 且不得低于 Runner 默认值（Runner 未声明 `shm` 时以 K8s 默认 `64Mi` 为隐式下界）；`shm` 不得超过合并后的 `memory`；非零 `gpu` 覆盖拒绝。错误 `path` 为 `runners[i].resources.*`，`detail.issues[].code` 用 `INPUT_SYNTAX`（非法/非正数量）或 `UNSUPPORTED`（降低、shm 超 memory、GPU 覆盖）。
 
 ### 10.2 完整 Task 示例（部署模式）
 
@@ -1606,7 +1608,7 @@ placeholder: |
 | `input_cardinality` | 否 | 仅 `input_format: jsonl` 可用：`multi`（缺省，每个非空行是一条独立记录）/ `single`（最多接受一条非空、非 `#` 注释的 JSON 对象记录；第二条提交校验报 `TOO_MANY_RECORDS`，`line` 指向该行；0 条是否合法仍由 `required` 决定）。只影响提交校验与 Web 编辑方式，不改变 `params.jsonl` 文件协议；deploy / clean 等单次执行 Runner 声明 `single` |
 | `input_view` | 否 | 仅 `input_format: yaml` 可用：声明 Web 提交页为该 Runner 输入原文挂载哪种结构化视图（D-90）。白名单取值，当前只有 `uc-stack-v3`；空 / 缺省 = 不挂载（仍是纯原文编辑）。**只影响编辑方式**：不改变输入原文、不改变校验深度、平台不解析输入语义 |
 | `image` | 是 | 镜像引用（tag 或 digest 均可）；平台不解析 |
-| `resources` | 是 | 默认资源需求，可被 Manifest 提高不可降低；`shm`（可选）= /dev/shm 大小，memory-backed 卷（docker `--shm-size` 语义，缺省 K8s 默认 64Mi） |
+| `resources` | 是 | 默认资源需求，可被 Manifest 的 `runners[].resources` 提高不可降低（issue #285：当前支持 `cpu` / `memory` / `shm`，数量须 >0，未给字段沿用默认；未声明 `shm` 时隐式下界为 K8s 默认 `64Mi`；非零 `gpu` 覆盖不开放；`shm` 不得超过合并后的 `memory`）；`shm`（可选）= /dev/shm 大小，memory-backed 卷（docker `--shm-size` 语义，缺省 K8s 默认 64Mi） |
 | `timeout_seconds` | 禁止 | **不设此字段**。跑多久是编排策略；runner 超时由平台配置 + `runners[].timeout_seconds` 覆盖（§6.6） |
 | `concurrency.endpoint_exclusive` | 是 | 仅外接模式有效（§6.7） |
 | `mounts` | 否 | 额外挂载声明：`name` / `mount_path` / `read_only` / `source`（PVC 名）；`MOUNT_UNAVAILABLE` 是运行期观测（D-60） |

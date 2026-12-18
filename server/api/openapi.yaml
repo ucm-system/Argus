@@ -5184,7 +5184,7 @@ components:
       type: object
       description: |
         `runners[]` 一项：一个 runner 的提交意图。
-        字段有 name / runner / version / execution / input / on_failure / timeout_seconds / env；
+        字段有 name / runner / version / execution / input / on_failure / timeout_seconds / env / resources；
         **没有 args（argv 恒空）、没有 retry（runner 级重试取消）、没有 cleanup.policy**。
       required: [runner, version, execution]
       additionalProperties: true
@@ -5228,6 +5228,31 @@ components:
           minimum: 1
           maximum: 86400
           description: "覆盖平台默认 runner 超时；Runner 不声明时限"
+        resources:
+          $ref: '#/components/schemas/ResourceOverride'
+
+    ResourceOverride:
+      type: object
+      description: |
+        Manifest 的 runner 行对 runner.yaml 默认资源的临时提高：只允许提高、不允许降低
+        （按 K8s quantity 比较）；未给字段沿用 Runner 默认值。当前支持 `cpu` / `memory` / `shm`，
+        给出的数量必须是大于 0 的 K8s quantity；Runner 未声明 `shm` 时 K8s 默认 64Mi 是隐式下界
+        （不能调小）；`shm` 不得超过合并后的 `memory`；暂不支持非零 `gpu` 覆盖（`gpu: {count: 0}`
+        视为未覆盖，保留 Runner 默认 GPU）。
+      additionalProperties: true
+      properties:
+        cpu:
+          type: string
+          description: "K8s quantity（须 >= Runner 默认 cpu）；只可提高"
+          example: '8'
+        memory:
+          type: string
+          description: "K8s quantity（须 >= Runner 默认 memory）；只可提高"
+          example: 32Gi
+        shm:
+          type: string
+          description: "K8s quantity（须 >0、>= Runner 默认 shm；未声明 shm 时以 64Mi 为下界；且 <= 合并后的 memory）；/dev/shm 卷大小"
+          example: 8Gi
 
     ExecutionSpec:
       type: object
@@ -5426,7 +5451,7 @@ components:
         resolved_preview:
           type: object
           additionalProperties: true
-          description: "预览（子集），例如注入的 precheck 与最终执行序"
+          description: "预览（子集）：注入的 precheck、最终执行序，以及每行合并后的 `resources`（Runner 默认 + Manifest 提高）"
           example:
             precheck:
               injected: true
@@ -5440,6 +5465,10 @@ components:
                 injected: true
               - seq: 3
                 name: accuracy-dataset-a
+                resources:
+                  cpu: "8"
+                  memory: 32Gi
+                  shm: 8Gi
         default_secrets:
           type: array
           description: |

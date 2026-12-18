@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ucm-system/testplane/server/internal/domain"
+	"github.com/ucm-system/testplane/server/internal/executor"
 	"github.com/ucm-system/testplane/server/internal/ports"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
@@ -601,6 +603,233 @@ func TestAssembleExplicitPrecheckInputCardinalitySingle(t *testing.T) {
 	is := ve.Issues[0]
 	if is.Code != domain.IssueCodeTooManyRecords || is.Path != "task.precheck.input" || is.Line != 2 {
 		t.Fatalf("issue = %+v, want TOO_MANY_RECORDS at task.precheck.input line 2", is)
+	}
+}
+
+// issue #285：Manifest 的 runner 行可临时提高资源（cpu/memory/shm），不可降低；
+// 未给的字段沿用 runner.yaml 默认，GPU 覆盖不开放，shm 不得超过合并后的 memory。
+func TestAssembleRunnerResourcesOverride(t *testing.T) {
+	c := catalogWithBuiltin()
+	spec := testSpec("resource-runner", "1.0.0", "test")
+	spec.Resources = domain.ResourceRequest{
+		CPU: "2", Memory: "4Gi", Shm: "1Gi",
+		GPU: domain.GPURequest{Resource: "nvidia.com/gpu", Count: 1},
+	}
+	c.specs["resource-runner@1.0.0"] = spec
+	newManifest := func(override *domain.ResourceRequest) *Manifest {
+		m := baseManifest()
+		m.Task.Precheck = json.RawMessage(`"off"`)
+		m.Task.Runners = []RunnerInput{{
+			Name: "acc", Runner: "resource-runner", Version: "1.0.0",
+			Execution: ExecutionSpec{Profile: "k8s-npu"}, Resources: override,
+		}}
+		return m
+	}
+	t.Run("raise all supported resources and inherit untouched gpu", func(t *testing.T) {
+		p, err := testAssembler(c).Assemble(context.Background(), newManifest(&domain.ResourceRequest{
+			CPU: "4", Memory: "8Gi", Shm: "2Gi",
+		}), "t-20261217-RES1", "dev", "", nil)
+		if err != nil {
+			t.Fatalf("合法提高资源应通过: %v", err)
+		}
+		got := p.Resolved.Runners[0].Resources
+		if got.CPU != "4" || got.Memory != "8Gi" || got.Shm != "2Gi" || got.GPU.Count != 1 {
+			t.Fatalf("合并后的资源不对: %+v", got)
+		}
+		// 从 Assemble 的冻结结果直接喂给 executor.Render：Job 实际拿到提高后的
+		// requests/limits 与 /dev/shm sizeLimit（不是只在快照里好看）。
+		job, rerr := executor.Render(ports.JobSpec{
+			SpecVersion: ports.JobSpecVersion2, TaskID: "t-20261217-RES1", AttemptNo: 1, Seq: 1,
+			RunnerName: "resource-runner", RunnerVersion: "1.0.0", Role: domain.RoleTest,
+			Image: "registry.local/resource-runner:1.0.0", Command: []string{"/runner/run.sh"},
+			Resources: p.Resolved.Runners[0].Resources,
+			OutputDir: "/storage-root/t-20261217-RES1/attempts/1/runners/1", StoragePVC: "argus-storage",
+			TimeoutSeconds: 60, Annotations: map[string]string{},
+		})
+		if rerr != nil {
+			t.Fatalf("Render(merged resources): %v", rerr)
+		}
+		c := job.Spec.Template.Spec.Containers[0]
+		if got := c.Resources.Limits.Cpu().String(); got != "4" {
+			t.Fatalf("rendered cpu limit = %q, want 4", got)
+		}
+		if got := c.Resources.Limits.Memory().String(); got != "8Gi" {
+			t.Fatalf("rendered memory limit = %q, want 8Gi", got)
+		}
+		shmFound := false
+		for _, v := range job.Spec.Template.Spec.Volumes {
+			if v.Name == "shm" && v.EmptyDir != nil && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.String() == "2Gi" {
+				shmFound = true
+			}
+		}
+		if !shmFound {
+			t.Fatalf("rendered /dev/shm 未拿到合并后的 2Gi 上限: %+v", job.Spec.Template.Spec.Volumes)
+		}
+	})
+
+	t.Run("partial override inherits defaults", func(t *testing.T) {
+		p, err := testAssembler(c).Assemble(context.Background(), newManifest(&domain.ResourceRequest{
+			Memory: "8Gi",
+		}), "t-20261217-RES2", "dev", "", nil)
+		if err != nil {
+			t.Fatalf("只提高 memory 应通过: %v", err)
+		}
+		got := p.Resolved.Runners[0].Resources
+		if got.CPU != "2" || got.Memory != "8Gi" || got.Shm != "1Gi" || got.GPU.Count != 1 {
+			t.Fatalf("部分覆盖应继承其余默认值: %+v", got)
+		}
+	})
+
+	t.Run("no override keeps runner defaults", func(t *testing.T) {
+		p, err := testAssembler(c).Assemble(context.Background(), newManifest(nil), "t-20261217-RES3", "dev", "", nil)
+		if err != nil {
+			t.Fatalf("无覆盖应通过: %v", err)
+		}
+		got := p.Resolved.Runners[0].Resources
+		if got.CPU != "2" || got.Memory != "4Gi" || got.Shm != "1Gi" || got.GPU.Count != 1 {
+			t.Fatalf("无覆盖应保留 runner 默认资源: %+v", got)
+		}
+	})
+
+	badCases := []struct {
+		name string
+		res  domain.ResourceRequest
+		path string
+		code string
+	}{
+		{"lower memory", domain.ResourceRequest{Memory: "2Gi"}, "runners[0].resources.memory", domain.IssueCodeUnsupported},
+		{"lower cpu", domain.ResourceRequest{CPU: "1"}, "runners[0].resources.cpu", domain.IssueCodeUnsupported},
+		{"lower shm", domain.ResourceRequest{Shm: "512Mi"}, "runners[0].resources.shm", domain.IssueCodeUnsupported},
+		{"invalid memory quantity", domain.ResourceRequest{Memory: "lots"}, "runners[0].resources.memory", domain.IssueCodeInputSyntax},
+		{"shm greater than memory", domain.ResourceRequest{Memory: "8Gi", Shm: "9Gi"}, "runners[0].resources.shm", domain.IssueCodeUnsupported},
+		{"gpu override not open", domain.ResourceRequest{GPU: domain.GPURequest{Count: 2}}, "runners[0].resources.gpu", domain.IssueCodeUnsupported},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := tc.res
+			_, err := testAssembler(c).Assemble(context.Background(), newManifest(&res), "t-20261217-RES4", "dev", "", nil)
+			var ve *domain.ValidationError
+			if !errAs(err, &ve) {
+				t.Fatalf("期望 ValidationError，实际 %T %v", err, err)
+			}
+			found := false
+			for _, is := range ve.Issues {
+				if is.Path == tc.path && is.Code == tc.code {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("缺少 issue %s/%s；实际 %+v", tc.path, tc.code, ve.Issues)
+			}
+		})
+	}
+}
+
+// issue #285 评审：runner.yaml 未声明 shm 时 K8s /dev/shm 有效默认是 64Mi，
+// 必须作为隐式下界；零/负数量拒绝；等值不同单位按 K8s quantity 正常比较。
+func TestAssembleRunnerResourcesShmImplicitDefaultAndPositive(t *testing.T) {
+	c := catalogWithBuiltin()
+	spec := testSpec("no-shm-runner", "1.0.0", "test")
+	spec.Resources = domain.ResourceRequest{CPU: "2", Memory: "4Gi"} // 不声明 shm
+	c.specs["no-shm-runner@1.0.0"] = spec
+	newManifest := func(override domain.ResourceRequest) *Manifest {
+		m := baseManifest()
+		m.Task.Precheck = json.RawMessage(`"off"`)
+		m.Task.Runners = []RunnerInput{{
+			Name: "acc", Runner: "no-shm-runner", Version: "1.0.0",
+			Execution: ExecutionSpec{Profile: "k8s-npu"}, Resources: &override,
+		}}
+		return m
+	}
+
+	t.Run("64Mi implicit default: equal allowed, lower rejected", func(t *testing.T) {
+		p, err := testAssembler(c).Assemble(context.Background(), newManifest(domain.ResourceRequest{Shm: "64Mi"}),
+			"t-20261217-SHM1", "dev", "", nil)
+		if err != nil {
+			t.Fatalf("shm=64Mi（等于隐式默认）应通过: %v", err)
+		}
+		if got := p.Resolved.Runners[0].Resources.Shm; got != "64Mi" {
+			t.Fatalf("resolved shm = %q, want 64Mi", got)
+		}
+		p2, err := testAssembler(c).Assemble(context.Background(), newManifest(domain.ResourceRequest{Shm: "128Mi"}),
+			"t-20261217-SHM2", "dev", "", nil)
+		if err != nil {
+			t.Fatalf("shm=128Mi 应通过: %v", err)
+		}
+		if got := p2.Resolved.Runners[0].Resources.Shm; got != "128Mi" {
+			t.Fatalf("resolved shm = %q, want 128Mi", got)
+		}
+		_, err = testAssembler(c).Assemble(context.Background(), newManifest(domain.ResourceRequest{Shm: "1Mi"}),
+			"t-20261217-SHM3", "dev", "", nil)
+		var ve *domain.ValidationError
+		if !errAs(err, &ve) {
+			t.Fatalf("shm=1Mi 低于隐式 64Mi 应拒绝，实际 %T %v", err, err)
+		}
+		found := false
+		for _, is := range ve.Issues {
+			if is.Path == "runners[0].resources.shm" && is.Code == domain.IssueCodeUnsupported {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("缺少 shm 下界 issue: %+v", ve.Issues)
+		}
+	})
+
+	t.Run("no override keeps shm empty", func(t *testing.T) {
+		p, err := testAssembler(c).Assemble(context.Background(), newManifest(domain.ResourceRequest{}),
+			"t-20261217-SHM4", "dev", "", nil)
+		if err != nil {
+			t.Fatalf("空覆盖应通过: %v", err)
+		}
+		if got := p.Resolved.Runners[0].Resources.Shm; got != "" {
+			t.Fatalf("未给 shm 覆盖时应保留空值（不渲染显式卷）: %q", got)
+		}
+	})
+
+	t.Run("equal quantity in different unit allowed", func(t *testing.T) {
+		p, err := testAssembler(c).Assemble(context.Background(), newManifest(domain.ResourceRequest{CPU: "2000m", Memory: "4096Mi"}),
+			"t-20261217-SHM5", "dev", "", nil)
+		if err != nil {
+			t.Fatalf("等值不同单位应通过: %v", err)
+		}
+		got := p.Resolved.Runners[0].Resources
+		if got.CPU != "2000m" || got.Memory != "4096Mi" {
+			t.Fatalf("应冻结 Manifest 原始单位: %+v", got)
+		}
+	})
+
+	bad := []struct {
+		name string
+		res  domain.ResourceRequest
+		path string
+		code string
+	}{
+		{"zero shm", domain.ResourceRequest{Shm: "0"}, "runners[0].resources.shm", domain.IssueCodeInputSyntax},
+		{"negative shm", domain.ResourceRequest{Shm: "-1Gi"}, "runners[0].resources.shm", domain.IssueCodeInputSyntax},
+		{"zero cpu", domain.ResourceRequest{CPU: "0"}, "runners[0].resources.cpu", domain.IssueCodeInputSyntax},
+		{"negative memory", domain.ResourceRequest{Memory: "-1Gi"}, "runners[0].resources.memory", domain.IssueCodeInputSyntax},
+		{"lower memory by unit conversion", domain.ResourceRequest{Memory: "4095Mi"}, "runners[0].resources.memory", domain.IssueCodeUnsupported},
+	}
+	for i, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			res := tc.res
+			_, err := testAssembler(c).Assemble(context.Background(), newManifest(res),
+				fmt.Sprintf("t-20261217-SHMX%d", i), "dev", "", nil)
+			var ve *domain.ValidationError
+			if !errAs(err, &ve) {
+				t.Fatalf("期望 ValidationError，实际 %T %v", err, err)
+			}
+			found := false
+			for _, is := range ve.Issues {
+				if is.Path == tc.path && is.Code == tc.code {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("缺少 issue %s/%s；实际 %+v", tc.path, tc.code, ve.Issues)
+			}
+		})
 	}
 }
 

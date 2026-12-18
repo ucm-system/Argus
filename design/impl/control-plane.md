@@ -588,12 +588,13 @@ var (
 | 4 | `runners[]` 数量 ∈ [0, 200]（D-77） | 超 200 → `TASK_TOO_LARGE` |
 | 5 | `runners[].runner + version` 命中白名单（`deploy`/`clean` 角色不可引用——由平台自动注入） | `RUNNER_NOT_FOUND` |
 | 6 | `execution.profile` 已登记 | `EXECUTION_PROFILE_NOT_FOUND` |
-| 7 | `input` 通过该 Runner 的 `input_format` 校验（C-8.4：jsonl 逐行 JSON.parse + 对象 + 按 `parameters` 校验类型与 required，报错带**行号 + 字段名**；yaml/text 仅语法可解析）。同一套校验覆盖 `runners[].input`、`deploy.input` 与显式 `precheck.input`（issue `path` 分别为 `runners[i].input` / `task.deploy.input` / `task.precheck.input`）；`input_cardinality: single` 对平台注入行同样生效 | `VALIDATION_ERROR` |
-| 8 | exports/consumes 闭合：每个 runner 的 `consumes` key 必须有上游导出、静态 `service` 值或 secret 来源；任何两个 runner 的 `exports` **不允许同名 key**（§5.12、D-71） | `VALIDATION_ERROR` |
-| 9 | `on_failure` 不得弱化 `runner.yaml.on_failure`；`pre_check` 与内置 deploy/clean 必须 `abort_task` | `VALIDATION_ERROR` |
-| 10 | `required` 的 env（Runner 声明）都有来源；`secrets` 引用存在 | `VALIDATION_ERROR` |
-| 11 | `precheck: auto` 时注册表恰好一个 `role=pre_check`（0 个或多个都拒绝） | `VALIDATION_ERROR` |
-| 12 | `runners[].timeout_seconds` ≤ 24h；`task.name` ≤ 200 字符（D-58）；attempt 上限为平台配置（默认 3，不进 Manifest） | `VALIDATION_ERROR` |
+| 7 | `runners[].resources`（issue #285）：按 K8s quantity 比较，`cpu` / `memory` / `shm` 须 >0 且不得低于 Runner 默认值（未声明 `shm` 的下界为 K8s 默认 `64Mi`）；`shm` 不得超过合并后的 `memory`；非零 `gpu` 覆盖拒绝；合并结果冻结进 `resolved.runners[].resources`（`INPUT_SYNTAX` / `UNSUPPORTED`，path `runners[i].resources.*`） | `VALIDATION_ERROR` |
+| 8 | `input` 通过该 Runner 的 `input_format` 校验（C-8.4：jsonl 逐行 JSON.parse + 对象 + 按 `parameters` 校验类型与 required，报错带**行号 + 字段名**；yaml/text 仅语法可解析）。同一套校验覆盖 `runners[].input`、`deploy.input` 与显式 `precheck.input`（issue `path` 分别为 `runners[i].input` / `task.deploy.input` / `task.precheck.input`）；`input_cardinality: single` 对平台注入行同样生效 | `VALIDATION_ERROR` |
+| 9 | exports/consumes 闭合：每个 runner 的 `consumes` key 必须有上游导出、静态 `service` 值或 secret 来源；任何两个 runner 的 `exports` **不允许同名 key**（§5.12、D-71） | `VALIDATION_ERROR` |
+| 10 | `on_failure` 不得弱化 `runner.yaml.on_failure`；`pre_check` 与内置 deploy/clean 必须 `abort_task` | `VALIDATION_ERROR` |
+| 11 | `required` 的 env（Runner 声明）都有来源；`secrets` 引用存在 | `VALIDATION_ERROR` |
+| 12 | `precheck: auto` 时注册表恰好一个 `role=pre_check`（0 个或多个都拒绝） | `VALIDATION_ERROR` |
+| 13 | `runners[].timeout_seconds` ≤ 24h；`task.name` ≤ 200 字符（D-58）；attempt 上限为平台配置（默认 3，不进 Manifest） | `VALIDATION_ERROR` |
 
 > ~~`args` 词法切分~~ 与 ~~`cleanup.policy` 枚举~~ 两项随 v2 取消（D-66/D-70）：业务输入走输入文件、有部署必有 clean（finally）。
 
