@@ -233,7 +233,7 @@ PVC 不存在、挂载失败等是 **Job 创建后的运行期事实**。执行�
 
 判定顺序固定：先 Job 终态，再 Pod；矛盾时以更细的 Pod 终止原因为准并记 `detail.conflict=true`。`exit_code` 仅在单容器、单次终止时返回。
 
-**落库归因优先级**（编排层失败路径，#259/#253）：① 平台/节点侧异常终止（`detail.k8s_reason` 非空）→ `EXECUTOR_POD_ERROR`，**不查产物**（容器被平台杀掉时产物不可信/可能是残留）；② deploy 超窗（`timeout` 相位）→ 按最近一份 `deploy-state.json` 快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（§9.3「超窗」）；③ runner 自报码（`result.json` / `deploy-state.json`，#236/#253）——仅当执行器归因是 `RUNNER_NONZERO_EXIT` 时才采纳，镜像拉取 / 挂载 / Pod 异常等平台侧码不被产物内容覆盖；④ 兜底按相位归因。执行器写进 `message` 前缀的码（`IMAGE_PULL_FAILED` / `MOUNT_UNAVAILABLE` / `EXECUTOR_POD_ERROR` …）由 `executor.OutcomeCode()` 还原后落库，不得退化成 `INTERNAL_ERROR` / `RUNNER_NONZERO_EXIT`。
+**落库归因优先级**（编排层失败路径，#259/#253/#284）：① 平台/节点侧异常终止（运行中 cgroup OOM → `EXECUTOR_OOM_KILLED`；Evicted/NodeLost/Shutdown/StartError 等非 OOM Pod 异常 → `EXECUTOR_POD_ERROR`，均保留 `detail.k8s_reason`）**不查产物**（容器被平台杀掉时产物不可信/可能是残留）；`exit=137` fallback 只对 `K8sReason ∈ {"", "Error", "OOMKilled"}` 生效，不会改写 NodeLost/Shutdown/Terminated/Evicted 等明确 Pod 级原因；② deploy 超窗（`timeout` 相位）→ 按最近一份 `deploy-state.json` 快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（§9.3「超窗」）；③ runner 自报码（`result.json` / `deploy-state.json`，#236/#253）——仅当执行器归因是 `RUNNER_NONZERO_EXIT` 时才采纳，镜像拉取 / 挂载 / Pod 异常等平台侧码不被产物内容覆盖；④ 兜底按相位归因。执行器写进 `message` 前缀的码（`IMAGE_PULL_FAILED` / `MOUNT_UNAVAILABLE` / `EXECUTOR_POD_ERROR` / `EXECUTOR_OOM_KILLED` …）由 `executor.OutcomeCode()` 还原后落库，不得退化成 `INTERNAL_ERROR` / `RUNNER_NONZERO_EXIT`。
 
 ### 4.3.1 镜像事实采集（image digest）
 
@@ -249,7 +249,7 @@ Pod 首次 `Running` 与终态各读一次 `containerStatuses[].imageID`（形�
 ### 4.5 错误码枚举不足
 运行中容器 OOM 已有独立码 `EXECUTOR_OOM_KILLED`（#284，可重试，502；`Evicted` 误报等边界仍归 `EXECUTOR_POD_ERROR`）。`Evicted` / `Preempted` / 节点 NotReady 仍归语义最近的 `EXECUTOR_POD_ERROR`；**原始原因永不丢**（`reason`、`detail.k8s_reason`、`detail.exit_code` 一并落库）；这类码不参与重试自动化判断（v2 无 runner 级重试；`retryable` 仅用于 §9.3 重放与告警分级，附录 D）。E-Q2 后续可增加 `POD_EVICTED` / `NODE_LOST` 等更细码。
 
-> **口径修正（随 #259 落地）**：附录 D 已有 `EXECUTOR_POD_ERROR`（502，可重试=是，ARCHITECTURE §附录 D / `domain/codes.go`），因此 Pod 侧异常终止一律归它（`detail.k8s_reason` 保留原文），**不再归 `INTERNAL_ERROR`**——本节与 §4.3 早期写的 `INTERNAL_ERROR` 是枚举落地前的旧口径。
+> **口径修正（随 #259/#284 落地）**：Pod/节点侧非 OOM 异常终止归 `EXECUTOR_POD_ERROR`（502，可重试=是；`detail.k8s_reason` 保留原文，含 NodeLost/Shutdown/Terminated 等 Pod 级原因），运行中 cgroup OOM（OOMKilled/exit=137 fallback）归 `EXECUTOR_OOM_KILLED`，**不再归 `INTERNAL_ERROR`**——本节与 §4.3 早期写的 `INTERNAL_ERROR` 是枚举落地前的旧口径。
 
 ## 5 超时与取消
 ### 5.1 两层超时，平台权威

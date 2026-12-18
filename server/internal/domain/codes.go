@@ -28,8 +28,9 @@ const (
 	CodeResourceExhausted       = "RESOURCE_EXHAUSTED"
 	CodeArtifactQuotaExceeded   = "ARTIFACT_QUOTA_EXCEEDED"
 	CodeExecutorUnavailable     = "EXECUTOR_UNAVAILABLE"
-	// CodeExecutorPodError 是 Pod 侧异常终止（Evicted / OOMKilled / 节点驱逐等）：
-	// 平台侧错误（附录 D：可重试=是），detail.k8s_reason 保留 K8s 原文原因。
+	// CodeExecutorPodError 是 Pod/节点侧异常终止（Evicted / NodeLost / Shutdown / StartError 等，
+	// 含启动期 runtime 故障）：平台侧错误（附录 D：可重试=是），detail.k8s_reason 保留原文。
+	// 运行中 cgroup OOM 独立归 CodeExecutorOOMKilled。
 	CodeExecutorPodError = "EXECUTOR_POD_ERROR"
 	// CodeExecutorOOMKilled 是运行中容器被 cgroup OOM 杀（K8s reason=OOMKilled）：
 	// 独立归类便于提示调大 resources.memory（issue #284）；平台侧错误、可重试。

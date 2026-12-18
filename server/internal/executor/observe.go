@@ -28,8 +28,9 @@ const (
 	CodeMountUnavailable  = domain.CodeMountUnavailable  // "MOUNT_UNAVAILABLE"
 	CodeInternalError     = domain.CodeInternalError     // "INTERNAL_ERROR"
 	CodeExecutorUnavail   = domain.CodeExecutorUnavailable
-	// CodeExecutorPodError 是 Pod 异常终止（Evicted/OOMKilled/节点驱逐）：
-	// 平台侧错误、可重试；detail.k8s_reason 保留 K8s 原文原因（附录 D / 票 #22）。
+	// CodeExecutorPodError 是 Pod/节点侧异常终止（Evicted/NodeLost/Shutdown/StartError 等，
+	// 含启动期 runtime 故障）；平台侧错误、可重试，detail.k8s_reason 保留原文。
+	// 运行中 cgroup OOM（OOMKilled/exit=137 fallback）见 CodeExecutorOOMKilled。
 	CodeExecutorPodError  = domain.CodeExecutorPodError
 	CodeExecutorOOMKilled = domain.CodeExecutorOOMKilled
 )
@@ -346,6 +347,18 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 				if podReason == "" && lastExit != nil {
 					reason, exit, detail = lastK8sReason, lastExit, lastMessage
 				}
+				// Pod 级非 OOM 原因（Evicted/NodeLost/Shutdown/Terminated 等）优先于
+				// LastTerminationState 的旧 OOM 记录：节点/驱逐事实比上一次容器退出更具体。
+				if podStatusReason != "" && podStatusReason != "OOMKilled" && isPodAbnormalReason(podStatusReason) {
+					out.Phase = PhaseFailed
+					out.K8sReason = podStatusReason
+					out.Message = CodeExecutorPodError + ": " + reasonText(detail, podStatusReason)
+					if out.ExitCode == nil {
+						out.ExitCode = exit
+					}
+					out.FinishedAt = finished
+					return out, true
+				}
 				if isPodOOMKilled(reason, exit) {
 					out.Phase = PhaseFailed
 					out.K8sReason = "OOMKilled"
@@ -392,19 +405,20 @@ func jobTerminal(job *batchv1.Job) bool {
 	return false
 }
 
-// isPodAbnormalReason 报告 Pod 是否因**平台/节点**原因异常终止。
+// isPodAbnormalReason 报告 Pod/容器是否因**平台/节点**原因异常终止。
+// 黑名单式排除正常/未启动阶段原因：K8s well-known 的 NodeLost / Shutdown / Terminated
+// 以及版本新增的节点/准入异常（非明确良性值）都必须归 EXECUTOR_POD_ERROR 并保留
+// K8sReason，否则 exit=137 fallback 会在编排层把它们误改写成 OOM（#284 三轮评审）。
 // 注意：**Unschedulable 不在此列**（ARCHITECTURE §6.9 / 附录 D：仍留排队态，不许判失败）。
 func isPodAbnormalReason(reason string) bool {
 	switch reason {
-	case "Evicted", "OOMKilled", "NodeShutdown", "NodeAffinity", "UnexpectedAdmissionError",
-		"ContainerStatusUnknown", "DeadlineExceeded", "Preempted",
-		// 容器从未启动（issue #256）：节点侧 containerd/runtime 故障（sandbox 创建失败等）。
-		// 表现为 Terminated.Reason=StartError 等、ExitCode=128——若不列入，非零退出码会被
-		// 误归 RUNNER_NONZERO_EXIT（不可重试），把节点故障引去查 runner。
-		"StartError", "CreateContainerError", "RunContainerError":
-		return true
-	default:
+	case "", "Running", "Succeeded", "Completed", "Pending", "ContainerCreating", "PodInitializing", "Unknown", "Error":
 		return false
+	default:
+		// Evicted/OOMKilled/NodeShutdown/NodeAffinity/UnexpectedAdmissionError/
+		// ContainerStatusUnknown/DeadlineExceeded/Preempted/StartError/
+		// CreateContainerError/RunContainerError/NodeLost/Shutdown/Terminated 等。
+		return true
 	}
 }
 

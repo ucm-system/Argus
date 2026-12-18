@@ -215,6 +215,94 @@ func TestPodOOMFallbackRespectsEvictedAndJobDeadline(t *testing.T) {
 	}
 }
 
+// issue #284 三轮评审：Pod 级 NodeLost/Shutdown/Terminated 等节点/终止原因
+// 必须保留为 EXECUTOR_POD_ERROR + K8sReason，不能被容器 exit=137 fallback 归 OOM。
+func TestPodOOMFallbackRespectsPodLevelNodeAndShutdown(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	cases := []struct {
+		podReason, containerReason string
+	}{
+		{"NodeLost", ""},
+		{"NodeLost", "Error"},
+		{"Shutdown", "Error"},
+		{"Shutdown", ""},
+		{"Terminated", ""},
+		{"Terminated", "Error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.podReason+"/"+tc.containerReason, func(t *testing.T) {
+			pod := &corev1.Pod{Status: corev1.PodStatus{
+				Phase: corev1.PodFailed, Reason: tc.podReason,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 137, Reason: tc.containerReason,
+					}},
+				}},
+			}}
+			out, terminal := classifyOutcome(nil, pod, now)
+			if !terminal || OutcomeCode(*out) != CodeExecutorPodError {
+				t.Fatalf("Pod 级 %s 不应被 exit137 fallback 归 OOM: terminal=%v out=%+v code=%q", tc.podReason, terminal, out, OutcomeCode(*out))
+			}
+			if out.K8sReason != tc.podReason {
+				t.Fatalf("K8sReason=%q want %q", out.K8sReason, tc.podReason)
+			}
+			if out.Phase != PhaseFailed {
+				t.Fatalf("phase=%q want failed", out.Phase)
+			}
+		})
+	}
+}
+
+// issue #284 三轮评审：Job BackoffLimitExceeded 且当前容器 Waiting 时，若 Pod 级原因
+// 是 Evicted/NodeLost/Shutdown/Terminated，不能被 LastTerminationState 的 OOM 记录覆盖。
+func TestLastTerminationStateRespectsPodLevelReason(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	job := &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
+		Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded",
+	}}}}
+	for _, podReason := range []string{"Evicted", "NodeLost", "Shutdown", "Terminated"} {
+		t.Run(podReason, func(t *testing.T) {
+			pod := &corev1.Pod{Status: corev1.PodStatus{
+				Phase: corev1.PodFailed, Reason: podReason,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					RestartCount: 1,
+					State:        corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 137, Reason: "OOMKilled",
+					}},
+				}},
+			}}
+			out, terminal := classifyOutcome(job, pod, now)
+			if !terminal || OutcomeCode(*out) != CodeExecutorPodError {
+				t.Fatalf("Pod 级 %s 不应被 LastTerminationState 归 OOM: terminal=%v out=%+v code=%q", podReason, terminal, out, OutcomeCode(*out))
+			}
+			if out.K8sReason != podReason {
+				t.Fatalf("K8sReason=%q want %q", out.K8sReason, podReason)
+			}
+		})
+	}
+}
+
+// 显式容器 OOMKilled + exit=137 比 Job DeadlineExceeded 更具体：仍归 OOM。
+func TestJobDeadlineExplicitOOMKilledStaysOOM(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	job := &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
+		Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "DeadlineExceeded",
+	}}}}
+	pod := &corev1.Pod{Status: corev1.PodStatus{
+		Phase: corev1.PodFailed,
+		ContainerStatuses: []corev1.ContainerStatus{{
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				ExitCode: 137, Reason: "OOMKilled",
+			}},
+		}},
+	}}
+	out, terminal := classifyOutcome(job, pod, now)
+	if !terminal || OutcomeCode(*out) != CodeExecutorOOMKilled || out.K8sReason != "OOMKilled" {
+		t.Fatalf("显式 OOMKilled 应保留独立码: terminal=%v out=%+v code=%q", terminal, out, OutcomeCode(*out))
+	}
+}
+
 // issue #256：容器从未启动（节点侧 containerd 故障）→ EXECUTOR_POD_ERROR（可重试），
 // 不再按非零退出码误归 RUNNER_NONZERO_EXIT（不可重试、引去查 runner）。
 func TestPodErrorNeverStarted(t *testing.T) {
