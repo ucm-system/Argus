@@ -45,6 +45,8 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
       { to: '/runners', label: 'Runner 目录', icon: Boxes },
       // 部署 YAML 库（D-89）：viewer 也可读（只读查看 yaml 版本），写按钮对 viewer 置灰
       { to: '/deploy-yamls', label: '部署 YAML 库', icon: FileCode },
+      // Skill 库（D-91）：viewer 只读；草稿不进入 Agent 只读面
+      { to: '/skills', label: 'Skill 库', icon: BookOpen },
     ],
   },
   {

@@ -109,6 +109,10 @@ func (s *Store) SeedDefaultsWith(ctx context.Context, o SeedOptions) error {
 				return fmt.Errorf("store: seed profile: %w", err)
 			}
 		}
+		// 试点 Skill 库（D-91）：skills 为空时播种两份已发布指南；部署 YAML 库为空时补一份最小模板。
+		if err := s.seedSkillLibrary(ctx, tx); err != nil {
+			return err
+		}
 		return nil
 	})
 }

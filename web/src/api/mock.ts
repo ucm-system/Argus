@@ -12,6 +12,7 @@
  */
 import { parse as parseYaml } from 'yaml'
 import { ApiClientError, getCurrentUser } from './client'
+import { makeZipBlob } from '@/lib/zip'
 import type { Api, LogOptions } from './contract'
 import type { UserDirectoryEntry } from './types'
 import type {
@@ -42,6 +43,7 @@ import type {
   DeployYamlCreateRequest,
   DeployYamlDetail,
   DeployYamlEntry,
+  DeployYamlPublishRequest,
   DeployYamlUpdateRequest,
   DeployYamlVersion,
   DeployYamlVersionCreateRequest,
@@ -78,6 +80,7 @@ import type {
   SkipAccepted,
   RunnerListQuery,
   RunnerRole,
+  RunnerSkillRef,
   RunnerStatus,
   RunnerWire,
   SecretWrite,
@@ -87,6 +90,23 @@ import type {
   SharedMount,
   SharedMountPatch,
   SharedMountWrite,
+  Skill,
+  SkillCreateRequest,
+  SkillDeprecateRequest,
+  SkillDetail,
+  SkillFile,
+  SkillFileContent,
+  SkillFileInput,
+  SkillKind,
+  SkillListQuery,
+  SkillPublishedDetail,
+  SkillPublishRequest,
+  SkillRef,
+  SkillRefKind,
+  SkillStatus,
+  SkillUpdateRequest,
+  SkillVersion,
+  SkillVersionCreateRequest,
   ManifestSnapshot,
   ModelListing,
   ImageTags,
@@ -272,6 +292,9 @@ function seedDeployYamls(): MockDeployYaml[] {
     machine_type: 'A2 双机混部',
     latest_version: 1,
     version_count: 1,
+    published_version: 1,
+    published_by: 'user:mock',
+    published_at: now,
     created_by: 'user:mock',
     created_at: now,
     updated_by: 'user:mock',
@@ -287,6 +310,7 @@ function seedDeployYamls(): MockDeployYaml[] {
           note: '示例（mock）',
           sha256: mockSha256(yaml),
           size_bytes: byteLength(yaml),
+          locked: true,
           created_by: 'user:mock',
           created_at: now,
           yaml,
@@ -294,6 +318,494 @@ function seedDeployYamls(): MockDeployYaml[] {
       ],
     },
   ]
+}
+
+/** Skill 库的一条（mock）：条目 + 追加式不可变的版本列表。 */
+interface MockSkill {
+  skill: Skill
+  versions: SkillVersion[]
+}
+
+const SKILL_KINDS: SkillKind[] = ['runner', 'deploy', 'test-design', 'troubleshooting']
+const SKILL_REF_KINDS: SkillRefKind[] = ['deploy_yaml', 'issue', 'profile', 'dataset', 'url']
+const SKILL_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+function skillValidation(issues: ValidationIssue[]): ApiClientError {
+  return new ApiClientError(400, {
+    code: 'VALIDATION_ERROR',
+    message: 'Skill 未通过校验',
+    detail: { issues },
+    retryable: false,
+    trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+  })
+}
+
+function skillConflict(message: string): ApiClientError {
+  return new ApiClientError(409, {
+    code: 'CONFLICT',
+    message,
+    retryable: false,
+    trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+  })
+}
+
+function validateSkillRefs(refs: SkillRef[] | undefined, issues: ValidationIssue[]): SkillRef[] {
+  const list = refs ?? []
+  if (list.length > 50) issues.push({ path: 'refs', code: 'INPUT_TOO_LARGE', message: 'refs 最多 50 项' })
+  return list.map((ref, i) => {
+    const base = `refs[${i}]`
+    const kind = ref.kind.trim()
+    if (!kind) issues.push({ path: `${base}.kind`, code: 'REQUIRED', message: `${base}.kind 不能为空` })
+    else if (!SKILL_REF_KINDS.includes(kind as SkillRefKind)) {
+      issues.push({ path: `${base}.kind`, code: 'ENUM', message: `${base}.kind 只能是 deploy_yaml|issue|profile|dataset|url` })
+    }
+    const text = ref.ref.trim()
+    if (!text) issues.push({ path: `${base}.ref`, code: 'REQUIRED', message: `${base}.ref 不能为空` })
+    else if (byteLength(text) > 500) issues.push({ path: `${base}.ref`, code: 'TOO_LONG', message: `${base}.ref 不得超过 500 字节` })
+    const label = ref.label?.trim() || null
+    if (label && byteLength(label) > 200) {
+      issues.push({ path: `${base}.label`, code: 'TOO_LONG', message: `${base}.label 不得超过 200 字节` })
+    }
+    return { kind: kind as SkillRefKind, ref: text, label }
+  })
+}
+
+/** 与后端同口径的 Skill 元数据校验（kind/owner/runners/tags/range/title/summary）。 */
+function validateSkillMeta(
+  meta: {
+    slug?: string
+    title: string
+    summary: string
+    kind: string
+    owner: string
+    runners: string[]
+    tags: string[]
+  },
+  checkSlug: boolean,
+  issues: ValidationIssue[],
+): { title: string; summary: string; kind: SkillKind; owner: string; runners: string[]; tags: string[]; slug?: string } {
+  const checkText = (path: string, raw: string, max: number) => {
+    const v = raw.trim()
+    if (!v) issues.push({ path, code: 'REQUIRED', message: `${path} 不能为空` })
+    else if (byteLength(v) > max) issues.push({ path, code: 'TOO_LONG', message: `${path} 不得超过 ${max} 字节` })
+    return v
+  }
+  let slug: string | undefined
+  if (checkSlug) {
+    const v = (meta.slug ?? '').trim()
+    if (!v) issues.push({ path: 'slug', code: 'REQUIRED', message: 'slug 不能为空' })
+    else if (v.length > 64 || !SKILL_SLUG_RE.test(v)) {
+      issues.push({ path: 'slug', code: 'INPUT_SYNTAX', message: 'slug 必须是 1–64 位小写字母/数字，单个连字符分隔，不能以连字符开头/结尾或连续连字符' })
+    } else slug = v
+  }
+  const title = checkText('title', meta.title, 200)
+  const summary = checkText('summary', meta.summary, 500)
+  const owner = checkText('owner', meta.owner, 200)
+  const kind = meta.kind.trim()
+  if (!kind) issues.push({ path: 'kind', code: 'REQUIRED', message: 'kind 不能为空' })
+  else if (!SKILL_KINDS.includes(kind as SkillKind)) {
+    issues.push({ path: 'kind', code: 'ENUM', message: 'kind 只能是 runner|deploy|test-design|troubleshooting' })
+  }
+  const runners: string[] = []
+  if (meta.runners.length > 20) issues.push({ path: 'runners', code: 'INPUT_TOO_LARGE', message: 'runners 最多 20 项' })
+  meta.runners.forEach((raw, i) => {
+    const name = raw.trim()
+    if (!name) issues.push({ path: `runners[${i}]`, code: 'REQUIRED', message: `runners[${i}] 不能为空` })
+    else if (!/^[a-z0-9-]{1,63}$/.test(name)) {
+      issues.push({ path: `runners[${i}]`, code: 'INPUT_SYNTAX', message: `runners[${i}] 必须是小写字母/数字/连字符，≤63 字符` })
+    } else if (!runners.includes(name)) runners.push(name)
+  })
+  const tags: string[] = []
+  if (meta.tags.length > 20) issues.push({ path: 'tags', code: 'INPUT_TOO_LARGE', message: 'tags 最多 20 项' })
+  meta.tags.forEach((raw, i) => {
+    const tag = raw.trim()
+    if (!tag) issues.push({ path: `tags[${i}]`, code: 'REQUIRED', message: `tags[${i}] 不能为空` })
+    else if (byteLength(tag) > 50) issues.push({ path: `tags[${i}]`, code: 'TOO_LONG', message: `tags[${i}] 不得超过 50 字节` })
+    else if (!tags.includes(tag)) tags.push(tag)
+  })
+  return {
+    title,
+    summary,
+    kind: (SKILL_KINDS.includes(kind as SkillKind) ? kind : 'runner') as SkillKind,
+    owner,
+    runners,
+    tags,
+    slug,
+  }
+}
+
+/** Agent Skills 规范的 mock 侧轻量实现（D-93）：SKILL.md frontmatter + 附加文本文件。 */
+function hasSkillFrontmatter(raw: string): boolean {
+  const normalized = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  const first = normalized.split('\n')[0] ?? ''
+  return first.trimEnd() === '---'
+}
+
+function buildSkillMarkdown(body: string, slug: string, description: string, owner: string, kind: string): string {
+  return [
+    '---',
+    `name: ${slug}`,
+    `description: ${JSON.stringify(description)}`,
+    'metadata:',
+    `  argus_owner: ${JSON.stringify(owner)}`,
+    `  argus_kind: ${JSON.stringify(kind)}`,
+    '---',
+    '',
+    body,
+  ].join('\n')
+}
+
+function normalizeSkillMarkdown(
+  raw: string,
+  slug: string,
+  summary: string,
+  owner: string,
+  kind: string,
+  issues: ValidationIssue[],
+): string {
+  let content = raw
+  if (!hasSkillFrontmatter(raw)) {
+    content = buildSkillMarkdown(raw, slug, summary, owner, kind)
+  }
+  if (byteLength(content) > 200 * 1024) {
+    issues.push({ path: 'content', code: 'INPUT_TOO_LARGE', message: 'SKILL.md（content）超过 200 KiB 上限' })
+    return content
+  }
+  const normalized = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  const lines = normalized.split('\n')
+  let end = -1
+  for (let i = 1; i < lines.length; i += 1) {
+    if ((lines[i] ?? '').trimEnd() === '---') {
+      end = i
+      break
+    }
+  }
+  if (lines[0]?.trimEnd() !== '---' || end < 0) {
+    issues.push({ path: 'content', code: 'INPUT_SYNTAX', message: 'SKILL.md 必须以 YAML frontmatter 开头并以 --- 结束' })
+    return content
+  }
+  let fm: Record<string, unknown>
+  try {
+    const parsed = parseYaml(lines.slice(1, end).join('\n')) as unknown
+    fm = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>
+  } catch (e) {
+    issues.push({ path: 'content', code: 'INPUT_SYNTAX', message: `SKILL.md frontmatter 不是合法 YAML：${(e as Error).message}` })
+    return content
+  }
+  const name = typeof fm['name'] === 'string' ? fm['name'].trim() : ''
+  if (!name) {
+    issues.push({ path: 'content.name', code: 'REQUIRED', message: 'SKILL.md frontmatter 缺少必填字段 name' })
+  } else if (name.length > 64 || !SKILL_SLUG_RE.test(name)) {
+    issues.push({
+      path: 'content.name',
+      code: 'INPUT_SYNTAX',
+      message: 'name 必须为 1–64 位小写字母/数字，用单个连字符分隔，不能以连字符开头或结尾、不能有连续连字符',
+    })
+  } else if (name !== slug) {
+    issues.push({ path: 'content.name', code: 'INPUT_SYNTAX', message: `name 必须等于 Skill 的 slug（${slug}）` })
+  }
+  const description = typeof fm['description'] === 'string' ? fm['description'].trim() : ''
+  if (!description) {
+    issues.push({ path: 'content.description', code: 'REQUIRED', message: 'SKILL.md frontmatter 缺少必填字段 description' })
+  } else if ([...description].length > 1024) {
+    issues.push({ path: 'content.description', code: 'TOO_LONG', message: 'description 不得超过 1024 个字符' })
+  }
+  const compatibility = fm['compatibility']
+  if (typeof compatibility === 'string' && [...compatibility].length > 500) {
+    issues.push({ path: 'content.compatibility', code: 'TOO_LONG', message: 'compatibility 不得超过 500 个字符' })
+  }
+  return content
+}
+
+const SKILL_FILE_PATH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
+
+function validSkillFilePath(path: string): boolean {
+  if (!path || path.length > 255 || !SKILL_FILE_PATH_RE.test(path)) return false
+  return path.split('/').every((seg) => seg !== '.' && seg !== '..')
+}
+
+function base64ByteLength(b64: string): number {
+  const clean = b64.trim()
+  if (!clean) return 0
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding)
+}
+
+function skillFileBytes(f: { content?: string; encoding?: 'utf-8' | 'base64' }): number {
+  const content = f.content ?? ''
+  return f.encoding === 'base64' ? base64ByteLength(content) : byteLength(content)
+}
+
+/** 校验附加文件（不含 SKILL.md）：路径安全且不重复；文本或 base64 二进制；只受单包 10 MiB 技术上限约束。 */
+function validateSkillFiles(inputs: SkillFileInput[] | undefined, issues: ValidationIssue[]): SkillFile[] {
+  const list = inputs ?? []
+  const seen = new Set<string>()
+  const out: SkillFile[] = []
+  list.forEach((file, i) => {
+    const base = `files[${i}]`
+    const path = file.path.trim()
+    if (!path) issues.push({ path: `${base}.path`, code: 'REQUIRED', message: `${base}.path 不能为空` })
+    else if (path === 'SKILL.md') {
+      issues.push({ path: `${base}.path`, code: 'INPUT_SYNTAX', message: 'SKILL.md 是必需的根文件，请写在 content 字段里（不要放进 files）' })
+    } else if (!validSkillFilePath(path)) {
+      issues.push({
+        path: `${base}.path`,
+        code: 'INPUT_SYNTAX',
+        message: `${base}.path 必须是相对路径（如 scripts/run.sh、references/REFERENCE.md），只含字母数字 . _ - /，不能有 .. 或绝对路径`,
+      })
+    } else if (seen.has(path)) {
+      issues.push({ path: `${base}.path`, code: 'INPUT_SYNTAX', message: `${base}.path 重复：${path}` })
+    } else {
+      seen.add(path)
+    }
+    const encoding = file.encoding ?? 'utf-8'
+    if (encoding !== 'utf-8' && encoding !== 'base64') {
+      issues.push({ path: `${base}.encoding`, code: 'ENUM', message: `${base}.encoding 只能是 utf-8 或 base64` })
+    } else if (encoding === 'utf-8' && file.content.includes('\u0000')) {
+      issues.push({ path: `${base}.content`, code: 'INPUT_SYNTAX', message: `${base}.content 含 NUL 字节；二进制内容请用 encoding=base64` })
+    } else if (encoding === 'base64' && !/^[A-Za-z0-9+/]*={0,2}$/.test(file.content.trim()) && file.content.trim() !== '') {
+      issues.push({ path: `${base}.content`, code: 'INPUT_SYNTAX', message: `${base}.content 不是合法的 base64` })
+    }
+    out.push({
+      path,
+      size_bytes: skillFileBytes({ content: file.content, encoding }),
+      sha256: mockSha256(file.content),
+      content: file.content,
+      encoding,
+    })
+  })
+  return out.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+function skillFileMeta(f: SkillFile): SkillFile {
+  return { path: f.path, size_bytes: f.size_bytes, sha256: f.sha256 }
+}
+
+/** mock 初始 Skill 库：两份「已发布」试点 + 一份草稿（演示草稿不会出现在已发布面）。 */
+function seedSkills(): MockSkill[] {
+  const now = nowIso()
+  const mk = (
+    seq: number,
+    slug: string,
+    title: string,
+    summary: string,
+    kind: SkillKind,
+    status: SkillStatus,
+    runners: string[],
+    tags: string[],
+    content: string,
+    refs: SkillRef[],
+    extraFiles: Array<{ path: string; content: string }> = [],
+  ): MockSkill => {
+    const id = `sk_mock_${String(seq).padStart(4, '0')}`
+    const owner = 'Argus 维护组'
+    const skillMd = buildSkillMarkdown(content, slug, summary, owner, kind)
+    const files: SkillFile[] = extraFiles.map((f) => ({
+      path: f.path,
+      size_bytes: byteLength(f.content),
+      sha256: mockSha256(f.content),
+      content: f.content,
+    }))
+    const version: SkillVersion = {
+      skill_id: id,
+      version: 1,
+      note: '示例（mock）',
+      refs,
+      files,
+      sha256: mockSha256(skillMd),
+      size_bytes: byteLength(skillMd),
+      locked: status === 'published',
+      created_by: 'user:mock',
+      created_at: now,
+      content: skillMd,
+    }
+    const skill: Skill = {
+      id,
+      seq,
+      slug,
+      title,
+      summary,
+      kind,
+      status,
+      owner,
+      runners,
+      tags,
+      latest_version: 1,
+      published_version: status === 'published' ? 1 : null,
+      published_by: status === 'published' ? 'user:mock' : null,
+      published_at: status === 'published' ? now : null,
+      deprecated_by: null,
+      deprecated_at: null,
+      deprecated_note: null,
+      created_by: 'user:mock',
+      created_at: now,
+      updated_by: 'user:mock',
+      updated_at: now,
+    }
+    return { skill, versions: [version] }
+  }
+  const genetContent = [
+    '# genet-deploy 部署指南',
+    '',
+    '> 示例内容（mock）。强制校验以 `runner.yaml` 与提交校验为准。',
+    '',
+    '## 提交前检查清单',
+    '',
+    '- `service.role` 与实际监听的角色一致，`http.ports` 写声明端口。',
+    '- 队列排队时间不计入服务就绪时长；`deploy-state.json` 的 `phase=ready` 才是就绪。',
+    '- 内存与 `/dev/shm` 的 `sizeLimit` 不超过机型可承受范围。',
+    '',
+    '## 最小示例',
+    '',
+    '```yaml',
+    'service:',
+    '  role: engine',
+    'roles:',
+    '  - name: engine',
+    '    image: <image>',
+    '    http:',
+    '      ports: [8000]',
+    '```',
+    '',
+    '## 常见失败',
+    '',
+    '- 长期 pending：先看事件里的调度原因与资源余量。',
+    '- CrashLoopBackOff：看容器日志与 `model_path` 是否指向真实权重目录。',
+    '',
+    '模板见部署 YAML 库的「最小 Genet values」条目。',
+    '',
+  ].join('\n')
+  const aisContent = [
+    '# AISBench 精度 / 性能 / SLA 测试设计',
+    '',
+    '> 示例内容（mock）。参数默认值与校验以 `runner.yaml` 为准。',
+    '',
+    '## 三者怎么选',
+    '',
+    '- 精度（aisbench-acc）：先确认模型在数据集上的得分，mock 服务不适合评估精度。',
+    '- 性能（aisbench-perf）：固定输入/输出长度与并发，比较吞吐与延迟。',
+    '- SLA（aisbench-sla）：给定延迟阈值，搜索满足约束的最大并发。',
+    '',
+    '## 检查清单',
+    '',
+    '- 数据集配置目录 `/mnt/private/dataset/aisbench_configs/datasets` 已由共享存储挂载。',
+    '- `num_prompts` / `data_num` 足以压满目标并发（`data_num >= 4 × max`）。',
+    '- 预算：`max_probes` 与单点超时之和不要超过 Task 超时。',
+    '',
+    '## 结果有效性',
+    '',
+    '不要只看退出码：确认 `result.json` 里有目标指标、样本数与 `degraded` 标记；失败原因在 `notes`。',
+    '',
+  ].join('\n')
+  const draftContent = '# evalscope-acc（草稿）\n\n整理中，尚未发布。\n'
+  const placeholderScript = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'if [[ $# -ne 1 ]]; then echo "usage: $0 <values.yaml>" >&2; exit 2; fi',
+    'if grep -nE "<[^>]+>" "$1"; then echo "ERROR: 仍存在占位符，请替换为当前机型的真实值" >&2; exit 1; fi',
+    'echo "ok: 未发现占位符"',
+    '',
+  ].join('\n')
+  return [
+    mk(1, 'genet-deploy', 'genet-deploy 部署指南', 'genet-deploy 的提交前检查、排队语义与常见失败排查。', 'deploy', 'published',
+      ['genet-deploy'], ['deploy', 'genet', 'troubleshooting'], genetContent,
+      [
+        { kind: 'deploy_yaml', ref: 'dye_mock_0001', label: '最小 Genet values 示例' },
+      ], [{ path: 'scripts/check-placeholders.sh', content: placeholderScript }]),
+    mk(2, 'aisbench-acc-perf-sla', 'AISBench 测试设计指南', 'aisbench-acc / perf / sla 的数据集、预算与结果解读。', 'test-design', 'published',
+      ['aisbench-acc', 'aisbench-perf', 'aisbench-sla'], ['aisbench', 'accuracy', 'performance', 'sla'], aisContent,
+      []),
+    mk(3, 'evalscope-acc', 'evalscope-acc 使用指南（草稿）', '等待评审的精度评测操作指南。', 'runner', 'draft',
+      ['evalscope-acc'], ['accuracy'], draftContent, []),
+  ]
+}
+
+function skillVersionMeta(v: SkillVersion): SkillVersion {
+  const copy = { ...v, files: (v.files ?? []).map(skillFileMeta) }
+  delete copy.content
+  return copy
+}
+
+/** 已发布详情：带 SKILL.md 全文，但不带附加文件正文（progressive disclosure；按需 getPublishedSkillFile）。 */
+function skillVersionPublished(v: SkillVersion): SkillVersion {
+  return { ...v, files: (v.files ?? []).map(skillFileMeta) }
+}
+
+function skillPackageEntries(version: SkillVersion): Array<{ path: string; content: string; encoding?: 'utf-8' | 'base64' }> {
+  return [
+    { path: 'SKILL.md', content: version.content ?? '' },
+    ...(version.files ?? []).map((f) => ({ path: f.path, content: f.content ?? '', encoding: f.encoding })),
+  ]
+}
+
+function mockValidateSkillContent(content: string, issues: ValidationIssue[]): void {
+  if (!content.trim()) issues.push({ path: 'content', code: 'REQUIRED', message: 'content 不能为空' })
+  else if (byteLength(content) > 200 * 1024) {
+    issues.push({ path: 'content', code: 'INPUT_TOO_LARGE', message: 'content 超过 200 KiB 上限' })
+  }
+}
+
+function mockValidateSkillNote(note: string | null | undefined, issues: ValidationIssue[]): void {
+  if (note && byteLength(note) > 500) issues.push({ path: 'note', code: 'TOO_LONG', message: 'note 不得超过 500 字节' })
+}
+
+/** mock 的 Skill 列表过滤（与后端 List 同口径：AND 组合；ref 过滤命中 published_version 的 refs）。 */
+function mockListSkills(query: SkillListQuery | undefined, publishedOnly: boolean): Skill[] {
+  const q = query ?? {}
+  const issues: ValidationIssue[] = []
+  if (!publishedOnly && q.status) {
+    const parts = q.status.split(',').map((s) => s.trim()).filter(Boolean)
+    if (parts.some((s) => !['draft', 'published', 'deprecated'].includes(s))) {
+      issues.push({ path: 'status', code: 'ENUM', message: 'status 只能是 draft|published|deprecated' })
+    }
+  }
+  if (q.kind && !SKILL_KINDS.includes(q.kind)) {
+    issues.push({ path: 'kind', code: 'ENUM', message: 'kind 只能是 runner|deploy|test-design|troubleshooting' })
+  }
+  if ((q.ref_kind === undefined) !== (q.ref === undefined)) {
+    issues.push({ path: 'ref', code: 'REQUIRED', message: 'ref_kind 与 ref 必须同时提供' })
+  }
+  if (issues.length > 0) throw skillValidation(issues)
+
+  const statuses = !publishedOnly && q.status ? q.status.split(',').map((s) => s.trim()).filter(Boolean) : null
+  const needle = q.q?.trim().toLowerCase() ?? ''
+  return state.skills
+    .filter(({ skill, versions }) => {
+      if (publishedOnly && skill.status !== 'published') return false
+      if (statuses && !statuses.includes(skill.status)) return false
+      if (q.kind && skill.kind !== q.kind) return false
+      if (q.runner && !skill.runners.includes(q.runner)) return false
+      if (q.tag && !skill.tags.includes(q.tag)) return false
+      if (needle && ![skill.slug, skill.title, skill.summary, skill.owner].some((s) => s.toLowerCase().includes(needle))) {
+        return false
+      }
+      if (q.ref_kind && q.ref) {
+        if (skill.status !== 'published' || skill.published_version == null) return false
+        const published = versions.find((v) => v.version === skill.published_version)
+        if (!published?.refs.some((r) => r.kind === q.ref_kind && r.ref === q.ref)) return false
+      }
+      return true
+    })
+    .map(({ skill }) => withSkillPending(skill))
+}
+
+/** mock 的 Runner related_skills 摘要（D-91 可发现性增强，口径同后端 applicableRunnerSkills）。 */
+function mockRelatedSkills(name: string, _version: string): RunnerSkillRef[] {
+  return state.skills
+    .filter(
+      ({ skill }) =>
+        skill.status === 'published' &&
+        skill.published_version != null &&
+        skill.runners.includes(name),
+    )
+    .slice(0, 5)
+    .map(({ skill }) => ({
+      slug: skill.slug,
+      title: skill.title,
+      kind: skill.kind,
+      summary: skill.summary,
+      published_version: skill.published_version ?? skill.latest_version,
+    }))
 }
 
 function clone<T>(value: T): T {
@@ -849,6 +1361,8 @@ interface MockState {
   sharedMounts: SharedMount[]
   /** 部署 YAML 库（D-89）：条目 + 追加式不可变的多版本 yaml（归档 = 从列表消失） */
   deployYamls: MockDeployYaml[]
+  /** Skill 库（D-91）：条目 + 追加式不可变的多版本 Markdown（草稿/已发布/已废弃） */
+  skills: MockSkill[]
   secrets: AdminSecret[]
   audit: AuditEntry[]
   timers: Map<string, ReturnType<typeof setInterval>>
@@ -857,6 +1371,7 @@ interface MockState {
 const state: MockState = {
   sharedMounts: [],
   deployYamls: seedDeployYamls(),
+  skills: seedSkills(),
   tasks: {},
   attemptRunners: {},
   logs: {},
@@ -875,6 +1390,21 @@ const state: MockState = {
   audit: [],
   timers: new Map(),
 }
+
+/** API 派生字段（与后端同口径）：最新版本未锁定才存在未发布候选；回滚发布后不能只看 latest > published。 */
+function withSkillPending(skill: Skill): Skill {
+  const row = state.skills.find((item) => item.skill.id === skill.id)
+  const latest = row?.versions.find((v) => v.version === skill.latest_version)
+  return { ...clone(skill), has_unpublished_candidate: Boolean(latest && !latest.locked) }
+}
+
+function withDeployYamlPending(entry: DeployYamlEntry): DeployYamlEntry {
+  const row = state.deployYamls.find((item) => item.entry.id === entry.id)
+  const latest = row?.versions.find((v) => v.version === entry.latest_version)
+  return { ...clone(entry), has_unpublished_candidate: Boolean(latest && !latest.locked) }
+}
+
+let nextMockSkillSeq = state.skills.reduce((max, row) => Math.max(max, row.skill.seq), 0)
 
 /** mock 的"长时间运行"runner：状态机不推进它（用来演示 / 验证日志轮询） */
 const stickyRunners = new Set<string>()
@@ -3941,14 +4471,18 @@ export const mockApi: Api = {
     return visible
       .filter((r) => (query.role ? r.role === query.role : true))
       .filter((r) => (query.orphaned === undefined ? true : Boolean(r.orphaned) === query.orphaned))
-      .map((r) => normalizeRunner(r))
+      .map((r) => {
+        const normalized = normalizeRunner(r)
+        return { ...normalized, related_skills: mockRelatedSkills(normalized.name, normalized.version) }
+      })
   },
 
   async getRunner(name: string): Promise<Runner> {
     await delay(80)
     const runner = state.runners.find((r) => r.name === name)
     if (!runner) notFound(`Runner ${name}`)
-    return normalizeRunner(runner)
+    const normalized = normalizeRunner(runner)
+    return { ...normalized, related_skills: mockRelatedSkills(normalized.name, normalized.version) }
   },
 
   async listClusters(): Promise<Cluster[]> {
@@ -4381,7 +4915,7 @@ export const mockApi: Api = {
 
   async listDeployYamls(): Promise<DeployYamlEntry[]> {
     await delay(90)
-    return clone(state.deployYamls.filter((item) => !item.archived).map((item) => item.entry))
+    return state.deployYamls.filter((item) => !item.archived).map((item) => withDeployYamlPending(item.entry))
   },
 
   async getDeployYaml(entryId: string): Promise<DeployYamlDetail> {
@@ -4389,18 +4923,19 @@ export const mockApi: Api = {
     const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
     if (!item) notFound(`部署 YAML 条目 ${entryId}`)
     // 详情只回版本元数据（不含 yaml 正文），与后端同口径
-    return clone({
-      entry: item.entry,
+    return {
+      entry: withDeployYamlPending(item.entry),
       versions: item.versions.map((v) => ({
         entry_id: v.entry_id,
         version: v.version,
         note: v.note ?? null,
         sha256: v.sha256,
         size_bytes: v.size_bytes,
+        locked: v.locked,
         created_by: v.created_by,
         created_at: v.created_at,
       })),
-    })
+    }
   },
 
   async getDeployYamlVersion(entryId: string, version: number): Promise<DeployYamlVersion> {
@@ -4409,6 +4944,24 @@ export const mockApi: Api = {
     if (!item) notFound(`部署 YAML 条目 ${entryId}`)
     const found = item.versions.find((v) => v.version === version)
     if (!found) notFound(`部署 YAML 版本 ${entryId}@${version}`)
+    return clone(found)
+  },
+
+  /** D-92：只读已发布版本的 yaml 全文（未发布 / 已归档 → 404）。 */
+  async getPublishedDeployYaml(entryId: string): Promise<DeployYamlVersion> {
+    await delay(90)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    if (item.entry.published_version == null) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: '该部署 YAML 条目还没有已发布版本',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const found = item.versions.find((v) => v.version === item.entry.published_version)
+    if (!found) notFound(`部署 YAML 版本 ${entryId}@${item.entry.published_version}`)
     return clone(found)
   },
 
@@ -4430,6 +4983,9 @@ export const mockApi: Api = {
       machine_type: body.machine_type.trim(),
       latest_version: 1,
       version_count: 1,
+      published_version: null,
+      published_by: null,
+      published_at: null,
       created_by: actor,
       created_at: now,
       updated_by: actor,
@@ -4444,13 +5000,14 @@ export const mockApi: Api = {
           note: body.note ?? null,
           sha256: mockSha256(body.yaml),
           size_bytes: byteLength(body.yaml),
+          locked: false,
           created_by: actor,
           created_at: now,
           yaml: body.yaml,
         },
       ],
     })
-    return clone(entry)
+    return withDeployYamlPending(entry)
   },
 
   async updateDeployYaml(entryId: string, body: DeployYamlUpdateRequest): Promise<DeployYamlEntry> {
@@ -4473,7 +5030,7 @@ export const mockApi: Api = {
       updated_by: getCurrentUser(),
       updated_at: nowIso(),
     })
-    return clone(item.entry)
+    return withDeployYamlPending(item.entry)
   },
 
   async createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
@@ -4490,6 +5047,7 @@ export const mockApi: Api = {
       note: body.note ?? null,
       sha256: mockSha256(body.yaml),
       size_bytes: byteLength(body.yaml),
+      locked: false,
       created_by: getCurrentUser(),
       created_at: now,
       yaml: body.yaml,
@@ -4502,12 +5060,506 @@ export const mockApi: Api = {
     return clone(version)
   },
 
+  /** D-99：原地修改最新且未发布过的 yaml 草稿版本；版本号不变。 */
+  async updateDeployYamlVersion(entryId: string, version: number, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
+    await delay(160)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`部署 YAML 版本 ${entryId}@${version}`)
+    if (version !== item.entry.latest_version || found.locked) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: found.locked ? '已发布过的版本不可修改；请追加新版本' : '只能修改最新版本；要改历史版本请追加新版本',
+        detail: { reason: found.locked ? 'VERSION_LOCKED' : 'NOT_LATEST' },
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const issues = validateDeployYamlWrite(item.entry, body.yaml ?? '', body.note)
+    if (issues.length > 0) throw deployYamlValidation(issues)
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(found, {
+      note: body.note ?? null,
+      sha256: mockSha256(body.yaml),
+      size_bytes: byteLength(body.yaml),
+      yaml: body.yaml,
+    })
+    item.entry.updated_by = actor
+    item.entry.updated_at = now
+    return clone(found)
+  },
+
+  async discardDeployYamlVersion(entryId: string, version: number): Promise<void> {
+    await delay(140)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`部署 YAML 版本 ${entryId}@${version}`)
+    if (version !== item.entry.latest_version || found.locked) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: found.locked ? '已发布过的版本不可丢弃' : '只能丢弃最新版本；历史版本不可删除',
+        detail: { reason: found.locked ? 'VERSION_LOCKED' : 'NOT_LATEST' },
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const now = nowIso()
+    const actor = getCurrentUser()
+    if (item.entry.latest_version === 1) {
+      // 唯一个草稿版本：丢弃 = 归档整个条目（保留行与版本，序号不复用）。
+      item.archived = true
+      item.entry.updated_by = actor
+      item.entry.updated_at = now
+      return
+    }
+    item.versions = item.versions.filter((v) => v.version !== version)
+    item.entry.latest_version = version - 1
+    item.entry.version_count = version - 1
+    item.entry.updated_by = actor
+    item.entry.updated_at = now
+  },
+
+  /** D-92：发布某个已存在版本（可发布旧版本 / 回滚）；追加版本不会自动发布。 */
+  async publishDeployYaml(entryId: string, body: DeployYamlPublishRequest): Promise<DeployYamlEntry> {
+    await delay(140)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    if (!item.versions.some((v) => v.version === body.version)) {
+      notFound(`部署 YAML 版本 ${entryId}@${body.version}`)
+    }
+    const target = item.versions.find((v) => v.version === body.version)
+    if (target) target.locked = true
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(item.entry, {
+      published_version: body.version,
+      published_by: actor,
+      published_at: now,
+      updated_by: actor,
+      updated_at: now,
+    })
+    return withDeployYamlPending(item.entry)
+  },
+
   async archiveDeployYaml(entryId: string): Promise<void> {
     await delay(140)
     const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
     // 重复归档 404（契约）；归档是**软删**：行与全部版本留在 state 里，序号因此不复用
     if (!item) notFound(`部署 YAML 条目 ${entryId}`)
     item.archived = true
+  },
+
+  /* ---------------------------------------------------------------- Skill 库（D-91） */
+
+  async listSkills(query?: SkillListQuery): Promise<Skill[]> {
+    await delay(90)
+    return mockListSkills(query, false)
+  },
+
+  async getSkill(skillId: string): Promise<SkillDetail> {
+    await delay(90)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    return {
+      skill: withSkillPending(item.skill),
+      versions: item.versions.map(skillVersionMeta),
+    }
+  },
+
+  async getSkillVersion(skillId: string, version: number): Promise<SkillVersion> {
+    await delay(90)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    return clone(found)
+  },
+
+  async createSkill(body: SkillCreateRequest): Promise<Skill> {
+    await delay(160)
+    const issues: ValidationIssue[] = []
+    const meta = validateSkillMeta(
+      {
+        slug: body.slug,
+        title: body.title,
+        summary: body.summary,
+        kind: body.kind,
+        owner: body.owner,
+        runners: body.runners ?? [],
+        tags: body.tags ?? [],
+      },
+      true,
+      issues,
+    )
+    const refs = validateSkillRefs(body.refs, issues)
+    const files = validateSkillFiles(body.files, issues)
+    mockValidateSkillContent(body.content, issues)
+    mockValidateSkillNote(body.note, issues)
+    let content = body.content
+    if (issues.length === 0) {
+      content = normalizeSkillMarkdown(body.content, meta.slug ?? '', meta.summary, meta.owner, meta.kind, issues)
+      const total = byteLength(content) + files.reduce((n, f) => n + skillFileBytes(f), 0)
+      if (total > 10 * 1024 * 1024) {
+        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 10 MiB 上限（SKILL.md + files）' })
+      }
+    }
+    if (issues.length > 0) throw skillValidation(issues)
+    if (state.skills.some((row) => row.skill.slug === meta.slug)) {
+      throw skillConflict('slug 已存在')
+    }
+    nextMockSkillSeq += 1
+    const seq = nextMockSkillSeq
+    const now = nowIso()
+    const actor = getCurrentUser()
+    const id = `sk_mock_${seq}_${Math.random().toString(16).slice(2, 8)}`
+    const version: SkillVersion = {
+      skill_id: id,
+      version: 1,
+      note: body.note ?? null,
+      refs,
+      files,
+      sha256: mockSha256(content),
+      size_bytes: byteLength(content),
+      locked: false,
+      created_by: actor,
+      created_at: now,
+      content,
+    }
+    const skill: Skill = {
+      id,
+      seq,
+      slug: meta.slug ?? '',
+      title: meta.title,
+      summary: meta.summary,
+      kind: meta.kind,
+      status: 'draft',
+      owner: meta.owner,
+      runners: meta.runners,
+      tags: meta.tags,
+      latest_version: 1,
+      published_version: null,
+      published_by: null,
+      published_at: null,
+      deprecated_by: null,
+      deprecated_at: null,
+      deprecated_note: null,
+      created_by: actor,
+      created_at: now,
+      updated_by: actor,
+      updated_at: now,
+    }
+    state.skills.push({ skill, versions: [version] })
+    return withSkillPending(skill)
+  },
+
+  async updateSkill(skillId: string, body: SkillUpdateRequest): Promise<Skill> {
+    await delay(160)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const issues: ValidationIssue[] = []
+    const meta = validateSkillMeta(
+      {
+        title: body.title ?? item.skill.title,
+        summary: body.summary ?? item.skill.summary,
+        kind: body.kind ?? item.skill.kind,
+        owner: body.owner ?? item.skill.owner,
+        runners: body.runners ?? item.skill.runners,
+        tags: body.tags ?? item.skill.tags,
+      },
+      false,
+      issues,
+    )
+    if (issues.length > 0) throw skillValidation(issues)
+    Object.assign(item.skill, {
+      title: meta.title,
+      summary: meta.summary,
+      kind: meta.kind,
+      owner: meta.owner,
+      runners: meta.runners,
+      tags: meta.tags,
+      updated_by: getCurrentUser(),
+      updated_at: nowIso(),
+    })
+    return withSkillPending(item.skill)
+  },
+
+  async createSkillVersion(skillId: string, body: SkillVersionCreateRequest): Promise<SkillVersion> {
+    await delay(160)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const issues: ValidationIssue[] = []
+    const refs = validateSkillRefs(body.refs, issues)
+    const files = validateSkillFiles(body.files, issues)
+    mockValidateSkillContent(body.content, issues)
+    mockValidateSkillNote(body.note, issues)
+    let content = body.content
+    if (issues.length === 0) {
+      content = normalizeSkillMarkdown(
+        body.content,
+        item.skill.slug,
+        item.skill.summary,
+        item.skill.owner,
+        item.skill.kind,
+        issues,
+      )
+      const total = byteLength(content) + files.reduce((n, f) => n + skillFileBytes(f), 0)
+      if (total > 10 * 1024 * 1024) {
+        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 10 MiB 上限（SKILL.md + files）' })
+      }
+    }
+    if (issues.length > 0) throw skillValidation(issues)
+    const now = nowIso()
+    const actor = getCurrentUser()
+    const version: SkillVersion = {
+      skill_id: skillId,
+      version: item.skill.latest_version + 1,
+      note: body.note ?? null,
+      refs,
+      files,
+      sha256: mockSha256(content),
+      size_bytes: byteLength(content),
+      locked: false,
+      created_by: actor,
+      created_at: now,
+      content,
+    }
+    item.versions.push(version)
+    item.skill.latest_version = version.version
+    item.skill.updated_by = actor
+    item.skill.updated_at = now
+    return clone(version)
+  },
+
+  async updateSkillVersion(skillId: string, version: number, body: SkillVersionCreateRequest): Promise<SkillVersion> {
+    await delay(160)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    if (version !== item.skill.latest_version || found.locked) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: found.locked ? '已发布过的版本不可修改；请追加新版本' : '只能修改最新版本；要改历史版本请追加新版本',
+        detail: { reason: found.locked ? 'VERSION_LOCKED' : 'NOT_LATEST' },
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const issues: ValidationIssue[] = []
+    const refs = validateSkillRefs(body.refs, issues)
+    const files = validateSkillFiles(body.files, issues)
+    mockValidateSkillContent(body.content, issues)
+    mockValidateSkillNote(body.note, issues)
+    let content = body.content
+    if (issues.length === 0) {
+      content = normalizeSkillMarkdown(
+        body.content,
+        item.skill.slug,
+        item.skill.summary,
+        item.skill.owner,
+        item.skill.kind,
+        issues,
+      )
+      const total = byteLength(content) + files.reduce((n, f) => n + skillFileBytes(f), 0)
+      if (total > 10 * 1024 * 1024) {
+        issues.push({ path: 'files', code: 'INPUT_TOO_LARGE', message: 'Skill 包总大小超过 10 MiB 上限（SKILL.md + files）' })
+      }
+    }
+    if (issues.length > 0) throw skillValidation(issues)
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(found, {
+      note: body.note ?? null,
+      refs,
+      files,
+      sha256: mockSha256(content),
+      size_bytes: byteLength(content),
+      content,
+    })
+    item.skill.updated_by = actor
+    item.skill.updated_at = now
+    return clone(found)
+  },
+
+  async discardSkillVersion(skillId: string, version: number): Promise<void> {
+    await delay(140)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    if (version !== item.skill.latest_version || found.locked) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: found.locked ? '已发布过的版本不可丢弃' : '只能丢弃最新版本；历史版本不可删除',
+        detail: { reason: found.locked ? 'VERSION_LOCKED' : 'NOT_LATEST' },
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    if (item.skill.latest_version === 1) {
+      // 从未发布过的唯一草稿版本：丢弃 = 删除整个草稿 Skill。
+      const index = state.skills.indexOf(item)
+      if (index >= 0) state.skills.splice(index, 1)
+      return
+    }
+    item.versions = item.versions.filter((v) => v.version !== version)
+    item.skill.latest_version = version - 1
+    item.skill.updated_by = getCurrentUser()
+    item.skill.updated_at = nowIso()
+  },
+
+  async publishSkill(skillId: string, body: SkillPublishRequest): Promise<Skill> {
+    await delay(140)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    if (!item.versions.some((v) => v.version === body.version)) notFound(`Skill 版本 ${skillId}@${body.version}`)
+    const target = item.versions.find((v) => v.version === body.version)
+    if (target) target.locked = true
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(item.skill, {
+      status: 'published',
+      published_version: body.version,
+      published_by: actor,
+      published_at: now,
+      deprecated_by: null,
+      deprecated_at: null,
+      deprecated_note: null,
+      updated_by: actor,
+      updated_at: now,
+    })
+    return withSkillPending(item.skill)
+  },
+
+  async deprecateSkill(skillId: string, body: SkillDeprecateRequest): Promise<Skill> {
+    await delay(140)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    if (item.skill.status !== 'published') throw skillConflict('只有已发布的 Skill 可以废弃')
+    const issues: ValidationIssue[] = []
+    mockValidateSkillNote(body.note, issues)
+    if (issues.length > 0) throw skillValidation(issues)
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(item.skill, {
+      status: 'deprecated',
+      deprecated_by: actor,
+      deprecated_at: now,
+      deprecated_note: body.note ?? null,
+      updated_by: actor,
+      updated_at: now,
+    })
+    return withSkillPending(item.skill)
+  },
+
+  async listPublishedSkills(query?: SkillListQuery): Promise<Skill[]> {
+    await delay(90)
+    return mockListSkills(query, true)
+  },
+
+  async getPublishedSkill(slug: string): Promise<SkillPublishedDetail> {
+    await delay(90)
+    const item = state.skills.find((row) => row.skill.slug === slug)
+    if (!item || item.skill.status !== 'published' || item.skill.published_version == null) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: '已发布的 Skill 不存在',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const version = item.versions.find((v) => v.version === item.skill.published_version)
+    if (!version) notFound(`Skill 版本 ${slug}@${item.skill.published_version}`)
+    return clone({
+      source: `skill:${slug}@${version.version}`,
+      skill: item.skill,
+      version: skillVersionPublished(version),
+    })
+  },
+
+  /** D-93：管理面按需读取某版本的一个附加文件全文。 */
+  async getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent> {
+    await delay(80)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    const file = (found.files ?? []).find((f) => f.path === path)
+    if (!file) notFound(`Skill 文件 ${path}`)
+    if (path === 'SKILL.md') notFound(`Skill 文件 ${path}`)
+    return clone({
+      skill_id: skillId,
+      version,
+      path: file.path,
+      content: file.content ?? '',
+      encoding: file.encoding ?? 'utf-8',
+      size_bytes: file.size_bytes,
+      sha256: file.sha256,
+    })
+  },
+
+  /** D-93：Agent 只读面按需读取 published_version 的一个附加文件全文。 */
+  async getPublishedSkillFile(slug: string, path: string): Promise<SkillFileContent> {
+    await delay(80)
+    const item = state.skills.find((row) => row.skill.slug === slug)
+    if (!item || item.skill.status !== 'published' || item.skill.published_version == null) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: '已发布的 Skill 不存在',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const version = item.versions.find((v) => v.version === item.skill.published_version)
+    if (!version) notFound(`Skill 版本 ${slug}@${item.skill.published_version}`)
+    const file = (version.files ?? []).find((f) => f.path === path)
+    if (!file) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: 'Skill 文件不存在',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    return clone({
+      skill_id: item.skill.id,
+      version: version.version,
+      path: file.path,
+      content: file.content ?? '',
+      encoding: file.encoding ?? 'utf-8',
+      size_bytes: file.size_bytes,
+      sha256: file.sha256,
+    })
+  },
+
+  /** D-95：管理面下载任意版本的完整 Skill 包（SKILL.md + 附加文件按相对路径平铺，mock 用 store 方法 ZIP）。 */
+  async getSkillPackageZip(skillId: string, version: number): Promise<Blob> {
+    await delay(80)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    return makeZipBlob(skillPackageEntries(found))
+  },
+
+  /** D-95：Agent 只读面下载 published_version 的完整 Skill 包（草稿 / 未发布候选不可见）。 */
+  async getPublishedSkillPackageZip(slug: string): Promise<Blob> {
+    await delay(80)
+    const item = state.skills.find((row) => row.skill.slug === slug)
+    if (!item || item.skill.status !== 'published' || item.skill.published_version == null) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: '已发布的 Skill 不存在',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const version = item.versions.find((v) => v.version === item.skill.published_version)
+    if (!version) notFound(`Skill 版本 ${slug}@${item.skill.published_version}`)
+    return makeZipBlob(skillPackageEntries(version))
   },
 
   /**

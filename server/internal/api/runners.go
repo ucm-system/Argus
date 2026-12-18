@@ -32,6 +32,12 @@ func (s *Server) handleListRunners(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	// D-91 可发现性增强：Runner 目录每项附带 related_skills 摘要（适用该 Runner 名 + 当前版本的已发布 Skill）。
+	// Skill 是建议性知识，读库失败只降级为空数组，不阻断 Runner 目录。
+	publishedSkills, skillErr := s.publishedSkillsForHints(ctx)
+	if skillErr != nil {
+		s.logger.Warn("读取已发布 Skill 摘要失败（Runner 目录继续返回，related_skills 降级为空）", "err", skillErr)
+	}
 
 	// latest 判定按 name 维度（domain.VersionLess 唯一真源），与 include_retired 无关。
 	latestByName := map[string]string{}
@@ -57,6 +63,7 @@ func (s *Server) handleListRunners(w http.ResponseWriter, r *http.Request) {
 		}
 		dto := toRunnerDTO(row)
 		dto.Latest = latestByName[row.Name] == row.Version
+		dto.RelatedSkills = applicableRunnerSkills(publishedSkills, row.Name, runnerRelatedSkillsLimit)
 		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, paged[runnerDTO]{Items: out, HasMore: false})
@@ -78,6 +85,7 @@ func (s *Server) handleGetRunner(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := toRunnerDTO(row)
 	dto.Latest = true
+	dto.RelatedSkills = s.relatedSkillsForRunner(ctx, row.Name, row.Version)
 	writeJSON(w, http.StatusOK, dto)
 }
 
@@ -92,6 +100,7 @@ func (s *Server) handleGetRunnerVersion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	dto := toRunnerDTO(row)
+	dto.RelatedSkills = s.relatedSkillsForRunner(ctx, row.Name, row.Version)
 	// 与 /runners 列表、/runners/{name} 共用同一判据：按语义化版本比较是否命中当前最新。
 	// 不能硬编码 false——最新版本详情也必须返回 latest:true（#349）。
 	if latest, lerr := s.st.Runners.GetLatest(ctx, nil, name); lerr == nil {

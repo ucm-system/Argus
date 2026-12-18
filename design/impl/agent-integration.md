@@ -12,7 +12,7 @@ Argus 的定位是 **AI Agent 友好**：Agent 要在**不写代码**的前提�
 
 | 摩擦 | 现象 | 本轮解法 |
 |---|---|---|
-| 工具调用 | Agent 运行时通常只会「调工具」，不会拼 HTTP、管 headers、解 SSE | MCP server 把 13 个高频动作注册成工具 |
+| 工具调用 | Agent 运行时通常只会「调工具」，不会拼 HTTP、管 headers、解 SSE | MCP server 把 16 个高频动作注册成工具（D-91 起含 `argus_list_skills` / `argus_get_skill`；D-93 起含 `argus_get_skill_file`，按需读 Skill 包里的附加文件） |
 | 结局判定 | HTTP 200 只表示「查到了」，不表示 Task 成功；Agent 需要解析状态枚举 | CLI 把 Task 结局映射成退出码；MCP 返回 `outcome` 字段 |
 | 等待成本 | 轮询有延迟，长 Task（部署模式可达数小时）浪费调用次数 | `wait --follow` 用 SSE（`Last-Event-ID` 续传、断线重连），不可用时自动降级轮询 |
 | 失败后怎么办 | 错误码只说明「哪里错」，不说明「下一步做什么」 | 共享 `next_action` 映射（CLI stderr / MCP `error.next_action`） |
@@ -62,6 +62,8 @@ Argus 的定位是 **AI Agent 友好**：Agent 要在**不写代码**的前提�
 | `runners` | `argus_list_runners` | `GET /api/v1/runners` | `role` / `orphaned` 过滤 |
 | `queue` | `argus_queue_status` | `GET /api/v1/queue-status` | 三个视图**不可相加**（07 §5.3、D-49） |
 | `profiles` | `argus_list_profiles` | `GET /api/v1/profiles` | 返回 Profile + `mounts` |
+| `skills [--runner <name>] [--kind <k>] [--tag <t>] [--q <text>]` | `argus_list_skills` | `GET /api/v1/skills/published` | **只走已发布面**（草稿 / 已废弃 / 未发布候选不可见）；已移除 `--runner-version` / `runner_version` 过滤（Runner 关系只看 `runners[]`） |
+| `skill <slug> [--file <path>] [--json]` | `argus_get_skill` / `argus_get_skill_file` | `GET /api/v1/skills/published/{slug}`、`.../files?path=` | 默认输出 SKILL.md 全文（frontmatter + Markdown），来源 / 版本 / owner / sha256 / 附加文件数标注到 stderr；`--file` 只输出一个附加文件原文（scripts/ / references/ / assets/ …）；`--json` 输出完整信封 |
 
 **不变的事实**（不随接入方式改变）：
 
@@ -105,6 +107,8 @@ Argus 的定位是 **AI Agent 友好**：Agent 要在**不写代码**的前提�
 | `runners [--role test\|pre_check] [--orphaned]` | Runner 目录 | `GET /runners` 原样 | `argus runners --role pre_check` |
 | `queue` | 槽位 / 等待原因 / Volcano | `GET /queue-status` 原样 | `argus queue --json` |
 | `profiles` | Execution Profile | `GET /profiles` 原样 | `argus profiles --json` |
+| `skills [--runner <name>] [--kind <k>] [--tag <t>] [--q <text>] [--ref-kind <k> --ref <v>]` | 已发布 Skill 目录（只读） | `GET /skills/published` 原样（`items[]`） | `argus skills --runner genet-deploy --json` |
+| `skill <slug> [--file <path>] [--json]` | 已发布 Skill 的 SKILL.md / 附加文件 | `GET /skills/published/{slug}` / `.../files?path=` 原样 | `argus skill genet-deploy`、`argus skill genet-deploy --file scripts/check-placeholders.sh` |
 | `mcp` | stdio 上启动 MCP server | 协议流（见 §5） | `argus mcp` |
 | `help` | 用法 | 帮助文本 | `argus help` |
 
@@ -245,14 +249,16 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 {
   "protocolVersion": "2025-06-18",
   "capabilities": { "tools": {} },
-  "serverInfo": { "name": "argus", "version": "0.1.0" }
+  "serverInfo": { "name": "argus", "version": "0.1.0" },
+  "instructions": "Argus 是 LLM 评测编排平台。先读 Runner 目录（argus_list_runners）：每项带 related_skills 摘要…"
 }
 ```
 
 - 客户端请求的 `protocolVersion` 在 `2024-11-05` / `2025-03-26` / `2025-06-18` 内则回显，否则回最新支持版本；
 - `serverInfo.version` 是 **agent 适配层版本**，不是控制面版本；控制面版本读 `GET /api/v1/meta`。
+- `instructions`（D-91）是可选导航提示：让 Agent 在拿到工具清单时就知道先看 Runner 的 `related_skills`，再按 Runner 名 / 版本调 `argus_list_skills` / `argus_get_skill`；Skill 是建议性知识，不替代 Runner 定义与提交校验。
 
-### 5.3 工具清单（13 个）
+### 5.3 工具清单（16 个）
 
 | 工具 | 对应 REST | 备注 |
 |---|---|---|
@@ -262,13 +268,16 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 | `argus_cancel_task` | `POST /tasks/{task_id}/cancel` | 202/200 后回读确认；取消先执行 service-clean 再落 `canceled` |
 | `argus_retry_task` | `POST /tasks/{task_id}/retry` | **整 Task 新 attempt 全量重跑含 fresh deploy**（§7.8）；`ATTEMPT_EXHAUSTED` 以 `isError=true` 返回 |
 | `argus_clean_task` | `POST /tasks/{task_id}/clean`（`?attempt=`） | 泄漏重放（§9.3）；幂等 |
-| `argus_list_runners` | `GET /runners` | `role` / `orphaned` |
+| `argus_list_runners` | `GET /runners` | `role` / `orphaned`；每项带 `related_skills[]`（适用该 Runner 名的已发布 Skill 摘要，不按版本过滤，最多 5 条、不含正文；D-91 / D-101） |
 | `argus_get_report` | `GET /tasks/{task_id}/report[.md]` | `format=json\|markdown` |
 | `argus_get_logs` | `GET /tasks/{id}/attempts/{n}/runners/{seq}/logs` | 返回 `text` + `next_offset` |
 | `argus_list_artifacts` | `GET /tasks/{id}/artifacts` 或 `GET /tasks/{id}/attempts/{n}/runners/{seq}/artifacts` | Task 级 / runner 级二选一 |
 | `argus_get_file` | `GET /tasks/{id}/files?path=` | 返回**摘要**（path/size/sha256/前 2KB），不塞二进制 |
 | `argus_queue_status` | `GET /queue-status` | 三视图不可相加 |
 | `argus_list_profiles` | `GET /profiles` | 已实现；返回 Profile + `mounts` |
+| `argus_list_skills` | `GET /skills/published` | 只回已发布 Skill 元数据（草稿 / 已废弃不可见）；过滤 `runner` / `kind` / `tag` / `q` / `ref_kind`+`ref`（不再有 `runner_version`；`ref_kind` 不含 `runner`）；工具层先校验互斥与枚举后透传 |
+| `argus_get_skill` | `GET /skills/published/{slug}` | 返回 `version.content`（**SKILL.md 全文**：frontmatter + Markdown）、`version.files` 清单（path/size/sha256，不含正文）+ `skill` 元数据 + `source`（`skill:<slug>@<version>`）；草稿 / 已废弃 → `isError=true`（REST 404） |
+| `argus_get_skill_file` | `GET /skills/published/{slug}/files?path=` | 按需读取 published_version 的一个附加文件（scripts/ / references/ / assets/ …；文本返回 UTF-8 `content`，二进制返回 `encoding=base64` 与 base64 `content`）；返回补充 `encoding`；缺 path / SKILL.md → `-32602` / REST 400 |
 
 ### 5.4 `inputSchema`
 
@@ -494,8 +503,8 @@ CLI 非 `--json` 时打印 `argus: 下一步: <next_action>`；`--json` 时放�
 
 | 包 | 测试文件 | 覆盖 |
 |---|---|---|
-| `server/internal/mcp` | `server_test.go` | `httptest` 假控制面 + `io.Pipe` 驱动 stdio：`initialize`、`tools/list`（13 工具 + schema）、`tools/call` 成功（get/submit/wait/logs/report/profile/artifacts/get_file/cancel/retry/clean）、失败（404 → `isError` + `next_action`；`ATTEMPT_EXHAUSTED`）、`-32601`/`-32602`/`-32700`、通知不应答、传输失败 `UNREACHABLE`；SSE 解析（注释/多行 data/`id`）；`Wait(follow)` 成功、**404 降级轮询**、**断线重连并携带 `Last-Event-ID`**、**回放噪声抑制**；`hints` 全码与抽检语义；`get_file` 文本/二进制预览、`sha256_scope`、`<task_id>/` 前缀剥离 |
-| `server/cmd/argus` | `main_test.go` | `httptest` 假控制面：submit（YAML/JSON/stdin/dry-run）、status、wait（5 种结局 + 退出码 0/1/2/3/4）、`wait --follow`（SSE 成功 + 降级 + stderr 说明）、retry（`ATTEMPT_EXHAUSTED`）、clean（缺 `--task` 用法错误 64）、report（md/pretty/compact）、logs（`X-Log-Offset` 进 stderr；`--runner-seq`）、artifacts（task/runner 级/分组/原样 JSON）、files（`--out`/`--range`/sha256/`--json` 需 `--out`/stdout 原文/前缀剥离）、cancel、runners/queue/profiles、全局选项位置、`next_action`（错误响应与失败终态）、用法错误 64 |
+| `server/internal/mcp` | `server_test.go` | `httptest` 假控制面 + `io.Pipe` 驱动 stdio：`initialize`（含 `instructions`）、`tools/list`（16 工具 + schema）、`tools/call` 成功（get/submit/wait/logs/report/profile/skills/get_skill_file/artifacts/get_file/cancel/retry/clean）、失败（404 → `isError` + `next_action`；`ATTEMPT_EXHAUSTED`）、`-32601`/`-32602`/`-32700`、通知不应答、传输失败 `UNREACHABLE`；SSE 解析（注释/多行 data/`id`）；`Wait(follow)` 成功、**404 降级轮询**、**断线重连并携带 `Last-Event-ID`**、**回放噪声抑制**；`hints` 全码与抽检语义；`get_file` 文本/二进制预览、`sha256_scope`、`<task_id>/` 前缀剥离；Skill 只读工具只访问 `/skills/published*`（含按需单文件） |
+| `server/cmd/argus` | `main_test.go` | `httptest` 假控制面：submit（YAML/JSON/stdin/dry-run）、status、wait（5 种结局 + 退出码 0/1/2/3/4）、`wait --follow`（SSE 成功 + 降级 + stderr 说明）、retry（`ATTEMPT_EXHAUSTED`）、clean（缺 `--task` 用法错误 64）、report（md/pretty/compact）、logs（`X-Log-Offset` 进 stderr；`--runner-seq`）、artifacts（task/runner 级/分组/原样 JSON）、files（`--out`/`--range`/sha256/`--json` 需 `--out`/stdout 原文/前缀剥离）、cancel、runners/queue/profiles/skills（只访问已发布面；文本标注来源/版本/owner/sha256，`--json` 信封；404 退出码 1）、全局选项位置、`next_action`（错误响应与失败终态）、用法错误 64 |
 
 ```bash
 cd server
@@ -543,11 +552,11 @@ argus --base-url http://127.0.0.1:8080 artifacts <task_id>
 ```text
 server/cmd/argus/main.go             入口：全局选项、命令分发、退出码、usage
 server/cmd/argus/client.go           最小 REST 客户端 + SSE 打开（Bearer/超时/错误信封/Range）
-server/cmd/argus/commands.go         submit/status/wait/retry/clean/report/logs/artifacts/files/cancel/runners/queue/profiles
+server/cmd/argus/commands.go         submit/status/wait/retry/clean/report/logs/artifacts/files/cancel/runners/queue/profiles/skills/skill
 server/cmd/argus/main_test.go        httptest 假控制面 + 退出码/输出/SSE 降级断言
 server/internal/mcp/client.go        MCP 专用最小 REST 客户端（含 OpenTaskEvents）
 server/internal/mcp/server.go        stdio 帧、JSON-RPC 2.0、initialize/tools/list/tools/call
-server/internal/mcp/tools.go         13 个工具的 description + inputSchema + 转发实现
+server/internal/mcp/tools.go         16 个工具的 description + inputSchema + 转发实现
 server/internal/mcp/sse.go           SSE 帧解析 + 共享 Wait（SSE 优先、降级轮询、断线重连）
 server/internal/mcp/hints.go         共享错误码 → {retryable,next_action,hint} 映射
 server/internal/mcp/server_test.go   协议面 + SSE/wait + 工具 + hints 测试

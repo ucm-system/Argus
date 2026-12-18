@@ -80,6 +80,16 @@ func agentCaps() map[string]any {
 		"openapi":  "/openapi.yaml",
 		"mcp":      map[string]any{"transport": "stdio", "tools": mcp.ToolCount()},
 		"cli":      "argus",
+		// D-91：Skill 库能力标记 + Agent 发现入口（只读已发布面；不是运行时配置 / 校验器）。
+		"skills": map[string]any{
+			"published_only": true,
+			"list":           "/api/v1/skills/published",
+			"detail":         "/api/v1/skills/published/{slug}",
+			"file":           "/api/v1/skills/published/{slug}/files?path=",
+			"package":        "/api/v1/skills/published/{slug}/package.zip",
+			"mcp_tools":      []string{"argus_list_skills", "argus_get_skill", "argus_get_skill_file"},
+			"cli":            []string{"argus skills", "argus skill <slug>"},
+		},
 		"pagination": map[string]any{
 			"ui":    "offset",
 			"agent": "cursor",
@@ -99,6 +109,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 			"report_md":      true,
 			"deploy_state":   true,
 			"queue_status":   true,
+			"skill_library":  true,
 		},
 		"agent_caps": agentCaps(),
 	})

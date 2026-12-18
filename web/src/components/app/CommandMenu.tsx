@@ -70,6 +70,7 @@ const NAV_ITEMS: Array<{ to: string; label: string; icon: LucideIcon; minRole?: 
   { to: '/submit', label: '提交 Task', icon: PlusCircle, keywords: '新建 create submit task' },
   { to: '/runners', label: 'Runner 目录', icon: Boxes, keywords: 'runner testers 目录 catalog' },
   { to: '/deploy-yamls', label: '部署 YAML 库', icon: FileCode, keywords: 'deploy yaml values 部署 库 genet' },
+  { to: '/skills', label: 'Skill 库', icon: BookOpen, keywords: 'skill skills 指南 知识 操作手册' },
   { to: '/docs', label: '文档', icon: BookOpen, keywords: 'docs help 手册 使用说明' },
   { to: '/api', label: 'API', icon: Terminal, keywords: 'openapi 接口 rest' },
   { to: '/admin', label: '管理台', icon: ShieldCheck, minRole: 'admin', keywords: 'admin profiles clusters secrets audit 挂载 审计' },

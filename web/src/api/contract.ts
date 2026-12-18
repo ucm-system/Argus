@@ -18,6 +18,7 @@ import type {
   DeployYamlCreateRequest,
   DeployYamlDetail,
   DeployYamlEntry,
+  DeployYamlPublishRequest,
   DeployYamlUpdateRequest,
   DeployYamlVersion,
   DeployYamlVersionCreateRequest,
@@ -50,6 +51,17 @@ import type {
   SharedMount,
   SharedMountPatch,
   SharedMountWrite,
+  Skill,
+  SkillCreateRequest,
+  SkillDeprecateRequest,
+  SkillDetail,
+  SkillFileContent,
+  SkillListQuery,
+  SkillPublishedDetail,
+  SkillPublishRequest,
+  SkillUpdateRequest,
+  SkillVersion,
+  SkillVersionCreateRequest,
   SubmitResult,
   Task,
   TaskDetail,
@@ -224,14 +236,58 @@ export interface Api {
   getDeployYaml(entryId: string): Promise<DeployYamlDetail>
   /** `GET /deploy-yamls/{entry_id}/versions/{version}`：单版本全文（`yaml` 可直接当 `deploy.input`） */
   getDeployYamlVersion(entryId: string, version: number): Promise<DeployYamlVersion>
+  /** `GET /deploy-yamls/{entry_id}/published`：只读已发布版本的 yaml 全文（未发布 / 归档 → 404） */
+  getPublishedDeployYaml(entryId: string): Promise<DeployYamlVersion>
   /** `POST /deploy-yamls`：建条目并写入首版 yaml（v1） */
   createDeployYaml(body: DeployYamlCreateRequest): Promise<DeployYamlEntry>
   /** `PATCH /deploy-yamls/{entry_id}`：只改元数据 */
   updateDeployYaml(entryId: string, body: DeployYamlUpdateRequest): Promise<DeployYamlEntry>
   /** `POST /deploy-yamls/{entry_id}/versions`：追加一个不可变的新版本 */
   createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion>
+  /** `PUT /deploy-yamls/{entry_id}/versions/{version}`：原地修改最新且未发布过的草稿版本（D-99） */
+  updateDeployYamlVersion(entryId: string, version: number, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion>
+  /** `DELETE /deploy-yamls/{entry_id}/versions/{version}`：丢弃最新未发布草稿版本（v1 时归档整个条目） */
+  discardDeployYamlVersion(entryId: string, version: number): Promise<void>
+  /** `POST /deploy-yamls/{entry_id}/publish`：把某个已存在版本设为 published_version（D-92） */
+  publishDeployYaml(entryId: string, body: DeployYamlPublishRequest): Promise<DeployYamlEntry>
   /** `DELETE /deploy-yamls/{entry_id}`：归档（204；行与全部版本保留） */
   archiveDeployYaml(entryId: string): Promise<void>
+
+  /* Skill 库（D-91，07 §5.10）：读 viewer+、写 operator+；版本追加式不可变；
+     生命周期 draft → published → deprecated。管理面可读全部状态；
+     `*Published*` 是 Agent 只读面（只回 status=published 的 published_version）。 */
+  /** `GET /skills`：管理面列表（默认全部状态，可按 status/kind/runner/runner_version/tag/q/ref 过滤） */
+  listSkills(query?: SkillListQuery): Promise<Skill[]>
+  /** `GET /skills/{skill_id}`：元数据 + 全部版本元数据（不含正文） */
+  getSkill(skillId: string): Promise<SkillDetail>
+  /** `GET /skills/{skill_id}/versions/{version}`：单版本全文（含 content 与 refs；可含草稿版本） */
+  getSkillVersion(skillId: string, version: number): Promise<SkillVersion>
+  /** `PUT /skills/{skill_id}/versions/{version}`：原地修改最新且未发布过的草稿版本（版本号不变，D-97） */
+  updateSkillVersion(skillId: string, version: number, body: SkillVersionCreateRequest): Promise<SkillVersion>
+  /** `DELETE /skills/{skill_id}/versions/{version}`：丢弃最新未发布草稿版本（v1 草稿删除整个 Skill） */
+  discardSkillVersion(skillId: string, version: number): Promise<void>
+  /** `GET /skills/{skill_id}/versions/{version}/files?path=`：管理面按需读取附加文件全文 */
+  getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent>
+  /** `GET /skills/{skill_id}/versions/{version}/package.zip`：管理面下载任意版本的完整 Skill 包（含草稿） */
+  getSkillPackageZip(skillId: string, version: number): Promise<Blob>
+  /** `POST /skills`：创建 Skill 并写入不可变的 v1（状态 draft） */
+  createSkill(body: SkillCreateRequest): Promise<Skill>
+  /** `PATCH /skills/{skill_id}`：只改元数据 */
+  updateSkill(skillId: string, body: SkillUpdateRequest): Promise<Skill>
+  /** `POST /skills/{skill_id}/versions`：追加一个不可变的新版本（不自动上线） */
+  createSkillVersion(skillId: string, body: SkillVersionCreateRequest): Promise<SkillVersion>
+  /** `POST /skills/{skill_id}/publish`：把某个已存在版本钉为 published_version */
+  publishSkill(skillId: string, body: SkillPublishRequest): Promise<Skill>
+  /** `POST /skills/{skill_id}/deprecate`：已发布 → 已废弃（行与版本保留） */
+  deprecateSkill(skillId: string, body: SkillDeprecateRequest): Promise<Skill>
+  /** `GET /skills/published`：Agent 只读面——已发布 Skill 元数据（草稿/已废弃不可见） */
+  listPublishedSkills(query?: SkillListQuery): Promise<Skill[]>
+  /** `GET /skills/published/{slug}`：Agent 只读面——published_version 正文 + 来源/owner/sha256 */
+  getPublishedSkill(slug: string): Promise<SkillPublishedDetail>
+  /** `GET /skills/published/{slug}/files?path=`：Agent 只读面按需读取一个附加文件（scripts/ / references/ / assets/ …） */
+  getPublishedSkillFile(slug: string, path: string): Promise<SkillFileContent>
+  /** `GET /skills/published/{slug}/package.zip`：Agent 只读面下载 published_version 的完整 Skill 包 */
+  getPublishedSkillPackageZip(slug: string): Promise<Blob>
 
   /* 管理（P1，仅 admin） */
   listAdminClusters(): Promise<AdminCluster[]>

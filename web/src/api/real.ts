@@ -3,7 +3,7 @@
  * 基址由 api/client.ts 的 `API_BASE` 拼接（默认 `/api/v1`），这里只写资源路径。
  */
 import type { Api, LogOptions } from './contract'
-import { API_BASE, ApiClientError, authHeaders, normalizeErrorBody, qs, request, requestText, requestVoid } from './client'
+import { API_BASE, ApiClientError, authHeaders, http, normalizeErrorBody, qs, request, requestText, requestVoid } from './client'
 import { asArray, asPage, normalizeRunner } from './normalize'
 import { applyIdentity } from './auth'
 import type { UserDirectoryEntry } from './types'
@@ -27,6 +27,7 @@ import type {
   DeployYamlCreateRequest,
   DeployYamlDetail,
   DeployYamlEntry,
+  DeployYamlPublishRequest,
   DeployYamlUpdateRequest,
   DeployYamlVersion,
   DeployYamlVersionCreateRequest,
@@ -56,6 +57,17 @@ import type {
   SharedMount,
   SharedMountPatch,
   SharedMountWrite,
+  Skill,
+  SkillCreateRequest,
+  SkillDeprecateRequest,
+  SkillDetail,
+  SkillFileContent,
+  SkillListQuery,
+  SkillPublishedDetail,
+  SkillPublishRequest,
+  SkillUpdateRequest,
+  SkillVersion,
+  SkillVersionCreateRequest,
   ManifestSnapshot,
   SkipAccepted,
   SubmitResult,
@@ -103,6 +115,20 @@ function normalizeQueueStatus(raw: unknown): QueueStatus {
     },
     volcano: (rec['volcano'] ?? undefined) as QueueStatus['volcano'],
   }
+}
+
+/** Skill 列表查询串（省略空值）。 */
+function skillListQs(query?: SkillListQuery): string {
+  if (!query) return ''
+  return qs({
+    status: query.status,
+    kind: query.kind,
+    runner: query.runner,
+    tag: query.tag,
+    q: query.q,
+    ref_kind: query.ref_kind,
+    ref: query.ref,
+  })
 }
 
 export const realApi: Api = {
@@ -438,6 +464,11 @@ export const realApi: Api = {
     return request<DeployYamlVersion>(`/deploy-yamls/${encodeURIComponent(entryId)}/versions/${version}`)
   },
 
+  /** `GET /deploy-yamls/{entry_id}/published`：只读已发布版本的 yaml 全文（D-92） */
+  getPublishedDeployYaml(entryId: string): Promise<DeployYamlVersion> {
+    return request<DeployYamlVersion>(`/deploy-yamls/${encodeURIComponent(entryId)}/published`)
+  },
+
   createDeployYaml(body: DeployYamlCreateRequest): Promise<DeployYamlEntry> {
     return request<DeployYamlEntry>('/deploy-yamls', { method: 'POST', body: JSON.stringify(body) })
   },
@@ -457,9 +488,126 @@ export const realApi: Api = {
     })
   },
 
+  updateDeployYamlVersion(entryId: string, version: number, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
+    return request<DeployYamlVersion>(`/deploy-yamls/${encodeURIComponent(entryId)}/versions/${version}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    })
+  },
+
+  discardDeployYamlVersion(entryId: string, version: number): Promise<void> {
+    return requestVoid(`/deploy-yamls/${encodeURIComponent(entryId)}/versions/${version}`, { method: 'DELETE' })
+  },
+
+  publishDeployYaml(entryId: string, body: DeployYamlPublishRequest): Promise<DeployYamlEntry> {
+    return request<DeployYamlEntry>(`/deploy-yamls/${encodeURIComponent(entryId)}/publish`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
   /** 归档（204 空体）：走 requestVoid */
   async archiveDeployYaml(entryId: string): Promise<void> {
     await requestVoid(`/deploy-yamls/${encodeURIComponent(entryId)}`, { method: 'DELETE' })
+  },
+
+  /* ---------------------------------------------------------------- Skill 库（D-91） */
+
+  /** `GET /skills`：管理面列表（默认全部状态） */
+  async listSkills(query?: SkillListQuery): Promise<Skill[]> {
+    const data = await request<unknown>(`/skills${skillListQs(query)}`)
+    return asArray<Skill>(data)
+  },
+
+  /** `GET /skills/{skill_id}`：元数据 + 全部版本元数据（不含正文） */
+  getSkill(skillId: string): Promise<SkillDetail> {
+    return request<SkillDetail>(`/skills/${encodeURIComponent(skillId)}`)
+  },
+
+  /** `GET /skills/{skill_id}/versions/{version}`：单版本全文（含 content 与 refs） */
+  getSkillVersion(skillId: string, version: number): Promise<SkillVersion> {
+    return request<SkillVersion>(`/skills/${encodeURIComponent(skillId)}/versions/${version}`)
+  },
+
+  updateSkillVersion(skillId: string, version: number, body: SkillVersionCreateRequest): Promise<SkillVersion> {
+    return request<SkillVersion>(`/skills/${encodeURIComponent(skillId)}/versions/${version}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    })
+  },
+
+  discardSkillVersion(skillId: string, version: number): Promise<void> {
+    return requestVoid(`/skills/${encodeURIComponent(skillId)}/versions/${version}`, { method: 'DELETE' })
+  },
+
+  getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent> {
+    return request<SkillFileContent>(
+      `/skills/${encodeURIComponent(skillId)}/versions/${version}/files${qs({ path })}`,
+    )
+  },
+
+  async getSkillPackageZip(skillId: string, version: number): Promise<Blob> {
+    const res = await http(`/skills/${encodeURIComponent(skillId)}/versions/${version}/package.zip`, {
+      headers: { Accept: 'application/zip' },
+    })
+    return res.blob()
+  },
+
+  createSkill(body: SkillCreateRequest): Promise<Skill> {
+    return request<Skill>('/skills', { method: 'POST', body: JSON.stringify(body) })
+  },
+
+  /** 只改元数据（省略字段保留旧值） */
+  updateSkill(skillId: string, body: SkillUpdateRequest): Promise<Skill> {
+    return request<Skill>(`/skills/${encodeURIComponent(skillId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    })
+  },
+
+  createSkillVersion(skillId: string, body: SkillVersionCreateRequest): Promise<SkillVersion> {
+    return request<SkillVersion>(`/skills/${encodeURIComponent(skillId)}/versions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  publishSkill(skillId: string, body: SkillPublishRequest): Promise<Skill> {
+    return request<Skill>(`/skills/${encodeURIComponent(skillId)}/publish`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  deprecateSkill(skillId: string, body: SkillDeprecateRequest): Promise<Skill> {
+    return request<Skill>(`/skills/${encodeURIComponent(skillId)}/deprecate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  /** `GET /skills/published`：Agent 只读面（只回已发布） */
+  async listPublishedSkills(query?: SkillListQuery): Promise<Skill[]> {
+    const data = await request<unknown>(`/skills/published${skillListQs(query)}`)
+    return asArray<Skill>(data)
+  },
+
+  /** `GET /skills/published/{slug}`：published_version 正文 + 来源/owner/sha256 */
+  getPublishedSkill(slug: string): Promise<SkillPublishedDetail> {
+    return request<SkillPublishedDetail>(`/skills/published/${encodeURIComponent(slug)}`)
+  },
+
+  getPublishedSkillFile(slug: string, path: string): Promise<SkillFileContent> {
+    return request<SkillFileContent>(
+      `/skills/published/${encodeURIComponent(slug)}/files${qs({ path })}`,
+    )
+  },
+
+  async getPublishedSkillPackageZip(slug: string): Promise<Blob> {
+    const res = await http(`/skills/published/${encodeURIComponent(slug)}/package.zip`, {
+      headers: { Accept: 'application/zip' },
+    })
+    return res.blob()
   },
 
   /* 管理（仅 admin） */

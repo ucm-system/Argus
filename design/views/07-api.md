@@ -119,7 +119,9 @@ Bearer JWT——此前只能手动抠 `ag_session` Cookie（8h TTL、写操作�
 | `POST /tasks`、`POST /tasks/{id}/cancel`、`POST /tasks/{id}/retry`、`POST /tasks/{id}/clean`、`POST /tasks/{id}/runners/{seq}/skip` | — | ✅ | ✅ |
 | `GET /secrets` | — | ✅ | ✅ |
 | `GET /deploy-yamls*`（部署 YAML 库读，D-89） | ✅ | ✅ | ✅ |
-| `POST /deploy-yamls`、`PATCH /deploy-yamls/{entry_id}`、`POST /deploy-yamls/{entry_id}/versions`、`DELETE /deploy-yamls/{entry_id}` | — | ✅ | ✅ |
+| `POST /deploy-yamls`、`PATCH /deploy-yamls/{entry_id}`、`POST /deploy-yamls/{entry_id}/versions`、`POST /deploy-yamls/{entry_id}/publish`、`DELETE /deploy-yamls/{entry_id}` | — | ✅ | ✅ |
+| `GET /skills*`、`GET /skills/published*`（Skill 库读，D-91） | ✅ | ✅ | ✅ |
+| `POST /skills`、`PATCH /skills/{skill_id}`、`POST /skills/{skill_id}/versions`、`POST /skills/{skill_id}/publish`、`POST /skills/{skill_id}/deprecate` | — | ✅ | ✅ |
 | `/tokens*`（自己的 PAT，D-83） | ✅ | ✅ | ✅ |
 | `/admin/tokens*`（任意人的 PAT，审计/应急吊销） | — | — | ✅ |
 | `/admin/*` | — | — | ✅ |
@@ -418,16 +420,16 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`input_cardinality`（jsonl 记录数约束：single/multi，缺省 multi）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据） |
-| `GET` | `/runners/{name}` | 该 name 的最新版本（带 `latest` / `retired`） |
-| `GET` | `/runners/{name}/versions/{version}` | 指定版本（含 parameters/env 声明；退役版本仍可按 `name@version` 精确读取） |
+| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`input_cardinality`（jsonl 记录数约束：single/multi，缺省 multi）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据）、`related_skills[]`（D-91 发现性提示：适用该 Runner 名的**已发布** Skill 摘要，最多 5 条，不含正文；不按版本过滤，D-101） |
+| `GET` | `/runners/{name}` | 该 name 的最新版本（带 `latest` / `retired` 与 `related_skills[]`） |
+| `GET` | `/runners/{name}/versions/{version}` | 指定版本（含 parameters/env 声明与适用该 Runner 名的 `related_skills[]`；退役版本仍可按 `name@version` 精确读取） |
 | `GET` | `/profiles` | Execution Profile + 挂载能力 |
 | `GET` | `/clusters` | 集群概要（不返回凭据） |
 | `GET` | `/secrets` | Secret 名称与说明（operator） |
 | `GET` | `/queue-status` | 平台槽位 + Volcano 等待原因 |
 | `GET` | `/shared-mounts` | 平台级统一共享挂载的只读视图（viewer+；只回启用中的，回答"这次 Task 会挂什么"，D-65） |
 | `GET` | `/models?profile=` | `/models` 共享挂载下的模型**完整路径**（`mount_path + "/" + 目录名`，D-85；viewer+；**平台目录服务**：argusd 本地目录优先、探针兜底，缓存 5m；`available:false` 不是错误，见下，D-81） |
-| `GET` | `/meta` | `{version, api_version, features}` |
+| `GET` | `/meta` | `{version, api_version, features, agent_caps}`；`features.skill_library=true`，`agent_caps.skills` 给出已发布只读面入口与 MCP/CLI 名称（D-91） |
 
 **`/queue-status` 的语义（D-49）**：`slots` 是平台自身的槽位（endpoint 独占 / 全局并发）；`waiting` 是平台侧排队（按 `waiting_reason` 分组）；`volcano` 是**集群调度器视角**的队列快照，直接读 CRD，**不经 Genet**。三者必须分开展示，不能相加成"一个排队数"。`volcano.available=false` 时 `detail` 取四态之一（`crd_missing`/`rbac_forbidden`/`scheduler_unavailable`/`disabled`），且 **不可达不等于 0 排队**；多集群时 `queues[].name` 用 `"<cluster>/<queue>"`。`volcano.queues[].pending_jobs` 是该队列下 `phase=Pending` 的 PodGroup 计数（不是 `queue.status.pending`），`longest_wait_seconds` 取 `now - min(podgroup.creationTimestamp)`（phase ∈ Pending/Inqueue）。
 
@@ -601,21 +603,52 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 - 范围：**只展示 Genet Deploy 使用资源池的服务**（Helm release 的 Pod），不包含 Argus Task 的
   Runner Pod（它们没有 Genet release，属于执行器观测范围）。
 
-### 5.8 部署 YAML 库（D-89）
+### 5.8 部署 YAML 库（D-89；D-92 补齐发布态）
 
 一条条目 = 一组元数据（序号 / 模型 / 框架 / UCM / 机型）+ **多版本** yaml。yaml 原文对平台**不透明**
 （与 `deploy.input` 透传口径一致）：只做语法级校验与 100 KiB 上限，语义归 Runner 与 Genet。
-版本**追加式不可变**（只能追加，不能改写或删除已存在的版本），条目删除是**归档**（软删，行与版本保留）。
+版本不再是「一律追加后不可变」：**发布过的版本永久不可变**（`locked = true`）；只有**最新且从未发布过**
+的草稿版本可原地修改或丢弃（D-99，详见下表与下文）。条目删除仍是**归档**（软删，行与版本保留）。
 写操作与 `audit_log` 同事务提交（`object_type = deploy_yaml_entry`）。
+
+**发布态（D-92，与 Skill 库对齐）**：新建条目与追加版本都只是**未发布候选**（`latest_version` 前进，
+`published_version` 不动 / 为 null）；`POST /deploy-yamls/{entry_id}/publish {version}` 才把
+`published_version` 钉到某个已存在版本（可发布旧版本 / 回滚），同时刷新 `published_by` / `published_at` /
+`updated_by` / `updated_at` 并写审计 `deploy_yaml_published`。`GET /deploy-yamls/{entry_id}/published`
+是 Agent / 提交页的只读入口（只回已发布版本；未发布过 / 归档 → 404）；管理面仍可用
+`/deploy-yamls/{entry_id}/versions/{version}` 预览任意版本。存量条目在迁移 `0015` 里回填
+`published_version = latest_version`。`updated_by` / `updated_at` 是最后操作人 / 时间，`published_by` /
+`published_at` 是最近发布人 / 时间。`DeployYamlEntry` 响应带 `has_unpublished_candidate`（最新版本未锁定才为 true；回滚发布后不能用 latest > published 推断）。
+
+**草稿可编辑 / 可丢弃（D-99，与 Skill 库 D-97 对齐）**：`DeployYamlVersion` 增加 `locked` 字段。
+`publish` 把目标版本永久置 `locked = true`，回滚发布不会解锁曾经发布的版本；只有最新版本
+（`version = latest_version`）且 `locked = false`（从未发布过）的草稿 / 未发布候选可：
+
+- `PUT /deploy-yamls/{entry_id}/versions/{version}`：原地替换 `yaml` / `note`（请求体同追加版本），
+  版本号、`latest_version`、`published_version` 不变，`created_by` / `created_at` 不变，刷新条目
+  `updated_by` / `updated_at`，写审计 `deploy_yaml_version_updated`；
+- `DELETE /deploy-yamls/{entry_id}/versions/{version}`：丢弃当前草稿版本（204），写审计
+  `deploy_yaml_version_discarded`。若 `latest_version > 1`，删除该版本并回退 `latest_version` 到 N-1
+  （已发布版本保持不动）；若 `latest_version = 1`（从未发布过的唯一草稿），丢弃 = **归档整个条目**
+  （软删，保留行与版本供审计 / 序号不复用）。
+
+冲突：已发布过 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`）；非最新 → 409 `CONFLICT`
+（`detail.reason = NOT_LATEST`）；不存在 / 已归档 → 404。迁移 `0018` 对存量已发布条目的全部既有版本
+保守回填 `locked = true`（之后追加的新候选仍可编辑 / 丢弃）。Web 抽屉对可编辑版本显示
+「编辑草稿版本」与「丢弃草稿版本」；发布后两个入口消失。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/deploy-yamls` | 条目列表（未归档，按序号升序；每条带 `latest_version` / `version_count`） |
+| `GET` | `/deploy-yamls` | 条目列表（未归档，按序号升序；每条带 `latest_version` / `version_count` / `has_unpublished_candidate` 与 `published_version` / `published_by` / `published_at`、`updated_by` / `updated_at`） |
 | `GET` | `/deploy-yamls/{entry_id}` | 条目 + 全部版本元数据（不含 yaml 正文，带 `sha256` / `size_bytes`） |
-| `GET` | `/deploy-yamls/{entry_id}/versions/{version}` | 单版本全文（含 `yaml`，可直接当 `deploy.input` 用） |
-| `POST` | `/deploy-yamls` | 建条目并写入首版 yaml（v1） |
+| `GET` | `/deploy-yamls/{entry_id}/published` | **已发布版本**的 yaml 全文（Agent / 提交页默认入口；未发布 / 归档 → 404） |
+| `GET` | `/deploy-yamls/{entry_id}/versions/{version}` | 单版本全文（管理面预览任意版本，可含草稿；含 `yaml`，可直接当 `deploy.input` 用） |
+| `POST` | `/deploy-yamls` | 建条目并写入首版 yaml（v1，未发布候选：`published_version=null`） |
 | `PATCH` | `/deploy-yamls/{entry_id}` | 只改元数据（省略的字段保留旧值；请求体带 `yaml` / `note` / `version` 一律 400，不静默忽略） |
-| `POST` | `/deploy-yamls/{entry_id}/versions` | 追加一个不可变的新版本 |
+| `POST` | `/deploy-yamls/{entry_id}/versions` | 追加一个新版本（初始未发布候选，可编辑 / 丢弃；发布后永久不可变；不自动上线） |
+| `PUT` | `/deploy-yamls/{entry_id}/versions/{version}` | 原地修改**最新且未发布过的草稿版本**（`yaml` / `note`；版本号不变，D-99）；已发布过 → 409 `VERSION_LOCKED`，非最新 → 409 `NOT_LATEST` |
+| `DELETE` | `/deploy-yamls/{entry_id}/versions/{version}` | 丢弃最新且未发布过的草稿版本（204）：N>1 删除 vN 并回退 latest_version；N=1 归档整个条目（软删）；已发布过 → 409 `VERSION_LOCKED` |
+| `POST` | `/deploy-yamls/{entry_id}/publish` | `{version}` 必须已存在；把 `published_version` 钉到它（可回滚旧版本） |
 | `DELETE` | `/deploy-yamls/{entry_id}` | 归档（软删）：列表不再返回，行与全部版本保留 |
 
 校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`model`, `framework`, `ucm`,
@@ -650,6 +683,124 @@ artifacts 的 401/403 还会用同一元数据探测区分：200 = 仓库存在�
 401/403 = Harbor RBAC 掩码（`not_found` 的不确定文案，不报凭据问题）。探测本身其它失败则保留原始错误分类，
 不凭失败的探测编造结论；`requireRepository` 已拿到的元数据结果会复用，不重复请求。
 Harbor 未配置（`AG_HARBOR_URL` 为空）时两个端点都直接回 `available:false`，不做任何外呼。
+
+### 5.10 Skill 库（D-91；D-93 按 Agent Skills 规范升级为多文件包）
+
+Skill 是**建议性、可版本化**的操作知识。D-93 起按 [Agent Skills 规范](https://agentskills.io/specification)
+组织为**多文件包快照**：一条 Skill 版本 = 根文件 **`SKILL.md`**（YAML frontmatter 的 `name` 必填且
+必须等于 `slug`、`description` 必填 1–1024 字符；可选 `license` / `compatibility`（≤500 字符）/
+  `metadata`（字符串到字符串）/ `allowed-tools`；后接 Markdown 正文）+ 可选的**附加文件**
+（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/图片等；文本或二进制；D-101 起不再限制
+文件个数 / 单文件大小，仅保留平台单包技术上限 10 MiB）。另有平台元数据（`slug` / 标题 / 摘要 /
+`kind` ∈ `runner`·`deploy`·`test-design`·`troubleshooting` / `owner` / 适用 `runners[]` / `tags[]`；
+D-101 移除 `runner_version_range`，Runner 关系只由 `runners[]` 表达）与版本的 `refs[]` 关联对象
+（移除 `runner` kind，避免和 `runners[]` 重复）、变更说明、`sha256`（SKILL.md 原文摘要）。
+**不是运行时配置，也不替代校验器**：强制约束仍在 `runner.yaml`、OpenAPI、提交校验与后端逻辑里；
+Skill 内容不参与 Task 提交校验，平台**不执行** Skill 内的脚本（脚本只是随包文件），
+不保存密钥 / 真实任务数据 / 内网地址。已发布版本无物理删除（仅最新未发布草稿可改 / 丢；唯一草稿 v1 丢弃 = 删除整个草稿 Skill）；`slug` / `seq` 稳定（`seq` 由数据库序列分配，删除草稿后不复用），`slug` 创建后不可改，
+且必须满足规范 name（1–64 位小写字母/数字，用单个连字符分隔，无首尾连字符 / 连续连字符）。
+
+`content` 字段即 **SKILL.md 全文**（frontmatter + Markdown）；只写 Markdown 正文（不以 `---` 开头）
+时服务端按元数据自动补齐规范 frontmatter（name=slug、description=summary、metadata.argus_owner /
+argus_kind），已有 frontmatter 则严格校验。`files[]` 是附加文件：版本详情 / 列表只回清单
+（`path` / `size_bytes` / `sha256`，不含正文）；管理面单版本（编辑用）与写入响应带 `files[].content`
+与 `encoding`（D-101：`utf-8` 为文本，`base64` 为二进制；写入时 `encoding` 缺省 `utf-8`）。
+
+**版本可编辑范围（D-97）**：版本不再是「一律追加后不可变」——**发布过的版本永久不可变**
+（`locked = true`）、非最新版本不可改；只有**最新版本且从未发布过**（`locked = false`）的草稿 /
+未发布候选可由 `PUT /skills/{skill_id}/versions/{version}` 原地替换 `SKILL.md` / `files` / `refs` / `note`。
+原地替换不改变版本号、`latest_version`、`published_version`，保持 `created_by` / `created_at`，
+更新 `skills.updated_by` / `updated_at`；写审计 `skill_version_updated`。`publish` 把目标版本永久冻结
+（回滚发布旧版本也不会解锁曾经发布的版本）；已发布过 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`），
+非最新 → 409 `CONFLICT`（`detail.reason = NOT_LATEST`）；不存在 → 404。`SkillVersion` DTO 增加
+`locked` 字段（管理面与已发布面都返回）；`Skill` 元数据 DTO 带 `has_unpublished_candidate`（按最新版本是否未锁定计算，D-101；回滚发布后不能用 latest > published 推断）。Web Skill 抽屉在可编辑版本上显示「编辑草稿版本」，
+打开与追加版本相同的 SKILL.md / 附加文件 / 关联对象 / 变更说明编辑器；发布后入口消失。
+
+生命周期 **draft → published → deprecated**：新建为 `draft`；追加版本不会自动上线
+（`published_version` 不变；是否有未发布候选看 `has_unpublished_candidate`：最新版本锁定为 false，未锁定为 true；回滚发布后不能再用 `latest_version > published_version` 推断）；
+`publish {version}` 把 `published_version` 钉到某个已存在版本（可发布旧版本 / 重新启用
+deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本。写操作与 `audit_log`
+同事务提交（`object_type = skill`，action：`skill_created` / `skill_updated` /
+`skill_version_added` / `skill_version_updated` / `skill_version_discarded` / `skill_published` / `skill_deprecated`）。
+
+**两套读面**：
+
+- **管理面**（`/skills*`，viewer+）：可读全部状态（含草稿与未发布版本），供 Web 管理页使用。
+- **Agent 只读面**（`/skills/published*`，viewer+）：**只返回 `status=published` 的
+  `published_version`**；草稿、已废弃与未发布的新版本一律不可见（草稿 / 已废弃的详情统一 404）。
+  CLI `argus skills` / `argus skill <slug> [--file <path>]` 与 MCP `argus_list_skills` /
+  `argus_get_skill` / `argus_get_skill_file` 只走这一套只读面；按 **progressive disclosure**
+  读取：列表元数据 → `SKILL.md` + files 清单 → 按需 `GET .../files?path=` 取单个文件。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/skills` | 管理面列表（默认全部状态，按 `seq` 升序；只回元数据）。过滤：`status`（可逗号分隔多个）、`kind`、`runner`、`tag`、`q`（slug/title/summary/owner 子串）、`ref_kind`+`ref`（D-101 无 `runner_version` 过滤） |
+| `GET` | `/skills/{skill_id}` | 管理面详情：元数据 + 全部版本元数据（不含 `content`） |
+| `GET` | `/skills/{skill_id}/versions/{version}` | 单版本（`content` = SKILL.md 全文、`files` **含 content**、`refs`；管理面可含草稿版本，供编辑器复制修改） |
+| `GET` | `/skills/{skill_id}/versions/{version}/files?path=` | 管理面按需读取某版本的一个附加文件全文（返回 skill_id/version/path/content/encoding/size_bytes/sha256；二进制为 base64） |
+| `GET` | `/skills/{skill_id}/versions/{version}/package.zip` | 管理面下载任意版本的完整 Skill 包（`application/zip`：根 `SKILL.md` + 附件按相对路径平铺，`scripts/` 下文件带可执行位；响应头 `Content-Disposition: <slug>-v<version>.zip`、`X-Skill-Version`、`X-Package-Sha256`；可含未发布草稿版本） |
+| `GET` | `/skills/published` | Agent 只读面列表：只回 `status=published` 的 Skill 元数据；过滤 `runner` / `kind` / `tag` / `q` / `ref_kind`+`ref`（匹配 published_version 的 refs；D-101 无版本范围过滤） |
+| `GET` | `/skills/published/{slug}` | Agent 只读面详情：`source`（`skill:<slug>@<published_version>`）+ `skill` 元数据 + **published_version** 的 `content`（SKILL.md 全文）、`files` 清单（**不含 content**）、`refs`；草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND` |
+| `GET` | `/skills/published/{slug}/files?path=` | Agent 只读面按需读取 published_version 的一个附加文件全文（草稿版本的文件 404；SKILL.md 走详情 `version.content`，不能走本端点） |
+| `GET` | `/skills/published/{slug}/package.zip` | Agent 只读面下载 published_version 的完整 Skill 包（同上 ZIP 结构 / 响应头；只读已发布版本，草稿 / 已废弃 / 不存在统一 404；同版本内容稳定，`X-Package-Sha256` 可校验） |
+| `POST` | `/skills` | 建 Skill 并写入首版包（v1：`content` = SKILL.md 全文 + `files` 可选附加文件），状态 `draft`；`slug` 冲突 → 409 `CONFLICT` |
+| `POST` | `/skills/import` | **multipart/form-data**（`file` = 标准 Agent Skills ZIP；可选 `title` / `summary` / `kind` / `owner` / `runners` / `tags` / `note`）：一次请求解析并创建草稿 v1（D-98；D-101 支持二进制附件、单包 ≤10 MiB）。`slug` 取 frontmatter `name`；`summary` 默认取 `description`（≤500 字节截断）；`kind` / `owner` 默认取 metadata 的 `argus_kind` / `argus_owner`（否则 `runner` / 当前操作人）；返回 `Skill`（201）；ZIP 结构问题 `issues[].path = file`，frontmatter / 元数据 / 文件问题同创建接口；重复 slug → 409 |
+| `PATCH` | `/skills/{skill_id}` | 只改元数据（`title`/`summary`/`kind`/`owner`/`runners`/`tags`；D-101 移除 `runner_version_range`）；请求体带 `slug`/`status`/`content`/`refs`/`files`/`version`/`published_version`/`latest_version`/`note` 一律 400 `UNSUPPORTED` |
+| `POST` | `/skills/{skill_id}/versions` | 追加一个新版本包（`content` + `files` + `refs` + `note`；初始为未发布候选，最新草稿可原地修改，发布后永久不可变；不自动上线） |
+| `PUT` | `/skills/{skill_id}/versions/{version}` | 原地替换**最新且未发布过的草稿版本**（请求体同追加版本；版本号不变，D-97）；已发布过 → 409 `VERSION_LOCKED`，非最新 → 409 `NOT_LATEST`；写审计 `skill_version_updated` |
+| `DELETE` | `/skills/{skill_id}/versions/{version}` | 丢弃最新且未发布过的草稿版本（204，D-99）：N>1 删除 vN 及附件并回退 `latest_version`；N=1（从未发布过的唯一草稿）删除整个草稿 Skill；写审计 `skill_version_discarded`；已发布过 → 409 `VERSION_LOCKED` / 非最新 → 409 `NOT_LATEST` |
+| `POST` | `/skills/{skill_id}/publish` | `{version}` 必须已存在，把 `published_version` 钉到它并置 `status=published`（清废弃标记） |
+| `POST` | `/skills/{skill_id}/deprecate` | 已发布 → 已废弃（`{note?}` ≤500 字节）；非 published → 409 `CONFLICT` |
+
+校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`slug`, `title`, `summary`, `kind`,
+`owner`, `runners[i]`, `tags[i]`, `content`, `content.name`,
+`content.description`, `content.compatibility`, `content.metadata.<key>`, `files[i].path`,
+`files[i].content`, `files[i].encoding`, `refs[i].kind`, `refs[i].ref`, `refs[i].label`, `note`}，`code` ∈
+{`REQUIRED`, `TOO_LONG`, `INPUT_TOO_LARGE`, `INPUT_SYNTAX`, `ENUM`, `UNSUPPORTED`}。
+`content` ≤200 KiB；`files` 路径为安全相对路径（不含 `SKILL.md`、`..`、绝对路径），文本为 UTF-8
+（NUL 拒绝），二进制用 `encoding=base64`；D-101 起不限制文件个数 / 单文件大小，只保留单包技术上限
+10 MiB（携带 files 的 Skill JSON 写请求上限 20 MiB → 413；普通管理 JSON 仍 1 MiB）。
+`refs[].kind` ∈ `deploy_yaml` / `issue` / `profile` / `dataset` / `url`（D-101 移除 `runner`），平台不校验被引用
+对象是否存在。查询参数非法 → 400 `VALIDATION_ERROR`（`detail.field` 标明参数名）。
+
+**可发现性增强（D-91）**：`GET /meta` 的 `features.skill_library=true` 与 `agent_caps.skills`
+（只读面入口 + MCP / CLI 名称）；Runner 目录与详情响应带 `related_skills[]`（按 Runner 名 +
+适用该 Runner 名的已发布 Skill 摘要（不按版本过滤，D-101），最多 5 条、不含正文；读库失败降级为空数组，不阻断目录）；
+`POST /tasks` 校验失败（400 `VALIDATION_ERROR`）的 `detail.related_skills[]` 给出从 Manifest
+引用的 Runner 推导出的同样摘要——只是发现性提示，不改变错误码 / `retryable` / `issues`，
+也不让 Skill 参与校验判定。MCP `initialize` 的 `instructions` 明确提示先看 Runner 的
+`related_skills` 再调 `argus_list_skills` / `argus_get_skill` / `argus_get_skill_file`。`related_skills` 是查询期派生
+（不落库、无版本快照），草稿 / 已废弃 / 未发布候选永不出现；空数组表示没有相关已发布指南。
+
+**包预览 / 安装（D-95，Web 管理抽屉）**：抽屉按 `预览 / 文件（N）/ 版本历史（M）` 三个页签展示——
+预览页渲染 SKILL.md 的 frontmatter + Markdown 正文并列出 `refs`；文件页列出 `SKILL.md` 与该版本全部
+附加文件，点击切换只读预览（路径 / 大小 / sha256）；版本历史按版本号倒序列出状态（已发布 / 历史版本）、
+变更说明、创建者 / 时间 / 大小 / sha256 / 附件数，点击即切换版本（等价于版本下拉）。
+抽屉操作条另提供 **下载 ZIP**（当前选中版本；管理面接口）与 **复制安装 Prompt**（只对已发布版本启用）。
+Prompt 由前端按 `window.location.origin` 生成，包含：发布面 ZIP 地址
+`/api/v1/skills/published/{slug}/package.zip`、`source: skill:<slug>@<version>`、`version.sha256`、
+附加文件清单与解压 / 校验步骤；**不嵌入任何 Token**，由 Agent 使用自己的 `AG_TOKEN` 凭据下载。
+`GET /meta` 的 `agent_caps.skills.package` 同步给出发布面 ZIP 入口。
+
+**从 ZIP / 文件夹导入（D-96，Web；D-98 增加 API 上传；D-101 支持二进制）**：Web 端由浏览器读取上传的 `.zip`
+或文件夹，解包得到 `SKILL.md` 与附加文件，自动带出 `slug`（frontmatter `name`，必须合法且保持不变）、`summary`
+（`description`，超过平台 500 字节时截断到 500 字节）、`owner` / `kind`（来自
+`metadata.argus_owner` / `metadata.argus_kind`，否则默认当前用户 / `runner`），用户确认标题、
+类型、Runner、标签等后，走既有 `POST /skills` 保存为草稿并打开抽屉。支持根目录 `SKILL.md` 与
+GitHub 常见的单层包装目录 `foo/SKILL.md`；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；接受
+store / deflate 压缩的普通 ZIP，拒绝加密、ZIP64、路径越界与超过 10 MiB 的包；文本按 UTF-8，二进制按
+base64 保存原始字节；保存时仍由服务端再权威校验一遍。新建 / 编辑为全页编辑器（D-100），顶部上传区可
+拖拽 ZIP / 选择 ZIP / 文件夹；追加版本弹窗里仍可用「从 ZIP 填充本版本」替换 `SKILL.md` + 全部附加文件
+（保留当前变更说明 / 关联对象），保存仍走 `POST /skills/{id}/versions`（不自动上线）。
+
+**API 上传导入（D-98）**：新增 `POST /api/v1/skills/import`（operator+，`multipart/form-data`）——
+`file` 为 ZIP（标准结构同 `package.zip`；也支持单层包装目录 `foo/SKILL.md`，忽略
+`__MACOSX` / `.DS_Store` / `Thumbs.db`，不支持加密 / 分卷 / ZIP64；支持文本与二进制附件，解压后整包 ≤10 MiB）。表单可选字段
+`title` / `summary` / `kind` / `owner` / `runners`（逗号或空格分隔）/
+`tags`（逗号或空格分隔）/ `note` 覆盖自动推导；`slug` 永远取 frontmatter `name`。成功 201 返回与
+`POST /skills` 同形的 `Skill`（草稿 v1，写审计 `skill_created` 且 `source=zip_import`）；不自动发布。
+ZIP 解析 / 大小 / 结构错误统一 400 `VALIDATION_ERROR` + `detail.issues[].path = "file"`；
+frontmatter / 元数据 / 文件字段错误同创建接口；请求体总上限 20 MiB（→ 413）。
 
 ---
 
@@ -730,7 +881,7 @@ data: {"seq":43,"type":"runner_finished","task_id":"t-20261110-0001","attempt_no
 | 单 Task runner 数 | 200（`TASK_TOO_LARGE`） |
 | 单 Task attempt 数 | 默认 3（`POST /tasks/{id}/retry` 超限 409 `ATTEMPT_EXHAUSTED`，§12.7） |
 | 全局并发 runner 数 | 20（排队不拒绝，返回 `waiting_reason`） |
-| 请求体 | 1 MiB（应用入口统一强制，413 + JSON `VALIDATION_ERROR`；生产 ingress 的 `proxy-body-size` 关闭转发超限，避免 nginx HTML 413，见 values-production.example.yaml） |
+| 请求体 | 默认 1 MiB；Skill 包写请求（`POST /skills`、`POST /skills/import`、`POST /skills/{id}/versions`、`PUT /skills/{id}/versions/{v}`）20 MiB（应用入口按路径强制，413 + JSON `VALIDATION_ERROR`；生产 ingress 的 `proxy-body-size` 关闭转发超限，避免 nginx HTML 413，见 values-production.example.yaml） |
 
 ---
 

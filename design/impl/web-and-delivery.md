@@ -190,6 +190,26 @@ const onFrame = (e: Envelope) => {
 
 **分页**：按 D-61——**UI 用 offset（`page` / `page_size` + `total`），Agent / CLI 用游标**（`GET /tasks?limit=50&cursor=<opaque>` → `{items, next_cursor}`，游标由服务端编码排序键 `(submitted_at DESC, id DESC)`，客户端只回传不解析），`limit` 默认 50、上限 200。日志是唯一例外（按字节 `offset`，见 §4.3）。
 
+### 3.1 资源库工作台（D-94）
+
+`DeployYamlLibraryPage` 与 `SkillLibraryPage` 不各自实现列表 / 抽屉 / 版本 / 发布流程，统一复用
+`web/src/components/app/library/LibraryWorkbench.tsx`：
+
+| 层 | 工作台负责（一次实现，所有库复用） | adapter / 页面负责（每个库自己的表现形式） |
+|---|---|---|
+| 列表 | `list` 数据加载 / 刷新、搜索框、配置式 filter、表格外壳、空/错/骨架态、`?open=<id>` 深链、`${prefix}-row` 等 testId 前缀、行点击打开 | `columns[].cell` 单元格渲染、`searchText`、`filters`、`rowActions`（可选）、空态文案 |
+| 抽屉 | 版本切换（统一 `<Select>`，选项标注已发布）、默认选已发布版本（否则最新候选）、版本元信息行、操作条（编辑元数据 / 新增版本 / 发布此版本 / 归档或废弃）、`${prefix}-drawer`、`${prefix}-version-picker`、`${prefix}-publish` 等 testId | `drawerTitle` / `drawerDescription`、`renderDrawerMeta`（元数据 / 审计信息）、`renderVersion`（YAML 编辑器 / SKILL.md + files）、`renderDrawerFooter`（如 YAML 的提交入口） |
+| 弹窗 | 新建（元数据 + 首版）、编辑元数据、追加版本、发布确认、关闭确认（归档 / 废弃）；统一保存 / 错误展示 / 校验字段错误 / 关闭与刷新、发布与关闭后的 toast | `renderMetaFields` / `renderVersionFields`（字段与编辑器）、`metaIssues` / `versionIssues`、弹窗标题 / 说明 / 确认正文与 toast 文案 |
+| 写操作 | 统一走 adapter：`create` / `updateMeta` / `createVersion` / `publish` / `close`；成功后 `reload()` 重拉列表并推进 `refreshKey` 让抽屉重读 | 各 adapter 把草稿映射成对应 REST 请求体并调用 `api.*`；关闭语义由 `close` 配置（key / 文案 / mutate / 是否关抽屉）；`archive` 与 `deprecate` 只是不同配置 |
+
+**边界（避免过度抽象）**：工作台不是配置驱动的低代码表单生成器——字段渲染仍是页面的 React 组件；后端也不合并表 / API（各库的约束、索引、检索与生命周期不同）。新增一个库 = 一份 adapter + 少量字段组件 + 自己的后端资源；列表 / 抽屉 / 版本 / 发布流程不再复制。
+
+**扩展插槽（D-95）**：`renderVersion(version, item, { versions, selectVersion, isPublished })` 允许库在版本内容区渲染自己的多页签 / 版本历史 / 文件浏览；`renderDrawerActions({ item, version, versionData, isPublished, blocked })` 允许库在工作台操作条追加只读交付按钮（Skill 用它们实现 预览 / 文件 / 版本历史 + 下载 ZIP + 复制安装 Prompt；这些领域 UI 仍留在 Skill 页面，工作台只提供版本列表与切换回调）。
+
+**草稿版本操作（D-99）**：工作台内建「编辑草稿版本」「丢弃草稿版本」两个动作，两库共用一套编辑弹窗（复用 `versionEditDraftFrom` / `renderVersionFields` / `versionIssues`）、二次确认、toast 与版本回退逻辑；adapter 只提供 `updateVersion` / `discardVersion`（调用各自 PUT / DELETE 接口）与文案。只有最新且未发布过的版本（`locked=false`）显示按钮；已发布版本永久不可改 / 不可丢。
+
+**Skill 全页编辑器（D-100）**：Skill 的新建 / 导入 / 编辑不走 modal，改为 `/skills/new` 与 `/skills/:skillId/edit` 全页（`SkillEditorPage`）；顶部拖拽 / 选择 ZIP 或文件夹读包，复用 `SkillMetaFields` / `SkillVersionFields` 字段与校验。编辑最新未发布草稿原地保存；最新已发布（locked）时只改元数据不新增版本，内容有改动则追加新未发布草稿版本。保存后 `?open=<id>&version=<v>` 回抽屉并选中该版本；YAML 库仍使用工作台弹窗。
+
 ### 4 关键交互实现
 
 #### 4.1 提交页

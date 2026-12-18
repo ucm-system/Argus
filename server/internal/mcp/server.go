@@ -22,6 +22,11 @@ const (
 	codeInternalError = -32603
 )
 
+// serverInstructions 随 initialize 返回给 Agent（MCP 规范的可选 instructions 字段）：
+// 让 Agent 在拿到工具清单的同时就知道「提交前先查 Runner 的 related_skills / 调 argus_list_skills」。
+// 只是导航提示：Skill 是建议性知识，强制约束仍以 Runner 定义 + 提交校验为准。
+const serverInstructions = "Argus 是 LLM 评测编排平台。先读 Runner 目录（argus_list_runners）：每项带 related_skills 摘要（适用该 Runner 名的已发布 Skill）。提交 Task 前，按 Runner 名调用 argus_list_skills（GET /api/v1/skills/published）并用 argus_get_skill 读取已发布的操作指南（SKILL.md 全文 + files 清单；不再有 runner_version 过滤）；Agent Skills 规范包里的 scripts/ / references/ / assets/ 等附加文件用 argus_get_skill_file 按需读取（二进制返回 encoding=base64）。Skill 是建议性知识，强制约束仍以 Runner 定义与提交校验为准。只返回已发布版本（草稿 / 已废弃 / 未发布候选不可见）；引用时标注 source、version、owner 与 sha256。"
+
 var supportedProtocolVersions = map[string]bool{
 	"2024-11-05": true,
 	"2025-03-26": true,
@@ -165,6 +170,7 @@ func (s *Server) initialize(params json.RawMessage) map[string]any {
 			"name":    "argus",
 			"version": s.version,
 		},
+		"instructions": serverInstructions,
 	}
 }
 

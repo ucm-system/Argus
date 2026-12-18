@@ -36,12 +36,12 @@ PAT 走 Bearer 鉴权，不需要 CSRF 头。401 时检查地址、令牌是否�
 ## Integrate
 
 - **REST**：base `/api/v1`。生产 Agent/CLI/MCP 使用 `Authorization: Bearer ag_pat_…`；OIDC 服务账号也可用身份源签发的 JWT（`aud` = OIDC clientId）。浏览器 Cookie 写操作另需 `X-CSRF-Token`。错误体是扁平结构 `{code, message, detail?, retryable, trace_id}`；提交校验失败为 HTTP 400 + `detail.issues[]`。机器分页用 `cursor`/`limit`，UI 分页用 `page`/`page_size`，二者互斥。
-- **MCP**：stdio 传输，13 个 `argus_*` 工具：`argus_submit_task`、`argus_get_task`、`argus_wait_task`、`argus_cancel_task`、`argus_retry_task`、`argus_clean_task`、`argus_list_runners`、`argus_get_report`、`argus_get_logs`、`argus_list_artifacts`、`argus_get_file`、`argus_queue_status`、`argus_list_profiles`。以 `tools/list` 返回的 `inputSchema` 为准。
-- **CLI**：`argus`，支持 `submit` / `status` / `wait` / `cancel` / `retry` / `clean --task` / `report` / `logs` / `artifacts` / `files` / `runners` / `queue` / `profiles`。全局 `--base-url`、`--token` 要放在子命令之前；也可用 `AG_BASE_URL`、`AG_TOKEN`。`argus mcp` 启动 MCP Server。
+- **MCP**：stdio 传输，16 个 `argus_*` 工具：`argus_submit_task`、`argus_get_task`、`argus_wait_task`、`argus_cancel_task`、`argus_retry_task`、`argus_clean_task`、`argus_list_runners`、`argus_get_report`、`argus_get_logs`、`argus_list_artifacts`、`argus_get_file`、`argus_queue_status`、`argus_list_profiles`、`argus_list_skills`、`argus_get_skill`、`argus_get_skill_file`。以 `tools/list` 返回的 `inputSchema` 为准。
+- **CLI**：`argus`，支持 `submit` / `status` / `wait` / `cancel` / `retry` / `clean --task` / `report` / `logs` / `artifacts` / `files` / `runners` / `queue` / `profiles` / `skills` / `skill <slug> [--file <path>]`。全局 `--base-url`、`--token` 要放在子命令之前；也可用 `AG_BASE_URL`、`AG_TOKEN`。`argus mcp` 启动 MCP Server。
 
 ## Agent loop
 
-1. **确认能力**：调用 `GET /api/v1/meta`、`GET /api/v1/me`，再读 `GET /api/v1/runners` 与 `GET /api/v1/profiles`。每个 Runner 的 `role`、`input_format`、`parameters`、`placeholder`、`env`、`exports` 和 `consumes` 决定如何组合输入；不要靠记忆猜 Runner 名或版本。
+1. **确认能力**：调用 `GET /api/v1/meta`（`features.skill_library` 与 `agent_caps.skills` 说明 Skill 入口）、`GET /api/v1/me`，再读 `GET /api/v1/runners` 与 `GET /api/v1/profiles`。每个 Runner 的 `role`、`input_format`、`parameters`、`placeholder`、`env`、`exports` 和 `consumes` 决定如何组合输入；不要靠记忆猜 Runner 名或版本。Runner 条目自带 **`related_skills`**（适用该 Runner 名的已发布 Skill 摘要，最多 5 条、不含正文；不按版本过滤）；提交前按 Runner 名读**已发布**的操作指南（`GET /api/v1/skills/published?runner=<name>` → `GET /api/v1/skills/published/{slug}`，或 `argus skills --runner <name>` → `argus skill <slug>`；不再有 `runner_version` 过滤）。Skill 只是建议性知识，强制约束仍以 Runner 目录与提交校验为准；引用时标注 source / version / owner / sha256。
 2. **组合 Manifest**：顶层是 `{"task": {...}}`。`deploy` 与兼容路径 `service` 二选一；新提交优先使用 `deploy`。`deploy` 当前结构是 `runner` / `version` / `input`，不是 `provider/spec`。已有服务用 `deploy.runner=exist-deploy`；Genet 用 `genet-deploy`。`runners[]` 可为 0、至多 200，每项只有 `name/runner/version/execution.profile/input/on_failure/timeout_seconds`。公共参数由平台注入，不要写进 Runner input。
 3. **先预检再提交**：`POST /api/v1/tasks?dry_run=true` 只校验不落库；通过后正式 `POST /api/v1/tasks`。提交不幂等，每次 POST 都创建新 Task；网络超时后不要盲目重发。400 `VALIDATION_ERROR` 时按 `detail.issues[].path/line/field` **修正请求体后重新提交**。jsonl 输入校验的 `detail.issues[].code` 稳定取值：`INPUT_SYNTAX`（逐行解析失败，或该行不是 JSON 对象）、`TYPE_MISMATCH`（字段类型不符）、`REQUIRED`（缺必填字段）、`INPUT_TOO_LARGE`（行数或单行字节数超限）、`TOO_MANY_RECORDS`（Runner 声明 input_cardinality: single 时出现第二条有效记录）；exports 重名是 `EXPORT_KEY_DUP`（不是顶层 `Error.code`）。
 4. **等待**：轮询 `GET /api/v1/tasks/{id}`，或订阅 SSE `GET /api/v1/tasks/{id}/events`。终态为 `succeeded/failed/service_unavailable/canceled`。重试是 `POST /tasks/{id}/retry`，新建 attempt 并全量重跑；`canceled` 不可重试，超限返回 409 `ATTEMPT_EXHAUSTED`。
@@ -49,18 +49,39 @@ PAT 走 Bearer 鉴权，不需要 CSRF 头。401 时检查地址、令牌是否�
 
 ## Deploy YAML library（可选）
 
-平台内建一份「序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml」的部署描述库（`genet-deploy` 的 `deploy.input` 原文）。读 `viewer+`、写 `operator+`：
+平台内建一份「序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml」的部署描述库（`genet-deploy` 的 `deploy.input` 原文）。读 `viewer+`、写 `operator+`。D-92 起与 Skill 库对齐：**新建条目与追加版本只是未发布候选**，显式发布后才对 Agent / 提交页生效；条目带 `published_version` / `published_by` / `published_at`（最后操作人见 `updated_by` / `updated_at`）。
 
 ```bash
-# 列表（未归档条目，按序号升序）
+# 列表（未归档条目，按序号升序；每条带 latest_version / published_version / updated_by）
 curl -sS "$AG_BASE_URL/api/v1/deploy-yamls" -H "Authorization: Bearer $AG_TOKEN"
 # 条目 + 全部版本元数据（sha256 / size_bytes，不含正文）
 curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>" -H "Authorization: Bearer $AG_TOKEN"
-# 某个版本的 yaml 全文 —— 可直接作为 task.deploy.input 提交
+# 已发布版本的 yaml 全文 —— 可直接作为 task.deploy.input 提交（未发布 / 归档 → 404）
+curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>/published" -H "Authorization: Bearer $AG_TOKEN"
+# 管理面预览任意版本（可含未发布草稿）
 curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>/versions/1" -H "Authorization: Bearer $AG_TOKEN"
 ```
 
-写操作（`operator+`）：`POST /api/v1/deploy-yamls`（建条目 + 首版 yaml）、`PATCH /api/v1/deploy-yamls/{entry_id}`（只改元数据）、`POST /api/v1/deploy-yamls/{entry_id}/versions`（追加新版本）、`DELETE /api/v1/deploy-yamls/{entry_id}`（归档）。版本**追加式不可变**：没有改写或删除已有版本的端点；条目归档后列表不再返回。yaml 原文平台不解析语义（只做语法校验 + 100 KiB 上限），语义归 Runner 与 Genet——照抄进 Manifest 前仍按 Runner 的 `description` 自检。
+写操作（`operator+`）：`POST /api/v1/deploy-yamls`（建条目 + 首版 yaml，未发布候选）、`PATCH /api/v1/deploy-yamls/{entry_id}`（只改元数据）、`POST /api/v1/deploy-yamls/{entry_id}/versions`（追加新版本，未发布候选）、`PUT /api/v1/deploy-yamls/{entry_id}/versions/{version}`（原地修改最新未发布草稿）、`DELETE /api/v1/deploy-yamls/{entry_id}/versions/{version}`（丢弃最新未发布草稿；v1 草稿丢弃 = 归档条目）、`POST /api/v1/deploy-yamls/{entry_id}/publish {"version":N}`（显式发布，可回滚旧版本）、`DELETE /api/v1/deploy-yamls/{entry_id}`（归档）。发布过的版本永久不可变（`locked=true`，回滚不解锁）；只有最新且从未发布过的草稿可修改/丢弃，条目 `latest_version` 会随丢弃回退、`has_unpublished_candidate` 标识是否仍有未发布候选。条目归档后列表不再返回。yaml 原文平台不解析语义（只做语法校验 + 100 KiB 上限），语义归 Runner 与 Genet——照抄进 Manifest 前仍按 Runner 的 `description` 自检。
+
+## Skill library
+
+Skill 库沉淀可版本化的操作知识，按 **Agent Skills 规范**（https://agentskills.io/specification）打包：每个版本是根文件 `SKILL.md`（YAML frontmatter：name 必填且等于 slug、description 必填 ≤1024 字符；后接 Markdown 正文）+ 可选附加文件（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/数据等；文本或二进制均可；D-101 起不再限制文件个数 / 单文件大小，只有平台单包技术上限 10 MiB）。**不是运行时配置，也不替代 runner.yaml / 提交校验**；平台不执行包内脚本。Agent 按 progressive disclosure 读取：元数据 → `SKILL.md` + `files` 清单 → 按需 `files?path=` 取单个文件（文本为 UTF-8；二进制返回 `encoding=base64` 与 base64 `content`）；也可直接下载完整 ZIP 包安装到 skills 目录（Web 抽屉支持预览 / 文件预览 / 版本历史 / 下载 ZIP / 一键复制安装 Prompt）。Web 管理端支持全页新建 / 编辑（D-100）：拖拽 ZIP / 选择 ZIP / 文件夹自动读取 name / description / metadata；也能在追加版本时从 ZIP 填充。Agent 只读面只返回 `status=published` 的 `published_version`——草稿、已废弃与未发布的新版本不可见：
+
+```bash
+# 按 Runner / 类型 / 标签检索已发布的 Skill（只回元数据；D-101 起无 runner_version 过滤）
+curl -sS "$AG_BASE_URL/api/v1/skills/published?runner=genet-deploy" -H "Authorization: Bearer $AG_TOKEN"
+# 取已发布版本的 SKILL.md 全文、files 清单与关联对象（source / version / owner / sha256 都在响应里）
+curl -sS "$AG_BASE_URL/api/v1/skills/published/genet-deploy" -H "Authorization: Bearer $AG_TOKEN"
+# 按需读取已发布版本里的一个附加文件（清单里 version.files[].path）
+curl -sS "$AG_BASE_URL/api/v1/skills/published/genet-deploy/files?path=scripts/check-placeholders.sh" -H "Authorization: Bearer $AG_TOKEN"
+# 下载完整 Skill 包（根 SKILL.md + scripts / references / assets 按相对路径平铺；响应头 X-Package-Sha256 / X-Skill-Version 可校验）
+curl -fsSL -H "Authorization: Bearer $AG_TOKEN" "$AG_BASE_URL/api/v1/skills/published/genet-deploy/package.zip" -o /tmp/genet-deploy-v1.zip
+# 安装到你的 skills 根目录（目录名 = slug；运行 scripts/ 前先审阅内容）
+mkdir -p "$SKILLS_ROOT/genet-deploy" && unzip -o /tmp/genet-deploy-v1.zip -d "$SKILLS_ROOT/genet-deploy"
+```
+
+CLI：`argus skills --runner <name> [--kind deploy|test-design|…]` 列出已发布指南（D-101 移除 `--runner-version`）；`argus skill <slug>` 把 SKILL.md 全文写到 stdout，来源 / 版本 / owner / sha256 / 附加文件清单标注在 stderr；`argus skill <slug> --file scripts/check-placeholders.sh` 只输出该附加文件；`--json` 输出完整信封。MCP：`argus_list_skills`、`argus_get_skill`、`argus_get_skill_file`（`initialize.instructions` 也会提示先查 Runner 的 `related_skills`；`argus_list_skills` 不再接受 `runner_version`）。`POST /api/v1/tasks` 校验失败（400 `VALIDATION_ERROR`）的 `detail.related_skills[]` 会附带从 Manifest 引用的 Runner 推导出的已发布 Skill 摘要——只是提示，不改变校验判定。`GET /api/v1/skills*` 是管理面（含草稿/全部状态），Agent 不要用；管理端写操作需 `operator+`，发布过的版本永久不可变；只有最新且从未发布过的草稿版本可由 `PUT /skills/{id}/versions/{version}` 原地修改或 `DELETE` 丢弃（409 `VERSION_LOCKED` / `NOT_LATEST`；`SkillVersion.locked` 标明锁定），发布用 `POST /skills/{id}/publish {version}`，废弃用 `POST /skills/{id}/deprecate`。自动化 / 脚本可直接 `POST /api/v1/skills/import`（multipart：`file`=标准 Skills ZIP，可选 title / summary / kind / owner / runners / tags / note；返回草稿 v1；支持二进制附件、整包 ≤10 MiB）。部署 YAML 库同样支持草稿版本的 `PUT` / `DELETE /deploy-yamls/{id}/versions/{version}`（`DeployYamlVersion.locked`；丢弃唯一草稿版本会归档条目）。只写 Markdown 正文（没有 frontmatter）时服务端会按 slug / 摘要自动补齐规范 frontmatter；已有 frontmatter 不合法（name≠slug、description 缺失等）会 400 `content.name` / `content.description`。
 
 ## Docs
 
