@@ -217,6 +217,8 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/deploy-yamls", s.handleCreateDeployYaml)
 			r.Patch("/deploy-yamls/{entry_id}", s.handleUpdateDeployYaml)
 			r.Post("/deploy-yamls/{entry_id}/versions", s.handleCreateDeployYamlVersion)
+			r.Put("/deploy-yamls/{entry_id}/versions/{version}", s.handleUpdateDeployYamlVersion)
+			r.Delete("/deploy-yamls/{entry_id}/versions/{version}", s.handleDiscardDeployYamlVersion)
 			r.Post("/deploy-yamls/{entry_id}/publish", s.handlePublishDeployYaml)
 			r.Delete("/deploy-yamls/{entry_id}", s.handleArchiveDeployYaml)
 			// Skill 库写操作（D-91，07 §5.10）：元数据可改、版本只增不改、发布 = 钉版本、废弃 = 生命周期终态。
@@ -225,6 +227,7 @@ func (s *Server) Handler() http.Handler {
 			r.Patch("/skills/{skill_id}", s.handleUpdateSkill)
 			r.Post("/skills/{skill_id}/versions", s.handleCreateSkillVersion)
 			r.Put("/skills/{skill_id}/versions/{version}", s.handleUpdateSkillVersion)
+			r.Delete("/skills/{skill_id}/versions/{version}", s.handleDiscardSkillVersion)
 			r.Post("/skills/{skill_id}/publish", s.handlePublishSkill)
 			r.Post("/skills/{skill_id}/deprecate", s.handleDeprecateSkill)
 		})

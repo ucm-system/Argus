@@ -557,4 +557,16 @@ test('⑧ 草稿版本可原地编辑（版本号不变）；发布后永久锁�
   await drawer.getByTestId('skill-version-picker').selectOption('1')
   await expect(drawer.getByTestId('skill-published-mark')).toBeVisible()
   await expect(drawer.getByTestId('skill-edit-version')).toHaveCount(0)
+
+  // 丢弃未发布候选 v2：二次确认 → 204；版本回退到已发布 v1，v1 仍可读 / 仍锁定。
+  await drawer.getByTestId('skill-version-picker').selectOption('2')
+  await expect(drawer.getByTestId('skill-discard-version')).toBeVisible()
+  await drawer.getByTestId('skill-discard-version').click()
+  await expect(page.getByTestId('skill-discard-version-confirm')).toBeVisible()
+  await page.getByTestId('skill-discard-version-confirm').click()
+  await expect(page.getByTestId('skill-discard-version-confirm')).toHaveCount(0)
+  await expect(drawer.getByTestId('skill-version-picker').locator('option')).toHaveCount(1)
+  await expect(drawer.getByTestId('skill-version-view')).toContainText('编辑后的正文')
+  await expect(drawer.getByTestId('skill-published-mark')).toBeVisible()
+  await expect(drawer.getByTestId('skill-edit-version')).toHaveCount(0)
 })

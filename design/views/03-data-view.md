@@ -165,16 +165,17 @@ erDiagram
 | `deploy_yaml_entries.id` | text | 否 | 创建 | `dye_<unixNano>_<12hex>`（不透明；端点路径参数） |
 | `deploy_yaml_entries.seq` | int | 否 | 创建 | **稳定序号**：创建时取 `MAX(seq)+1`（事务级 advisory lock 串行化），归档不重排、不复用；UNIQUE |
 | `model` / `framework` / `ucm` / `machine_type` | text | 否 | 创建 / PATCH | 展示与检索用的自由文本（各 ≤200 字节、非空）；不做枚举字典 |
-| `latest_version` | int | 否 | 追加版本 | 条目内已追加的最大版本号；与版本表同事务回写；**只增不减** |
+| `latest_version` | int | 否 | 追加 / 丢弃草稿版本 | 条目内当前最新版本号；追加时 +1；丢弃最新且未发布的草稿版本时回退到 N-1（已发布版本永不删除 / 回退，D-99） |
 | `published_version` | int | 是 | publish（D-92） | 当前对 Agent / 提交页生效的版本；新建条目 / 追加版本都不会自动改它；从未发布过 = NULL；复合外键 `(id, published_version) → deploy_yaml_versions(entry_id, version)` 保证目标版本存在 |
 | `published_by` / `published_at` | text / timestamptz | 是 | publish（D-92） | 最近一次发布的操作人 / 时间 |
-| `created_by` / `created_at` / `updated_by` / `updated_at` | text / timestamptz | 否 | 创建 / 每次写 | `updated_by` / `updated_at` 是最后操作人 / 时间，改元数据、追加版本、发布、归档都会刷新 |
-| `archived_at` | timestamptz | 是 | 归档 | 置位即从列表消失；**行与全部版本保留**（软删，无物理删除端点） |
+| `created_by` / `created_at` / `updated_by` / `updated_at` | text / timestamptz | 否 | 创建 / 每次写 | `updated_by` / `updated_at` 是最后操作人 / 时间，改元数据、追加 / 原地修改 / 丢弃草稿版本、发布、归档都会刷新 |
+| `archived_at` | timestamptz | 是 | 归档 / 丢弃唯一草稿版本 | 置位即从列表消失；**行与全部版本保留**（软删）。正常归档保留全部版本；丢弃未发布条目的唯一草稿版本 v1 也归档整个条目（D-99） |
 | `deploy_yaml_versions.entry_id` + `version` | text + int | 否 | 追加 | `PRIMARY KEY (entry_id, version)`；版本号从 1 起递增 |
 | `deploy_yaml_versions.yaml` | text | 否 | 追加 | 部署描述原文（≤100 KiB，对齐 runner 侧 values 上限）；平台不解析语义 |
 | `deploy_yaml_versions.note` | text | 是 | 追加 | 版本备注（≤500 字节） |
 | `deploy_yaml_versions.sha256` | text | 否 | 追加 | yaml 原文的 SHA-256 hex；可复现性核对 |
-| `deploy_yaml_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本**不可变**：库里没有改写 / 删除版本的路径 |
+| `deploy_yaml_versions.locked` | boolean | 否 | 追加 / publish（D-99） | 默认 `false`；`publish` 把目标版本永久置 `true`（回滚发布不会解锁）。只有最新且 `locked=false` 的版本可 PUT 原地修改 yaml / note 或 DELETE 丢弃（N>1 删除最新版本并回退 latest_version；N=1 归档条目）；迁移 `0018` 对存量已发布条目全部既有版本保守回填 true |
+| `deploy_yaml_versions.created_by` / `created_at` | text / timestamptz | 否 | 追加 | 版本首次创建者 / 时间；原地修改草稿不改变这两个值 |
 
 **`skills` / `skill_versions`**（Skill 库，D-91；07 §5.10）
 
@@ -507,9 +508,9 @@ CREATE TABLE deploy_yaml_versions (
   version    int  NOT NULL,
   yaml       text NOT NULL,                                     -- 部署描述原文（平台不解析语义）
   note       text,
-sha256     text NOT NULL,
-locked     boolean NOT NULL DEFAULT false,                 -- D-97：发布过永久 true；仅最新且 false 可原地改
-created_by text NOT NULL,
+  sha256     text NOT NULL,
+  locked     boolean NOT NULL DEFAULT false,                 -- D-99：发布过永久 true；仅最新且 false 可原地改 / 丢弃
+  created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (entry_id, version),
   CONSTRAINT deploy_yaml_versions_version_ck CHECK (version >= 1),
@@ -578,6 +579,7 @@ CREATE TABLE skill_versions (
   refs       jsonb NOT NULL DEFAULT '[]',                    -- [{kind, ref, label?}]
   note       text,
   sha256     text NOT NULL,
+  locked     boolean NOT NULL DEFAULT false,                 -- D-97：发布过永久 true；仅最新且 false 可原地改 / 丢弃
   created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (skill_id, version),
@@ -970,7 +972,7 @@ expand/contract 两段式：先建新表双写，历史数据迁移脚本批量�
 | `artifacts` | 可重建 | Task 删除时按 `task_id` 清索引；文件由 retention sweeper 删目录 |
 | `audit_log` | 365 天（合规） | 定时归档，不随 Task 删除 |
 | `runners` | 永久 | 不删；`orphaned` 标记（`registry.Store.MarkRunnerOrphaned` 落库，重启不丢，§5.6.1） |
-| `deploy_yaml_entries` / `deploy_yaml_versions` | 永久 | 不物理删除：条目只归档（`archived_at`），版本只增不改（D-89）；发布态（D-92）只改 `published_version` 指针，历史版本与审计保留 |
+| `deploy_yaml_entries` / `deploy_yaml_versions` | 永久 | 不物理删除：条目归档（`archived_at`）；已发布过的版本永久不可变，仅最新未发布草稿可原地修改或丢弃（D-99；丢弃唯一草稿版本 = 归档条目）；发布态（D-92）只改 `published_version` 指针，历史版本与审计保留 |
 | `skills` / `skill_versions` | 永久 | 不物理删除：只有状态标记（draft / published / deprecated），版本只增不改（D-91） |
 
 容量估算（P0，日 100 Task、单 Task 5 runner、attempt 均值 1.2）：

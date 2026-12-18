@@ -44,6 +44,8 @@ export interface LibraryVersionBase {
   note?: string | null
   sha256: string
   size_bytes: number
+  /** 已发布过 = true（永久冻结）；仅最新且 locked=false 的草稿版本可编辑 / 丢弃 */
+  locked?: boolean
   created_by: string
   created_at: string
 }
@@ -151,6 +153,10 @@ export interface LibraryWorkbenchAdapter<
   createVersion?: (item: TItem, version: TVersionDraft) => Promise<TListVersion>
   publish: (item: TItem, version: number) => Promise<TItem>
   close?: LibraryCloseConfig<TItem>
+  /** D-97/D-99：原地修改最新且未发布过的草稿版本（版本号不变）；不提供则不出编辑按钮 */
+  updateVersion?: (item: TItem, version: number, draft: TVersionDraft) => Promise<unknown>
+  /** D-99：丢弃最新且未发布过的草稿版本；N=1 时由实现决定归档 / 删除整个条目 */
+  discardVersion?: (item: TItem, version: number) => Promise<unknown>
 
   // ---- 草稿 / 校验 / 字段渲染 ----
   emptyMetaDraft: () => TMetaDraft
@@ -164,6 +170,8 @@ export interface LibraryWorkbenchAdapter<
   }) => ReactNode
   emptyVersionDraft: () => TVersionDraft
   versionDraftFrom: (item: TItem, version: TVersion | null) => TVersionDraft
+  /** 编辑草稿版本时的初始草稿（默认同 versionDraftFrom；可保留 note 等字段） */
+  versionEditDraftFrom?: (item: TItem, version: TVersion) => TVersionDraft
   versionIssues: (draft: TVersionDraft) => Record<string, string>
   renderVersionFields: (args: {
     draft: TVersionDraft
@@ -207,11 +215,19 @@ export interface LibraryWorkbenchAdapter<
     description: string
     renderBody?: (item: TItem, version: number) => ReactNode
   }
+  draftEditDialog?: { title: (item: TItem, version: number) => string; description: string; submitLabel: string }
+  discardDialog?: {
+    title: (item: TItem, version: number, onlyVersion: boolean) => string
+    description: (item: TItem, version: number, onlyVersion: boolean) => string
+    confirmLabel: string
+  }
   toast: {
     created?: (item: TItem) => LibraryToast
     updated?: (item: TItem) => LibraryToast
     versionAdded?: (version: TListVersion) => LibraryToast
     published: (item: TItem, version: number) => LibraryToast
+    versionUpdated?: (item: TItem, version: number) => LibraryToast
+    versionDiscarded?: (item: TItem, version: number, onlyVersion: boolean) => LibraryToast
   }
 }
 
@@ -774,6 +790,7 @@ function LibraryDrawer<
   onReload: () => void
 }) {
   const prefix = adapter.testIdPrefix
+  const toast = useToast()
   const detail = useAsync(
     () => (entryId ? adapter.get(entryId) : Promise.resolve(null)),
     [refreshKey],
@@ -783,6 +800,14 @@ function LibraryDrawer<
   const [versionError, setVersionError] = useState<ApiErrorBody | null>(null)
   const [loadingVersion, setLoadingVersion] = useState(false)
   const requestSeq = useRef(0)
+  const [editOpen, setEditOpen] = useState(false)
+  const [editDraft, setEditDraft] = useState<TVersionDraft | null>(null)
+  const [editErrors, setEditErrors] = useState<Record<string, string>>({})
+  const [editError, setEditError] = useState<ApiErrorBody | null>(null)
+  const [savingEdit, setSavingEdit] = useState(false)
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const [discarding, setDiscarding] = useState(false)
+  const [discardError, setDiscardError] = useState<ApiErrorBody | null>(null)
 
   const versions = detail.data?.versions ?? []
   const item = detail.data?.item ?? null
@@ -793,6 +818,15 @@ function LibraryDrawer<
     const initial = item.published_version ?? item.latest_version
     if (initial >= 1) setVersion(initial)
   }, [item, version])
+
+  // 丢弃最新候选后 latest_version 回退：若当前选中的版本已不存在，切回已发布版本 / 新最新版本。
+  useEffect(() => {
+    if (!item || version === null || versions.length === 0) return
+    if (!versions.some((v) => v.version === version)) {
+      setVersionData(null)
+      setVersion(item.published_version ?? item.latest_version)
+    }
+  }, [item, versions, version])
 
   useEffect(() => {
     if (!entryId || version === null || !item) return
@@ -820,6 +854,58 @@ function LibraryDrawer<
   const isPublished = item !== null && item.published_version === version && version !== null
   const close = adapter.close
   const showClose = close && item && (!close.visible || close.visible(item))
+  const editableDraft =
+    item !== null && version !== null && current !== null && version === item.latest_version && !current.locked
+
+  const openDraftEdit = () => {
+    if (!item || !current || !adapter.updateVersion) return
+    setEditDraft(adapter.versionEditDraftFrom?.(item, current) ?? adapter.versionDraftFrom(item, current))
+    setEditErrors({})
+    setEditError(null)
+    setEditOpen(true)
+  }
+
+  const saveDraftEdit = async () => {
+    if (!item || version === null || !editDraft || !adapter.updateVersion) return
+    const errors = adapter.versionIssues(editDraft)
+    setEditErrors(errors)
+    if (Object.keys(errors).length > 0) return
+    setSavingEdit(true)
+    setEditError(null)
+    try {
+      await adapter.updateVersion(item, version, editDraft)
+      const content = adapter.toast.versionUpdated?.(item, version) ?? { title: `已保存草稿版本 v${version}` }
+      toast({ ...content, tone: 'ok' })
+      setEditOpen(false)
+      setEditDraft(null)
+      onReload()
+    } catch (e) {
+      setEditError(toApiError(e))
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  const confirmDiscard = async () => {
+    if (!item || version === null || !adapter.discardVersion) return
+    setDiscarding(true)
+    setDiscardError(null)
+    try {
+      await adapter.discardVersion(item, version)
+      const only = item.latest_version === 1
+      const content = adapter.toast.versionDiscarded?.(item, version, only) ?? {
+        title: `已丢弃草稿版本 v${version}`,
+      }
+      toast({ ...content, tone: 'ok' })
+      setDiscardOpen(false)
+      onReload()
+      if (only) onClose()
+    } catch (e) {
+      setDiscardError(toApiError(e))
+    } finally {
+      setDiscarding(false)
+    }
+  }
 
   return (
     <Drawer
@@ -896,6 +982,33 @@ function LibraryDrawer<
                 {close.label}
               </Button>
             ) : null}
+            {editableDraft && adapter.updateVersion ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-testid={`${prefix}-edit-version`}
+                disabled={Boolean(blocked)}
+                title={blocked ?? '修改最新草稿版本（发布后永久不可改）'}
+                onClick={openDraftEdit}
+              >
+                编辑草稿版本
+              </Button>
+            ) : null}
+            {editableDraft && adapter.discardVersion ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid={`${prefix}-discard-version`}
+                disabled={Boolean(blocked)}
+                title={blocked ?? '丢弃当前草稿版本'}
+                onClick={() => {
+                  setDiscardError(null)
+                  setDiscardOpen(true)
+                }}
+              >
+                丢弃草稿版本
+              </Button>
+            ) : null}
             {adapter.renderDrawerActions?.({
               item,
               version,
@@ -941,6 +1054,93 @@ function LibraryDrawer<
           {current ? adapter.renderVersion(current, item, { versions, selectVersion: setVersion, isPublished }) : null}
         </div>
       ) : null}
+
+      {/* 编辑草稿版本（D-97 / D-99）：与追加版本共用字段渲染与校验；保存后版本号不变 */}
+      <Dialog
+        open={editOpen && editDraft !== null}
+        onClose={() => setEditOpen(false)}
+        title={
+          item && version !== null
+            ? adapter.draftEditDialog?.title(item, version) ?? `编辑草稿版本：v${version}`
+            : '编辑草稿版本'
+        }
+        description={
+          adapter.draftEditDialog?.description ??
+          '只允许修改最新且从未发布过的版本；保存后版本号不变，发布后永久锁定。'
+        }
+        size="lg"
+        initialFocus="field"
+        footer={
+          <>
+            <Button onClick={() => setEditOpen(false)}>取消</Button>
+            <Button
+              variant="primary"
+              loading={savingEdit}
+              data-testid={`${prefix}-edit-version-save`}
+              onClick={() => void saveDraftEdit()}
+            >
+              {adapter.draftEditDialog?.submitLabel ?? '保存草稿版本'}
+            </Button>
+          </>
+        }
+      >
+        {editError ? <ErrorState error={editError} compact className="mb-3" /> : null}
+        {libraryIssueSummary(editError) ? (
+          <p role="alert" className="mb-3 text-xs leading-5 text-danger-text">
+            {libraryIssueSummary(editError)}
+          </p>
+        ) : null}
+        {editDraft
+          ? adapter.renderVersionFields({
+              draft: editDraft,
+              onChange: (next) => setEditDraft(next),
+              errors: editErrors,
+              mode: 'append',
+            })
+          : null}
+      </Dialog>
+
+      {/* 丢弃草稿版本（D-99）：二次确认；v1 草稿会归档 / 删除整个条目 */}
+      <Dialog
+        open={discardOpen && item !== null && version !== null}
+        onClose={() => setDiscardOpen(false)}
+        title={
+          item && version !== null
+            ? adapter.discardDialog?.title(item, version, item.latest_version === 1) ?? `丢弃草稿版本 v${version}？`
+            : '丢弃草稿版本'
+        }
+        description={
+          item && version !== null
+            ? adapter.discardDialog?.description(item, version, item.latest_version === 1) ??
+              '丢弃后该草稿快照不再保留；已发布版本不受影响。'
+            : '丢弃后该草稿快照不再保留。'
+        }
+        footer={
+          <>
+            <Button onClick={() => setDiscardOpen(false)}>取消</Button>
+            <Button
+              variant="danger"
+              loading={discarding}
+              data-testid={`${prefix}-discard-version-confirm`}
+              onClick={() => void confirmDiscard()}
+            >
+              {adapter.discardDialog?.confirmLabel ?? '确认丢弃'}
+            </Button>
+          </>
+        }
+      >
+        {discardError ? <ErrorState error={discardError} compact className="mb-3" /> : null}
+        {libraryIssueSummary(discardError) ? (
+          <p role="alert" className="text-xs leading-5 text-danger-text">
+            {libraryIssueSummary(discardError)}
+          </p>
+        ) : null}
+        {item && version !== null && item.latest_version === 1 ? (
+          <p className="text-xs leading-5 text-fg-3">
+            这是该条目唯一且从未发布过的草稿版本。丢弃后条目不再出现在列表中。
+          </p>
+        ) : null}
+      </Dialog>
     </Drawer>
   )
 }

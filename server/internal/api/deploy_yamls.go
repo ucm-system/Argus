@@ -6,8 +6,8 @@ package api
 //   - yaml 原文对平台**不透明**：只做语法级校验（复用 domain.ValidateYAMLInput，与提交期
 //     `deploy.input` 同一口径）+ 大小上限（100 KiB，对齐 runner 侧 values ≤100KB 的 R11）；
 //     语义完全归 Runner 与 Genet；
-//   - 版本**追加式不可变**：只有 POST /deploy-yamls/{id}/versions 能加版本，没有任何端点能
-//     改写或删除已存在的版本——「上次跑的是哪份 yaml」永远答得出来；
+//   - 发布过的版本永久不可变；只有最新且未发布过的草稿版本可 PUT 原地替换 / DELETE 丢弃（D-99），
+//     非最新 / 已发布版本没有改写或删除路径；
 //   - 条目删除是**归档**（软删）：列表不再返回，行与全部版本保留供审计；
 //   - 读 viewer+（注册在 prefix router）、写 operator+（requireRole 组）；
 //   - 写操作与 audit_log 同事务提交（store.InAuditedTx），失败也记一条 rejected。
@@ -30,12 +30,14 @@ import (
 
 const (
 	// 审计动作（03 §4.6.1）与对象类型。
-	actionDeployYamlCreated      = "deploy_yaml_created"
-	actionDeployYamlUpdated      = "deploy_yaml_updated"
-	actionDeployYamlVersionAdded = "deploy_yaml_version_added"
-	actionDeployYamlPublished    = "deploy_yaml_published"
-	actionDeployYamlArchived     = "deploy_yaml_archived"
-	objectTypeDeployYamlEntry    = "deploy_yaml_entry"
+	actionDeployYamlCreated          = "deploy_yaml_created"
+	actionDeployYamlUpdated          = "deploy_yaml_updated"
+	actionDeployYamlVersionAdded     = "deploy_yaml_version_added"
+	actionDeployYamlVersionUpdated   = "deploy_yaml_version_updated"
+	actionDeployYamlVersionDiscarded = "deploy_yaml_version_discarded"
+	actionDeployYamlPublished        = "deploy_yaml_published"
+	actionDeployYamlArchived         = "deploy_yaml_archived"
+	objectTypeDeployYamlEntry        = "deploy_yaml_entry"
 
 	// deployYamlFieldMaxLen 是四个元数据字段的长度上限（与 D-58 的 200 字符同款）。
 	deployYamlFieldMaxLen = 200
@@ -75,6 +77,7 @@ type deployYamlVersionDTO struct {
 	Note      *string   `json:"note"`
 	SHA256    string    `json:"sha256"`
 	SizeBytes int       `json:"size_bytes"`
+	Locked    bool      `json:"locked"`
 	CreatedBy string    `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
 	// Yaml 只在单版本端点（GET .../versions/{version}）与写入响应里出现；
@@ -102,7 +105,7 @@ func toDeployYamlEntryDTO(e *store.DeployYamlEntry) deployYamlEntryDTO {
 func toDeployYamlVersionDTO(v *store.DeployYamlVersion, withYaml bool) deployYamlVersionDTO {
 	dto := deployYamlVersionDTO{
 		EntryID: v.EntryID, Version: v.Version, Note: v.Note, SHA256: v.SHA256,
-		SizeBytes: v.SizeBytes, CreatedBy: v.CreatedBy, CreatedAt: v.CreatedAt,
+		SizeBytes: v.SizeBytes, Locked: v.Locked, CreatedBy: v.CreatedBy, CreatedAt: v.CreatedAt,
 	}
 	if withYaml {
 		yaml := v.Yaml
@@ -490,6 +493,167 @@ func (s *Server) handleCreateDeployYamlVersion(w http.ResponseWriter, r *http.Re
 	s.logger.Info("deploy yaml version appended", "id", id, "version", version.Version,
 		"sha256", version.SHA256)
 	writeJSON(w, http.StatusCreated, toDeployYamlVersionDTO(version, true))
+}
+
+// handleUpdateDeployYamlVersion 是 PUT /api/v1/deploy-yamls/{entry_id}/versions/{version}（operator+，200，D-99）：
+// 原地替换**最新且从未发布过**的 yaml 草稿版本（yaml / note）；版本号、latest_version、published_version 不变。
+func (s *Server) handleUpdateDeployYamlVersion(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := deployYamlEntryID(r)
+	if !ok {
+		s.rejectValidation(w, r, actionDeployYamlVersionUpdated, objectTypeDeployYamlEntry, "",
+			"路径里的 entry_id 非法", map[string]any{"param": "entry_id"})
+		return
+	}
+	versionNo, err := strconv.Atoi(strings.TrimSpace(chi.URLParam(r, "version")))
+	if err != nil || versionNo < 1 {
+		s.rejectValidation(w, r, actionDeployYamlVersionUpdated, objectTypeDeployYamlEntry, id,
+			"路径里的 version 必须是 ≥1 的整数", map[string]any{"param": "version"})
+		return
+	}
+	var req deployYamlVersionCreateRequest
+	if !s.decodeAdminJSON(w, r, &req) {
+		return
+	}
+	cur, err := s.st.DeployYamls.Get(ctx, nil, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionDeployYamlVersionUpdated, objectTypeDeployYamlEntry, id,
+				http.StatusNotFound, domain.CodeNotFound, "部署 YAML 条目不存在或已归档",
+				map[string]any{"entry_id": id}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	existing, err := s.st.DeployYamls.GetVersion(ctx, nil, id, versionNo)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionDeployYamlVersionUpdated, objectTypeDeployYamlEntry, id,
+				http.StatusNotFound, domain.CodeNotFound, "部署 YAML 版本不存在",
+				map[string]any{"entry_id": id, "version": versionNo}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if versionNo != cur.LatestVersion || existing.Locked {
+		reason := "NOT_LATEST"
+		msg := "只能修改最新版本；要改历史版本请追加新版本"
+		if existing.Locked {
+			reason = "VERSION_LOCKED"
+			msg = "已发布过的版本不可修改；请追加新版本"
+		}
+		s.rejectWrite(w, r, actionDeployYamlVersionUpdated, objectTypeDeployYamlEntry, id,
+			http.StatusConflict, domain.CodeConflict, msg,
+			map[string]any{
+				"entry_id": id, "version": versionNo, "latest_version": cur.LatestVersion,
+				"locked": existing.Locked, "reason": reason,
+			}, false)
+		return
+	}
+	issues := append(validateDeployYamlText(req.Yaml), validateDeployYamlNote(req.Note)...)
+	if len(issues) > 0 {
+		s.rejectValidation(w, r, actionDeployYamlVersionUpdated, objectTypeDeployYamlEntry, id,
+			"部署 YAML 版本校验失败", map[string]any{"issues": issues})
+		return
+	}
+	existing.Yaml = req.Yaml
+	existing.Note = req.Note
+	err = s.st.InTx(ctx, func(tx pgx.Tx) error {
+		if err := s.st.DeployYamls.UpdateDraftVersion(ctx, tx, existing, Actor(ctx)); err != nil {
+			return err
+		}
+		if err := s.st.AppendAuditTx(ctx, tx, s.auditEntry(r, actionDeployYamlVersionUpdated,
+			objectTypeDeployYamlEntry, id, map[string]any{
+				"entry_id": id, "version": existing.Version, "sha256": existing.SHA256,
+				"size_bytes": len(req.Yaml),
+			})); err != nil {
+			return fmt.Errorf("api: 审计写入失败，业务变更已回滚: %w: %w", domain.ErrTx, err)
+		}
+		return nil
+	})
+	if err != nil {
+		s.failDeployYamlWrite(w, r, actionDeployYamlVersionUpdated, id, err)
+		return
+	}
+	s.logger.Info("deploy yaml draft version updated", "id", id, "version", existing.Version, "sha256", existing.SHA256)
+	writeJSON(w, http.StatusOK, toDeployYamlVersionDTO(existing, true))
+}
+
+// handleDiscardDeployYamlVersion 是 DELETE /api/v1/deploy-yamls/{entry_id}/versions/{version}（operator+，204，D-99）：
+// 丢弃最新且从未发布过的草稿版本：N>1 时删除 vN 并回退 latest_version；N=1 时归档整个条目（保留行与版本）。
+// 已发布过 → 409 VERSION_LOCKED；非最新 → 409 NOT_LATEST；不存在 / 已归档条目 → 404。
+func (s *Server) handleDiscardDeployYamlVersion(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := deployYamlEntryID(r)
+	if !ok {
+		s.rejectValidation(w, r, actionDeployYamlVersionDiscarded, objectTypeDeployYamlEntry, "",
+			"路径里的 entry_id 非法", map[string]any{"param": "entry_id"})
+		return
+	}
+	versionNo, err := strconv.Atoi(strings.TrimSpace(chi.URLParam(r, "version")))
+	if err != nil || versionNo < 1 {
+		s.rejectValidation(w, r, actionDeployYamlVersionDiscarded, objectTypeDeployYamlEntry, id,
+			"路径里的 version 必须是 ≥1 的整数", map[string]any{"param": "version"})
+		return
+	}
+	cur, err := s.st.DeployYamls.Get(ctx, nil, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionDeployYamlVersionDiscarded, objectTypeDeployYamlEntry, id,
+				http.StatusNotFound, domain.CodeNotFound, "部署 YAML 条目不存在或已归档",
+				map[string]any{"entry_id": id}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	existing, err := s.st.DeployYamls.GetVersion(ctx, nil, id, versionNo)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionDeployYamlVersionDiscarded, objectTypeDeployYamlEntry, id,
+				http.StatusNotFound, domain.CodeNotFound, "部署 YAML 版本不存在",
+				map[string]any{"entry_id": id, "version": versionNo}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if versionNo != cur.LatestVersion || existing.Locked {
+		reason := "NOT_LATEST"
+		msg := "只能丢弃最新版本；历史版本不可删除"
+		if existing.Locked {
+			reason = "VERSION_LOCKED"
+			msg = "已发布过的版本不可丢弃"
+		}
+		s.rejectWrite(w, r, actionDeployYamlVersionDiscarded, objectTypeDeployYamlEntry, id,
+			http.StatusConflict, domain.CodeConflict, msg,
+			map[string]any{
+				"entry_id": id, "version": versionNo, "latest_version": cur.LatestVersion,
+				"locked": existing.Locked, "reason": reason,
+			}, false)
+		return
+	}
+	archivedEntry := false
+	err = s.st.InTx(ctx, func(tx pgx.Tx) error {
+		var derr error
+		archivedEntry, derr = s.st.DeployYamls.DiscardDraftVersion(ctx, tx, id, versionNo, Actor(ctx))
+		if derr != nil {
+			return derr
+		}
+		return s.st.AppendAuditTx(ctx, tx, s.auditEntry(r, actionDeployYamlVersionDiscarded,
+			objectTypeDeployYamlEntry, id, map[string]any{
+				"entry_id": id, "version": versionNo, "discarded_version": versionNo,
+				"latest_version": versionNo - 1, "entry_archived": archivedEntry,
+			}))
+	})
+	if err != nil {
+		s.failDeployYamlWrite(w, r, actionDeployYamlVersionDiscarded, id, err)
+		return
+	}
+	s.logger.Info("deploy yaml draft version discarded", "id", id, "version", versionNo, "entry_archived", archivedEntry)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handlePublishDeployYaml 是 POST /api/v1/deploy-yamls/{entry_id}/publish（operator+，200）：

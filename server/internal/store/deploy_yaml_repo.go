@@ -4,7 +4,8 @@ package store
 //
 // 语义要点：
 //   - yaml 原文对平台不透明：store 只存原文与 sha256，不解析；
-//   - 版本追加式不可变：本文件**只有** AppendVersion（INSERT），没有改写 / 删除版本的路径；
+//   - 发布过的版本永久不可变（locked）；只有最新且未发布过的草稿版本可原地替换或丢弃（D-99）；
+//     非最新 / 已发布历史版本没有改写 / 删除路径；
 //   - 条目删除是归档（archived_at 置位），行与全部版本保留；
 //   - seq 是稳定序号：创建时取 max+1（事务级 advisory lock 串行化），归档不重排、不复用。
 
@@ -58,6 +59,8 @@ type DeployYamlVersion struct {
 	Note      *string
 	SHA256    string
 	SizeBytes int
+	// Locked 为 true 表示曾发布过、永久不可修改/丢弃；最新未发布版本可替换或丢弃（D-99）。
+	Locked    bool
 	CreatedBy string
 	CreatedAt time.Time
 }
@@ -66,9 +69,9 @@ const deployYamlEntryCols = `id, seq, model, framework, ucm, machine_type, lates
 	published_version, published_by, published_at,
 	created_by, created_at, updated_by, updated_at, archived_at`
 
-const deployYamlVersionMetaCols = `entry_id, version, note, sha256, octet_length(yaml), created_by, created_at`
+const deployYamlVersionMetaCols = `entry_id, version, note, sha256, octet_length(yaml), locked, created_by, created_at`
 
-const deployYamlVersionCols = `entry_id, version, yaml, note, sha256, octet_length(yaml), created_by, created_at`
+const deployYamlVersionCols = `entry_id, version, yaml, note, sha256, octet_length(yaml), locked, created_by, created_at`
 
 func scanDeployYamlEntry(row interface{ Scan(...any) error }) (*DeployYamlEntry, error) {
 	var e DeployYamlEntry
@@ -93,7 +96,7 @@ func scanDeployYamlEntry(row interface{ Scan(...any) error }) (*DeployYamlEntry,
 func scanDeployYamlVersion(row interface{ Scan(...any) error }) (*DeployYamlVersion, error) {
 	var v DeployYamlVersion
 	if err := row.Scan(&v.EntryID, &v.Version, &v.Yaml, &v.Note, &v.SHA256, &v.SizeBytes,
-		&v.CreatedBy, &v.CreatedAt); err != nil {
+		&v.Locked, &v.CreatedBy, &v.CreatedAt); err != nil {
 		return nil, err
 	}
 	v.CreatedAt = v.CreatedAt.UTC()
@@ -103,7 +106,7 @@ func scanDeployYamlVersion(row interface{ Scan(...any) error }) (*DeployYamlVers
 func scanDeployYamlVersionMeta(row interface{ Scan(...any) error }) (*DeployYamlVersion, error) {
 	var v DeployYamlVersion
 	if err := row.Scan(&v.EntryID, &v.Version, &v.Note, &v.SHA256, &v.SizeBytes,
-		&v.CreatedBy, &v.CreatedAt); err != nil {
+		&v.Locked, &v.CreatedBy, &v.CreatedAt); err != nil {
 		return nil, err
 	}
 	v.CreatedAt = v.CreatedAt.UTC()
@@ -244,6 +247,115 @@ func (r *DeployYamlRepo) AppendVersion(ctx context.Context, tx pgx.Tx, v *Deploy
 	return nil
 }
 
+// UpdateDraftVersion 原地替换最新且从未发布过的 yaml 版本（D-99）。
+// yaml / note / sha256 更新；created_by / created_at 保持首次创建值；条目 updated_by / updated_at 更新。
+// 已发布过（locked）或非最新版本返回 domain.ErrConflict；条目或版本不存在返回 domain.ErrNotFound。
+func (r *DeployYamlRepo) UpdateDraftVersion(ctx context.Context, tx pgx.Tx, v *DeployYamlVersion, actor string) error {
+	now := r.s.now()
+	sum := sha256.Sum256([]byte(v.Yaml))
+	v.SHA256 = hex.EncodeToString(sum[:])
+	v.SizeBytes = len(v.Yaml)
+	tag, err := r.s.db(tx).Exec(ctx, `
+		UPDATE deploy_yaml_versions v
+		   SET yaml = $3, note = $4, sha256 = $5
+		  FROM deploy_yaml_entries e
+		 WHERE v.entry_id = $1 AND v.version = $2 AND e.id = v.entry_id
+		   AND e.archived_at IS NULL
+		   AND v.version = e.latest_version AND v.locked = false`,
+		v.EntryID, v.Version, v.Yaml, v.Note, v.SHA256)
+	if err != nil {
+		return fmt.Errorf("store: update deploy yaml version %s@%d: %w", v.EntryID, v.Version, err)
+	}
+	if tag.RowsAffected() == 0 {
+		var latest int
+		var locked bool
+		err := r.s.db(tx).QueryRow(ctx, `
+			SELECT e.latest_version, v.locked
+			  FROM deploy_yaml_entries e
+			  JOIN deploy_yaml_versions v ON v.entry_id = e.id AND v.version = $2
+			 WHERE e.id = $1 AND e.archived_at IS NULL`, v.EntryID, v.Version).Scan(&latest, &locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("store: deploy yaml version %s@%d: %w", v.EntryID, v.Version, domain.ErrNotFound)
+		}
+		if err != nil {
+			return fmt.Errorf("store: inspect deploy yaml version %s@%d: %w", v.EntryID, v.Version, err)
+		}
+		if locked || latest != v.Version {
+			return fmt.Errorf("store: deploy yaml version %s@%d is locked or not latest: %w", v.EntryID, v.Version, domain.ErrConflict)
+		}
+		return fmt.Errorf("store: deploy yaml version %s@%d not editable: %w", v.EntryID, v.Version, domain.ErrConflict)
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `UPDATE deploy_yaml_entries SET updated_by = $2, updated_at = $3 WHERE id = $1`,
+		v.EntryID, actorOf(actor), now); err != nil {
+		return fmt.Errorf("store: touch deploy yaml entry %s after version update: %w", v.EntryID, err)
+	}
+	return nil
+}
+
+// DiscardDraftVersion 丢弃最新且从未发布过的版本（D-99）：
+//   - latest_version > 1：删除该版本行，latest_version 回退 1，保留更早版本（含已发布版本）；
+//   - latest_version = 1：这是未发布条目的唯一草稿版本，丢弃 = 归档整个条目（行与版本保留，列表不再显示）。
+//
+// 已发布过（locked）或非最新版本返回 domain.ErrConflict；条目或版本不存在返回 domain.ErrNotFound。
+// 返回 archivedEntry=true 表示整个条目被归档（latest_version=1 的情况）。
+func (r *DeployYamlRepo) DiscardDraftVersion(ctx context.Context, tx pgx.Tx, entryID string, version int, actor string) (archivedEntry bool, err error) {
+	now := r.s.now()
+	var latest int
+	var published *int
+	err = r.s.db(tx).QueryRow(ctx, `
+		SELECT latest_version, published_version
+		  FROM deploy_yaml_entries
+		 WHERE id = $1 AND archived_at IS NULL
+		   FOR UPDATE`, entryID).Scan(&latest, &published)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("store: deploy yaml entry %s: %w", entryID, domain.ErrNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: lock deploy yaml entry %s: %w", entryID, err)
+	}
+	if version != latest {
+		return false, fmt.Errorf("store: deploy yaml version %s@%d is not latest: %w", entryID, version, domain.ErrConflict)
+	}
+	var locked bool
+	err = r.s.db(tx).QueryRow(ctx, `
+		SELECT locked FROM deploy_yaml_versions WHERE entry_id = $1 AND version = $2`,
+		entryID, version).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("store: deploy yaml version %s@%d: %w", entryID, version, domain.ErrNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: inspect deploy yaml version %s@%d: %w", entryID, version, err)
+	}
+	if locked {
+		return false, fmt.Errorf("store: deploy yaml version %s@%d is locked: %w", entryID, version, domain.ErrConflict)
+	}
+	if latest == 1 {
+		// 唯一个草稿版本：归档条目（软删），保留行与版本供审计；不再保留“无版本的空条目”。
+		if published != nil {
+			return false, fmt.Errorf("store: deploy yaml entry %s has published version: %w", entryID, domain.ErrConflict)
+		}
+		if _, err := r.s.db(tx).Exec(ctx, `
+			UPDATE deploy_yaml_entries
+			   SET archived_at = $2, updated_by = $3, updated_at = $2
+			 WHERE id = $1`, entryID, now, actorOf(actor)); err != nil {
+			return false, fmt.Errorf("store: archive draft deploy yaml entry %s: %w", entryID, err)
+		}
+		return true, nil
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `
+		DELETE FROM deploy_yaml_versions WHERE entry_id = $1 AND version = $2`,
+		entryID, version); err != nil {
+		return false, fmt.Errorf("store: discard deploy yaml version %s@%d: %w", entryID, version, err)
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `
+		UPDATE deploy_yaml_entries
+		   SET latest_version = $2, updated_by = $3, updated_at = $4
+		 WHERE id = $1`, entryID, version-1, actorOf(actor), now); err != nil {
+		return false, fmt.Errorf("store: rewind deploy yaml latest version %s: %w", entryID, err)
+	}
+	return false, nil
+}
+
 // Publish 把 published_version 钉到一个已存在的版本（D-92）：
 // 新建条目 / 追加版本都是未发布候选；可发布旧版本（回滚）；归档条目不可发布。
 // 条目不存在或已归档 → ErrNotFound；目标版本不存在由复合外键兜底（同样映射 ErrNotFound）。
@@ -264,6 +376,11 @@ func (r *DeployYamlRepo) Publish(ctx context.Context, tx pgx.Tx, id string, vers
 			return fmt.Errorf("store: deploy yaml version %s@%d: %w", id, version, domain.ErrNotFound)
 		}
 		return fmt.Errorf("store: publish deploy yaml version %s@%d: %w", id, version, err)
+	}
+	// 发布即永久冻结：回滚发布不会解锁历史版本（D-99）。
+	if _, err := r.s.db(tx).Exec(ctx,
+		`UPDATE deploy_yaml_versions SET locked = true WHERE entry_id = $1 AND version = $2`, id, version); err != nil {
+		return fmt.Errorf("store: lock published deploy yaml version %s@%d: %w", id, version, err)
 	}
 	return nil
 }

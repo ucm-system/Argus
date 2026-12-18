@@ -787,7 +787,7 @@ export interface DeployYamlEntry {
   updated_at: Timestamp
 }
 
-/** `DeployYamlVersion` schema：条目的一个版本（**追加式不可变**）。 */
+/** `DeployYamlVersion` schema：条目的一个版本（发布过的版本永久不可变；最新未发布草稿可改/可丢，D-99）。 */
 export interface DeployYamlVersion {
   entry_id: string
   version: number
@@ -795,6 +795,7 @@ export interface DeployYamlVersion {
   /** yaml 原文的 SHA-256 hex。 */
   sha256: string
   size_bytes: number
+  locked: boolean
   created_by: string
   created_at: Timestamp
   /** 只在单版本端点与写入响应里出现；条目详情里的版本列表只回元数据。 */

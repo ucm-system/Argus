@@ -602,7 +602,8 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 
 一条条目 = 一组元数据（序号 / 模型 / 框架 / UCM / 机型）+ **多版本** yaml。yaml 原文对平台**不透明**
 （与 `deploy.input` 透传口径一致）：只做语法级校验与 100 KiB 上限，语义归 Runner 与 Genet。
-版本**追加式不可变**（只能追加，不能改写或删除已存在的版本），条目删除是**归档**（软删，行与版本保留）。
+版本不再是「一律追加后不可变」：**发布过的版本永久不可变**（`locked = true`）；只有**最新且从未发布过**
+的草稿版本可原地修改或丢弃（D-99，详见下表与下文）。条目删除仍是**归档**（软删，行与版本保留）。
 写操作与 `audit_log` 同事务提交（`object_type = deploy_yaml_entry`）。
 
 **发布态（D-92，与 Skill 库对齐）**：新建条目与追加版本都只是**未发布候选**（`latest_version` 前进，
@@ -614,6 +615,23 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 `published_version = latest_version`。`updated_by` / `updated_at` 是最后操作人 / 时间，`published_by` /
 `published_at` 是最近发布人 / 时间。
 
+**草稿可编辑 / 可丢弃（D-99，与 Skill 库 D-97 对齐）**：`DeployYamlVersion` 增加 `locked` 字段。
+`publish` 把目标版本永久置 `locked = true`，回滚发布不会解锁曾经发布的版本；只有最新版本
+（`version = latest_version`）且 `locked = false`（从未发布过）的草稿 / 未发布候选可：
+
+- `PUT /deploy-yamls/{entry_id}/versions/{version}`：原地替换 `yaml` / `note`（请求体同追加版本），
+  版本号、`latest_version`、`published_version` 不变，`created_by` / `created_at` 不变，刷新条目
+  `updated_by` / `updated_at`，写审计 `deploy_yaml_version_updated`；
+- `DELETE /deploy-yamls/{entry_id}/versions/{version}`：丢弃当前草稿版本（204），写审计
+  `deploy_yaml_version_discarded`。若 `latest_version > 1`，删除该版本并回退 `latest_version` 到 N-1
+  （已发布版本保持不动）；若 `latest_version = 1`（从未发布过的唯一草稿），丢弃 = **归档整个条目**
+  （软删，保留行与版本供审计 / 序号不复用）。
+
+冲突：已发布过 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`）；非最新 → 409 `CONFLICT`
+（`detail.reason = NOT_LATEST`）；不存在 / 已归档 → 404。迁移 `0018` 对存量已发布条目的全部既有版本
+保守回填 `locked = true`（之后追加的新候选仍可编辑 / 丢弃）。Web 抽屉对可编辑版本显示
+「编辑草稿版本」与「丢弃草稿版本」；发布后两个入口消失。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/deploy-yamls` | 条目列表（未归档，按序号升序；每条带 `latest_version` / `version_count` 与 `published_version` / `published_by` / `published_at`、`updated_by` / `updated_at`） |
@@ -622,7 +640,9 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 | `GET` | `/deploy-yamls/{entry_id}/versions/{version}` | 单版本全文（管理面预览任意版本，可含草稿；含 `yaml`，可直接当 `deploy.input` 用） |
 | `POST` | `/deploy-yamls` | 建条目并写入首版 yaml（v1，未发布候选：`published_version=null`） |
 | `PATCH` | `/deploy-yamls/{entry_id}` | 只改元数据（省略的字段保留旧值；请求体带 `yaml` / `note` / `version` 一律 400，不静默忽略） |
-| `POST` | `/deploy-yamls/{entry_id}/versions` | 追加一个不可变的新版本（未发布候选，不自动上线） |
+| `POST` | `/deploy-yamls/{entry_id}/versions` | 追加一个新版本（初始未发布候选，可编辑 / 丢弃；发布后永久不可变；不自动上线） |
+| `PUT` | `/deploy-yamls/{entry_id}/versions/{version}` | 原地修改**最新且未发布过的草稿版本**（`yaml` / `note`；版本号不变，D-99）；已发布过 → 409 `VERSION_LOCKED`，非最新 → 409 `NOT_LATEST` |
+| `DELETE` | `/deploy-yamls/{entry_id}/versions/{version}` | 丢弃最新且未发布过的草稿版本（204）：N>1 删除 vN 并回退 latest_version；N=1 归档整个条目（软删）；已发布过 → 409 `VERSION_LOCKED` |
 | `POST` | `/deploy-yamls/{entry_id}/publish` | `{version}` 必须已存在；把 `published_version` 钉到它（可回滚旧版本） |
 | `DELETE` | `/deploy-yamls/{entry_id}` | 归档（软删）：列表不再返回，行与全部版本保留 |
 
@@ -719,6 +739,7 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 | `PATCH` | `/skills/{skill_id}` | 只改元数据（`title`/`summary`/`kind`/`owner`/`runners`/`runner_version_range`/`tags`）；请求体带 `slug`/`status`/`content`/`refs`/`files`/`version`/`published_version`/`latest_version`/`note` 一律 400 `UNSUPPORTED` |
 | `POST` | `/skills/{skill_id}/versions` | 追加一个新版本包（`content` + `files` + `refs` + `note`；初始为未发布候选，最新草稿可原地修改，发布后永久不可变；不自动上线） |
 | `PUT` | `/skills/{skill_id}/versions/{version}` | 原地替换**最新且未发布过的草稿版本**（请求体同追加版本；版本号不变，D-97）；已发布过 → 409 `VERSION_LOCKED`，非最新 → 409 `NOT_LATEST`；写审计 `skill_version_updated` |
+| `DELETE` | `/skills/{skill_id}/versions/{version}` | 丢弃最新且未发布过的草稿版本（204，D-99）：N>1 删除 vN 及附件并回退 `latest_version`；N=1（从未发布过的唯一草稿）删除整个草稿 Skill；写审计 `skill_version_discarded`；已发布过 → 409 `VERSION_LOCKED` / 非最新 → 409 `NOT_LATEST` |
 | `POST` | `/skills/{skill_id}/publish` | `{version}` 必须已存在，把 `published_version` 钉到它并置 `status=published`（清废弃标记） |
 | `POST` | `/skills/{skill_id}/deprecate` | 已发布 → 已废弃（`{note?}` ≤500 字节）；非 published → 409 `CONFLICT` |
 

@@ -206,6 +206,8 @@ const onFrame = (e: Envelope) => {
 
 **扩展插槽（D-95）**：`renderVersion(version, item, { versions, selectVersion, isPublished })` 允许库在版本内容区渲染自己的多页签 / 版本历史 / 文件浏览；`renderDrawerActions({ item, version, versionData, isPublished, blocked })` 允许库在工作台操作条追加只读交付按钮（Skill 用它们实现 预览 / 文件 / 版本历史 + 下载 ZIP + 复制安装 Prompt；这些领域 UI 仍留在 Skill 页面，工作台只提供版本列表与切换回调）。
 
+**草稿版本操作（D-99）**：工作台内建「编辑草稿版本」「丢弃草稿版本」两个动作，两库共用一套编辑弹窗（复用 `versionEditDraftFrom` / `renderVersionFields` / `versionIssues`）、二次确认、toast 与版本回退逻辑；adapter 只提供 `updateVersion` / `discardVersion`（调用各自 PUT / DELETE 接口）与文案。只有最新且未发布过的版本（`locked=false`）显示按钮；已发布版本永久不可改 / 不可丢。
+
 ### 4 关键交互实现
 
 #### 4.1 提交页

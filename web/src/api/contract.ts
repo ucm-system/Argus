@@ -244,6 +244,10 @@ export interface Api {
   updateDeployYaml(entryId: string, body: DeployYamlUpdateRequest): Promise<DeployYamlEntry>
   /** `POST /deploy-yamls/{entry_id}/versions`：追加一个不可变的新版本 */
   createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion>
+  /** `PUT /deploy-yamls/{entry_id}/versions/{version}`：原地修改最新且未发布过的草稿版本（D-99） */
+  updateDeployYamlVersion(entryId: string, version: number, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion>
+  /** `DELETE /deploy-yamls/{entry_id}/versions/{version}`：丢弃最新未发布草稿版本（v1 时归档整个条目） */
+  discardDeployYamlVersion(entryId: string, version: number): Promise<void>
   /** `POST /deploy-yamls/{entry_id}/publish`：把某个已存在版本设为 published_version（D-92） */
   publishDeployYaml(entryId: string, body: DeployYamlPublishRequest): Promise<DeployYamlEntry>
   /** `DELETE /deploy-yamls/{entry_id}`：归档（204；行与全部版本保留） */
@@ -260,6 +264,8 @@ export interface Api {
   getSkillVersion(skillId: string, version: number): Promise<SkillVersion>
   /** `PUT /skills/{skill_id}/versions/{version}`：原地修改最新且未发布过的草稿版本（版本号不变，D-97） */
   updateSkillVersion(skillId: string, version: number, body: SkillVersionCreateRequest): Promise<SkillVersion>
+  /** `DELETE /skills/{skill_id}/versions/{version}`：丢弃最新未发布草稿版本（v1 草稿删除整个 Skill） */
+  discardSkillVersion(skillId: string, version: number): Promise<void>
   /** `GET /skills/{skill_id}/versions/{version}/files?path=`：管理面按需读取附加文件全文 */
   getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent>
   /** `GET /skills/{skill_id}/versions/{version}/package.zip`：管理面下载任意版本的完整 Skill 包（含草稿） */

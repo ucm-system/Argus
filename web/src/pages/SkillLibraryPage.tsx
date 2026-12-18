@@ -1166,110 +1166,6 @@ function SkillPackageActions({
   )
 }
 
-/** D-97：原地编辑最新且未发布过的草稿版本（版本号不变）。发布过的版本不显示此入口。 */
-function SkillDraftEditAction({
-  skill,
-  version,
-  versionData,
-  onSaved,
-}: {
-  skill: Skill
-  version: number | null
-  versionData: SkillVersion | null
-  onSaved: () => void
-}) {
-  const toast = useToast()
-  const [open, setOpen] = useState(false)
-  const [draft, setDraft] = useState<VersionDraft>({ ...EMPTY_VERSION, files: [] })
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const [dialogError, setDialogError] = useState<ApiErrorBody | null>(null)
-  const [saving, setSaving] = useState(false)
-  if (version === null || !versionData || version !== skill.latest_version || versionData.locked) return null
-
-  const editableVersion = version
-  const openDialog = () => {
-    setDraft({
-      content: versionData.content ?? '',
-      refsText: refsToText(versionData.refs ?? []),
-      note: versionData.note ?? '',
-      files: (versionData.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '')),
-    })
-    setFieldErrors({})
-    setDialogError(null)
-    setOpen(true)
-  }
-  const save = async () => {
-    const checked = versionIssues(draft)
-    setFieldErrors(checked.errors)
-    if (Object.keys(checked.errors).length > 0) return
-    setSaving(true)
-    setDialogError(null)
-    try {
-      await api.updateSkillVersion(skill.id, editableVersion, {
-        content: draft.content,
-        refs: checked.refs,
-        files: checked.files,
-        note: draft.note.trim() ? draft.note : null,
-      })
-      toast({
-        title: `已保存草稿版本 v${editableVersion}`,
-        description: 'SKILL.md / 附加文件 / 关联对象已更新；版本号不变',
-        tone: 'ok',
-      })
-      setOpen(false)
-      onSaved()
-    } catch (e) {
-      setDialogError(toApiError(e))
-    } finally {
-      setSaving(false)
-    }
-  }
-  const issue = libraryIssueSummary(dialogError)
-
-  return (
-    <>
-      <Button
-        size="sm"
-        variant="secondary"
-        data-testid="skill-edit-version"
-        title="修改最新草稿版本的 SKILL.md / 附加文件 / 关联对象（发布后永久不可改）"
-        onClick={openDialog}
-      >
-        编辑草稿版本
-      </Button>
-      <Dialog
-        open={open}
-        onClose={() => setOpen(false)}
-        title={`编辑草稿版本：v${editableVersion}`}
-        description="只允许修改最新且从未发布过的版本；保存后版本号不变，发布后永久锁定。"
-        size="lg"
-        initialFocus="field"
-        footer={
-          <>
-            <Button onClick={() => setOpen(false)}>取消</Button>
-            <Button
-              variant="primary"
-              loading={saving}
-              data-testid="skill-edit-version-save"
-              onClick={() => void save()}
-            >
-              保存草稿版本
-            </Button>
-          </>
-        }
-      >
-        {dialogError ? <ErrorState error={dialogError} compact className="mb-3" /> : null}
-        {issue ? (
-          <p role="alert" className="mb-3 text-xs leading-5 text-danger-text">
-            {issue}
-          </p>
-        ) : null}
-        <SkillVersionFields mode="append" draft={draft} onChange={setDraft} errors={fieldErrors} />
-      </Dialog>
-    </>
-  )
-}
-
 const skillAdapter: LibraryWorkbenchAdapter<
   Skill,
   SkillVersion,
@@ -1437,6 +1333,16 @@ const skillAdapter: LibraryWorkbenchAdapter<
     })
   },
   publish: (skill, version) => api.publishSkill(skill.id, { version }),
+  updateVersion: (skill, version, draft) => {
+    const parsed = versionIssues(draft)
+    return api.updateSkillVersion(skill.id, version, {
+      content: draft.content,
+      refs: parsed.refs,
+      files: parsed.files,
+      note: draft.note.trim() ? draft.note : null,
+    })
+  },
+  discardVersion: (skill, version) => api.discardSkillVersion(skill.id, version),
   close: {
     key: 'deprecate',
     label: '废弃',
@@ -1474,6 +1380,12 @@ const skillAdapter: LibraryWorkbenchAdapter<
     note: '',
     files: (version?.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '')),
   }),
+  versionEditDraftFrom: (_skill, version) => ({
+    content: version.content ?? '',
+    refsText: refsToText(version.refs ?? []),
+    note: version.note ?? '',
+    files: (version.files ?? []).map((f) => newFileDraft(f.path, f.content ?? '')),
+  }),
   versionIssues: (draft) => versionIssues(draft).errors,
   renderVersionFields: ({ mode, draft, onChange, errors }) => (
     <SkillVersionFields mode={mode} draft={draft} onChange={onChange} errors={errors} />
@@ -1491,11 +1403,8 @@ const skillAdapter: LibraryWorkbenchAdapter<
       onSelectVersion={ctx.selectVersion}
     />
   ),
-  renderDrawerActions: ({ item, version, versionData, isPublished, reload }) => (
-    <>
-      <SkillDraftEditAction skill={item} version={version} versionData={versionData} onSaved={reload} />
-      <SkillPackageActions skill={item} version={version} versionData={versionData} isPublished={isPublished} />
-    </>
+  renderDrawerActions: ({ item, version, versionData, isPublished }) => (
+    <SkillPackageActions skill={item} version={version} versionData={versionData} isPublished={isPublished} />
   ),
   createDialog: {
     title: '新建 Skill',
@@ -1510,6 +1419,19 @@ const skillAdapter: LibraryWorkbenchAdapter<
     title: (skill) => `新增版本：${skill.slug}`,
     description: '历史版本不可改；追加后仍需发布，Agent 才会读到新版本。',
     submitLabel: '追加版本',
+  },
+  draftEditDialog: {
+    title: (_skill, version) => `编辑草稿版本：v${version}`,
+    description: '只允许修改最新且从未发布过的版本；保存后版本号不变，发布后永久锁定。',
+    submitLabel: '保存草稿版本',
+  },
+  discardDialog: {
+    title: (_skill, version, onlyVersion) => (onlyVersion ? '丢弃草稿 Skill？' : `丢弃草稿版本 v${version}？`),
+    description: (_skill, version, onlyVersion) =>
+      onlyVersion
+        ? '这是从未发布过的唯一草稿版本；丢弃会删除整个草稿 Skill（不会影响任何已发布内容）。'
+        : `丢弃后最新版本回到 v${version - 1}；该候选快照不保留。已发布版本不受影响。`,
+    confirmLabel: '确认丢弃',
   },
   publishDialog: {
     title: (_skill, version) => `发布 v${version}？`,
@@ -1536,6 +1458,14 @@ const skillAdapter: LibraryWorkbenchAdapter<
       title: `已发布「${skill.title}」v${version}`,
       description: 'Agent 现在会读到这一版',
     }),
+    versionUpdated: (_skill, version) => ({
+      title: `已保存草稿版本 v${version}`,
+      description: 'SKILL.md / 附加文件 / 关联对象已更新；版本号不变',
+    }),
+    versionDiscarded: (skill, version, onlyVersion) =>
+      onlyVersion
+        ? { title: `已丢弃草稿 Skill「${skill.title}」`, description: '从未发布过的草稿已删除' }
+        : { title: `已丢弃草稿版本 v${version}`, description: `最新版本回到 v${version - 1}` },
   },
 }
 

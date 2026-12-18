@@ -487,6 +487,17 @@ export const realApi: Api = {
     })
   },
 
+  updateDeployYamlVersion(entryId: string, version: number, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
+    return request<DeployYamlVersion>(`/deploy-yamls/${encodeURIComponent(entryId)}/versions/${version}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    })
+  },
+
+  discardDeployYamlVersion(entryId: string, version: number): Promise<void> {
+    return requestVoid(`/deploy-yamls/${encodeURIComponent(entryId)}/versions/${version}`, { method: 'DELETE' })
+  },
+
   publishDeployYaml(entryId: string, body: DeployYamlPublishRequest): Promise<DeployYamlEntry> {
     return request<DeployYamlEntry>(`/deploy-yamls/${encodeURIComponent(entryId)}/publish`, {
       method: 'POST',
@@ -522,6 +533,10 @@ export const realApi: Api = {
       method: 'PUT',
       body: JSON.stringify(body),
     })
+  },
+
+  discardSkillVersion(skillId: string, version: number): Promise<void> {
+    return requestVoid(`/skills/${encodeURIComponent(skillId)}/versions/${version}`, { method: 'DELETE' })
   },
 
   getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent> {

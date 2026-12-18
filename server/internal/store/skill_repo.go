@@ -477,6 +477,72 @@ func (r *SkillRepo) UpdateDraftVersion(ctx context.Context, tx pgx.Tx, v *SkillV
 	return nil
 }
 
+// DiscardDraftVersion 丢弃最新且从未发布过的草稿版本（D-97/D-99）：
+//   - latest_version > 1：删除该版本及附加文件，latest_version 回退 1；
+//   - latest_version = 1：这是从未发布过的唯一草稿版本，丢弃 = 删除整个草稿 Skill（行 / 版本 / 附件）。
+//
+// 已发布过（locked）或非最新版本返回 domain.ErrConflict；Skill / 版本不存在返回 ErrNotFound。
+// 返回 skillDeleted=true 表示整个草稿 Skill 被删除。
+func (r *SkillRepo) DiscardDraftVersion(ctx context.Context, tx pgx.Tx, skillID string, version int, actor string) (skillDeleted bool, err error) {
+	now := r.s.now()
+	var latest int
+	var published *int
+	err = r.s.db(tx).QueryRow(ctx, `
+		SELECT latest_version, published_version FROM skills WHERE id = $1 FOR UPDATE`, skillID).Scan(&latest, &published)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("store: skill %s: %w", skillID, domain.ErrNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: lock skill %s: %w", skillID, err)
+	}
+	if version != latest {
+		return false, fmt.Errorf("store: skill version %s@%d is not latest: %w", skillID, version, domain.ErrConflict)
+	}
+	var locked bool
+	err = r.s.db(tx).QueryRow(ctx,
+		`SELECT locked FROM skill_versions WHERE skill_id = $1 AND version = $2`, skillID, version).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("store: skill version %s@%d: %w", skillID, version, domain.ErrNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: inspect skill version %s@%d: %w", skillID, version, err)
+	}
+	if locked {
+		return false, fmt.Errorf("store: skill version %s@%d is locked: %w", skillID, version, domain.ErrConflict)
+	}
+	if latest == 1 {
+		if published != nil {
+			return false, fmt.Errorf("store: skill %s has published version: %w", skillID, domain.ErrConflict)
+		}
+		if _, err := r.s.db(tx).Exec(ctx, `DELETE FROM skill_version_files WHERE skill_id = $1 AND version = $2`,
+			skillID, version); err != nil {
+			return false, fmt.Errorf("store: discard skill files %s@%d: %w", skillID, version, err)
+		}
+		if _, err := r.s.db(tx).Exec(ctx, `DELETE FROM skill_versions WHERE skill_id = $1 AND version = $2`,
+			skillID, version); err != nil {
+			return false, fmt.Errorf("store: discard skill version %s@%d: %w", skillID, version, err)
+		}
+		if _, err := r.s.db(tx).Exec(ctx, `DELETE FROM skills WHERE id = $1`, skillID); err != nil {
+			return false, fmt.Errorf("store: discard draft skill %s: %w", skillID, err)
+		}
+		return true, nil
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `DELETE FROM skill_version_files WHERE skill_id = $1 AND version = $2`,
+		skillID, version); err != nil {
+		return false, fmt.Errorf("store: discard skill files %s@%d: %w", skillID, version, err)
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `DELETE FROM skill_versions WHERE skill_id = $1 AND version = $2`,
+		skillID, version); err != nil {
+		return false, fmt.Errorf("store: discard skill version %s@%d: %w", skillID, version, err)
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `
+		UPDATE skills SET latest_version = $2, updated_by = $3, updated_at = $4 WHERE id = $1`,
+		skillID, version-1, actorOf(actor), now); err != nil {
+		return false, fmt.Errorf("store: rewind skill latest version %s: %w", skillID, err)
+	}
+	return false, nil
+}
+
 // ListVersions 返回全部版本元数据（不含正文），按版本号升序。
 func (r *SkillRepo) ListVersions(ctx context.Context, tx pgx.Tx, skillID string) ([]SkillVersion, error) {
 	rows, err := r.s.db(tx).Query(ctx,

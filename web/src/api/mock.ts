@@ -310,6 +310,7 @@ function seedDeployYamls(): MockDeployYaml[] {
           note: '示例（mock）',
           sha256: mockSha256(yaml),
           size_bytes: byteLength(yaml),
+          locked: true,
           created_by: 'user:mock',
           created_at: now,
           yaml,
@@ -4757,6 +4758,7 @@ export const mockApi: Api = {
         note: v.note ?? null,
         sha256: v.sha256,
         size_bytes: v.size_bytes,
+        locked: v.locked,
         created_by: v.created_by,
         created_at: v.created_at,
       })),
@@ -4825,6 +4827,7 @@ export const mockApi: Api = {
           note: body.note ?? null,
           sha256: mockSha256(body.yaml),
           size_bytes: byteLength(body.yaml),
+          locked: false,
           created_by: actor,
           created_at: now,
           yaml: body.yaml,
@@ -4871,6 +4874,7 @@ export const mockApi: Api = {
       note: body.note ?? null,
       sha256: mockSha256(body.yaml),
       size_bytes: byteLength(body.yaml),
+      locked: false,
       created_by: getCurrentUser(),
       created_at: now,
       yaml: body.yaml,
@@ -4883,6 +4887,68 @@ export const mockApi: Api = {
     return clone(version)
   },
 
+  /** D-99：原地修改最新且未发布过的 yaml 草稿版本；版本号不变。 */
+  async updateDeployYamlVersion(entryId: string, version: number, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
+    await delay(160)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`部署 YAML 版本 ${entryId}@${version}`)
+    if (version !== item.entry.latest_version || found.locked) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: found.locked ? '已发布过的版本不可修改；请追加新版本' : '只能修改最新版本；要改历史版本请追加新版本',
+        detail: { reason: found.locked ? 'VERSION_LOCKED' : 'NOT_LATEST' },
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const issues = validateDeployYamlWrite(item.entry, body.yaml ?? '', body.note)
+    if (issues.length > 0) throw deployYamlValidation(issues)
+    const now = nowIso()
+    const actor = getCurrentUser()
+    Object.assign(found, {
+      note: body.note ?? null,
+      sha256: mockSha256(body.yaml),
+      size_bytes: byteLength(body.yaml),
+      yaml: body.yaml,
+    })
+    item.entry.updated_by = actor
+    item.entry.updated_at = now
+    return clone(found)
+  },
+
+  async discardDeployYamlVersion(entryId: string, version: number): Promise<void> {
+    await delay(140)
+    const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
+    if (!item) notFound(`部署 YAML 条目 ${entryId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`部署 YAML 版本 ${entryId}@${version}`)
+    if (version !== item.entry.latest_version || found.locked) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: found.locked ? '已发布过的版本不可丢弃' : '只能丢弃最新版本；历史版本不可删除',
+        detail: { reason: found.locked ? 'VERSION_LOCKED' : 'NOT_LATEST' },
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const now = nowIso()
+    const actor = getCurrentUser()
+    if (item.entry.latest_version === 1) {
+      // 唯一个草稿版本：丢弃 = 归档整个条目（保留行与版本，序号不复用）。
+      item.archived = true
+      item.entry.updated_by = actor
+      item.entry.updated_at = now
+      return
+    }
+    item.versions = item.versions.filter((v) => v.version !== version)
+    item.entry.latest_version = version - 1
+    item.entry.version_count = version - 1
+    item.entry.updated_by = actor
+    item.entry.updated_at = now
+  },
+
   /** D-92：发布某个已存在版本（可发布旧版本 / 回滚）；追加版本不会自动发布。 */
   async publishDeployYaml(entryId: string, body: DeployYamlPublishRequest): Promise<DeployYamlEntry> {
     await delay(140)
@@ -4891,6 +4957,8 @@ export const mockApi: Api = {
     if (!item.versions.some((v) => v.version === body.version)) {
       notFound(`部署 YAML 版本 ${entryId}@${body.version}`)
     }
+    const target = item.versions.find((v) => v.version === body.version)
+    if (target) target.locked = true
     const now = nowIso()
     const actor = getCurrentUser()
     Object.assign(item.entry, {
@@ -5145,6 +5213,33 @@ export const mockApi: Api = {
     item.skill.updated_by = actor
     item.skill.updated_at = now
     return clone(found)
+  },
+
+  async discardSkillVersion(skillId: string, version: number): Promise<void> {
+    await delay(140)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    if (version !== item.skill.latest_version || found.locked) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: found.locked ? '已发布过的版本不可丢弃' : '只能丢弃最新版本；历史版本不可删除',
+        detail: { reason: found.locked ? 'VERSION_LOCKED' : 'NOT_LATEST' },
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    if (item.skill.latest_version === 1) {
+      // 从未发布过的唯一草稿版本：丢弃 = 删除整个草稿 Skill。
+      const index = state.skills.indexOf(item)
+      if (index >= 0) state.skills.splice(index, 1)
+      return
+    }
+    item.versions = item.versions.filter((v) => v.version !== version)
+    item.skill.latest_version = version - 1
+    item.skill.updated_by = getCurrentUser()
+    item.skill.updated_at = nowIso()
   },
 
   async publishSkill(skillId: string, body: SkillPublishRequest): Promise<Skill> {

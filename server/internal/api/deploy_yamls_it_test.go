@@ -345,6 +345,8 @@ func TestDeployYamls_RBAC(t *testing.T) {
 		{http.MethodPost, "/api/v1/deploy-yamls", deployYamlCreateBody("rbac-m", deployYamlV1, "")},
 		{http.MethodPatch, "/api/v1/deploy-yamls/dye_x", `{"model":"x"}`},
 		{http.MethodPost, "/api/v1/deploy-yamls/dye_x/versions", fmt.Sprintf(`{"yaml":%q}`, deployYamlV1)},
+		{http.MethodPut, "/api/v1/deploy-yamls/dye_x/versions/1", fmt.Sprintf(`{"yaml":%q}`, deployYamlV1)},
+		{http.MethodDelete, "/api/v1/deploy-yamls/dye_x/versions/1", ""},
 		{http.MethodPost, "/api/v1/deploy-yamls/dye_x/publish", `{"version":1}`},
 		{http.MethodDelete, "/api/v1/deploy-yamls/dye_x", ""},
 	}
@@ -381,5 +383,131 @@ func TestDeployYamls_RBAC(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "role: engine") {
 		t.Fatalf("单版本响应应含 yaml 原文: %s", rec.Body.String())
+	}
+}
+
+// TestDeployYamls_DraftVersionEditAndDiscard 覆盖 D-99：最新未发布草稿可原地修改 / 丢弃；
+// 发布即永久锁定（回滚也不会解锁）；丢弃 vN（N>1）只回退 latest_version，丢弃 v1 草稿归档整个条目。
+func TestDeployYamls_DraftVersionEditAndDiscard(t *testing.T) {
+	e := newAdminTestEnv(t)
+	model := uniqueAdminName("DraftEdit")
+
+	// 1) 未发布条目：v1 / v2 都未锁定；非最新版本不可改 / 不可丢弃。
+	rec := e.do(http.MethodPost, "/api/v1/deploy-yamls", deployYamlCreateBody(model, deployYamlV1, "首版"), "ops")
+	created := requireStatus(t, rec, http.StatusCreated)
+	id := created["id"].(string)
+	seq := created["seq"]
+	v1 := requireStatus(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/versions/1", "", "viewer"), http.StatusOK)
+	if v1["locked"] != false {
+		t.Fatalf("新建 v1 应 locked=false: %v", v1["locked"])
+	}
+	rec = e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id+"/versions", fmt.Sprintf(`{"yaml":%q,"note":"v2 候选"}`, deployYamlV2), "ops")
+	v2 := requireStatus(t, rec, http.StatusCreated)
+	if v2["version"] != float64(2) || v2["locked"] != false {
+		t.Fatalf("v2 应为未锁定候选: %v", v2)
+	}
+	// v1 现在非最新（仍未发布过）：PUT / DELETE 都应 NOT_LATEST。
+	rec = e.do(http.MethodPut, "/api/v1/deploy-yamls/"+id+"/versions/1", fmt.Sprintf(`{"yaml":%q}`, deployYamlV1), "ops")
+	errBody := requireError(t, rec, http.StatusConflict, "CONFLICT")
+	if d := errBody["detail"].(map[string]any); d["reason"] != "NOT_LATEST" {
+		t.Fatalf("非最新版本编辑应 NOT_LATEST: %v", d)
+	}
+	rec = e.do(http.MethodDelete, "/api/v1/deploy-yamls/"+id+"/versions/1", "", "ops")
+	errBody = requireError(t, rec, http.StatusConflict, "CONFLICT")
+	if d := errBody["detail"].(map[string]any); d["reason"] != "NOT_LATEST" {
+		t.Fatalf("非最新版本丢弃应 NOT_LATEST: %v", d)
+	}
+
+	// 2) 丢弃 v2 候选：204；latest_version 回到 1，版本列表只剩 v1（快照被删除）。
+	rec = e.do(http.MethodDelete, "/api/v1/deploy-yamls/"+id+"/versions/2", "", "ops")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("丢弃 v2 应 204，得到 %d body=%s", rec.Code, rec.Body.String())
+	}
+	detail := requireStatus(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id, "", "viewer"), http.StatusOK)
+	entry := detail["entry"].(map[string]any)
+	if entry["latest_version"] != float64(1) || entry["version_count"] != float64(1) || entry["published_version"] != nil {
+		t.Fatalf("丢弃 v2 后条目版本应回到 v1: %v", entry)
+	}
+	versions := detail["versions"].([]any)
+	if len(versions) != 1 || versions[0].(map[string]any)["version"] != float64(1) {
+		t.Fatalf("丢弃 v2 后版本列表应只剩 v1: %v", versions)
+	}
+	requireError(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/versions/2", "", "viewer"), http.StatusNotFound, "NOT_FOUND")
+
+	// 3) 原地修改 v1：版本号 / 条目版本数不变，yaml / note / sha256 更新。
+	newYaml := "service:\n  role: engine\n  port: 81\nroles:\n  - name: engine\n    http:\n      ports: [8100]\n"
+	rec = e.do(http.MethodPut, "/api/v1/deploy-yamls/"+id+"/versions/1", fmt.Sprintf(`{"yaml":%q,"note":"草稿原地修正"}`, newYaml), "ops")
+	updated := requireStatus(t, rec, http.StatusOK)
+	if updated["version"] != float64(1) || updated["locked"] != false || updated["yaml"] != newYaml || updated["note"] != "草稿原地修正" {
+		t.Fatalf("v1 原地修改结果不对: %v", updated)
+	}
+	if updated["sha256"] == v1["sha256"] {
+		t.Fatalf("v1 原地修改后 sha256 应变化")
+	}
+	detail = requireStatus(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id, "", "viewer"), http.StatusOK)
+	if detail["entry"].(map[string]any)["latest_version"] != float64(1) {
+		t.Fatalf("原地修改不应改变 latest_version: %v", detail["entry"])
+	}
+
+	// 4) 丢弃唯一个草稿版本 v1：归档整个条目（行与版本保留，列表 / 详情不可见），序号不复用。
+	rec = e.do(http.MethodDelete, "/api/v1/deploy-yamls/"+id+"/versions/1", "", "ops")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("丢弃 v1 草稿应 204，得到 %d body=%s", rec.Code, rec.Body.String())
+	}
+	requireError(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id, "", "viewer"), http.StatusNotFound, "NOT_FOUND")
+	requireError(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id+"/versions/1", "", "viewer"), http.StatusNotFound, "NOT_FOUND")
+	list := requireStatus(t, e.do(http.MethodGet, "/api/v1/deploy-yamls", "", "viewer"), http.StatusOK)
+	for _, it := range list["items"].([]any) {
+		if it.(map[string]any)["id"] == id {
+			t.Fatalf("丢弃 v1 草稿后归档条目不应出现在列表: %v", it)
+		}
+	}
+	// 新条目 seq 不能复用刚归档的 seq。
+	created2 := requireStatus(t, e.do(http.MethodPost, "/api/v1/deploy-yamls", deployYamlCreateBody(uniqueAdminName("DraftEdit"), deployYamlV1, "b"), "ops"), http.StatusCreated)
+	if created2["seq"] == seq {
+		t.Fatalf("归档条目的 seq 不应复用: %s", seq)
+	}
+
+	// 5) 已发布版本永久锁定：发布 v1 后 PUT / DELETE v1 → 409 VERSION_LOCKED；新候选 v2 可改可丢。
+	rec = e.do(http.MethodPost, "/api/v1/deploy-yamls", deployYamlCreateBody(uniqueAdminName("DraftLock"), deployYamlV1, "b"), "ops")
+	created = requireStatus(t, rec, http.StatusCreated)
+	id2 := created["id"].(string)
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id2+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	pv1 := requireStatus(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id2+"/versions/1", "", "viewer"), http.StatusOK)
+	if pv1["locked"] != true {
+		t.Fatalf("发布后 v1 应 locked=true: %v", pv1["locked"])
+	}
+	rec = e.do(http.MethodPut, "/api/v1/deploy-yamls/"+id2+"/versions/1", fmt.Sprintf(`{"yaml":%q}`, deployYamlV2), "ops")
+	errBody = requireError(t, rec, http.StatusConflict, "CONFLICT")
+	if d := errBody["detail"].(map[string]any); d["reason"] != "VERSION_LOCKED" {
+		t.Fatalf("已发布版本编辑应 VERSION_LOCKED: %v", d)
+	}
+	rec = e.do(http.MethodDelete, "/api/v1/deploy-yamls/"+id2+"/versions/1", "", "ops")
+	errBody = requireError(t, rec, http.StatusConflict, "CONFLICT")
+	if d := errBody["detail"].(map[string]any); d["reason"] != "VERSION_LOCKED" {
+		t.Fatalf("已发布版本丢弃应 VERSION_LOCKED: %v", d)
+	}
+	// 追加 v2 → 可改；发布 v2 后回滚发布 v1 → v2 仍是 locked（曾发布过），不可改 / 不可丢。
+	rec = e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id2+"/versions", fmt.Sprintf(`{"yaml":%q}`, deployYamlV2), "ops")
+	v2b := requireStatus(t, rec, http.StatusCreated)
+	if v2b["locked"] != false {
+		t.Fatalf("新候选 v2 应未锁定")
+	}
+	rec = e.do(http.MethodPut, "/api/v1/deploy-yamls/"+id2+"/versions/2", fmt.Sprintf(`{"yaml":%q,"note":"v2 已修正"}`, deployYamlV1), "ops")
+	updated2 := requireStatus(t, rec, http.StatusOK)
+	if updated2["yaml"] != deployYamlV1 || updated2["note"] != "v2 已修正" {
+		t.Fatalf("v2 原地修改失败: %v", updated2)
+	}
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id2+"/publish", `{"version":2}`, "ops"), http.StatusOK)
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/deploy-yamls/"+id2+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	rec = e.do(http.MethodDelete, "/api/v1/deploy-yamls/"+id2+"/versions/2", "", "ops")
+	errBody = requireError(t, rec, http.StatusConflict, "CONFLICT")
+	if d := errBody["detail"].(map[string]any); d["reason"] != "VERSION_LOCKED" {
+		t.Fatalf("回滚发布后曾经发布的 latest 仍应 VERSION_LOCKED: %v", d)
+	}
+	// v1 的已发布原文在多次操作后保持不变（v2 已发布后被回滚，v1 仍是 v1）。
+	pub := requireStatus(t, e.do(http.MethodGet, "/api/v1/deploy-yamls/"+id2+"/published", "", "viewer"), http.StatusOK)
+	if pub["yaml"] != deployYamlV1 || pub["version"] != float64(1) {
+		t.Fatalf("已发布原文应保持 v1: %v", pub)
 	}
 }

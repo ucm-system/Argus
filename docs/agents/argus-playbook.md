@@ -224,9 +224,12 @@ argus skill genet-deploy --file scripts/check-placeholders.sh
   issues，也不拿 Skill 当校验器）；MCP `initialize.instructions` 会提示先看这些入口。
 - 管理端写操作（新建 / 追加版本 / 发布 / 废弃）需 `operator+`；发布过的版本永久不可变，最新且未发布过的草稿可原地修改（D-97）；追加新版本**不会自动上线**，
   `POST /api/v1/skills/{id}/publish {"version":N}` 才切换 `published_version`。
-- **D-97 / D-98 管理端补充**：发布过的版本永久不可变；只有最新且未发布过的草稿版本可用
+- **D-97 / D-98 / D-99 管理端补充**：发布过的版本永久不可变；只有最新且未发布过的草稿版本可用
   `PUT /api/v1/skills/{id}/versions/{version}` 原地修改（请求体同追加版本；`SkillVersion.locked`
-  标明冻结；非最新 → 409 `NOT_LATEST`，曾发布过 → 409 `VERSION_LOCKED`）。
+  标明冻结；非最新 → 409 `NOT_LATEST`，曾发布过 → 409 `VERSION_LOCKED`），并可用
+  `DELETE /api/v1/skills/{id}/versions/{version}` 丢弃（最新未发布候选回退 latest_version；唯一草稿版本删除草稿 Skill）。
+  部署 YAML 同理：`PUT` / `DELETE /api/v1/deploy-yamls/{id}/versions/{version}`（`DeployYamlVersion.locked`；
+  丢弃唯一草稿版本 = 归档整个条目）。
   自动化导入标准 Skills ZIP 包可用 `POST /api/v1/skills/import`（`multipart/form-data`，`file` 为 ZIP，
   可选 `title` / `summary` / `kind` / `owner` / `runners` / `runner_version_range` / `tags` / `note`
   覆盖推导；`slug` 取 frontmatter `name`；返回 draft v1，不自动发布）。

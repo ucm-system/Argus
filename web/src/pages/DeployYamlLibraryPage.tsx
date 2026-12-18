@@ -348,6 +348,12 @@ const deployYamlAdapter: LibraryWorkbenchAdapter<
       note: version.note.trim() ? version.note : null,
     }),
   publish: (entry, version) => api.publishDeployYaml(entry.id, { version }),
+  updateVersion: (entry, version, draft) =>
+    api.updateDeployYamlVersion(entry.id, version, {
+      yaml: draft.yaml,
+      note: draft.note.trim() ? draft.note : null,
+    }),
+  discardVersion: (entry, version) => api.discardDeployYamlVersion(entry.id, version),
   close: {
     key: 'archive',
     label: '归档',
@@ -375,6 +381,7 @@ const deployYamlAdapter: LibraryWorkbenchAdapter<
   renderMetaFields: (args) => <MetaFields {...args} />,
   emptyVersionDraft: () => ({ yaml: '', note: '' }),
   versionDraftFrom: (_entry, version) => ({ yaml: version?.yaml ?? '', note: '' }),
+  versionEditDraftFrom: (_entry, version) => ({ yaml: version.yaml ?? '', note: version.note ?? '' }),
   versionIssues: (draft) => versionIssues(draft),
   renderVersionFields: (args) => <VersionFields {...args} />,
   loadingTitle: '部署 YAML 条目',
@@ -416,6 +423,20 @@ const deployYamlAdapter: LibraryWorkbenchAdapter<
     description: '历史版本不可修改；追加后仍需发布才生效。',
     submitLabel: '追加版本',
   },
+  draftEditDialog: {
+    title: (_entry, version) => `编辑草稿版本：v${version}`,
+    description: '只允许修改最新且从未发布过的版本；保存后版本号不变，发布后永久锁定。',
+    submitLabel: '保存草稿版本',
+  },
+  discardDialog: {
+    title: (entry, version, onlyVersion) =>
+      onlyVersion ? `丢弃草稿条目 #${entry.seq}？` : `丢弃草稿版本 v${version}？`,
+    description: (_entry, version, onlyVersion) =>
+      onlyVersion
+        ? '这是未发布条目的唯一草稿版本；丢弃会归档整个条目（列表不再显示，记录保留）。'
+        : `丢弃后最新版本回到 v${version - 1}；该候选快照不保留。已发布版本不受影响。`,
+    confirmLabel: '确认丢弃',
+  },
   publishDialog: {
     title: (_entry, version) => `发布 v${version}？`,
     description: '发布后，Agent 与提交页会默认读取这个版本；版本内容本身不变。',
@@ -441,6 +462,14 @@ const deployYamlAdapter: LibraryWorkbenchAdapter<
       title: `已发布 v${version}`,
       description: `${entry.model} · Agent 与提交页会读取这一版`,
     }),
+    versionUpdated: (_entry, version) => ({
+      title: `已保存草稿版本 v${version}`,
+      description: 'YAML 与备注已更新；版本号不变',
+    }),
+    versionDiscarded: (entry, version, onlyVersion) =>
+      onlyVersion
+        ? { title: `已丢弃草稿 #${entry.seq}`, description: '未发布条目已归档，记录保留' }
+        : { title: `已丢弃草稿版本 v${version}`, description: `最新版本回到 v${version - 1}` },
   },
 }
 

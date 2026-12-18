@@ -39,13 +39,14 @@ import (
 
 const (
 	// 审计动作（03 §4.6.1）与对象类型。
-	actionSkillCreated        = "skill_created"
-	actionSkillUpdated        = "skill_updated"
-	actionSkillVersionAdded   = "skill_version_added"
-	actionSkillVersionUpdated = "skill_version_updated"
-	actionSkillPublished      = "skill_published"
-	actionSkillDeprecated     = "skill_deprecated"
-	objectTypeSkill           = "skill"
+	actionSkillCreated          = "skill_created"
+	actionSkillUpdated          = "skill_updated"
+	actionSkillVersionAdded     = "skill_version_added"
+	actionSkillVersionUpdated   = "skill_version_updated"
+	actionSkillVersionDiscarded = "skill_version_discarded"
+	actionSkillPublished        = "skill_published"
+	actionSkillDeprecated       = "skill_deprecated"
+	objectTypeSkill             = "skill"
 
 	skillTitleMaxLen     = 200
 	skillSummaryMaxLen   = 500
@@ -1506,6 +1507,81 @@ func (s *Server) handleUpdateSkillVersion(w http.ResponseWriter, r *http.Request
 	}
 	s.logger.Info("skill draft version updated", "id", id, "version", existing.Version, "sha256", existing.SHA256)
 	writeJSON(w, http.StatusOK, toSkillVersionDTO(existing, true, true))
+}
+
+// handleDiscardSkillVersion 是 DELETE /api/v1/skills/{skill_id}/versions/{version}（operator+，204，D-97/D-99）：
+// 丢弃最新且从未发布过的草稿版本：N>1 时删除 vN（含附加文件）并把 latest_version 回退到 N-1；
+// N=1 时删除整个从未发布过的草稿 Skill（行 / 版本 / 附件）。已发布过 → 409 VERSION_LOCKED；非最新 → 409 NOT_LATEST。
+func (s *Server) handleDiscardSkillVersion(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		s.rejectValidation(w, r, actionSkillVersionDiscarded, objectTypeSkill, "",
+			"路径里的 skill_id 非法", map[string]any{"param": "skill_id"})
+		return
+	}
+	versionNo, ok := parseSkillVersionPath(r, "version")
+	if !ok {
+		s.rejectValidation(w, r, actionSkillVersionDiscarded, objectTypeSkill, id,
+			"路径里的 version 必须是 ≥1 的整数", map[string]any{"param": "version"})
+		return
+	}
+	cur, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionSkillVersionDiscarded, objectTypeSkill, id,
+				http.StatusNotFound, domain.CodeNotFound, "Skill 不存在",
+				map[string]any{"skill_id": id}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	existing, err := s.st.Skills.GetVersion(ctx, nil, id, versionNo)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			s.rejectWrite(w, r, actionSkillVersionDiscarded, objectTypeSkill, id,
+				http.StatusNotFound, domain.CodeNotFound, "Skill 版本不存在",
+				map[string]any{"skill_id": id, "version": versionNo}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if versionNo != cur.LatestVersion || existing.Locked {
+		reason := "NOT_LATEST"
+		msg := "只能丢弃最新版本；历史版本不可删除"
+		if existing.Locked {
+			reason = "VERSION_LOCKED"
+			msg = "已发布过的版本不可丢弃"
+		}
+		s.rejectWrite(w, r, actionSkillVersionDiscarded, objectTypeSkill, id,
+			http.StatusConflict, domain.CodeConflict, msg,
+			map[string]any{
+				"skill_id": id, "version": versionNo, "latest_version": cur.LatestVersion,
+				"locked": existing.Locked, "reason": reason,
+			}, false)
+		return
+	}
+	skillDeleted := false
+	err = s.st.InTx(ctx, func(tx pgx.Tx) error {
+		var derr error
+		skillDeleted, derr = s.st.Skills.DiscardDraftVersion(ctx, tx, id, versionNo, Actor(ctx))
+		if derr != nil {
+			return derr
+		}
+		return s.st.AppendAuditTx(ctx, tx, s.auditEntry(r, actionSkillVersionDiscarded, objectTypeSkill, id,
+			map[string]any{
+				"skill_id": id, "version": versionNo, "discarded_version": versionNo,
+				"latest_version": versionNo - 1, "skill_deleted": skillDeleted,
+			}))
+	})
+	if err != nil {
+		s.failSkillWrite(w, r, actionSkillVersionDiscarded, id, err)
+		return
+	}
+	s.logger.Info("skill draft version discarded", "id", id, "version", versionNo, "skill_deleted", skillDeleted)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handlePublishSkill 是 POST /api/v1/skills/{skill_id}/publish（operator+，200）：

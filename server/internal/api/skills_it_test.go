@@ -552,6 +552,7 @@ func TestSkills_RBAC(t *testing.T) {
 		{http.MethodPost, "/api/v1/skills/sk_x/publish", `{"version":1}`},
 		{http.MethodPost, "/api/v1/skills/sk_x/deprecate", `{}`},
 		{http.MethodPut, "/api/v1/skills/sk_x/versions/1", `{"content":"# x\n"}`},
+		{http.MethodDelete, "/api/v1/skills/sk_x/versions/1", ""},
 		{http.MethodPost, "/api/v1/skills/import", ""},
 	}
 	for _, c := range writeCases {
@@ -1186,4 +1187,78 @@ func TestSkills_ImportZipAPI(t *testing.T) {
 	rec = importSkillZipRequest(t, e, "ops", nil, "bad.zip", makeTestSkillZip(t, map[string]string{"SKILL.md": badMd}))
 	body = requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
 	requireIssue(t, body, "content.name", "INPUT_SYNTAX")
+}
+
+// TestSkills_DiscardDraftVersion 覆盖 D-97/D-99：最新未发布草稿版本可丢弃；
+// 丢弃 vN（N>1）只回退 latest_version，丢弃 v1 草稿删除整个草稿 Skill；已发布过的版本不可丢弃。
+func TestSkills_DiscardDraftVersion(t *testing.T) {
+	e := newAdminTestEnv(t)
+	slug := uniqueSkillSlug("discard-draft")
+	rec := e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, nil), "ops")
+	id := requireStatus(t, rec, http.StatusCreated)["id"].(string)
+	// 追加 v2（未发布候选）；v1 仍未锁定但已非最新 → 不可丢弃。
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/versions", skillVersionBody("# v2 候选\n", nil, "v2"), "ops")
+	requireStatus(t, rec, http.StatusCreated)
+	rec = e.do(http.MethodDelete, "/api/v1/skills/"+id+"/versions/1", "", "ops")
+	errBody := requireError(t, rec, http.StatusConflict, "CONFLICT")
+	if d := errBody["detail"].(map[string]any); d["reason"] != "VERSION_LOCKED" && d["reason"] != "NOT_LATEST" {
+		t.Fatalf("非最新 / 已锁版本丢弃应冲突: %v", d)
+	}
+	// 丢弃 v2：204；latest_version 回到 1，版本列表只剩 v1，v1 仍可读。
+	rec = e.do(http.MethodDelete, "/api/v1/skills/"+id+"/versions/2", "", "ops")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("丢弃 v2 应 204，得到 %d body=%s", rec.Code, rec.Body.String())
+	}
+	detail := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id, "", "viewer"), http.StatusOK)
+	sk := detail["skill"].(map[string]any)
+	if sk["latest_version"] != float64(1) || sk["status"] != "draft" || sk["published_version"] != nil {
+		t.Fatalf("丢弃 v2 后条目应回到 draft v1: %v", sk)
+	}
+	versions := detail["versions"].([]any)
+	if len(versions) != 1 || versions[0].(map[string]any)["version"] != float64(1) {
+		t.Fatalf("丢弃 v2 后版本列表应只剩 v1: %v", versions)
+	}
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/2", "", "viewer"), http.StatusNotFound, "NOT_FOUND")
+	// 丢弃仅有的草稿版本 v1：整个草稿 Skill 被删除（管理面 / 列表都不可见）。
+	rec = e.do(http.MethodDelete, "/api/v1/skills/"+id+"/versions/1", "", "ops")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("丢弃 v1 草稿应 204，得到 %d body=%s", rec.Code, rec.Body.String())
+	}
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/"+id, "", "viewer"), http.StatusNotFound, "NOT_FOUND")
+	list := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills?q="+slug, "", "viewer"), http.StatusOK)
+	if items, _ := list["items"].([]any); len(items) != 0 {
+		t.Fatalf("丢弃草稿 Skill 后列表不应再有: %v", items)
+	}
+	// 审计记录保留。
+	foundAudit := false
+	for _, a := range e.auditRows(store.AuditFilter{ObjectType: objectTypeSkill, ObjectID: id}) {
+		if a.Action == actionSkillVersionDiscarded {
+			foundAudit = true
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("丢弃草稿版本应写审计 skill_version_discarded")
+	}
+
+	// 已发布版本不可丢弃；新候选 v2 可改可丢，丢弃后 published_version 保持 v1。
+	slug2 := uniqueSkillSlug("discard-pub")
+	rec = e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug2, nil), "ops")
+	id2 := requireStatus(t, rec, http.StatusCreated)["id"].(string)
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id2+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	rec = e.do(http.MethodDelete, "/api/v1/skills/"+id2+"/versions/1", "", "ops")
+	errBody = requireError(t, rec, http.StatusConflict, "CONFLICT")
+	if d := errBody["detail"].(map[string]any); d["reason"] != "VERSION_LOCKED" {
+		t.Fatalf("已发布 v1 丢弃应 VERSION_LOCKED: %v", d)
+	}
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id2+"/versions", skillVersionBody("# v2 候选\n", nil, "v2"), "ops")
+	requireStatus(t, rec, http.StatusCreated)
+	rec = e.do(http.MethodDelete, "/api/v1/skills/"+id2+"/versions/2", "", "ops")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("丢弃已发布 Skill 的 v2 候选应 204，得到 %d body=%s", rec.Code, rec.Body.String())
+	}
+	detail = requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id2, "", "viewer"), http.StatusOK)
+	sk = detail["skill"].(map[string]any)
+	if sk["status"] != "published" || sk["published_version"] != float64(1) || sk["latest_version"] != float64(1) {
+		t.Fatalf("丢弃 v2 后应回到已发布 v1: %v", sk)
+	}
 }
