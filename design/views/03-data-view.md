@@ -569,7 +569,8 @@ CREATE INDEX audit_object_idx ON audit_log (object_type, object_id);
 
 `deploy` 与 `service` 互斥（都填或都不填拒绝提交，`VALIDATION_ERROR`）；`runners[]` 字段只有
 `name`（可选，D-78）/ `runner` / `version` / `execution.profile` / `input`（输入原文，jsonl|yaml|text 按 Runner 的 `input_format`）/
-`on_failure`（`continue|abort_task`）/ `timeout_seconds`——**没有** `args`、没有 `retry`、没有 `cleanup.policy`
+`on_failure`（`continue|abort_task`）/ `timeout_seconds` / `env`（runner 级明文变量，§12.4）/
+`resources`（可选，issue #285：只升不降的资源覆盖，支持 `cpu` / `memory` / `shm`，K8s quantity 比较、须 >0；未声明 `shm` 的隐式下界为 `64Mi`；`shm` 不得超过合并后的 `memory`；暂不支持非零 `gpu` 覆盖）——**没有** `args`、没有 `retry`、没有 `cleanup.policy`
 （D-66/D-69/D-70）。`secrets` 只存引用名；`input` 是字符串（该 runner 输入框的原文，多行 jsonl 也在这一个字段里）。
 结构以本文 §4.1 与 `07-api.md §4` 为准（本仓没有独立 `schemas/` 目录，机器契约只有 `server/api/openapi.yaml`）。
 

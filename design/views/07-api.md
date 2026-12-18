@@ -273,7 +273,7 @@ task:
   **可以不填**：Runner 声明的必填 secret 变量在平台登记了同名凭据引用（且位于 Runner 命名空间）时自动绑定
   ——平台默认绑定，`default_secrets`（202 / dry-run 应答）列出被绑定的变量名，Task 详情的 `secret_env`
   以 `source: "platform"` 标记且只回显引用名；显式填写始终优先。
-- `runners[]`：**可为 0、至多 200 条**（D-77、§12.7）；严格串行执行。字段有 `name`（可选，Task 内唯一）、`runner` + `version`（必填，必须命中已注册白名单；`role: deploy/clean` 不可引用——它们由平台自动配对注入）、`execution.profile`、`input`（输入原文，格式按该 Runner 的 `input_format`）、`on_failure`（`continue|abort_task`，不能弱化 Runner 声明）、`timeout_seconds`、`env`（runner 级环境变量，issue #246：只对本行生效，优先于 task `env`、低于平台 `AG_*` 强制注入；键不得用 `AG_` 前缀，提交期校验）。**没有** `args`、**没有** `retry`、**没有** `cleanup.policy`（D-66/D-69/D-70）。`name` 缺省（D-78）由平台按解析出的注册表 Runner 名派生执行行名（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）；显式给名时的唯一性 / 保留名约束不变。
+- `runners[]`：**可为 0、至多 200 条**（D-77、§12.7）；严格串行执行。字段有 `name`（可选，Task 内唯一）、`runner` + `version`（必填，必须命中已注册白名单；`role: deploy/clean` 不可引用——它们由平台自动配对注入）、`execution.profile`、`input`（输入原文，格式按该 Runner 的 `input_format`）、`on_failure`（`continue|abort_task`，不能弱化 Runner 声明）、`timeout_seconds`、`env`（runner 级环境变量，issue #246：只对本行生效，优先于 task `env`、低于平台 `AG_*` 强制注入；键不得用 `AG_` 前缀，提交期校验）、`resources`（可选的行级资源提高，issue #285：支持 `cpu` / `memory` / `shm`，给出的数量须 >0 且只允许高于 `runner.yaml` 默认值、不允许降低；未给字段沿用默认；Runner 未声明 `shm` 时 K8s 默认 `64Mi` 为隐式下界；`shm` 不得超过合并后的 `memory`；暂不支持非零 `gpu` 覆盖，`gpu:{count:0}` 视为未覆盖）。**没有** `args`、**没有** `retry`、**没有** `cleanup.policy`（D-66/D-69/D-70）。`name` 缺省（D-78）由平台按解析出的注册表 Runner 名派生执行行名（重名追加 `-2`、`-3`…序号，避开用户显式名与 `precheck` 等注入行保留名）；显式给名时的唯一性 / 保留名约束不变。
 
 **平台校验**（全部 400 `VALIDATION_ERROR`，错误带行号 + 字段名）：
 
@@ -282,6 +282,7 @@ task:
 3. **jsonl 输入结构校验**（D-67）：逐行 `JSON.parse`、校验"是对象"、按 `runner.yaml.parameters` 校验**字段类型**与 **`required: true` 存在性**；枚举/范围/跨字段约束仍归 Runner；`yaml` / `text` 输入只做语法校验；
 4. exports/consumes 闭合：每个 runner 声明的 `consumes` key 必须有上游导出、静态值或 secret 来源；任何两个 runner 的 `exports` 不允许同名 key（§5.12）；
 5. `on_failure` 不得弱化 Runner 声明（§7.3）；必填 env 检查（§12.4）。
+6. 行级 `resources` 覆盖（issue #285）：按 K8s quantity 比较，`cpu` / `memory` / `shm` 须 >0 且只可高于 Runner 默认值（未声明 `shm` 时下界为 K8s 默认 `64Mi`；降低 → 400，issue `UNSUPPORTED`）、非法或非正 quantity → 400（`INPUT_SYNTAX`）、`shm > memory` → 400、非零 `gpu` 覆盖 → 400 `UNSUPPORTED`（`gpu:{count:0}` 视为未覆盖）；合并结果冻结进 `resolved.runners[].resources` 供 Job 渲染。
 
 ### 4.2 响应（202 Accepted）
 

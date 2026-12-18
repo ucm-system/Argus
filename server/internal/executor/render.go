@@ -589,6 +589,9 @@ func buildResources(req domain.ResourceRequest) (corev1.ResourceRequirements, er
 		if err != nil {
 			return corev1.ResourceRequirements{}, fmt.Errorf("%w: cpu %q: %v", ErrSpecInvalid, req.CPU, err)
 		}
+		if q.Sign() <= 0 {
+			return corev1.ResourceRequirements{}, fmt.Errorf("%w: cpu %q must be > 0", ErrSpecInvalid, req.CPU)
+		}
 		requests[corev1.ResourceCPU] = q
 		limits[corev1.ResourceCPU] = q
 	}
@@ -596,6 +599,9 @@ func buildResources(req domain.ResourceRequest) (corev1.ResourceRequirements, er
 		q, err := resource.ParseQuantity(req.Memory)
 		if err != nil {
 			return corev1.ResourceRequirements{}, fmt.Errorf("%w: memory %q: %v", ErrSpecInvalid, req.Memory, err)
+		}
+		if q.Sign() <= 0 {
+			return corev1.ResourceRequirements{}, fmt.Errorf("%w: memory %q must be > 0", ErrSpecInvalid, req.Memory)
 		}
 		requests[corev1.ResourceMemory] = q
 		limits[corev1.ResourceMemory] = q
@@ -685,6 +691,9 @@ func buildMounts(spec ports.JobSpec, inputSub, outputSub, tmpOverride string) ([
 		q, err := resource.ParseQuantity(spec.Resources.Shm)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: shm %q: %v", ErrSpecInvalid, spec.Resources.Shm, err)
+		}
+		if q.Sign() <= 0 {
+			return nil, nil, fmt.Errorf("%w: shm %q must be > 0", ErrSpecInvalid, spec.Resources.Shm)
 		}
 		volumes = append(volumes, corev1.Volume{
 			Name: "shm",
