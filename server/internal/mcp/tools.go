@@ -83,7 +83,7 @@ func toolList() []Tool {
 		},
 		{
 			Name:        "argus_list_runners",
-			Description: "列出 Runner 目录（GET /api/v1/runners）。每项含 related_skills：适用该 Runner 名与当前版本的已发布 Skill 摘要（slug / title / kind / summary / published_version，最多 5 条，不含正文）——提交前先看它，再用 argus_get_skill 读正文。parameters 是 jsonl 输入的结构校验 schema（类型 + required）；exports/consumes 是组合期校验依据；orphaned=true 可看到已从目录移除但历史 Task 仍引用的 Runner。",
+			Description: "列出 Runner 目录（GET /api/v1/runners）。每项含 related_skills：适用该 Runner 名的已发布 Skill 摘要（slug / title / kind / summary / published_version，最多 5 条，不含正文；不按版本过滤）——提交前先看它，再用 argus_get_skill 读正文。parameters 是 jsonl 输入的结构校验 schema（类型 + required）；exports/consumes 是组合期校验依据；orphaned=true 可看到已从目录移除但历史 Task 仍引用的 Runner。",
 			InputSchema: schemaObject(map[string]any{
 				"role":     schemaEnum("按角色过滤", "test", "pre_check"),
 				"orphaned": schemaBoolean("是否包含已从目录移除的 Runner", false),

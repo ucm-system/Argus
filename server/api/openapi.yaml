@@ -3159,7 +3159,7 @@ paths:
         + `scripts/` / `references/` / `assets/` 等任意附加文件（UTF-8 文本或二进制；二进制按原始字节保存，
         JSON 里以 `encoding: "base64"` 表示）；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；
         普通 ZIP（store / deflate；不支持加密 / 分卷 / ZIP64）；不再限制文件个数 / 单文件大小 / 文本类型，
-        只保留平台单包技术上限 10 MiB（解压后总字节；请求体上限 11 MiB）。
+        只保留平台单包技术上限 10 MiB（解压后总字节；请求体上限 20 MiB，其余 API 仍 1 MiB）。
 
         `slug` 取自 `SKILL.md` frontmatter 的 `name`（必须合法且等于包内目录名，导入后不可改）；`summary`
         默认取 `description`（超过平台 500 字节时按 UTF-8 边界截断）；`kind` / `owner` 默认取
@@ -3184,7 +3184,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: 标准 Agent Skills ZIP 包（请求体 ≤11 MiB；解压后整包 ≤10 MiB；支持文本与二进制文件）
+                  description: 标准 Agent Skills ZIP 包（请求体 ≤20 MiB；解压后整包 ≤10 MiB；支持文本与二进制文件）
                 title:
                   type: string
                   description: 可选；覆盖默认标题（默认 = slug）
@@ -7219,7 +7219,7 @@ components:
             related_skills:
               type: array
               description: |
-                可发现性增强：适用该 Runner 名 + 当前版本的**已发布** Skill 摘要（最多 5 条；不含正文）。
+                可发现性增强：适用该 Runner 名的**已发布** Skill 摘要（最多 5 条；不含正文；不按版本过滤）。
                 没有匹配时为空数组；Skill 读取失败时降级为空数组，不阻断 Runner 目录。
               items:
                 $ref: '#/components/schemas/RunnerSkillRef'

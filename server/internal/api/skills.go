@@ -1358,6 +1358,7 @@ func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 	// 回填不可变字段，返回完整条目。
 	next.Seq, next.Slug, next.Status = cur.Seq, cur.Slug, cur.Status
 	next.LatestVersion, next.PublishedVersion = cur.LatestVersion, cur.PublishedVersion
+	next.HasUnpublishedCandidate = cur.HasUnpublishedCandidate
 	next.PublishedBy, next.PublishedAt = cur.PublishedBy, cur.PublishedAt
 	next.DeprecatedBy, next.DeprecatedAt, next.DeprecatedNote = cur.DeprecatedBy, cur.DeprecatedAt, cur.DeprecatedNote
 	next.CreatedBy, next.CreatedAt = cur.CreatedBy, cur.CreatedAt

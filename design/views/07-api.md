@@ -420,9 +420,9 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`input_cardinality`（jsonl 记录数约束：single/multi，缺省 multi）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据）、`related_skills[]`（D-91 发现性提示：适用该 Runner 名与条目版本的**已发布** Skill 摘要，最多 5 条，不含正文） |
+| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`input_cardinality`（jsonl 记录数约束：single/multi，缺省 multi）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据）、`related_skills[]`（D-91 发现性提示：适用该 Runner 名的**已发布** Skill 摘要，最多 5 条，不含正文；不按版本过滤，D-101） |
 | `GET` | `/runners/{name}` | 该 name 的最新版本（带 `latest` / `retired` 与 `related_skills[]`） |
-| `GET` | `/runners/{name}/versions/{version}` | 指定版本（含 parameters/env 声明与按该版本过滤的 `related_skills[]`；退役版本仍可按 `name@version` 精确读取） |
+| `GET` | `/runners/{name}/versions/{version}` | 指定版本（含 parameters/env 声明与适用该 Runner 名的 `related_skills[]`；退役版本仍可按 `name@version` 精确读取） |
 | `GET` | `/profiles` | Execution Profile + 挂载能力 |
 | `GET` | `/clusters` | 集群概要（不返回凭据） |
 | `GET` | `/secrets` | Secret 名称与说明（operator） |
@@ -618,7 +618,7 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 是 Agent / 提交页的只读入口（只回已发布版本；未发布过 / 归档 → 404）；管理面仍可用
 `/deploy-yamls/{entry_id}/versions/{version}` 预览任意版本。存量条目在迁移 `0015` 里回填
 `published_version = latest_version`。`updated_by` / `updated_at` 是最后操作人 / 时间，`published_by` /
-`published_at` 是最近发布人 / 时间。
+`published_at` 是最近发布人 / 时间。`DeployYamlEntry` 响应带 `has_unpublished_candidate`（最新版本未锁定才为 true；回滚发布后不能用 latest > published 推断）。
 
 **草稿可编辑 / 可丢弃（D-99，与 Skill 库 D-97 对齐）**：`DeployYamlVersion` 增加 `locked` 字段。
 `publish` 把目标版本永久置 `locked = true`，回滚发布不会解锁曾经发布的版本；只有最新版本
@@ -639,7 +639,7 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/deploy-yamls` | 条目列表（未归档，按序号升序；每条带 `latest_version` / `version_count` 与 `published_version` / `published_by` / `published_at`、`updated_by` / `updated_at`） |
+| `GET` | `/deploy-yamls` | 条目列表（未归档，按序号升序；每条带 `latest_version` / `version_count` / `has_unpublished_candidate` 与 `published_version` / `published_by` / `published_at`、`updated_by` / `updated_at`） |
 | `GET` | `/deploy-yamls/{entry_id}` | 条目 + 全部版本元数据（不含 yaml 正文，带 `sha256` / `size_bytes`） |
 | `GET` | `/deploy-yamls/{entry_id}/published` | **已发布版本**的 yaml 全文（Agent / 提交页默认入口；未发布 / 归档 → 404） |
 | `GET` | `/deploy-yamls/{entry_id}/versions/{version}` | 单版本全文（管理面预览任意版本，可含草稿；含 `yaml`，可直接当 `deploy.input` 用） |
@@ -689,7 +689,7 @@ Harbor 未配置（`AG_HARBOR_URL` 为空）时两个端点都直接回 `availab
 Skill 是**建议性、可版本化**的操作知识。D-93 起按 [Agent Skills 规范](https://agentskills.io/specification)
 组织为**多文件包快照**：一条 Skill 版本 = 根文件 **`SKILL.md`**（YAML frontmatter 的 `name` 必填且
 必须等于 `slug`、`description` 必填 1–1024 字符；可选 `license` / `compatibility`（≤500 字符）/
-`metadata`（字符串到字符串）/ `allowed-tools`；后接 Markdown 正文）+ 可选的**附加文件**
+  `metadata`（字符串到字符串）/ `allowed-tools`；后接 Markdown 正文）+ 可选的**附加文件**
 （`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/图片等；文本或二进制；D-101 起不再限制
 文件个数 / 单文件大小，仅保留平台单包技术上限 10 MiB）。另有平台元数据（`slug` / 标题 / 摘要 /
 `kind` ∈ `runner`·`deploy`·`test-design`·`troubleshooting` / `owner` / 适用 `runners[]` / `tags[]`；
@@ -713,11 +713,11 @@ argus_kind），已有 frontmatter 则严格校验。`files[]` 是附加文件�
 更新 `skills.updated_by` / `updated_at`；写审计 `skill_version_updated`。`publish` 把目标版本永久冻结
 （回滚发布旧版本也不会解锁曾经发布的版本）；已发布过 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`），
 非最新 → 409 `CONFLICT`（`detail.reason = NOT_LATEST`）；不存在 → 404。`SkillVersion` DTO 增加
-`locked` 字段（管理面与已发布面都返回）。Web Skill 抽屉在可编辑版本上显示「编辑草稿版本」，
+`locked` 字段（管理面与已发布面都返回）；`Skill` 元数据 DTO 带 `has_unpublished_candidate`（按最新版本是否未锁定计算，D-101；回滚发布后不能用 latest > published 推断）。Web Skill 抽屉在可编辑版本上显示「编辑草稿版本」，
 打开与追加版本相同的 SKILL.md / 附加文件 / 关联对象 / 变更说明编辑器；发布后入口消失。
 
 生命周期 **draft → published → deprecated**：新建为 `draft`；追加版本不会自动上线
-（`published_version` 不变，`latest_version > published_version` 表示有未发布候选）；
+（`published_version` 不变；是否有未发布候选看 `has_unpublished_candidate`：最新版本锁定为 false，未锁定为 true；回滚发布后不能再用 `latest_version > published_version` 推断）；
 `publish {version}` 把 `published_version` 钉到某个已存在版本（可发布旧版本 / 重新启用
 deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本。写操作与 `audit_log`
 同事务提交（`object_type = skill`，action：`skill_created` / `skill_updated` /
@@ -759,13 +759,13 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 {`REQUIRED`, `TOO_LONG`, `INPUT_TOO_LARGE`, `INPUT_SYNTAX`, `ENUM`, `UNSUPPORTED`}。
 `content` ≤200 KiB；`files` 路径为安全相对路径（不含 `SKILL.md`、`..`、绝对路径），文本为 UTF-8
 （NUL 拒绝），二进制用 `encoding=base64`；D-101 起不限制文件个数 / 单文件大小，只保留单包技术上限
-10 MiB（携带 files 的 Skill JSON 写请求上限 11 MiB → 413；普通管理 JSON 仍 1 MiB）。
+10 MiB（携带 files 的 Skill JSON 写请求上限 20 MiB → 413；普通管理 JSON 仍 1 MiB）。
 `refs[].kind` ∈ `deploy_yaml` / `issue` / `profile` / `dataset` / `url`（D-101 移除 `runner`），平台不校验被引用
 对象是否存在。查询参数非法 → 400 `VALIDATION_ERROR`（`detail.field` 标明参数名）。
 
 **可发现性增强（D-91）**：`GET /meta` 的 `features.skill_library=true` 与 `agent_caps.skills`
 （只读面入口 + MCP / CLI 名称）；Runner 目录与详情响应带 `related_skills[]`（按 Runner 名 +
-版本范围过滤后的已发布 Skill 摘要，最多 5 条、不含正文；读库失败降级为空数组，不阻断目录）；
+适用该 Runner 名的已发布 Skill 摘要（不按版本过滤，D-101），最多 5 条、不含正文；读库失败降级为空数组，不阻断目录）；
 `POST /tasks` 校验失败（400 `VALIDATION_ERROR`）的 `detail.related_skills[]` 给出从 Manifest
 引用的 Runner 推导出的同样摘要——只是发现性提示，不改变错误码 / `retryable` / `issues`，
 也不让 Skill 参与校验判定。MCP `initialize` 的 `instructions` 明确提示先看 Runner 的
@@ -800,7 +800,7 @@ base64 保存原始字节；保存时仍由服务端再权威校验一遍。新�
 `tags`（逗号或空格分隔）/ `note` 覆盖自动推导；`slug` 永远取 frontmatter `name`。成功 201 返回与
 `POST /skills` 同形的 `Skill`（草稿 v1，写审计 `skill_created` 且 `source=zip_import`）；不自动发布。
 ZIP 解析 / 大小 / 结构错误统一 400 `VALIDATION_ERROR` + `detail.issues[].path = "file"`；
-frontmatter / 元数据 / 文件字段错误同创建接口；请求体总上限 11 MiB（→ 413）。
+frontmatter / 元数据 / 文件字段错误同创建接口；请求体总上限 20 MiB（→ 413）。
 
 ---
 
@@ -881,7 +881,7 @@ data: {"seq":43,"type":"runner_finished","task_id":"t-20261110-0001","attempt_no
 | 单 Task runner 数 | 200（`TASK_TOO_LARGE`） |
 | 单 Task attempt 数 | 默认 3（`POST /tasks/{id}/retry` 超限 409 `ATTEMPT_EXHAUSTED`，§12.7） |
 | 全局并发 runner 数 | 20（排队不拒绝，返回 `waiting_reason`） |
-| 请求体 | 1 MiB（应用入口统一强制，413 + JSON `VALIDATION_ERROR`；生产 ingress 的 `proxy-body-size` 关闭转发超限，避免 nginx HTML 413，见 values-production.example.yaml） |
+| 请求体 | 默认 1 MiB；Skill 包写请求（`POST /skills`、`POST /skills/import`、`POST /skills/{id}/versions`、`PUT /skills/{id}/versions/{v}`）20 MiB（应用入口按路径强制，413 + JSON `VALIDATION_ERROR`；生产 ingress 的 `proxy-body-size` 关闭转发超限，避免 nginx HTML 413，见 values-production.example.yaml） |
 
 ---
 

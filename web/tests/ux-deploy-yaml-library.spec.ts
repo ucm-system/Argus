@@ -320,7 +320,19 @@ test('⑨ D-92 回归：提交页深链只读取已发布 YAML，手改版本参
     })
     return created.id
   })
-  await page.goto(`/submit?deploy_yaml_entry=${encodeURIComponent(draftId)}&deploy_yaml_version=1`)
+  // 必须走 SPA 内导航：整页刷新会重置内存 mock，草稿不存在就测不到「存在的草稿不能预填」。
+  const draftExists = await page.evaluate(async (id) => {
+    const mod = (await import('/src/api/mock.ts')) as {
+      mockApi: { listDeployYamls: () => Promise<Array<{ id: string }>> }
+    }
+    return (await mod.mockApi.listDeployYamls()).some((entry) => entry.id === id)
+  }, draftId)
+  expect(draftExists).toBe(true)
+  await page.evaluate((id) => {
+    window.history.pushState({}, '', `/submit?deploy_yaml_entry=${encodeURIComponent(id)}&deploy_yaml_version=1`)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }, draftId)
+  await expect(page).toHaveURL(/\/submit\?deploy_yaml_entry=/)
   await expect(page.getByText('部署 YAML 预填失败')).toBeVisible({ timeout: 20_000 })
   await expect(page.getByLabel('部署描述 YAML')).not.toContainText('port: 9999')
 })

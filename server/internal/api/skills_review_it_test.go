@@ -248,3 +248,34 @@ func TestLibraries_RollbackClearsHasUnpublishedCandidate(t *testing.T) {
 		t.Fatalf("Skill 回滚到 v1 后 v2 已锁定，不应报告未发布候选: %v", sk)
 	}
 }
+
+func TestLibraries_PATCHPreservesHasUnpublishedCandidate(t *testing.T) {
+	e := newAdminTestEnv(t)
+	model := uniqueAdminName("patch-flag")
+	created := requireStatus(t, e.do(http.MethodPost, "/api/v1/deploy-yamls", deployYamlCreateBody(model, deployYamlV1, "v1"), "ops"), http.StatusCreated)
+	yid := created["id"].(string)
+	patchBody, _ := json.Marshal(map[string]any{"model": model + "-patched"})
+	patched := requireStatus(t, e.do(http.MethodPatch, "/api/v1/deploy-yamls/"+yid, string(patchBody), "ops"), http.StatusOK)
+	if patched["has_unpublished_candidate"] != true {
+		t.Fatalf("YAML PATCH（草稿 v1 未锁定）应保留 has_unpublished_candidate=true: %v", patched)
+	}
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/deploy-yamls/"+yid+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	patched = requireStatus(t, e.do(http.MethodPatch, "/api/v1/deploy-yamls/"+yid, string(patchBody), "ops"), http.StatusOK)
+	if patched["has_unpublished_candidate"] != false {
+		t.Fatalf("YAML PATCH（v1 已发布锁定）应返回 has_unpublished_candidate=false: %v", patched)
+	}
+
+	slug := uniqueSkillSlug("patch-flag")
+	skCreated := requireStatus(t, e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, nil), "ops"), http.StatusCreated)
+	sid := skCreated["id"].(string)
+	skillPatch := `{"title":"patch flag title"}`
+	skPatched := requireStatus(t, e.do(http.MethodPatch, "/api/v1/skills/"+sid, skillPatch, "ops"), http.StatusOK)
+	if skPatched["has_unpublished_candidate"] != true {
+		t.Fatalf("Skill PATCH（草稿 v1 未锁定）应保留 has_unpublished_candidate=true: %v", skPatched)
+	}
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+sid+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	skPatched = requireStatus(t, e.do(http.MethodPatch, "/api/v1/skills/"+sid, skillPatch, "ops"), http.StatusOK)
+	if skPatched["has_unpublished_candidate"] != false {
+		t.Fatalf("Skill PATCH（v1 已发布锁定）应返回 has_unpublished_candidate=false: %v", skPatched)
+	}
+}

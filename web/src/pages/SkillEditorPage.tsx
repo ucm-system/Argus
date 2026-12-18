@@ -70,7 +70,7 @@ function draftFromVersion(version: {
 }
 
 function filesSignature(draft: VersionDraft): string {
-  return JSON.stringify(draft.files.map((f) => ({ path: f.path.trim(), content: f.content })))
+  return JSON.stringify(draft.files.map((f) => ({ path: f.path.trim(), content: f.content, encoding: f.encoding ?? 'utf-8' })))
 }
 
 export function SkillEditorPage() {

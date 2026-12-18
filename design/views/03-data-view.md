@@ -182,7 +182,7 @@ erDiagram
 | 列 | 类型 | 空 | 写时机 | 语义 / 规则 |
 |---|---|---|---|---|
 | `skills.id` | text | 否 | 创建 | `sk_<unixNano>_<12hex>`（不透明；端点路径参数） |
-| `skills.seq` | int | 否 | 创建 | 稳定序号：`MAX(seq)+1`（事务级 advisory lock 串行化），不重排、不复用；UNIQUE |
+| `skills.seq` | int | 否 | 创建 | 稳定序号：`nextval('skills_seq_seq')`（迁移 `0020` 数据库序列；删除唯一未发布草稿 Skill 也不复用），不重排、不复用；UNIQUE |
 | `skills.slug` | text | 否 | 创建 | 稳定检索键 + Agent Skills 包目录名；规范 name 约束 `^[a-z0-9]+(-[a-z0-9]+)*$` 且 ≤64 字符（无首尾连字符 / 连续连字符），全局 UNIQUE；创建后**不可改**（Agent 按它取已发布正文，SKILL.md frontmatter 的 name 必须等于它） |
 | `title` / `summary` / `owner` | text | 否 | 创建 / PATCH | 标题 ≤200 字节；摘要 ≤500 字节（可含换行）；责任人自由文本 ≤200 字节；不做字典 |
 | `skills.kind` | text | 否 | 创建 / PATCH | `runner` / `deploy` / `test-design` / `troubleshooting` |
@@ -205,6 +205,8 @@ erDiagram
 | `skill_version_files.skill_id` + `version` + `path` | text + int + text | 否 | 追加 | `PRIMARY KEY (skill_id, version, path)`；附加文件相对路径（`scripts/`、`references/`、`assets/` …，文本或二进制）；不能是 `SKILL.md`、不能含 `..` / 绝对路径（应用层校验）；发布过的版本随版本永久不可变，草稿版本原地修改时整组替换（D-97） |
 | `skill_version_files.content` / `sha256` | bytea + text | 否 | 追加 | 任意文件的原始字节（D-101 从 text 迁为 bytea；文本按 UTF-8 保存，二进制按原始字节保存；不再限制文件个数 / 单文件大小，仅单包技术上限 10 MiB；平台只存不执行）与 SHA-256 hex；JSON 接口对二进制用 `encoding=base64` 表示 |
 
+> **API 派生字段 `has_unpublished_candidate`**（Skill / DeployYamlEntry，不落库）：最新版本 `locked=false` 时为 true；回滚发布后即使 `latest_version > published_version`，已锁定的最新版本也不代表有未发布候选。
+>
 > **`related_skills` 不落库**（D-91 可发现性增强）：Runner 目录/详情的 `related_skills[]` 与
 > `POST /tasks` 校验失败 `detail.related_skills[]` 都是查询期从已发布 Skill 元数据（`runners` +
 > `published_version`）派生的只读摘要（最多 5 条、不含正文；D-101 起不再有版本范围过滤）；

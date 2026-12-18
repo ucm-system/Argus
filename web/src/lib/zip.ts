@@ -122,10 +122,20 @@ async function inflateRaw(data: Uint8Array, maxBytes: number): Promise<Uint8Arra
     throw new Error('当前浏览器不支持解压该 ZIP（缺少 DecompressionStream）')
   }
   const copy = new Uint8Array(data)
+  // 不能把整个压缩成员一次 enqueue 给 DecompressionStream：Chrome 会先把该输入块完整 inflate
+  // 才让 read() 返回，从而在超限检查 / cancel 之前就物化整个炸弹。按 16 KiB 分块拉取输入，
+  // 配合输出累计上限，才能在约 10 MiB 处真正停止解压、不再继续消费剩余输入。
+  const INPUT_CHUNK_BYTES = 16 * 1024
+  let inputOffset = 0
   const stream = new ReadableStream<BufferSource>({
-    start(controller) {
-      controller.enqueue(copy)
-      controller.close()
+    pull(controller) {
+      if (inputOffset >= copy.length) {
+        controller.close()
+        return
+      }
+      const end = Math.min(inputOffset + INPUT_CHUNK_BYTES, copy.length)
+      controller.enqueue(copy.subarray(inputOffset, end))
+      inputOffset = end
     },
   }).pipeThrough(new DecompressionStream('deflate-raw'))
   const reader = stream.getReader()

@@ -268,7 +268,7 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 | `argus_cancel_task` | `POST /tasks/{task_id}/cancel` | 202/200 后回读确认；取消先执行 service-clean 再落 `canceled` |
 | `argus_retry_task` | `POST /tasks/{task_id}/retry` | **整 Task 新 attempt 全量重跑含 fresh deploy**（§7.8）；`ATTEMPT_EXHAUSTED` 以 `isError=true` 返回 |
 | `argus_clean_task` | `POST /tasks/{task_id}/clean`（`?attempt=`） | 泄漏重放（§9.3）；幂等 |
-| `argus_list_runners` | `GET /runners` | `role` / `orphaned`；每项带 `related_skills[]`（适用该 Runner 名 + 当前版本的已发布 Skill 摘要，最多 5 条、不含正文；D-91） |
+| `argus_list_runners` | `GET /runners` | `role` / `orphaned`；每项带 `related_skills[]`（适用该 Runner 名的已发布 Skill 摘要，不按版本过滤，最多 5 条、不含正文；D-91 / D-101） |
 | `argus_get_report` | `GET /tasks/{task_id}/report[.md]` | `format=json\|markdown` |
 | `argus_get_logs` | `GET /tasks/{id}/attempts/{n}/runners/{seq}/logs` | 返回 `text` + `next_offset` |
 | `argus_list_artifacts` | `GET /tasks/{id}/artifacts` 或 `GET /tasks/{id}/attempts/{n}/runners/{seq}/artifacts` | Task 级 / runner 级二选一 |

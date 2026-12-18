@@ -224,6 +224,10 @@ test('② 新建草稿 → 发布 → 编辑 → 追加版本（不自动上线�
   await expect(drawer.getByTestId('skill-version-view')).not.toContainText('第二版正文')
   await expect(drawer.getByTestId('skill-publish')).toBeVisible()
 
+  // 切回被 published_version 指向的 v2 再废弃：旧实现把 published_version===version 当已发布，
+  // 会错误地隐藏「发布此版本」；必须在选中 v2 时验证 deprecated 仍可重新发布。
+  await drawer.getByTestId('skill-version-picker').selectOption('2')
+  await expect(drawer.getByTestId('skill-published-mark')).toBeVisible()
   // 废弃（带说明）。
   await drawer.getByTestId('skill-deprecate').click()
   await page.getByTestId('skill-deprecate-note').fill('由新版指南替代')
@@ -233,12 +237,12 @@ test('② 新建草稿 → 发布 → 编辑 → 追加版本（不自动上线�
   await expect(drawer).toContainText('由新版指南替代')
   await expect(row).toContainText('已废弃')
 
-  // 已废弃 Skill 仍可重新发布恢复：当前选中 v1，发布按钮必须可见，发布后恢复 published。
+  // 已废弃 Skill 仍可重新发布恢复：当前选中正是 published_version 指向的 v2，发布按钮必须可见。
   await expect(drawer.getByTestId('skill-publish')).toBeVisible()
   await drawer.getByTestId('skill-publish').click()
   await page.getByTestId('skill-publish-confirm').click()
   await expect(page.getByTestId('skill-publish-confirm')).toHaveCount(0)
-  await expect(drawer).toContainText('已发布 v1')
+  await expect(drawer).toContainText('已发布 v2')
   await expect(drawer.getByTestId('skill-published-mark')).toBeVisible()
   await expect(row).not.toContainText('已废弃')
 })
@@ -654,4 +658,55 @@ test('⑩ ZIP 炸弹：头部声明大小撒谎时流式解压仍在 10 MiB 处�
 
   await page.getByTestId('skill-editor-zip-input').setInputFiles({ name: 'huge.zip', mimeType: 'application/zip', buffer: oversized })
   await expect(page.getByTestId('skill-editor-upload-error')).toContainText('11 MiB')
+})
+
+test('⑪ ZIP 流式解压：压缩输入按 ≤16 KiB 分块喂给 DecompressionStream，超限后不再消费剩余输入', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/skills')
+  await expect(page.getByTestId('skill-row').first()).toBeVisible({ timeout: 20_000 })
+  const md = ['---', 'name: stream-probe', 'description: "流式解压探针"', '---', '', '# probe', ''].join('\n')
+  const bomb = makeDeflatedZip([
+    { path: 'SKILL.md', content: md },
+    { path: 'assets/huge.bin', content: 'A'.repeat(64 * 1024 * 1024), declaredSize: 1000 },
+  ])
+  const probe = await page.evaluate(async (b64) => {
+    const binary = atob(b64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    const Native = window.DecompressionStream
+    const inputChunks: number[] = []
+    class SpyDS {
+      readable: ReadableStream<Uint8Array>
+      writable: WritableStream<Uint8Array>
+      constructor(format: string) {
+        const native = new Native(format as ConstructorParameters<typeof DecompressionStream>[0]) as unknown as {
+          readable: ReadableStream<Uint8Array>
+          writable: WritableStream<Uint8Array>
+        }
+        const counter = new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            inputChunks.push(chunk.byteLength)
+            controller.enqueue(chunk)
+          },
+        })
+        void counter.readable.pipeTo(native.writable).catch(() => {})
+        this.readable = native.readable
+        this.writable = counter.writable
+      }
+    }
+    const w = window as unknown as { DecompressionStream: unknown }
+    w.DecompressionStream = SpyDS
+    const mod = (await import('/src/lib/zip.ts')) as { unzipBytes: (b: ArrayBuffer) => Promise<unknown> }
+    let error = ''
+    try {
+      await mod.unzipBytes(bytes.buffer)
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e)
+    }
+    w.DecompressionStream = Native
+    return { error, inputChunks }
+  }, bomb.toString('base64'))
+  expect(probe.error).toContain('10 MiB')
+  expect(probe.inputChunks.length).toBeGreaterThan(0)
+  expect(Math.max(...probe.inputChunks)).toBeLessThanOrEqual(16 * 1024)
 })

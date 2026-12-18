@@ -446,6 +446,7 @@ func (s *Server) handleUpdateDeployYaml(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	next.Seq, next.LatestVersion = cur.Seq, cur.LatestVersion
+	next.HasUnpublishedCandidate = cur.HasUnpublishedCandidate
 	next.PublishedVersion, next.PublishedBy, next.PublishedAt = cur.PublishedVersion, cur.PublishedBy, cur.PublishedAt
 	next.CreatedBy, next.CreatedAt = cur.CreatedBy, cur.CreatedAt
 	s.logger.Info("deploy yaml entry updated", "id", id, "model", next.Model)
