@@ -204,6 +204,8 @@ const onFrame = (e: Envelope) => {
 
 **边界（避免过度抽象）**：工作台不是配置驱动的低代码表单生成器——字段渲染仍是页面的 React 组件；后端也不合并表 / API（各库的约束、索引、检索与生命周期不同）。新增一个库 = 一份 adapter + 少量字段组件 + 自己的后端资源；列表 / 抽屉 / 版本 / 发布流程不再复制。
 
+**扩展插槽（D-95）**：`renderVersion(version, item, { versions, selectVersion, isPublished })` 允许库在版本内容区渲染自己的多页签 / 版本历史 / 文件浏览；`renderDrawerActions({ item, version, versionData, isPublished, blocked })` 允许库在工作台操作条追加只读交付按钮（Skill 用它们实现 预览 / 文件 / 版本历史 + 下载 ZIP + 复制安装 Prompt；这些领域 UI 仍留在 Skill 页面，工作台只提供版本列表与切换回调）。
+
 ### 4 关键交互实现
 
 #### 4.1 提交页

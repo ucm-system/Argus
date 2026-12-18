@@ -66,7 +66,7 @@ curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>/versions/1" -H "Authorizat
 
 ## Skill library
 
-Skill 库沉淀可版本化的操作知识，按 **Agent Skills 规范**（https://agentskills.io/specification）打包：每个版本是根文件 `SKILL.md`（YAML frontmatter：name 必填且等于 slug、description 必填 ≤1024 字符；后接 Markdown 正文）+ 可选附加文本文件（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/数据；≤50 个、单文件 ≤200 KiB、整包 ≤512 KiB）。**不是运行时配置，也不替代 runner.yaml / 提交校验**；平台不执行包内脚本。Agent 按 progressive disclosure 读取：元数据 → `SKILL.md` + `files` 清单 → 按需 `files?path=` 取单个文件。Agent 只读面只返回 `status=published` 的 `published_version`——草稿、已废弃与未发布的新版本不可见：
+Skill 库沉淀可版本化的操作知识，按 **Agent Skills 规范**（https://agentskills.io/specification）打包：每个版本是根文件 `SKILL.md`（YAML frontmatter：name 必填且等于 slug、description 必填 ≤1024 字符；后接 Markdown 正文）+ 可选附加文本文件（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/数据；≤50 个、单文件 ≤200 KiB、整包 ≤512 KiB）。**不是运行时配置，也不替代 runner.yaml / 提交校验**；平台不执行包内脚本。Agent 按 progressive disclosure 读取：元数据 → `SKILL.md` + `files` 清单 → 按需 `files?path=` 取单个文件；也可直接下载完整 ZIP 包安装到 skills 目录（Web 抽屉支持预览 / 文件预览 / 版本历史 / 下载 ZIP / 一键复制安装 Prompt）。Agent 只读面只返回 `status=published` 的 `published_version`——草稿、已废弃与未发布的新版本不可见：
 
 ```bash
 # 按 Runner / 版本 / 类型 / 标签检索已发布的 Skill（只回元数据）
@@ -75,6 +75,10 @@ curl -sS "$AG_BASE_URL/api/v1/skills/published?runner=genet-deploy&runner_versio
 curl -sS "$AG_BASE_URL/api/v1/skills/published/genet-deploy" -H "Authorization: Bearer $AG_TOKEN"
 # 按需读取已发布版本里的一个附加文件（清单里 version.files[].path）
 curl -sS "$AG_BASE_URL/api/v1/skills/published/genet-deploy/files?path=scripts/check-placeholders.sh" -H "Authorization: Bearer $AG_TOKEN"
+# 下载完整 Skill 包（根 SKILL.md + scripts / references / assets 按相对路径平铺；响应头 X-Package-Sha256 / X-Skill-Version 可校验）
+curl -fsSL -H "Authorization: Bearer $AG_TOKEN" "$AG_BASE_URL/api/v1/skills/published/genet-deploy/package.zip" -o /tmp/genet-deploy-v1.zip
+# 安装到你的 skills 根目录（目录名 = slug；运行 scripts/ 前先审阅内容）
+mkdir -p "$SKILLS_ROOT/genet-deploy" && unzip -o /tmp/genet-deploy-v1.zip -d "$SKILLS_ROOT/genet-deploy"
 ```
 
 CLI：`argus skills --runner <name> [--runner-version x.y.z] [--kind deploy|test-design|…]` 列出已发布指南；`argus skill <slug>` 把 SKILL.md 全文写到 stdout，来源 / 版本 / owner / sha256 / 附加文件清单标注在 stderr；`argus skill <slug> --file scripts/check-placeholders.sh` 只输出该附加文件；`--json` 输出完整信封。MCP：`argus_list_skills`、`argus_get_skill`、`argus_get_skill_file`（`initialize.instructions` 也会提示先查 Runner 的 `related_skills`）。`runner_version` 需同时提供 `runner`，按 Skill 的 `runner_version_range` 过滤（空 = 任意版本）。`POST /api/v1/tasks` 校验失败（400 `VALIDATION_ERROR`）的 `detail.related_skills[]` 会附带从 Manifest 引用的 Runner 推导出的已发布 Skill 摘要——只是提示，不改变校验判定。`GET /api/v1/skills*` 是管理面（含草稿/全部状态），Agent 不要用；管理端写操作需 `operator+`，版本追加式不可变，发布用 `POST /skills/{id}/publish {version}`，废弃用 `POST /skills/{id}/deprecate`。只写 Markdown 正文（没有 frontmatter）时服务端会按 slug / 摘要自动补齐规范 frontmatter；已有 frontmatter 不合法（name≠slug、description 缺失等）会 400 `content.name` / `content.description`。

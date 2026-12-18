@@ -260,6 +260,8 @@ export interface Api {
   getSkillVersion(skillId: string, version: number): Promise<SkillVersion>
   /** `GET /skills/{skill_id}/versions/{version}/files?path=`：管理面按需读取附加文件全文 */
   getSkillFile(skillId: string, version: number, path: string): Promise<SkillFileContent>
+  /** `GET /skills/{skill_id}/versions/{version}/package.zip`：管理面下载任意版本的完整 Skill 包（含草稿） */
+  getSkillPackageZip(skillId: string, version: number): Promise<Blob>
   /** `POST /skills`：创建 Skill 并写入不可变的 v1（状态 draft） */
   createSkill(body: SkillCreateRequest): Promise<Skill>
   /** `PATCH /skills/{skill_id}`：只改元数据 */
@@ -276,6 +278,8 @@ export interface Api {
   getPublishedSkill(slug: string): Promise<SkillPublishedDetail>
   /** `GET /skills/published/{slug}/files?path=`：Agent 只读面按需读取一个附加文件（scripts/ / references/ / assets/ …） */
   getPublishedSkillFile(slug: string, path: string): Promise<SkillFileContent>
+  /** `GET /skills/published/{slug}/package.zip`：Agent 只读面下载 published_version 的完整 Skill 包 */
+  getPublishedSkillPackageZip(slug: string): Promise<Blob>
 
   /* 管理（P1，仅 admin） */
   listAdminClusters(): Promise<AdminCluster[]>

@@ -3294,6 +3294,55 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/v1/skills/published/{slug}/package.zip:
+    get:
+      operationId: downloadPublishedSkillPackage
+      summary: Agent 只读面：下载已发布 Skill 的完整 ZIP 包（viewer+，D-95）
+      description: |
+        按 Agent Skills 目录结构返回 `application/zip`：根下 `SKILL.md`（含 frontmatter）+
+        `version.files` 里的附加文件按各自相对路径平铺（scripts/ / references/ / assets/ …）。
+        只打包 `published_version`；草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND`。
+        `Content-Disposition` 给出 `<slug>-v<version>.zip`；`X-Skill-Version` 为版本号；
+        `X-Package-Sha256` 是 ZIP 字节的 SHA-256（同版本内容稳定，可用于下载校验）。
+      tags: [skills]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Skill 的稳定 slug
+      responses:
+        '200':
+          description: 完整 Skill 包 ZIP（SKILL.md + 附加文件）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            Content-Disposition:
+              description: 附件文件名，形如 `attachment; filename="genet-deploy-v1.zip"`
+              schema:
+                type: string
+            X-Package-Sha256:
+              description: ZIP 字节的 SHA-256 hex（同版本内容稳定）
+              schema:
+                type: string
+            X-Skill-Version:
+              description: 实际打包的版本号
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/v1/skills/{skill_id}:
     get:
       operationId: getSkill
@@ -3499,6 +3548,59 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillFileContent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/skills/{skill_id}/versions/{version}/package.zip:
+    get:
+      operationId: downloadSkillPackage
+      summary: 管理面下载任意版本的完整 ZIP 包（viewer+，D-95）
+      description: |
+        下载某个版本（可含未发布草稿）的完整 Agent Skills 包（`application/zip`）：
+        根下 `SKILL.md` + 该版本的 `files` 按相对路径平铺（ZIP 内 scripts/ 下文件带可执行位）。
+        `Content-Disposition` 给出 `<slug>-v<version>.zip`；`X-Skill-Version` 为版本号；
+        `X-Package-Sha256` 是 ZIP 字节的 SHA-256（同版本内容稳定）。Skill 或版本不存在 → 404。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: 完整 Skill 包 ZIP（该版本快照）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            Content-Disposition:
+              description: 附件文件名，形如 `attachment; filename="genet-deploy-v1.zip"`
+              schema:
+                type: string
+            X-Package-Sha256:
+              description: ZIP 字节的 SHA-256 hex（同版本内容稳定）
+              schema:
+                type: string
+            X-Skill-Version:
+              description: 实际打包的版本号
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -6626,6 +6728,7 @@ components:
               list: /api/v1/skills/published
               detail: /api/v1/skills/published/{slug}
               file: "/api/v1/skills/published/{slug}/files?path="
+              package: "/api/v1/skills/published/{slug}/package.zip"
               mcp_tools: [argus_list_skills, argus_get_skill, argus_get_skill_file]
               cli: [argus skills, "argus skill <slug>", "argus skill <slug> --file <path>"]
 

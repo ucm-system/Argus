@@ -12,6 +12,7 @@
  */
 import { parse as parseYaml } from 'yaml'
 import { ApiClientError, getCurrentUser } from './client'
+import { makeZipBlob } from '@/lib/zip'
 import type { Api, LogOptions } from './contract'
 import type { UserDirectoryEntry } from './types'
 import type {
@@ -790,6 +791,13 @@ function skillVersionMeta(v: SkillVersion): SkillVersion {
 /** 已发布详情：带 SKILL.md 全文，但不带附加文件正文（progressive disclosure；按需 getPublishedSkillFile）。 */
 function skillVersionPublished(v: SkillVersion): SkillVersion {
   return { ...v, files: (v.files ?? []).map(skillFileMeta) }
+}
+
+function skillPackageEntries(version: SkillVersion): Array<{ path: string; content: string }> {
+  return [
+    { path: 'SKILL.md', content: version.content ?? '' },
+    ...(version.files ?? []).map((f) => ({ path: f.path, content: f.content ?? '' })),
+  ]
 }
 
 function mockValidateSkillContent(content: string, issues: ValidationIssue[]): void {
@@ -5203,6 +5211,33 @@ export const mockApi: Api = {
       size_bytes: file.size_bytes,
       sha256: file.sha256,
     })
+  },
+
+  /** D-95：管理面下载任意版本的完整 Skill 包（SKILL.md + 附加文件按相对路径平铺，mock 用 store 方法 ZIP）。 */
+  async getSkillPackageZip(skillId: string, version: number): Promise<Blob> {
+    await delay(80)
+    const item = state.skills.find((row) => row.skill.id === skillId)
+    if (!item) notFound(`Skill ${skillId}`)
+    const found = item.versions.find((v) => v.version === version)
+    if (!found) notFound(`Skill 版本 ${skillId}@${version}`)
+    return makeZipBlob(skillPackageEntries(found))
+  },
+
+  /** D-95：Agent 只读面下载 published_version 的完整 Skill 包（草稿 / 未发布候选不可见）。 */
+  async getPublishedSkillPackageZip(slug: string): Promise<Blob> {
+    await delay(80)
+    const item = state.skills.find((row) => row.skill.slug === slug)
+    if (!item || item.skill.status !== 'published' || item.skill.published_version == null) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: '已发布的 Skill 不存在',
+        retryable: false,
+        trace_id: `mock-${Math.random().toString(16).slice(2, 10)}`,
+      })
+    }
+    const version = item.versions.find((v) => v.version === item.skill.published_version)
+    if (!version) notFound(`Skill 版本 ${slug}@${item.skill.published_version}`)
+    return makeZipBlob(skillPackageEntries(version))
   },
 
   /**

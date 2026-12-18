@@ -171,7 +171,19 @@ export interface LibraryWorkbenchAdapter<
   drawerTitle: (item: TItem) => string
   drawerDescription: (item: TItem) => string
   renderDrawerMeta: (ctx: LibraryDrawerMetaContext<TItem, TListVersion>) => ReactNode
-  renderVersion: (version: TVersion, item: TItem) => ReactNode
+  renderVersion: (
+    version: TVersion,
+    item: TItem,
+    ctx: { versions: TListVersion[]; selectVersion: (version: number) => void; isPublished: boolean },
+  ) => ReactNode
+  /** 额外的抽屉操作（如 Skill 的下载 ZIP / 复制安装 Prompt）；由 adapter 提供按钮 */ 
+  renderDrawerActions?: (ctx: {
+    item: TItem
+    version: number | null
+    versionData: TVersion | null
+    isPublished: boolean
+    blocked: string | null
+  }) => ReactNode
   renderDrawerFooter?: (ctx: {
     item: TItem
     version: number | null
@@ -876,6 +888,13 @@ function LibraryDrawer<
                 {close.label}
               </Button>
             ) : null}
+            {adapter.renderDrawerActions?.({
+              item,
+              version,
+              versionData: current,
+              isPublished,
+              blocked,
+            })}
           </div>
 
           {versions.length > 0 ? (
@@ -910,7 +929,7 @@ function LibraryDrawer<
 
           {versionError ? <ErrorState error={versionError} compact /> : null}
           {loadingVersion && !current ? <TableSkeleton rows={6} cols={1} /> : null}
-          {current ? adapter.renderVersion(current, item) : null}
+          {current ? adapter.renderVersion(current, item, { versions, selectVersion: setVersion, isPublished }) : null}
         </div>
       ) : null}
     </Drawer>

@@ -1,6 +1,6 @@
 package api
 
-// Skill 库（D-91；07 §5.10）。
+// Skill 库（D-91；D-93 Agent Skills 规范包；07 §5.10）。
 //
 // 语义要点：
 //   - Skill 是**建议性、可版本化**的操作知识（Markdown 正文 + 关联对象引用），不是运行时配置，
@@ -16,9 +16,13 @@ package api
 //   - 写操作与 audit_log 同事务提交；失败也记一条 rejected。
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"regexp"
 	"sort"
@@ -1037,6 +1041,139 @@ func (s *Server) handleGetPublishedSkillFile(w http.ResponseWriter, r *http.Requ
 		SkillID: f.SkillID, Version: f.Version, Path: f.Path, Content: f.Content,
 		SizeBytes: f.SizeBytes, SHA256: f.SHA256,
 	})
+}
+
+// loadSkillVersionPackage 读取一个版本的完整包内容（SKILL.md + 每个附加文件的正文）。
+// 包总量有上限（≤512 KiB），在内存里组装 ZIP 足够；管理面可下载任意版本（含草稿）。
+func (s *Server) loadSkillVersionPackage(ctx context.Context, skillID string, version int) (*store.SkillVersion, error) {
+	v, err := s.st.Skills.GetVersion(ctx, nil, skillID, version)
+	if err != nil {
+		return nil, err
+	}
+	for i := range v.Files {
+		f, ferr := s.st.Skills.GetFile(ctx, nil, skillID, version, v.Files[i].Path)
+		if ferr != nil {
+			return nil, ferr
+		}
+		v.Files[i].Content = f.Content
+	}
+	return v, nil
+}
+
+// buildSkillPackageZip 把版本组装成标准 Agent Skills 目录结构的 ZIP：
+// 根下是 SKILL.md，附加文件按各自相对路径（scripts/…、references/…、assets/…）平铺。
+// 用固定方法 / 权限，无时间戳依赖，相同版本内容产生稳定字节（可用 X-Package-Sha256 校验）。
+func buildSkillPackageZip(v *store.SkillVersion) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name, content string, mode fs.FileMode) error {
+		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		hdr.SetMode(mode)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write([]byte(content))
+		return err
+	}
+	if err := add(domain.SkillMarkdownFileName, v.Content, 0o644); err != nil {
+		_ = zw.Close()
+		return nil, err
+	}
+	for i := range v.Files {
+		mode := fs.FileMode(0o644)
+		if strings.HasPrefix(v.Files[i].Path, "scripts/") {
+			mode = 0o755
+		}
+		if err := add(v.Files[i].Path, v.Files[i].Content, mode); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeSkillPackageZip(w http.ResponseWriter, r *http.Request, slug string, v *store.SkillVersion) {
+	data, err := buildSkillPackageZip(v)
+	if err != nil {
+		fail(w, r, http.StatusInternalServerError, domain.CodeInternalError, "Skill 包生成失败",
+			map[string]any{"reason": err.Error()}, false)
+		return
+	}
+	sum := sha256.Sum256(data)
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-v%d.zip"`, slug, v.Version))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("X-Package-Sha256", fmt.Sprintf("%x", sum))
+	w.Header().Set("X-Skill-Version", strconv.Itoa(v.Version))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// handleGetSkillPackageZip 是 GET /api/v1/skills/{skill_id}/versions/{version}/package.zip（viewer+）：
+// 管理面下载任意版本的完整 Skill 包（SKILL.md + scripts/ / references/ / assets/ …；可含草稿版本）。
+func (s *Server) handleGetSkillPackageZip(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := skillIDFromPath(r)
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 skill_id 非法",
+			map[string]any{"param": "skill_id"}, false)
+		return
+	}
+	version, ok := parseSkillVersionPath(r, "version")
+	if !ok {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 version 必须是 ≥1 的整数",
+			map[string]any{"param": "version"}, false)
+		return
+	}
+	sk, err := s.st.Skills.Get(ctx, nil, id)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	v, err := s.loadSkillVersionPackage(ctx, id, version)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	writeSkillPackageZip(w, r, sk.Slug, v)
+}
+
+// handleGetPublishedSkillPackageZip 是 GET /api/v1/skills/published/{slug}/package.zip（viewer+）：
+// Agent 只读面下载 published_version 的完整包（供「复制安装 Prompt」或工具直接安装）；
+// 草稿 / 已废弃 / 不存在统一 404，未发布的新版本不会被打包。
+func (s *Server) handleGetPublishedSkillPackageZip(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
+	if slug == "" {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "路径里的 slug 非法",
+			map[string]any{"param": "slug"}, false)
+		return
+	}
+	sk, err := s.st.Skills.GetBySlug(ctx, nil, slug)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			fail(w, r, http.StatusNotFound, domain.CodeNotFound, "已发布的 Skill 不存在",
+				map[string]any{"slug": slug}, false)
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	if sk.Status != domain.SkillStatusPublished || sk.PublishedVersion == nil {
+		fail(w, r, http.StatusNotFound, domain.CodeNotFound, "已发布的 Skill 不存在",
+			map[string]any{"slug": slug}, false)
+		return
+	}
+	v, err := s.loadSkillVersionPackage(ctx, sk.ID, *sk.PublishedVersion)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	writeSkillPackageZip(w, r, sk.Slug, v)
 }
 
 // ---- 写（operator+） ------------------------------------------------------

@@ -214,9 +214,11 @@ test('⑤ Agent Skills 规范包：SKILL.md frontmatter + scripts / references �
   const seedDrawer = page.getByTestId('skill-drawer')
   await expect(seedDrawer.getByTestId('skill-frontmatter')).toContainText('name')
   await expect(seedDrawer.getByTestId('skill-frontmatter')).toContainText('genet-deploy')
+  await seedDrawer.getByTestId('skill-tab-files').click()
   await expect(seedDrawer.getByTestId('skill-files')).toContainText('scripts/check-placeholders.sh')
-  await seedDrawer.getByTestId('skill-file-item-0').locator('summary').click()
-  await expect(seedDrawer.getByTestId('skill-file-item-0')).toContainText('grep -nE')
+  await seedDrawer.getByTestId('skill-file-item-1').click()
+  await expect(seedDrawer.getByTestId('skill-file-preview-path')).toContainText('scripts/check-placeholders.sh')
+  await expect(seedDrawer.getByTestId('skill-file-preview')).toContainText('grep -nE')
   await page.keyboard.press('Escape')
 
   // 新建：标准 SKILL.md（带 frontmatter）+ 两个附加文件（脚本 / 引用）。
@@ -244,12 +246,15 @@ test('⑤ Agent Skills 规范包：SKILL.md frontmatter + scripts / references �
   await expect(drawer.getByTestId('skill-frontmatter')).toContainText('pkg-skill-demo')
   await expect(drawer.getByTestId('skill-frontmatter')).toContainText('metadata.author')
   await expect(drawer.getByTestId('skill-version-view')).toContainText('规范包正文')
+  await expect(drawer.getByTestId('skill-copy-prompt')).toBeDisabled()
+  await expect(drawer.getByTestId('skill-download-zip')).toBeEnabled()
+  await drawer.getByTestId('skill-tab-files').click()
   await expect(drawer.getByTestId('skill-files')).toContainText('scripts/check.sh')
   await expect(drawer.getByTestId('skill-files')).toContainText('references/REFERENCE.md')
-  await expect(drawer.getByTestId('skill-file-item-0')).toContainText('references/REFERENCE.md')
-  await expect(drawer.getByTestId('skill-file-item-1')).toContainText('scripts/check.sh')
-  await drawer.getByTestId('skill-file-item-1').locator('summary').click()
-  await expect(drawer.getByTestId('skill-file-item-1')).toContainText('echo ok')
+  await expect(drawer.getByTestId('skill-file-item-1')).toContainText('references/REFERENCE.md')
+  await expect(drawer.getByTestId('skill-file-item-2')).toContainText('scripts/check.sh')
+  await drawer.getByTestId('skill-file-item-2').click()
+  await expect(drawer.getByTestId('skill-file-preview')).toContainText('echo ok')
 
   // 追加版本时会把当前版本的文件（含正文）预填进编辑器，可继续修改后作为新版本保存。
   await drawer.getByTestId('skill-add-version').click()
@@ -258,4 +263,58 @@ test('⑤ Agent Skills 规范包：SKILL.md frontmatter + scripts / references �
   await page.getByTestId('skill-version-save').click()
   await expect(page.getByTestId('skill-version-save')).toHaveCount(0)
   await expect(drawer.getByTestId('skill-version-picker').locator('option')).toHaveCount(2)
+})
+
+test('⑥ Skill 包：预览 / 文件浏览 / 版本历史 / 下载 ZIP / 复制安装 Prompt', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/skills?open=sk_mock_0001')
+  const drawer = page.getByTestId('skill-drawer')
+  await expect(drawer.getByTestId('skill-version-view')).toContainText('genet-deploy 部署指南', { timeout: 20_000 })
+
+  // 预览：frontmatter + 渲染后的 Markdown 正文。
+  await expect(drawer.getByTestId('skill-frontmatter')).toContainText('genet-deploy')
+  await expect(drawer.getByTestId('skill-preview-panel')).toContainText('提交前检查清单')
+
+  // 文件：列出 SKILL.md + 附加文件，点击切换预览。
+  await drawer.getByTestId('skill-tab-files').click()
+  await expect(drawer.getByTestId('skill-files')).toContainText('SKILL.md')
+  await expect(drawer.getByTestId('skill-files')).toContainText('scripts/check-placeholders.sh')
+  await expect(drawer.getByTestId('skill-file-preview-path')).toHaveText('SKILL.md')
+  await expect(drawer.getByTestId('skill-file-preview')).toContainText('name: genet-deploy')
+  await drawer.getByTestId('skill-file-item-1').click()
+  await expect(drawer.getByTestId('skill-file-preview-path')).toHaveText('scripts/check-placeholders.sh')
+  await expect(drawer.getByTestId('skill-file-preview')).toContainText('grep -nE')
+
+  // 版本历史：展示版本号、发布状态、变更说明与摘要信息。
+  await drawer.getByTestId('skill-tab-versions').click()
+  const history = drawer.getByTestId('skill-version-history')
+  await expect(history.getByTestId('skill-history-item-1')).toContainText('已发布')
+  await expect(history.getByTestId('skill-history-item-1')).toContainText('正在查看')
+  await expect(history.getByTestId('skill-history-item-1')).toContainText('示例（mock）')
+  await expect(history.getByTestId('skill-history-item-1')).toContainText('sha256')
+
+  // 下载 ZIP：触发浏览器下载，文件名带 slug 与版本，且是有效 ZIP 字节。
+  const downloadPromise = page.waitForEvent('download')
+  await drawer.getByTestId('skill-download-zip').click()
+  const download = await downloadPromise
+  expect(download.suggestedFilename()).toBe('genet-deploy-v1.zip')
+  const path = await download.path()
+  expect(path).not.toBeNull()
+  const fs = await import('node:fs')
+  const bytes = fs.readFileSync(path!)
+  expect(bytes.subarray(0, 2).toString()).toBe('PK')
+  expect(bytes.includes(Buffer.from('SKILL.md'))).toBe(true)
+  expect(bytes.includes(Buffer.from('scripts/check-placeholders.sh'))).toBe(true)
+  await expect(page.getByText('已开始下载 Skill 包')).toBeVisible()
+
+  // 复制安装 Prompt：包含已发布面 ZIP 地址、版本校验信息与附加文件清单，不包含任何 Token。
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await drawer.getByTestId('skill-copy-prompt').click()
+  await expect(page.getByText('已复制安装 Prompt')).toBeVisible()
+  const prompt = await page.evaluate(() => navigator.clipboard.readText())
+  expect(prompt).toContain('skill:genet-deploy@1')
+  expect(prompt).toContain('/api/v1/skills/published/genet-deploy/package.zip')
+  expect(prompt).toContain('scripts/check-placeholders.sh')
+  expect(prompt).toContain('sha256sum')
+  expect(prompt).not.toContain('Authorization: Bearer argus')
 })

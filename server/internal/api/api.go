@@ -304,9 +304,11 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/skills/published", s.handleListPublishedSkills)
 		r.Get("/skills/published/{slug}", s.handleGetPublishedSkill)
 		r.Get("/skills/published/{slug}/files", s.handleGetPublishedSkillFile)
+		r.Get("/skills/published/{slug}/package.zip", s.handleGetPublishedSkillPackageZip)
 		r.Get("/skills/{skill_id}", s.handleGetSkill)
 		r.Get("/skills/{skill_id}/versions/{version}", s.handleGetSkillVersion)
 		r.Get("/skills/{skill_id}/versions/{version}/files", s.handleGetSkillFile)
+		r.Get("/skills/{skill_id}/versions/{version}/package.zip", s.handleGetSkillPackageZip)
 
 		// 观测层（只读，viewer+；降级返回 200，观测指南 §4）。
 		r.Get("/pool", s.handlePool)

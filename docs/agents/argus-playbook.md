@@ -188,6 +188,11 @@ curl -sS "$API/api/v1/skills/published/genet-deploy" -H "Authorization: Bearer $
 # 按需读取 files 清单里的一个附加文件（progressive disclosure；草稿版本的文件 404）
 curl -sS "$API/api/v1/skills/published/genet-deploy/files?path=scripts/check-placeholders.sh" \
   -H "Authorization: Bearer $TOKEN"
+# 直接下载完整 Skill 包（ZIP：根 SKILL.md + 附加文件按相对路径平铺；scripts/ 带可执行位）
+curl -fsSL -H "Authorization: Bearer $TOKEN" \
+  "$API/api/v1/skills/published/genet-deploy/package.zip" -o /tmp/genet-deploy-v1.zip
+# 解压到 skills 根目录下（目录名必须等于 slug；运行 scripts/ 前先审阅内容）
+mkdir -p "$SKILLS_ROOT/genet-deploy" && unzip -o /tmp/genet-deploy-v1.zip -d "$SKILLS_ROOT/genet-deploy"
 
 # CLI：列表 → 读 SKILL.md（stdout 是全文；来源/版本/owner/文件清单标注在 stderr；--json 取完整信封）
 argus skills --runner aisbench-acc --json
@@ -202,6 +207,12 @@ argus skill genet-deploy --file scripts/check-placeholders.sh
   + `version.files` 清单（path / size_bytes / sha256，不含正文）；需要脚本 / 引用 / 模板时再用
   `/skills/published/{slug}/files?path=` 或 `argus skill <slug> --file <path>` / MCP `argus_get_skill_file`。
   `SKILL.md` 不能走 files 端点。
+- **ZIP 安装（D-95）**：`GET /skills/published/{slug}/package.zip` 返回标准 Agent Skills 目录结构的
+  `application/zip`；只打包 published_version，响应头带 `X-Package-Sha256` / `X-Skill-Version` /
+  `Content-Disposition`。Web 的 Skill 抽屉提供 `预览 / 文件 / 版本历史` 三个页签，可下载当前选中版本的 ZIP
+  （管理面端点）并**复制安装 Prompt**（仅已发布版本可用）；Prompt 含发布面 ZIP 地址、`source`、
+  `version.sha256` 与附加文件清单，不嵌入 Token——Agent 用自己的 `AG_TOKEN` 下载并解压到 skills 目录，
+  安装后重新扫描目录并读取 `SKILL.md`，运行 `scripts/` 前先审阅内容。
 - `runner_version` 必须和 `runner` 一起给，按 Skill 的 `runner_version_range` 过滤（空 = 任意版本；
   语法 `[>=|<=|>|<|=]x.y.z`，空格或逗号分隔即 AND）。
 - 引用 Skill 时标注 `source`（`skill:<slug>@<version>`）、`skill.owner` 与 `version.sha256`；

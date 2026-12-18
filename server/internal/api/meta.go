@@ -86,6 +86,7 @@ func agentCaps() map[string]any {
 			"list":           "/api/v1/skills/published",
 			"detail":         "/api/v1/skills/published/{slug}",
 			"file":           "/api/v1/skills/published/{slug}/files?path=",
+			"package":        "/api/v1/skills/published/{slug}/package.zip",
 			"mcp_tools":      []string{"argus_list_skills", "argus_get_skill", "argus_get_skill_file"},
 			"cli":            []string{"argus skills", "argus skill <slug>"},
 		},

@@ -699,9 +699,11 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 | `GET` | `/skills/{skill_id}` | 管理面详情：元数据 + 全部版本元数据（不含 `content`） |
 | `GET` | `/skills/{skill_id}/versions/{version}` | 单版本（`content` = SKILL.md 全文、`files` **含 content**、`refs`；管理面可含草稿版本，供编辑器复制修改） |
 | `GET` | `/skills/{skill_id}/versions/{version}/files?path=` | 管理面按需读取某版本的一个附加文件全文（返回 skill_id/version/path/content/size_bytes/sha256） |
+| `GET` | `/skills/{skill_id}/versions/{version}/package.zip` | 管理面下载任意版本的完整 Skill 包（`application/zip`：根 `SKILL.md` + 附件按相对路径平铺，`scripts/` 下文件带可执行位；响应头 `Content-Disposition: <slug>-v<version>.zip`、`X-Skill-Version`、`X-Package-Sha256`；可含未发布草稿版本） |
 | `GET` | `/skills/published` | Agent 只读面列表：只回 `status=published` 的 Skill 元数据；过滤 `runner` / `runner_version` / `kind` / `tag` / `q` / `ref_kind`+`ref`（匹配 published_version 的 refs） |
 | `GET` | `/skills/published/{slug}` | Agent 只读面详情：`source`（`skill:<slug>@<published_version>`）+ `skill` 元数据 + **published_version** 的 `content`（SKILL.md 全文）、`files` 清单（**不含 content**）、`refs`；草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND` |
 | `GET` | `/skills/published/{slug}/files?path=` | Agent 只读面按需读取 published_version 的一个附加文件全文（草稿版本的文件 404；SKILL.md 走详情 `version.content`，不能走本端点） |
+| `GET` | `/skills/published/{slug}/package.zip` | Agent 只读面下载 published_version 的完整 Skill 包（同上 ZIP 结构 / 响应头；只读已发布版本，草稿 / 已废弃 / 不存在统一 404；同版本内容稳定，`X-Package-Sha256` 可校验） |
 | `POST` | `/skills` | 建 Skill 并写入首版包（v1：`content` = SKILL.md 全文 + `files` 可选附加文件），状态 `draft`；`slug` 冲突 → 409 `CONFLICT` |
 | `PATCH` | `/skills/{skill_id}` | 只改元数据（`title`/`summary`/`kind`/`owner`/`runners`/`runner_version_range`/`tags`）；请求体带 `slug`/`status`/`content`/`refs`/`files`/`version`/`published_version`/`latest_version`/`note` 一律 400 `UNSUPPORTED` |
 | `POST` | `/skills/{skill_id}/versions` | 追加一个不可变的新版本包（`content` + `files` + `refs` + `note`；不自动上线） |
@@ -728,6 +730,16 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 也不让 Skill 参与校验判定。MCP `initialize` 的 `instructions` 明确提示先看 Runner 的
 `related_skills` 再调 `argus_list_skills` / `argus_get_skill` / `argus_get_skill_file`。`related_skills` 是查询期派生
 （不落库、无版本快照），草稿 / 已废弃 / 未发布候选永不出现；空数组表示没有相关已发布指南。
+
+**包预览 / 安装（D-95，Web 管理抽屉）**：抽屉按 `预览 / 文件（N）/ 版本历史（M）` 三个页签展示——
+预览页渲染 SKILL.md 的 frontmatter + Markdown 正文并列出 `refs`；文件页列出 `SKILL.md` 与该版本全部
+附加文件，点击切换只读预览（路径 / 大小 / sha256）；版本历史按版本号倒序列出状态（已发布 / 历史版本）、
+变更说明、创建者 / 时间 / 大小 / sha256 / 附件数，点击即切换版本（等价于版本下拉）。
+抽屉操作条另提供 **下载 ZIP**（当前选中版本；管理面接口）与 **复制安装 Prompt**（只对已发布版本启用）。
+Prompt 由前端按 `window.location.origin` 生成，包含：发布面 ZIP 地址
+`/api/v1/skills/published/{slug}/package.zip`、`source: skill:<slug>@<version>`、`version.sha256`、
+附加文件清单与解压 / 校验步骤；**不嵌入任何 Token**，由 Agent 使用自己的 `AG_TOKEN` 凭据下载。
+`GET /meta` 的 `agent_caps.skills.package` 同步给出发布面 ZIP 入口。
 
 ---
 

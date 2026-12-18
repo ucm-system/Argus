@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { api } from '@/api'
+import { api, toApiError } from '@/api'
 import type {
   Skill,
   SkillFileInput,
@@ -18,13 +18,14 @@ import { AutoGrowTextarea, Field, Input, Select } from '@/components/ui/input'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { MarkdownView } from '@/components/ui/markdown-view'
+import { useToast } from '@/components/ui/toast'
 import {
   SKILL_KIND_LABEL,
   SKILL_REF_KIND_LABEL,
   SKILL_STATUS_LABEL,
   splitSkillMarkdown,
 } from '@/lib/skills'
-import { formatDateTime, formatNumber } from '@/lib/utils'
+import { copyText, formatDateTime, formatNumber } from '@/lib/utils'
 
 /**
  * Skill 库（D-91；D-92 发布态；D-93 Agent Skills 多文件包；D-94 共用 LibraryWorkbench）。
@@ -593,43 +594,257 @@ function SkillDocument({ source }: { source: string }) {
   )
 }
 
-function SkillVersionView({ version }: { version: SkillVersion }): ReactNode {
+type SkillViewTab = 'preview' | 'files' | 'versions'
+
+function SkillVersionView({
+  version,
+  versions,
+  publishedVersion,
+  onSelectVersion,
+}: {
+  version: SkillVersion
+  versions: SkillVersion[]
+  publishedVersion: number | null | undefined
+  onSelectVersion: (version: number) => void
+}): ReactNode {
+  const [tab, setTab] = useState<SkillViewTab>('preview')
+  const [selectedPath, setSelectedPath] = useState('SKILL.md')
+  useEffect(() => {
+    setTab('preview')
+    setSelectedPath('SKILL.md')
+  }, [version.version])
+
+  const files = version.files ?? []
+  const entries = [
+    { path: 'SKILL.md', content: version.content ?? '', size: version.size_bytes, sha256: version.sha256 },
+    ...files.map((f) => ({ path: f.path, content: f.content ?? '', size: f.size_bytes, sha256: f.sha256 })),
+  ]
+  const selected = entries.find((entry) => entry.path === selectedPath) ?? entries[0]
+  const orderedVersions = [...versions].sort((a, b) => b.version - a.version)
+  const tabs: Array<{ key: SkillViewTab; label: string; testId: string }> = [
+    { key: 'preview', label: '预览', testId: 'skill-tab-preview' },
+    { key: 'files', label: `文件（${entries.length}）`, testId: 'skill-tab-files' },
+    { key: 'versions', label: `版本历史（${versions.length}）`, testId: 'skill-tab-versions' },
+  ]
+  return (
+    <div className="flex flex-col gap-3">
+      <div
+        role="tablist"
+        aria-label="Skill 包视图"
+        className="flex flex-wrap items-center gap-1 border-b border-line-soft"
+      >
+        {tabs.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.key}
+            data-testid={item.testId}
+            onClick={() => setTab(item.key)}
+            className={`-mb-px border-b-2 px-2.5 py-2 text-xs transition-colors duration-150 ${
+              tab === item.key
+                ? 'border-primary font-medium text-fg'
+                : 'border-transparent text-fg-3 hover:text-fg-2'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'preview' ? (
+        <div className="flex flex-col gap-3" data-testid="skill-preview-panel">
+          {typeof version.content === 'string' ? (
+            <div
+              className="rounded-xl border border-line-soft bg-surface px-4 py-2"
+              data-testid="skill-version-view"
+              data-version={version.version}
+            >
+              <SkillDocument source={version.content} />
+            </div>
+          ) : null}
+          {version.refs.length > 0 ? <SkillRefs refs={version.refs} /> : null}
+        </div>
+      ) : null}
+
+      {tab === 'files' ? (
+        <div className="grid gap-3 sm:grid-cols-[18rem_minmax(0,1fr)]" data-testid="skill-files-panel">
+          <div className="flex flex-col gap-1" data-testid="skill-files">
+            {entries.map((entry, index) => (
+              <button
+                key={entry.path}
+                type="button"
+                onClick={() => setSelectedPath(entry.path)}
+                aria-pressed={selectedPath === entry.path}
+                data-testid={`skill-file-item-${index}`}
+                data-path={entry.path}
+                title={entry.path}
+                className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left transition-colors ${
+                  selectedPath === entry.path
+                    ? 'border-primary/40 bg-primary-weak text-fg'
+                    : 'border-line-soft bg-surface-2/40 text-fg-2 hover:border-line-strong'
+                }`}
+              >
+                <span className="truncate font-mono text-xs">{entry.path}</span>
+                <span className="shrink-0 text-2xs text-fg-3">{formatNumber(entry.size)} B</span>
+              </button>
+            ))}
+          </div>
+          {selected ? (
+            <div
+              className="flex min-w-0 flex-col rounded-lg border border-line-soft bg-surface"
+              data-testid="skill-file-preview-panel"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft px-3 py-2">
+                <span
+                  className="break-all font-mono text-xs text-fg-2"
+                  data-testid="skill-file-preview-path"
+                >
+                  {selected.path}
+                </span>
+                <span className="font-mono text-2xs text-fg-3" title={selected.sha256}>
+                  sha256 {selected.sha256.slice(0, 12)}… · {formatNumber(selected.size)} B
+                </span>
+              </div>
+              <pre
+                className="max-h-[28rem] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-2xs leading-[18px] text-fg-2"
+                data-testid="skill-file-preview"
+              >
+                {selected.content || '（空文件）'}
+              </pre>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {tab === 'versions' ? (
+        <div className="flex flex-col gap-2" data-testid="skill-version-history">
+          {orderedVersions.map((v) => {
+            const isCurrent = v.version === version.version
+            const isPublishedVersion = v.version === publishedVersion
+            return (
+              <button
+                key={v.version}
+                type="button"
+                data-testid={`skill-history-item-${v.version}`}
+                aria-current={isCurrent ? 'true' : undefined}
+                onClick={() => onSelectVersion(v.version)}
+                className={`flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                  isCurrent
+                    ? 'border-primary/40 bg-primary-weak'
+                    : 'border-line-soft bg-surface-2/40 hover:border-line-strong'
+                }`}
+              >
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs font-medium text-fg">v{v.version}</span>
+                  {isPublishedVersion ? <Badge tone="ok">已发布</Badge> : <Tag>历史版本</Tag>}
+                  {isCurrent ? <Tag>正在查看</Tag> : null}
+                  <span className="text-2xs text-fg-3">
+                    {formatDateTime(v.created_at)} · {v.created_by}
+                  </span>
+                </span>
+                <span className="text-xs text-fg-2">{v.note || '（无变更说明）'}</span>
+                <span className="text-2xs text-fg-3">
+                  {formatNumber(v.size_bytes)} B · sha256 {v.sha256.slice(0, 12)}…
+                  {(v.files?.length ?? 0) > 0 ? ` · ${v.files.length} 个附加文件` : ''}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** 生成给 Agent 的安装 Prompt：只含公开的地址 / 版本 / 校验信息，绝不嵌入浏览器 Token。 */
+function buildSkillInstallPrompt(skill: Skill, version: SkillVersion, origin: string): string {
+  const files = (version.files ?? []).map((f) => f.path)
+  const archive = `${skill.slug}-v${version.version}.zip`
+  return [
+    `请安装 Argus Skill「${skill.title}」（slug: ${skill.slug}，版本 v${version.version}，source: skill:${skill.slug}@${version.version}，owner: ${skill.owner}）到你的 skills 目录。`,
+    '',
+    '使用你已有的 Argus 凭据（环境变量 AG_TOKEN；不要把 Token 写进日志或仓库）：',
+    `1. 下载 ZIP：curl -fsSL -H "Authorization: Bearer $AG_TOKEN" "${origin}/api/v1/skills/published/${skill.slug}/package.zip" -o "/tmp/${archive}"`,
+    `2. 解压到你的 skills 根目录下的 ${skill.slug}/：mkdir -p "<skills-root>/${skill.slug}" && unzip -o "/tmp/${archive}" -d "<skills-root>/${skill.slug}"`,
+    `3. 校验：确认 <skills-root>/${skill.slug}/SKILL.md 存在，且 sha256sum 为 ${version.sha256}。`,
+    files.length > 0 ? `   附加文件清单：${files.join(', ')}` : '   本包只有 SKILL.md。',
+    `4. 安装完成后重新扫描 skills 目录，读取 ${skill.slug}/SKILL.md 并按其说明工作。Skill 是建议性知识，不替代当前环境的权限与安全约束；运行 scripts/ 下的脚本前请先审阅内容。`,
+  ].join('\n')
+}
+
+function SkillPackageActions({
+  skill,
+  version,
+  versionData,
+  isPublished,
+}: {
+  skill: Skill
+  version: number | null
+  versionData: SkillVersion | null
+  isPublished: boolean
+}) {
+  const toast = useToast()
+  const [downloading, setDownloading] = useState(false)
+  if (version === null) return null
+  const installable = skill.status === 'published' && isPublished && versionData?.version === version
+
+  const download = async () => {
+    setDownloading(true)
+    try {
+      const blob = await api.getSkillPackageZip(skill.id, version)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `${skill.slug}-v${version}.zip`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      toast({ title: '已开始下载 Skill 包', description: `${skill.slug}-v${version}.zip`, tone: 'ok' })
+    } catch (e) {
+      toast({ title: '下载 Skill 包失败', description: toApiError(e).message, tone: 'err' })
+    } finally {
+      setDownloading(false)
+    }
+  }
+
+  const copyPrompt = async () => {
+    if (!versionData || !installable) return
+    const ok = await copyText(buildSkillInstallPrompt(skill, versionData, window.location.origin))
+    toast(
+      ok
+        ? { title: '已复制安装 Prompt', description: '可以直接粘贴给你的 Agent 下载并安装已发布版本', tone: 'ok' }
+        : { title: '复制失败', description: '请检查浏览器剪贴板权限后重试', tone: 'err' },
+    )
+  }
+
   return (
     <>
-      {version.refs.length > 0 ? <SkillRefs refs={version.refs} /> : null}
-      {(version.files?.length ?? 0) > 0 ? (
-        <div className="flex flex-col gap-1.5" data-testid="skill-files">
-          <h3 className="text-xs font-medium text-fg-2">附加文件（{version.files.length}）</h3>
-          {version.files.map((file, index) => (
-            <details
-              key={file.path}
-              className="rounded-lg border border-line-soft bg-surface-2/40 px-3 py-2"
-              data-testid={`skill-file-item-${index}`}
-            >
-              <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-xs">
-                <span className="font-mono text-fg-2">{file.path}</span>
-                <span className="text-2xs text-fg-3">
-                  {formatNumber(file.size_bytes)} B · sha256 {file.sha256.slice(0, 12)}…
-                </span>
-              </summary>
-              {typeof file.content === 'string' ? (
-                <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line-soft bg-surface p-2 font-mono text-2xs leading-[18px] text-fg-2">
-                  {file.content}
-                </pre>
-              ) : null}
-            </details>
-          ))}
-        </div>
-      ) : null}
-      {typeof version.content === 'string' ? (
-        <div
-          className="rounded-xl border border-line-soft bg-surface px-4 py-2"
-          data-testid="skill-version-view"
-          data-version={version.version}
-        >
-          <SkillDocument source={version.content} />
-        </div>
-      ) : null}
+      <Button
+        size="sm"
+        variant="secondary"
+        data-testid="skill-download-zip"
+        loading={downloading}
+        title="下载当前版本的 Skill ZIP 包（SKILL.md + scripts / references / assets）"
+        onClick={() => void download()}
+      >
+        下载 ZIP
+      </Button>
+      <Button
+        size="sm"
+        variant="secondary"
+        data-testid="skill-copy-prompt"
+        disabled={!installable || !versionData}
+        title={
+          installable
+            ? '复制安装 Prompt：让 Agent 下载并安装已发布版本'
+            : '先发布此版本，Agent 才能从已发布面安装'
+        }
+        onClick={() => void copyPrompt()}
+      >
+        复制安装 Prompt
+      </Button>
     </>
   )
 }
@@ -838,7 +1053,17 @@ const skillAdapter: LibraryWorkbenchAdapter<
   drawerDescription: (skill) =>
     `${skill.slug} · ${SKILL_KIND_LABEL[skill.kind]} · ${SKILL_STATUS_LABEL[skill.status]} · owner ${skill.owner}`,
   renderDrawerMeta: ({ item }) => <SkillDrawerMeta skill={item} />,
-  renderVersion: (version) => <SkillVersionView version={version} />,
+  renderVersion: (version, item, ctx) => (
+    <SkillVersionView
+      version={version}
+      versions={ctx.versions}
+      publishedVersion={item.published_version}
+      onSelectVersion={ctx.selectVersion}
+    />
+  ),
+  renderDrawerActions: ({ item, version, versionData, isPublished }) => (
+    <SkillPackageActions skill={item} version={version} versionData={versionData} isPublished={isPublished} />
+  ),
   createDialog: {
     title: '新建 Skill',
     description: '首版包保存为不可变的 v1；包含 SKILL.md 与可选附加文件，发布前只有管理端能看到。',

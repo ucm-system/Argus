@@ -3,7 +3,7 @@
  * 基址由 api/client.ts 的 `API_BASE` 拼接（默认 `/api/v1`），这里只写资源路径。
  */
 import type { Api, LogOptions } from './contract'
-import { API_BASE, ApiClientError, authHeaders, normalizeErrorBody, qs, request, requestText, requestVoid } from './client'
+import { API_BASE, ApiClientError, authHeaders, http, normalizeErrorBody, qs, request, requestText, requestVoid } from './client'
 import { asArray, asPage, normalizeRunner } from './normalize'
 import { applyIdentity } from './auth'
 import type { UserDirectoryEntry } from './types'
@@ -523,6 +523,13 @@ export const realApi: Api = {
     )
   },
 
+  async getSkillPackageZip(skillId: string, version: number): Promise<Blob> {
+    const res = await http(`/skills/${encodeURIComponent(skillId)}/versions/${version}/package.zip`, {
+      headers: { Accept: 'application/zip' },
+    })
+    return res.blob()
+  },
+
   createSkill(body: SkillCreateRequest): Promise<Skill> {
     return request<Skill>('/skills', { method: 'POST', body: JSON.stringify(body) })
   },
@@ -571,6 +578,13 @@ export const realApi: Api = {
     return request<SkillFileContent>(
       `/skills/published/${encodeURIComponent(slug)}/files${qs({ path })}`,
     )
+  },
+
+  async getPublishedSkillPackageZip(slug: string): Promise<Blob> {
+    const res = await http(`/skills/published/${encodeURIComponent(slug)}/package.zip`, {
+      headers: { Accept: 'application/zip' },
+    })
+    return res.blob()
   },
 
   /* 管理（仅 admin） */

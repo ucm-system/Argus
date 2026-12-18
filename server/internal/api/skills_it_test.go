@@ -5,7 +5,10 @@ package api
 // 版本不可变、元数据与检索、审计、RBAC、校验、试点种子。
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -602,6 +605,9 @@ func TestSkills_DiscoverabilityHints(t *testing.T) {
 	if f, _ := skillCap["file"].(string); f != "/api/v1/skills/published/{slug}/files?path=" {
 		t.Fatalf("meta.agent_caps.skills.file = %v", skillCap["file"])
 	}
+	if p, _ := skillCap["package"].(string); p != "/api/v1/skills/published/{slug}/package.zip" {
+		t.Fatalf("meta.agent_caps.skills.package = %v", skillCap["package"])
+	}
 
 	// 注册 Runner 目录行（真实目录端点读 runners 表，不走 fake catalog）。
 	upsertRunner := func(name, version, sha string) {
@@ -804,4 +810,142 @@ func TestSkills_AgentSkillsPackageFiles(t *testing.T) {
 	if got := requireStatus(t, rec, http.StatusOK); got["content"] != "#!/usr/bin/env bash\necho hi\n" {
 		t.Fatalf("v1 文件应不可变可读: %v", got)
 	}
+}
+
+// TestSkills_PackageZipDownload 覆盖 D-95：Skill 包 ZIP 下载（管理面任意版本 + Agent 只读面 published_version）。
+// 校验 ZIP 结构（根 SKILL.md + scripts/ / references/ 相对路径）、原文、脚本可执行位、
+// 发布前草稿不可从已发布面下载、发布后切换版本、X-Package-Sha256 与本版本内容稳定。
+func TestSkills_PackageZipDownload(t *testing.T) {
+	e := newAdminTestEnv(t)
+	slug := uniqueSkillSlug("zip-guide")
+	mdV1 := "---\nname: " + slug + "\ndescription: ZIP 下载测试\n---\n\n# v1 正文\n"
+	scriptV1 := "#!/usr/bin/env bash\necho v1\n"
+	refV1 := "# 参考 v1\n"
+	rec := e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, map[string]any{
+		"content": mdV1,
+		"files": []map[string]any{
+			{"path": "scripts/run.sh", "content": scriptV1},
+			{"path": "references/REFERENCE.md", "content": refV1},
+		},
+	}), "ops")
+	id := requireStatus(t, rec, http.StatusCreated)["id"].(string)
+
+	readZip := func(rec *httptest.ResponseRecorder) (map[string]string, map[string]uint32) {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("下载 ZIP 状态 = %d，期望 200；body=%s", rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "application/zip" {
+			t.Fatalf("Content-Type = %q，期望 application/zip", ct)
+		}
+		if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, slug+"-v") || !strings.Contains(cd, ".zip") {
+			t.Fatalf("Content-Disposition = %q，应包含 <slug>-v<version>.zip", cd)
+		}
+		raw := rec.Body.Bytes()
+		if got := rec.Header().Get("X-Package-Sha256"); len(got) != 64 || got != fmt.Sprintf("%x", sha256.Sum256(raw)) {
+			t.Fatalf("X-Package-Sha256 = %q，应为 ZIP 字节的 sha256", got)
+		}
+		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+		if err != nil {
+			t.Fatalf("ZIP 无法解析: %v", err)
+		}
+		files := map[string]string{}
+		modes := map[string]uint32{}
+		for _, f := range zr.File {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("打开 ZIP 成员 %s: %v", f.Name, err)
+			}
+			b, rerr := io.ReadAll(rc)
+			_ = rc.Close()
+			if rerr != nil {
+				t.Fatalf("读取 ZIP 成员 %s: %v", f.Name, rerr)
+			}
+			files[f.Name] = string(b)
+			modes[f.Name] = uint32(f.Mode().Perm())
+		}
+		return files, modes
+	}
+
+	// 草稿版本：管理面可下载（编辑 / 归档用），Agent 已发布面不可见（404）。
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1/package.zip", "", "viewer")
+	mgmtFiles, mgmtModes := readZip(rec)
+	mgmtZip := append([]byte(nil), rec.Body.Bytes()...)
+	if mgmtFiles["SKILL.md"] != mdV1 || mgmtFiles["scripts/run.sh"] != scriptV1 || mgmtFiles["references/REFERENCE.md"] != refV1 {
+		t.Fatalf("v1 管理面 ZIP 内容不对: %v", mgmtFiles)
+	}
+	if mgmtModes["scripts/run.sh"]&0o111 == 0 {
+		t.Fatalf("scripts/ 下的脚本应带可执行位，实际 mode=%o", mgmtModes["scripts/run.sh"])
+	}
+	if mgmtModes["SKILL.md"]&0o111 != 0 {
+		t.Fatalf("SKILL.md 不应带可执行位，实际 mode=%o", mgmtModes["SKILL.md"])
+	}
+	if len(mgmtFiles) != 3 {
+		t.Fatalf("v1 ZIP 应恰好 3 个成员（SKILL.md + 2 个附加文件），实际 %v", mgmtFiles)
+	}
+	if rec.Header().Get("X-Skill-Version") != "1" {
+		t.Fatalf("X-Skill-Version = %q，期望 1", rec.Header().Get("X-Skill-Version"))
+	}
+	requireError(t, e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/package.zip", "", "viewer"),
+		http.StatusNotFound, "NOT_FOUND")
+
+	// 发布 v1 后：已发布面 ZIP 内容与同版本管理面一致（字节级稳定，便于校验 sha256）。
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":1}`, "ops"), http.StatusOK)
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/package.zip", "", "viewer")
+	pubFiles, _ := readZip(rec)
+	if len(pubFiles) != 3 || pubFiles["SKILL.md"] != mdV1 || pubFiles["scripts/run.sh"] != scriptV1 ||
+		pubFiles["references/REFERENCE.md"] != refV1 {
+		t.Fatalf("已发布 v1 ZIP 内容不对: %v", pubFiles)
+	}
+	if !bytes.Equal(mgmtZip, rec.Body.Bytes()) {
+		t.Fatalf("同一版本的管理面 / 已发布面 ZIP 字节应稳定一致")
+	}
+	if rec.Header().Get("X-Skill-Version") != "1" {
+		t.Fatalf("已发布 ZIP X-Skill-Version = %q，期望 1", rec.Header().Get("X-Skill-Version"))
+	}
+
+	// 追加 v2（新内容 + 不同文件）不自动上线：已发布面仍下载 v1；管理面可下载 v2。
+	mdV2 := "---\nname: " + slug + "\ndescription: ZIP 下载测试 v2\n---\n\n# v2 正文\n"
+	rec = e.do(http.MethodPost, "/api/v1/skills/"+id+"/versions", func() string {
+		b, _ := json.Marshal(map[string]any{
+			"content": mdV2,
+			"files":   []map[string]any{{"path": "scripts/new.sh", "content": "echo new\n"}},
+			"note":    "换脚本",
+		})
+		return string(b)
+	}(), "ops")
+	requireStatus(t, rec, http.StatusCreated)
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/package.zip", "", "viewer")
+	pubV1Files, _ := readZip(rec)
+	if pubV1Files["SKILL.md"] != mdV1 || pubV1Files["scripts/run.sh"] != scriptV1 {
+		t.Fatalf("未发布候选不得改变已发布面 ZIP: %v", pubV1Files)
+	}
+	if _, has := pubV1Files["scripts/new.sh"]; has {
+		t.Fatalf("已发布面 ZIP 不应包含草稿 v2 的文件")
+	}
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/2/package.zip", "", "viewer")
+	mgmtV2, _ := readZip(rec)
+	if mgmtV2["SKILL.md"] != mdV2 || mgmtV2["scripts/new.sh"] != "echo new\n" {
+		t.Fatalf("管理面 v2 ZIP 内容不对: %v", mgmtV2)
+	}
+	if _, has := mgmtV2["scripts/run.sh"]; has {
+		t.Fatalf("v2 是独立版本，ZIP 不应带上 v1 的文件")
+	}
+
+	// 发布 v2 后已发布面切换到 v2 包。
+	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":2}`, "ops"), http.StatusOK)
+	rec = e.do(http.MethodGet, "/api/v1/skills/published/"+slug+"/package.zip", "", "viewer")
+	pubV2, _ := readZip(rec)
+	if pubV2["SKILL.md"] != mdV2 || pubV2["scripts/new.sh"] != "echo new\n" || len(pubV2) != 2 {
+		t.Fatalf("发布 v2 后已发布 ZIP 应切换为 v2: %v", pubV2)
+	}
+	if rec.Header().Get("X-Skill-Version") != "2" {
+		t.Fatalf("已发布 ZIP X-Skill-Version = %q，期望 2", rec.Header().Get("X-Skill-Version"))
+	}
+
+	// 非法版本路径 → 400；不存在的版本 → 404。
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/0/package.zip", "", "viewer")
+	requireError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	rec = e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/99/package.zip", "", "viewer")
+	requireError(t, rec, http.StatusNotFound, "NOT_FOUND")
 }
