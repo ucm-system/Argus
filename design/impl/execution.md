@@ -223,7 +223,8 @@ PVC 不存在、挂载失败等是 **Job 创建后的运行期事实**。执行�
 | Job `Failed=True`，`reason=BackoffLimitExceeded` | `failed` | 按 Pod 终止原因归类 |
 | Pod `Succeeded`，`exitCode==0` | `succeeded` | — |
 | Pod `Failed`，`terminated.exitCode != 0`（runner 自身失败） | `failed` | `RUNNER_NONZERO_EXIT` |
-| `terminated.reason ∈ {OOMKilled, Evicted, StartError, CreateContainerError, RunContainerError, NodeShutdown, …}`（平台/节点侧异常终止，含**容器从未启动**） | `failed` | `EXECUTOR_POD_ERROR`（可重试）+ `detail.k8s_reason`；**优先于退出码**——`StartError` 的 exit 128、`Evicted`/`OOMKilled` 的 137 都不得落 `RUNNER_NONZERO_EXIT`（会把节点故障引去查 runner，#259） |
+| 运行中 OOM：`terminated.reason == OOMKilled && exitCode == 137`，或 `exitCode == 137 && reason ∈ {"", "Error"}` 且非 Pod 级 `Evicted`/其它节点异常、非 Job `DeadlineExceeded`；也读取 `LastTerminationState.Terminated`（Container Waiting/CrashLoopBackOff 而 Job 已失败时取上一次终止原因，仅 Job 终态时归因，并回填 `exit_code=137`） | `failed` | `EXECUTOR_OOM_KILLED`（可重试）+ `detail.k8s_reason=OOMKilled`，message 提示调大 `resources.memory`（issue #284）；**优先于退出码**，不落 `RUNNER_NONZERO_EXIT`；Pod 级 Evicted 仍归 `EXECUTOR_POD_ERROR`，Job DeadlineExceeded 仍归 `RUNNER_TIMEOUT`/timeout 相位 |
+| `terminated.reason ∈ {Evicted, StartError, CreateContainerError, RunContainerError, NodeShutdown, …}`（平台/节点侧异常终止，含**容器从未启动**），以及 `reason=OOMKilled` 但 `exitCode != 137` | `failed` | `EXECUTOR_POD_ERROR`（可重试）+ `detail.k8s_reason`；**优先于退出码**——`StartError` 的 exit 128、`Evicted` 的 137 都不得落 `RUNNER_NONZERO_EXIT`（会把节点故障引去查 runner，#259）；启动期 runtime 故障不误归 OOM |
 | `waiting.reason ∈ {ErrImagePull, ImagePullBackOff, InvalidImageName, ErrImageNeverPull}` | `failed` | `IMAGE_PULL_FAILED` |
 | `PodScheduled=False/Unschedulable` 且 message 含 `volume`/`mount`/`FailedMount` | `failed` | `MOUNT_UNAVAILABLE` |
 | 事件 `FailedMount` / `FailedAttachVolume` / `MountVolume.SetUp failed` | `failed` | `MOUNT_UNAVAILABLE` |
@@ -232,7 +233,7 @@ PVC 不存在、挂载失败等是 **Job 创建后的运行期事实**。执行�
 
 判定顺序固定：先 Job 终态，再 Pod；矛盾时以更细的 Pod 终止原因为准并记 `detail.conflict=true`。`exit_code` 仅在单容器、单次终止时返回。
 
-**落库归因优先级**（编排层失败路径，#259/#253）：① 平台/节点侧异常终止（`detail.k8s_reason` 非空）→ `EXECUTOR_POD_ERROR`，**不查产物**（容器被平台杀掉时产物不可信/可能是残留）；② deploy 超窗（`timeout` 相位）→ 按最近一份 `deploy-state.json` 快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（§9.3「超窗」）；③ runner 自报码（`result.json` / `deploy-state.json`，#236/#253）——仅当执行器归因是 `RUNNER_NONZERO_EXIT` 时才采纳，镜像拉取 / 挂载 / Pod 异常等平台侧码不被产物内容覆盖；④ 兜底按相位归因。执行器写进 `message` 前缀的码（`IMAGE_PULL_FAILED` / `MOUNT_UNAVAILABLE` / `EXECUTOR_POD_ERROR` …）由 `executor.OutcomeCode()` 还原后落库，不得退化成 `INTERNAL_ERROR` / `RUNNER_NONZERO_EXIT`。
+**落库归因优先级**（编排层失败路径，#259/#253/#284）：① 平台/节点侧异常终止（运行中 cgroup OOM → `EXECUTOR_OOM_KILLED`；Evicted/NodeLost/Shutdown/StartError 等非 OOM Pod 异常 → `EXECUTOR_POD_ERROR`，均保留 `detail.k8s_reason`）**不查产物**（容器被平台杀掉时产物不可信/可能是残留）；`exit=137` fallback 只对 `K8sReason ∈ {"", "Error", "OOMKilled"}` 生效，不会改写 NodeLost/Shutdown/Terminated/Evicted 等明确 Pod 级原因；② deploy 超窗（`timeout` 相位）→ 按最近一份 `deploy-state.json` 快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（§9.3「超窗」）；③ runner 自报码（`result.json` / `deploy-state.json`，#236/#253）——仅当执行器归因是 `RUNNER_NONZERO_EXIT` 时才采纳，镜像拉取 / 挂载 / Pod 异常等平台侧码不被产物内容覆盖；④ 兜底按相位归因。执行器写进 `message` 前缀的码（`IMAGE_PULL_FAILED` / `MOUNT_UNAVAILABLE` / `EXECUTOR_POD_ERROR` / `EXECUTOR_OOM_KILLED` …）由 `executor.OutcomeCode()` 还原后落库，不得退化成 `INTERNAL_ERROR` / `RUNNER_NONZERO_EXIT`。
 
 ### 4.3.1 镜像事实采集（image digest）
 
@@ -246,9 +247,9 @@ Pod 首次 `Running` 与终态各读一次 `containerStatuses[].imageID`（形�
 第 0 次 `GET Job`（已终态直接出结论）→ +5s `GET Job` + `LIST` Pod → +20s 查 Pod events → +60s 查 Node 状态 → 仍无法判定才 `failed(INTERNAL_ERROR)`，`detail.review=exhausted` 并附全部原始观测。复核期间 runner 保持 `running` 并发 `executor_observation_unknown` 事件（UI 显示"待确认"）；复核不重置 `activeDeadlineSeconds`，watchdog 到点仍按 `RUNNER_TIMEOUT` 收口；总耗时 ≤ 90s。
 
 ### 4.5 错误码枚举不足
-`OOMKilled` / `Evicted` / `Preempted` / 节点 NotReady 在附录 D 没有**各自专属**的码。原则：**不新增枚举**（§15 要求先改文档），先归语义最近的码；**原始原因永不丢**（`reason`、`detail.k8s_reason`、`detail.exit_code` 一并落库）；这类码不参与重试自动化判断（v2 无 runner 级重试；`retryable` 仅用于 §9.3 重放与告警分级，附录 D）。E-Q2 建议下一版增加 `CONTAINER_OOM_KILLED` / `POD_EVICTED`（可重试）/ `NODE_LOST`。
+运行中容器 OOM 已有独立码 `EXECUTOR_OOM_KILLED`（#284，可重试，502；`Evicted` 误报等边界仍归 `EXECUTOR_POD_ERROR`）。`Evicted` / `Preempted` / 节点 NotReady 仍归语义最近的 `EXECUTOR_POD_ERROR`；**原始原因永不丢**（`reason`、`detail.k8s_reason`、`detail.exit_code` 一并落库）；这类码不参与重试自动化判断（v2 无 runner 级重试；`retryable` 仅用于 §9.3 重放与告警分级，附录 D）。E-Q2 后续可增加 `POD_EVICTED` / `NODE_LOST` 等更细码。
 
-> **口径修正（随 #259 落地）**：附录 D 已有 `EXECUTOR_POD_ERROR`（502，可重试=是，ARCHITECTURE §附录 D / `domain/codes.go`），因此 Pod 侧异常终止一律归它（`detail.k8s_reason` 保留原文），**不再归 `INTERNAL_ERROR`**——本节与 §4.3 早期写的 `INTERNAL_ERROR` 是枚举落地前的旧口径。
+> **口径修正（随 #259/#284 落地）**：Pod/节点侧非 OOM 异常终止归 `EXECUTOR_POD_ERROR`（502，可重试=是；`detail.k8s_reason` 保留原文，含 NodeLost/Shutdown/Terminated 等 Pod 级原因），运行中 cgroup OOM（OOMKilled/exit=137 fallback）归 `EXECUTOR_OOM_KILLED`，**不再归 `INTERNAL_ERROR`**——本节与 §4.3 早期写的 `INTERNAL_ERROR` 是枚举落地前的旧口径。
 
 ## 5 超时与取消
 ### 5.1 两层超时，平台权威
@@ -624,7 +625,7 @@ Pod / Node 走 `v1` 原生资源（Pod 资源请求与 conditions、节点 `allo
 | 编号 | 问题 | 默认建议（未确认前按此实现） |
 |---|---|---|
 | **E-Q1** | ~~Genet REST 契约未定~~ **已关闭**：真实接口是 Helm release 语义（`POST /api/open/helm/uc-packages/{stack\|pd}/releases`、`GET/DELETE /api/open/helm/releases/{name}`），无部署单、无 request_id、无位次，详见 §9 与 [`docs/research/genet-lifecycle.md`](../../docs/research/genet-lifecycle.md) | 契约收敛为 service-deploy runner 的实现依据 + deploy-state.json schema（§9.3）；幂等键 = `release_name`（`arg-` 前缀）；`noWait=true`；总窗口默认 **72h**（`AG_DEPLOY_TIMEOUT`，K-6）不进 Manifest；残留未确认项见 §9.8 |
-| **E-Q2** | Pod 级失败原因与错误码枚举不足：`OOMKilled`/`Evicted`/`Preempted`/节点 NotReady 无专门码 | 归 `INTERNAL_ERROR` + `detail.k8s_reason` 保留原文，不自动重试；下版附录 D 增 `CONTAINER_OOM_KILLED`、`POD_EVICTED`（可重试）、`NODE_LOST` |
+| **E-Q2** | Pod 级失败原因与错误码枚举不足：`Evicted`/`Preempted`/节点 NotReady 尚无专门码（`OOMKilled`/exit=137 已由 #284 新增 `EXECUTOR_OOM_KILLED`） | 其余归 `EXECUTOR_POD_ERROR` + `detail.k8s_reason` 保留原文；后续可按需增 `POD_EVICTED`（可重试）、`NODE_LOST` 等细分码 |
 | **E-Q3** | 镜像拉取 secret 来源：附录 B 无 `imagePullSecrets` | 由 Execution Profile 的 `image_pull_secrets` 提供（Profile 是平台对象，不动 Job Spec 契约）；为空则不渲染 |
 | **E-Q4** | 日志明文的安全接受 | **已拍板（K-5）**：平台不读 Secret、不做脱敏；Runner 不得主动打印凭据的契约保留，残余风险由团队接受 |
 | **E-Q5** | NFS UID 约定：镜像 UID 不统一 | 默认 10001；有 `run_as_user` 时按该值建目录；都失败依赖 `fsGroup` + `0770`，并把"容忍目录已存在"写进契约 |

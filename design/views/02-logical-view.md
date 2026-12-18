@@ -159,7 +159,7 @@ attempt 是 Task 的第 N 次全量执行；runner 在每次 attempt 内按序�
 | Job/Pod 观测 | runner | 错误码 |
 |---|---|---|
 | Job `Complete=True`，exit=0，三选一产物至少其一，导出可解析 | `succeeded` | — |
-| exit≠0 | `failed` | `RUNNER_NONZERO_EXIT`；若产出 `result.json` 且其 `error.code` 属附录 D，用该码（pre_check 借此区分可重试/不可重试；失败时产出带 `error` 的 `result.json` 是软要求，D-74）。**Pod 侧异常终止（`k8s_reason` 非空：Evicted / OOMKilled / StartError…）优先于退出码 → `EXECUTOR_POD_ERROR`（可重试）**，此时不读产物（#259） |
+| exit≠0 | `failed` | `RUNNER_NONZERO_EXIT`；若产出 `result.json` 且其 `error.code` 属附录 D，用该码（pre_check 借此区分可重试/不可重试；失败时产出带 `error` 的 `result.json` 是软要求，D-74）。**Pod 侧异常终止优先于退出码且不读产物（#259/#284）**：运行中 OOM（`OOMKilled` 且 exit=137，或 exit=137 且 reason=Error/空，含 `LastTerminationState`）→ `EXECUTOR_OOM_KILLED`（可重试，提示调大 `resources.memory`）；其它 Pod/节点异常（Evicted / StartError / CreateContainerError / RunContainerError / 节点驱逐，及 `OOMKilled` 但 exit!=137）→ `EXECUTOR_POD_ERROR`（可重试） |
 | `DeadlineExceeded` / watchdog 到点 | `failed` | `RUNNER_TIMEOUT`；`role=deploy` 按最近一份 `deploy-state.json` 快照归类 `DEPLOY_BLOCKED(detail.reason=timeout)`（可重试 → Task `service_unavailable`，§9.3「超窗」） |
 | 镜像拉取失败 | `failed` | `IMAGE_PULL_FAILED` |
 | 挂载失败 | `failed` | `MOUNT_UNAVAILABLE` |

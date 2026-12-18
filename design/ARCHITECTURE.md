@@ -1649,7 +1649,8 @@ placeholder: |
 | `EXECUTOR_UNAVAILABLE` | 503 | 执行 | 是 | K8s API 不可达 |
 | `IMAGE_PULL_FAILED` | 502 | 执行 | 是 | 镜像拉取失败 |
 | `MOUNT_UNAVAILABLE` | 502 | 执行 | 否 | Pod 挂载失败（运行期观测，D-60） |
-| `EXECUTOR_POD_ERROR` | 502 | 执行 | 是 | Pod 异常终止；`Unschedulable` 不算失败，按 §6.9 留在排队态 |
+| `EXECUTOR_POD_ERROR` | 502 | 执行 | 是 | Pod 异常终止（Evicted / StartError / CreateContainerError / NodeShutdown 等；含启动期 runtime 故障、OOMKilled 但 exit!=137）；`Unschedulable` 不算失败，按 §6.9 留在排队态 |
+| `EXECUTOR_OOM_KILLED` | 502 | 执行 | 是 | 运行中容器被 cgroup OOM 杀（`OOMKilled` 且 exit=137，或 exit=137 且 reason 为空/Error；也读 LastTerminationState，`K8sReason=OOMKilled`）；提示调大 Runner 的 `resources.memory` 后重试（issue #284） |
 | `EXPORT_INVALID` | 500 | 收割 | 否 | 退出码 0 但 `exports.env` 解析失败（§5.12），runner 判失败 |
 | `DEPLOY_FAILED` | 502 | deploy runner | 否 | Genet 调用失败（连接/5xx/同名冲突/安装失败）；`detail.reason` 保留 Genet 原文（D-47） |
 | `DEPLOY_BLOCKED` | 502 | deploy runner | 是 | Genet `blocked` 或超部署窗口；`detail.reason ∈ {blocked,timeout,superseded,uninstalling,uninstalled}` |
@@ -1657,8 +1658,8 @@ placeholder: |
 | `PRECHECK_FAILED` | 502 | pre_check | 是 | 探测返回非预期状态 |
 | `RUNNER_TIMEOUT` | 504 | 执行 | 按策略 | 超过 `timeout_seconds` |
 | `RUNNER_NONZERO_EXIT` | 500 | 执行 | 否 | Runner 非零退出 |
-| `SLA_PRECHECK_FAILED` | 500 | 执行 | 否 | Runner 自报：SLA 预检不达标 |
-| `SLA_NO_FEASIBLE_CONCURRENCY` | 500 | 执行 | 否 | Runner 自报：搜索完并发区间仍无满足 SLA 的点 |
+| `SLA_PRECHECK_FAILED` | 500 | 执行 | 否 | Runner 自报：SLA 预检阈值不达标（实际阈值越线；探测点进程异常/指标无数据不归此码） |
+| `SLA_NO_FEASIBLE_CONCURRENCY` | 500 | 执行 | 否 | Runner 自报：搜索完并发区间仍无满足 SLA 阈值的点（执行异常/无数据不归此码） |
 | `RESULT_MISSING` | 500 | 收集 | 否 | 退出码 0 但三选一产物全部缺失（test/pre_check） |
 | `RESULT_INVALID` | 500 | 收集 | 否 | 产出的 `result.json` 不符合附录 A |
 | `CLEANUP_FAILED` | 500 | 清理 | 是 | 拆除失败；不改变 Task 终态，进重放清单（§9.3） |
