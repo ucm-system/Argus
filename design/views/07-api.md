@@ -191,10 +191,12 @@ RBAC 与人类用户同一套（§2.3）；Bearer 通道天然免 CSRF。
 | 413 | `VALIDATION_ERROR`（体过大，detail 说明限制） |
 | 429 | `RESOURCE_EXHAUSTED`（并发槽位/配额） |
 | 500 | `INTERNAL_ERROR`、`RUNNER_NONZERO_EXIT`、`EXPORT_INVALID`、`RESULT_MISSING`、`RESULT_INVALID`、`CLEANUP_FAILED`、`SLA_PRECHECK_FAILED`、`SLA_NO_FEASIBLE_CONCURRENCY` |
-| 502 | `IMAGE_PULL_FAILED`、`MOUNT_UNAVAILABLE`、`EXECUTOR_POD_ERROR`、`ENDPOINT_UNREACHABLE`、`PRECHECK_FAILED`、`DEPLOY_FAILED`、`DEPLOY_BLOCKED` |
+| 502 | `IMAGE_PULL_FAILED`、`MOUNT_UNAVAILABLE`、`EXECUTOR_POD_ERROR`、`EXECUTOR_OOM_KILLED`、`ENDPOINT_UNREACHABLE`、`PRECHECK_FAILED`、`DEPLOY_FAILED`、`DEPLOY_BLOCKED` |
 | 503 | `EXECUTOR_UNAVAILABLE` |
 | 504 | `RUNNER_TIMEOUT` |
 | 507 | `ARTIFACT_QUOTA_EXCEEDED` |
+
+> `aisbench-sla` 的 `SLA_PRECHECK_FAILED` / `SLA_NO_FEASIBLE_CONCURRENCY` 只表示 SLA 阈值判定失败（实际阈值越线）；探测点进程异常退出或指标无数据属于执行/结果不可判定（runner 记 `RUNNER_NONZERO_EXIT`，提示查看点日志），不得引导用户放宽 SLA（issue #284）。运行中容器 OOM 杀归 `EXECUTOR_OOM_KILLED`（可重试，提示调大 `resources.memory`）；启动期 runtime 故障仍归 `EXECUTOR_POD_ERROR`。
 
 校验失败时 `detail.issues[] = [{path, code, message}]`，`path` 用 `runners[2].input` 形式（平台注入行的输入为
 `task.deploy.input` / `task.precheck.input`，与 `runners[].input` 走同一套 `input_format` / `parameters` /

@@ -6,8 +6,9 @@
 #   1. 在容器内起 tool/tests/mock_vllm.py（自带 /metrics 与 /__sim__/traffic）；
 #   2. 用 stub_aisbench.py（假 ais_bench）跑一次真实的 /runner/run.sh，断言 result.json：
 #      status=succeeded、指标名/统计量/单位/labels（附录 A 口径）、artifacts 齐全、退出码 0；
-#   3. 用 stub 的可控故障参数跑出退出码 2（预检失败）与 3（无可行并发），断言
-#      `result.json.error.code` 的映射（评审 #62 nit：这两条以前只有手工矩阵）；
+#   3. 用 stub 的可控故障参数跑出「探测点进程异常/指标无数据」（工具 status=
+#      preflight_unevaluable / unevaluable），断言 `result.json.error.code` 映射为
+#      RUNNER_NONZERO_EXIT 且不误导为 SLA 阈值不满足（#284）；
 #   4. 断言凭据不落任何可下载物：整个运行带 `ENDPOINT_API_KEY=<canary>`，
 #      `grep -r` 产物目录与 work_path 必须 0 命中（评审 #62 硬问题 1 的红证）。
 #
@@ -134,13 +135,13 @@ CASE_METRICS_INFO="[\"http://127.0.0.1:${PORT}/metrics\",\" http://127.0.0.1:${M
 rc_metrics=$?
 echo "==> Runner 退出码 = ${rc_metrics}（期望 0）"
 
-run_case "${CASES}/exit2" "预检失败（STUB_FAIL_AT=1、start=2）" 2 0 STUB_FAIL_AT=1
+run_case "${CASES}/exit2" "预检不可判定（STUB_FAIL_AT=1、start=2）" 2 0 STUB_FAIL_AT=1
 rc_exit2=$?
-echo "==> Runner 退出码 = ${rc_exit2}（期望 1 → error.code=SLA_PRECHECK_FAILED）"
+echo "==> Runner 退出码 = ${rc_exit2}（期望 1 → error.code=RUNNER_NONZERO_EXIT，执行/指标不可判定）"
 
 run_case "${CASES}/exit3" "无可行并发（STUB_FAIL_AT=1、start=1）" 1 0 STUB_FAIL_AT=1
 rc_exit3=$?
-echo "==> Runner 退出码 = ${rc_exit3}（期望 1 → error.code=SLA_NO_FEASIBLE_CONCURRENCY）"
+echo "==> Runner 退出码 = ${rc_exit3}（期望 1 → error.code=RUNNER_NONZERO_EXIT，执行/指标不可判定）"
 
 # 多行 JSONL：每行 = 一个独立实验组（0.8.5 起）。两组不同 SLA/并发上限，
 # 断言各自 sla_out/g<组>/ 摘要、metrics 的 labels.group、CSV 的 group 列与 HTML 两组。
@@ -333,9 +334,9 @@ else:
 
 # ---------------------------------------------------------------- 退出码 2 / 3
 for label, case_dir, case_rc, want_code, want_summary in (
-        ("退出码 2（预检失败）", exit2_dir, exit2_rc, "SLA_PRECHECK_FAILED", "preflight_failed"),
-        ("退出码 3（无可行并发）", exit3_dir, exit3_rc, "SLA_NO_FEASIBLE_CONCURRENCY",
-         "none_passed")):
+        ("退出码 2（执行/指标不可判定）", exit2_dir, exit2_rc, "RUNNER_NONZERO_EXIT", "preflight_unevaluable"),
+        ("退出码 3（执行/指标不可判定）", exit3_dir, exit3_rc, "RUNNER_NONZERO_EXIT",
+         "unevaluable")):
     path = os.path.join(case_dir, "result.json")
     if not os.path.isfile(path):
         problems.append("[%s] 没有 result.json：%s" % (label, path))
