@@ -99,3 +99,93 @@ export function makeZipBlob(entries: ZipEntry[]): Blob {
 
   return new Blob([...localChunks, ...centralChunks, end] as BlobPart[], { type: 'application/zip' })
 }
+
+export interface UnzippedEntry {
+  path: string
+  data: Uint8Array
+}
+
+async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('当前浏览器不支持解压该 ZIP（缺少 DecompressionStream）')
+  }
+  const copy = new Uint8Array(data)
+  const stream = new ReadableStream<BufferSource>({
+    start(controller) {
+      controller.enqueue(copy)
+      controller.close()
+    },
+  }).pipeThrough(new DecompressionStream('deflate-raw'))
+  return new Uint8Array(await new Response(stream).arrayBuffer())
+}
+
+/**
+ * 读取标准 ZIP（支持 store / deflate-raw；拒绝加密、ZIP64 与多磁盘）——只用于导入上传的 Skill 包。
+ * 从中央目录定位成员，校验 CRC 与解压后大小；总解压上限 4 MiB（真正的包限制由导入校验执行）。
+ */
+export async function unzipBytes(buffer: ArrayBuffer): Promise<UnzippedEntry[]> {
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  if (bytes.length < 22) throw new Error('不是有效的 ZIP 文件')
+  let eocd = -1
+  const min = Math.max(0, bytes.length - 22 - 65535)
+  for (let i = bytes.length - 22; i >= min; i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i
+      break
+    }
+  }
+  if (eocd < 0) throw new Error('不是有效的 ZIP 文件（找不到目录结尾）')
+  const disk = view.getUint16(eocd + 4, true)
+  const cdDisk = view.getUint16(eocd + 6, true)
+  const total = view.getUint16(eocd + 10, true)
+  const cdSize = view.getUint32(eocd + 12, true)
+  const cdOffset = view.getUint32(eocd + 16, true)
+  if (disk !== 0 || cdDisk !== 0) throw new Error('不支持分卷 ZIP')
+  if (total === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error('不支持 ZIP64 格式；请用普通 ZIP 重新打包')
+  }
+  if (cdOffset + cdSize > bytes.length) throw new Error('ZIP 目录损坏')
+
+  const out: UnzippedEntry[] = []
+  let offset = cdOffset
+  let totalSize = 0
+  for (let i = 0; i < total; i += 1) {
+    if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error('ZIP 目录损坏')
+    }
+    const flags = view.getUint16(offset + 8, true)
+    const method = view.getUint16(offset + 10, true)
+    const crcExpected = view.getUint32(offset + 16, true)
+    const compSize = view.getUint32(offset + 20, true)
+    const uncompSize = view.getUint32(offset + 24, true)
+    const nameLen = view.getUint16(offset + 28, true)
+    const extraLen = view.getUint16(offset + 30, true)
+    const commentLen = view.getUint16(offset + 32, true)
+    const localOffset = view.getUint32(offset + 42, true)
+    const nameStart = offset + 46
+    const name = new TextDecoder().decode(bytes.subarray(nameStart, nameStart + nameLen))
+    offset = nameStart + nameLen + extraLen + commentLen
+
+    if (name.endsWith('/')) continue
+    if (flags & 0x1) throw new Error('ZIP 已加密，无法导入')
+    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) {
+      throw new Error(`ZIP 成员 ${name} 的本地头损坏`)
+    }
+    const localNameLen = view.getUint16(localOffset + 26, true)
+    const localExtraLen = view.getUint16(localOffset + 28, true)
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen
+    if (dataStart + compSize > bytes.length) throw new Error(`ZIP 成员 ${name} 数据不完整`)
+    const compressed = bytes.subarray(dataStart, dataStart + compSize)
+    let data: Uint8Array
+    if (method === 0) data = compressed
+    else if (method === 8) data = await inflateRaw(compressed)
+    else throw new Error(`不支持的 ZIP 压缩方式（${method}）：${name}`)
+    if (data.length !== uncompSize) throw new Error(`ZIP 成员 ${name} 解压后大小不一致`)
+    if (crc32(data) !== crcExpected) throw new Error(`ZIP 成员 ${name} 校验失败，文件可能已损坏`)
+    totalSize += data.length
+    if (totalSize > 4 * 1024 * 1024) throw new Error('ZIP 解压后内容超过 4 MiB，不是有效的 Skill 包')
+    out.push({ path: name.replace(/\\/g, '/').replace(/^\.\//, ''), data })
+  }
+  return out
+}

@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test'
+import { writeFileSync } from 'node:fs'
+import { deflateRawSync } from 'node:zlib'
+import { makeZipBlob } from '../src/lib/zip'
 
 /**
  * Skill 库（D-91 / 07 §5.10）。
@@ -11,6 +14,76 @@ import { expect, test } from '@playwright/test'
  */
 
 test.describe.configure({ mode: 'serial' })
+
+function testCrc32(data: Buffer): number {
+  let c = 0xffffffff
+  for (const byte of data) {
+    c ^= byte
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
+/** 测试用 deflated ZIP（method 8，模拟 GitHub / SkillHub 下载的真实包）；浏览器侧用 DecompressionStream 解压。 */
+function makeDeflatedZip(entries: Array<{ path: string; content: string }>): Buffer {
+  const parts: Buffer[] = []
+  const centrals: Buffer[] = []
+  let offset = 0
+  let centralSize = 0
+  const dosTime = 0
+  const dosDate = (40 << 9) | (1 << 5) | 1
+  for (const entry of entries) {
+    const name = Buffer.from(entry.path, 'utf8')
+    const data = Buffer.from(entry.content, 'utf8')
+    const compressed = deflateRawSync(data)
+    const crc = testCrc32(data)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6)
+    local.writeUInt16LE(8, 8)
+    local.writeUInt16LE(dosTime, 10)
+    local.writeUInt16LE(dosDate, 12)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(compressed.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(name.length, 26)
+    local.writeUInt16LE(0, 28)
+    parts.push(local, name, compressed)
+
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(0x0800, 8)
+    central.writeUInt16LE(8, 10)
+    central.writeUInt16LE(dosTime, 12)
+    central.writeUInt16LE(dosDate, 14)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(compressed.length, 20)
+    central.writeUInt32LE(data.length, 24)
+    central.writeUInt16LE(name.length, 28)
+    central.writeUInt16LE(0, 30)
+    central.writeUInt16LE(0, 32)
+    central.writeUInt16LE(0, 34)
+    central.writeUInt16LE(0, 36)
+    central.writeUInt32LE(0, 38)
+    central.writeUInt32LE(offset, 42)
+    centrals.push(central, name)
+    centralSize += central.length + name.length
+    offset += local.length + name.length + compressed.length
+  }
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(0, 4)
+  end.writeUInt16LE(0, 6)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(centralSize, 12)
+  end.writeUInt32LE(offset, 16)
+  end.writeUInt16LE(0, 20)
+  return Buffer.concat([...parts, ...centrals, end])
+}
 
 async function spySkillWrites(page: import('@playwright/test').Page) {
   await page.evaluate(() => {
@@ -317,4 +390,104 @@ test('⑥ Skill 包：预览 / 文件浏览 / 版本历史 / 下载 ZIP / 复制
   expect(prompt).toContain('scripts/check-placeholders.sh')
   expect(prompt).toContain('sha256sum')
   expect(prompt).not.toContain('Authorization: Bearer argus')
+})
+
+test('⑦ 从 ZIP 导入 Skill（单层目录 + deflate）与追加版本从 ZIP 填充', async ({ page }, testInfo) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  const md = [
+    '---',
+    'name: zip-import-demo',
+    'description: "从 ZIP 导入的演示 Skill"',
+    'metadata:',
+    '  argus_owner: "导入团队"',
+    '  argus_kind: "test-design"',
+    '---',
+    '',
+    '# ZIP 导入正文',
+    '',
+    '来自压缩包。',
+    '',
+  ].join('\n')
+  const zipPath = testInfo.outputPath('zip-import-demo.zip')
+  writeFileSync(
+    zipPath,
+    makeDeflatedZip([
+      { path: 'zip-import-demo/SKILL.md', content: md },
+      { path: 'zip-import-demo/scripts/hello.sh', content: '#!/usr/bin/env bash\necho hello-from-zip\n' },
+      { path: 'zip-import-demo/references/NOTES.md', content: '# ZIP 参考\n' },
+      { path: 'zip-import-demo/.DS_Store', content: 'junk' },
+      { path: '__MACOSX/zip-import-demo/._SKILL.md', content: 'junk' },
+    ]),
+  )
+  const invalidPath = testInfo.outputPath('no-skill.zip')
+  const invalidBlob = makeZipBlob([{ path: 'README.md', content: 'no skill here' }])
+  writeFileSync(invalidPath, Buffer.from(await invalidBlob.arrayBuffer()))
+
+  await page.goto('/skills')
+  await expect(page.getByTestId('skill-row').first()).toBeVisible({ timeout: 20_000 })
+  await page.getByTestId('skill-import-zip').click()
+  await expect(page.getByTestId('skill-import-save')).toBeDisabled()
+
+  // 缺少根目录 SKILL.md 的 ZIP → 就地错误，不允许导入。
+  await page.getByTestId('skill-import-file').setInputFiles(invalidPath)
+  await expect(page.getByTestId('skill-import-error')).toContainText('找不到 SKILL.md')
+  await expect(page.getByTestId('skill-import-save')).toBeDisabled()
+
+  // 标准包（deflate 压缩 + 单层包装目录 + Mac 垃圾文件）：自动读 name / description / metadata。
+  await page.getByTestId('skill-import-file').setInputFiles(zipPath)
+  await expect(page.getByTestId('skill-import-summary')).toContainText('zip-import-demo')
+  await expect(page.getByTestId('skill-import-summary')).toContainText('scripts/hello.sh')
+  await expect(page.getByTestId('skill-import-summary')).not.toContainText('.DS_Store')
+  await expect(page.getByTestId('skill-import-summary')).not.toContainText('__MACOSX')
+  await expect(page.getByTestId('skill-title-input')).toHaveValue('zip-import-demo')
+  await expect(page.getByTestId('skill-summary')).toHaveValue('从 ZIP 导入的演示 Skill')
+  await expect(page.getByTestId('skill-owner')).toHaveValue('导入团队')
+  await expect(page.getByTestId('skill-kind')).toHaveValue('test-design')
+  await page.getByTestId('skill-tags').fill('zip, import')
+  await page.getByTestId('skill-import-save').click()
+  await expect(page.getByTestId('skill-import-save')).toHaveCount(0)
+
+  const drawer = page.getByTestId('skill-drawer')
+  await expect(drawer).toBeVisible({ timeout: 20_000 })
+  await expect(drawer).toContainText('zip-import-demo')
+  await expect(drawer.getByTestId('skill-version-view')).toContainText('ZIP 导入正文')
+  await drawer.getByTestId('skill-tab-files').click()
+  await expect(drawer.getByTestId('skill-files')).toContainText('references/NOTES.md')
+  await expect(drawer.getByTestId('skill-files')).toContainText('scripts/hello.sh')
+  await drawer.getByTestId('skill-file-item-2').click()
+  await expect(drawer.getByTestId('skill-file-preview-path')).toHaveText('scripts/hello.sh')
+  await expect(drawer.getByTestId('skill-file-preview')).toContainText('echo hello-from-zip')
+  await expect(drawer.getByTestId('skill-copy-prompt')).toBeDisabled()
+
+  // 追加版本：从另一个 ZIP 填充 SKILL.md + 全部附加文件（slug/name 一致，仍是草稿候选）。
+  const mdV2 = [
+    '---',
+    'name: zip-import-demo',
+    'description: "从 ZIP 导入的演示 Skill v2"',
+    '---',
+    '',
+    '# v2 从 ZIP 更新',
+    '',
+  ].join('\n')
+  const zipV2 = testInfo.outputPath('zip-import-demo-v2.zip')
+  writeFileSync(
+    zipV2,
+    makeDeflatedZip([
+      { path: 'SKILL.md', content: mdV2 },
+      { path: 'scripts/v2.sh', content: '#!/usr/bin/env bash\necho v2\n' },
+    ]),
+  )
+  await drawer.getByTestId('skill-add-version').click()
+  await page.getByTestId('skill-version-import-file').setInputFiles(zipV2)
+  await expect(page.getByTestId('skill-version-content')).toHaveValue(mdV2)
+  await expect(page.getByTestId('skill-file-path-0')).toHaveValue('scripts/v2.sh')
+  await page.getByTestId('skill-version-note').fill('从 ZIP 更新')
+  await page.getByTestId('skill-version-save').click()
+  await expect(page.getByTestId('skill-version-save')).toHaveCount(0)
+  await expect(drawer.getByTestId('skill-version-picker').locator('option')).toHaveCount(2)
+  await drawer.getByTestId('skill-version-picker').selectOption('2')
+  await expect(drawer.getByTestId('skill-version-view')).toContainText('v2 从 ZIP 更新')
+  await drawer.getByTestId('skill-tab-files').click()
+  await expect(drawer.getByTestId('skill-files')).toContainText('scripts/v2.sh')
+  await expect(drawer.getByTestId('skill-files')).not.toContainText('scripts/hello.sh')
 })

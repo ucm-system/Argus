@@ -1,0 +1,89 @@
+import type { SkillFileInput } from '@/api/types'
+import { unzipBytes } from './zip'
+
+/**
+ * 从上传的 ZIP 读取标准 Agent Skills 包（D-96）：
+ * 根目录（或单层包装目录）下有 SKILL.md，其余文本文件作为附加文件；
+ * 忽略 __MACOSX / .DS_Store / Thumbs.db；拒绝路径越界、二进制、超限（由后续保存接口再次权威校验）。
+ */
+export interface ImportedSkillPackage {
+  skillMd: string
+  files: SkillFileInput[]
+}
+
+const FILE_PATH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
+
+function ignoredPath(path: string): boolean {
+  const base = path.split('/').pop() ?? path
+  return path === '__MACOSX' || path.startsWith('__MACOSX/') || base === '.DS_Store' || base === 'Thumbs.db'
+}
+
+function safePath(path: string): boolean {
+  return (
+    path.length <= 255 &&
+    FILE_PATH_RE.test(path) &&
+    path.split('/').every((segment) => segment !== '.' && segment !== '..')
+  )
+}
+
+export async function importSkillZip(input: ArrayBuffer): Promise<ImportedSkillPackage> {
+  const raw = await unzipBytes(input)
+  const entries = raw
+    .map((entry) => ({ ...entry, path: entry.path.replace(/^\/+/, '') }))
+    .filter((entry) => entry.path !== '' && !ignoredPath(entry.path))
+
+  // 允许根目录直接是 SKILL.md（Argus 下载的包），也允许 GitHub 常见的单层包装目录 foo/SKILL.md。
+  const rootSkill = entries.filter((entry) => entry.path === 'SKILL.md')
+  let prefix = ''
+  if (rootSkill.length === 0) {
+    const prefixes = new Set(
+      entries
+        .filter((entry) => /^[^/]+\/SKILL\.md$/.test(entry.path))
+        .map((entry) => entry.path.slice(0, -'SKILL.md'.length)),
+    )
+    if (prefixes.size > 1) {
+      throw new Error('ZIP 内有多个顶层目录都含 SKILL.md，无法确定要导入哪个 Skill 包')
+    }
+    prefix = [...prefixes][0] ?? ''
+  }
+  if (prefix === '' && rootSkill.length === 0) {
+    throw new Error('ZIP 里找不到 SKILL.md（标准 Skill 包需要根目录或单层目录下的 SKILL.md）')
+  }
+
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const decodeText = (data: Uint8Array, path: string): string => {
+    try {
+      const text = decoder.decode(data)
+      if (text.includes('\u0000')) throw new Error('binary')
+      return text
+    } catch {
+      throw new Error(`文件 ${path} 不是 UTF-8 文本文件；目前只支持脚本 / Markdown / YAML / JSON 等文本资源`)
+    }
+  }
+
+  let skillMd: string | null = null
+  let totalBytes = 0
+  const files: SkillFileInput[] = []
+  for (const entry of entries) {
+    if (prefix && !entry.path.startsWith(prefix)) continue
+    const path = prefix ? entry.path.slice(prefix.length) : entry.path
+    if (!path) continue
+    if (path === 'SKILL.md') {
+      if (skillMd !== null) throw new Error('ZIP 内有重复的 SKILL.md')
+      if (entry.data.length > 200 * 1024) throw new Error('SKILL.md 超过 200 KiB 上限')
+      totalBytes += entry.data.length
+      skillMd = decodeText(entry.data, path)
+      continue
+    }
+    if (!safePath(path)) throw new Error(`ZIP 内有非法文件路径：${path}`)
+    if (entry.data.length > 200 * 1024) throw new Error(`文件 ${path} 超过 200 KiB 上限`)
+    if (files.length >= 50) throw new Error('附加文件超过 50 个上限')
+    totalBytes += entry.data.length
+    if (totalBytes > 512 * 1024) throw new Error('Skill 包总大小超过 512 KiB 上限（SKILL.md + 附加文件）')
+    files.push({ path, content: decodeText(entry.data, path) })
+  }
+  if (skillMd === null) throw new Error('ZIP 里缺少根目录 SKILL.md')
+  if (totalBytes > 512 * 1024) throw new Error('Skill 包总大小超过 512 KiB 上限（SKILL.md + 附加文件）')
+  files.sort((a, b) => a.path.localeCompare(b.path))
+  return { skillMd, files }
+}

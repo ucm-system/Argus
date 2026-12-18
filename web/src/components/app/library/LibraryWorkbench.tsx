@@ -135,6 +135,12 @@ export interface LibraryWorkbenchAdapter<
   rowEditTitle?: string
   /** 自定义行操作区（含编辑 / 追加版本 / 归档等）；省略时只渲染默认的「编辑」 */
   rowActions?: (ctx: LibraryRowContext<TItem>) => ReactNode
+  /** 工具栏额外操作（如 Skill 的「从 ZIP 导入」）；reload 重拉列表，openItem 打开抽屉 */
+  renderToolbarActions?: (ctx: {
+    reload: () => void
+    openItem: (id: string) => void
+    blocked: string | null
+  }) => ReactNode
 
   // ---- 数据读写 ----
   list: () => Promise<TItem[]>
@@ -447,6 +453,7 @@ export function LibraryWorkbench<
             </Select>
           ))}
           <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            {adapter.renderToolbarActions?.({ reload, openItem: (id) => setOpenId(id), blocked })}
             {blocked ? <span className="text-2xs text-fg-3">{blocked}</span> : null}
             {adapter.create ? (
               <Button

@@ -741,6 +741,17 @@ Prompt 由前端按 `window.location.origin` 生成，包含：发布面 ZIP 地
 附加文件清单与解压 / 校验步骤；**不嵌入任何 Token**，由 Agent 使用自己的 `AG_TOKEN` 凭据下载。
 `GET /meta` 的 `agent_caps.skills.package` 同步给出发布面 ZIP 入口。
 
+**从 ZIP 导入（D-96，Web）**：没有新增 REST 端点——浏览器读取上传的 `.zip`，解包得到 `SKILL.md`
+与附加文本文件，自动带出 `slug`（frontmatter `name`，必须合法且保持不变）、`summary`
+（`description`，超过平台 500 字节时截断到 500 字节）、`owner` / `kind`（来自
+`metadata.argus_owner` / `metadata.argus_kind`，否则默认当前用户 / `runner`），用户确认标题、
+类型、Runner、标签等后，走既有 `POST /skills` 保存为草稿并打开抽屉。支持根目录 `SKILL.md` 与
+GitHub 常见的单层包装目录 `foo/SKILL.md`；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；只接受
+store / deflate 压缩的普通 ZIP，拒绝加密、ZIP64、路径越界、二进制与超限包（≤50 个附加文件、
+单文件 ≤200 KiB、整包 ≤512 KiB），保存时仍由服务端再权威校验一遍。已存在的 Skill 在「追加版本」
+弹窗里可用「从 ZIP 填充本版本」替换 `SKILL.md` + 全部附加文件（保留当前变更说明 / 关联对象），
+保存仍走 `POST /skills/{id}/versions`（不自动上线）。
+
 ---
 
 ## 6. 分页、过滤与排序

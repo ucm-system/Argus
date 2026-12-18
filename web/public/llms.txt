@@ -66,7 +66,7 @@ curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>/versions/1" -H "Authorizat
 
 ## Skill library
 
-Skill 库沉淀可版本化的操作知识，按 **Agent Skills 规范**（https://agentskills.io/specification）打包：每个版本是根文件 `SKILL.md`（YAML frontmatter：name 必填且等于 slug、description 必填 ≤1024 字符；后接 Markdown 正文）+ 可选附加文本文件（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/数据；≤50 个、单文件 ≤200 KiB、整包 ≤512 KiB）。**不是运行时配置，也不替代 runner.yaml / 提交校验**；平台不执行包内脚本。Agent 按 progressive disclosure 读取：元数据 → `SKILL.md` + `files` 清单 → 按需 `files?path=` 取单个文件；也可直接下载完整 ZIP 包安装到 skills 目录（Web 抽屉支持预览 / 文件预览 / 版本历史 / 下载 ZIP / 一键复制安装 Prompt）。Agent 只读面只返回 `status=published` 的 `published_version`——草稿、已废弃与未发布的新版本不可见：
+Skill 库沉淀可版本化的操作知识，按 **Agent Skills 规范**（https://agentskills.io/specification）打包：每个版本是根文件 `SKILL.md`（YAML frontmatter：name 必填且等于 slug、description 必填 ≤1024 字符；后接 Markdown 正文）+ 可选附加文本文件（`scripts/` 脚本、`references/` 引用文档、`assets/` 模板/数据；≤50 个、单文件 ≤200 KiB、整包 ≤512 KiB）。**不是运行时配置，也不替代 runner.yaml / 提交校验**；平台不执行包内脚本。Agent 按 progressive disclosure 读取：元数据 → `SKILL.md` + `files` 清单 → 按需 `files?path=` 取单个文件；也可直接下载完整 ZIP 包安装到 skills 目录（Web 抽屉支持预览 / 文件预览 / 版本历史 / 下载 ZIP / 一键复制安装 Prompt）。Web 管理端支持直接上传 ZIP 导入（根目录或单层目录的 `SKILL.md` + 附件，自动读取 name / description / metadata），也能在追加版本时从 ZIP 填充。Agent 只读面只返回 `status=published` 的 `published_version`——草稿、已废弃与未发布的新版本不可见：
 
 ```bash
 # 按 Runner / 版本 / 类型 / 标签检索已发布的 Skill（只回元数据）
