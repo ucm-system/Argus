@@ -37,7 +37,7 @@ genet-deploy/
 |---|---|
 | 输入文件 | 部署描述原文（`input_format: yaml`）。读取优先级：`--params-file` > `$AG_PARAMS_FILE` > `/workspace/input/params.yaml`（§5.3）。**语义原样透传 Genet**（作为 `UcStackInstallRequest.values`），本 Runner 只解析少量展示/路由字段：`package_type`（stack\|pd，缺省 stack，D-53）、`template_path`、`model`、`model_path`；**roles 模板启发式**（新版 unified-cache-stack，§9.3）：顶层键缺省时从 `roles[].files` 脚本体提取——`MODEL_PATH="…"` 赋值（可带 export 前缀）→ `vllm serve` 首参回退（引号包裹的 `"$MODEL_PATH"` 同样识别，其它变量宁缺勿错）与 `--served-model-name`（仅当 Genet 的 `callInfo.model` 只是 release 兜底时采用）。脚本体常是 YAML 双引号标量（换行写成字面量 `\n`），启发式先折行再按行匹配（issue #306）。全部 best-effort：找不到保持空值/回退链，解析失败不影响部署；**解析不到模型路径时不导出空 `AG_MODEL_PATH`**（空值会覆盖下游 Runner 缺省与用户 env，issue #306） |
 | env（必需） | `AG_GENET_BASE_URL`（Genet OpenAPI 基地址）、`GENET_API_KEY`（Bearer；Task 级 secrets 或平台默认绑定注入，§12.4） |
-| env（可选） | `AG_DEPLOY_TIMEOUT`（部署总窗口秒，缺省 259200=72h）、`AG_DEPLOY_WARN_MEMORY_LIMIT`（资源上限体检阈值，缺省 200Gi，设 0/off 关闭；issue #310）、`AG_DEPLOY_POLL_FAST_INTERVAL=2` / `AG_DEPLOY_POLL_FAST_WINDOW=30` / `AG_DEPLOY_POLL_SLOW_INTERVAL=15` / `AG_DEPLOY_POLL_NOTFOUND_GRACE=180`（`AG_DEPLOY_PRECHECK` 已废弃：1.0.12 起预检恒为 warn-only，设置被忽略并打一条废弃告警，issue #306） |
+| env（可选） | `AG_DEPLOY_TIMEOUT`（部署总窗口秒，缺省 259200=72h）、`AG_DEPLOY_POST_QUEUE_TIMEOUT`（排完队后的就绪等待上限秒，缺省 3600=1h，设 0/off 关闭；issue #394）、`AG_DEPLOY_WARN_MEMORY_LIMIT`（资源上限体检阈值，缺省 200Gi，设 0/off 关闭；issue #310）、`AG_DEPLOY_POLL_FAST_INTERVAL=2` / `AG_DEPLOY_POLL_FAST_WINDOW=30` / `AG_DEPLOY_POLL_SLOW_INTERVAL=15` / `AG_DEPLOY_POLL_NOTFOUND_GRACE=180`（`AG_DEPLOY_PRECHECK` 已废弃：1.0.12 起预检恒为 warn-only，设置被忽略并打一条废弃告警，issue #306） |
 | env（元信息） | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ`（缺省 `local`/`1`/`1`）、`AG_TASK_SUBMITTED_BY`（提交者原文，审计用）/ `AG_TASK_USER_LABEL`（脱敏 K8s label value，issue #310） |
 | 输出目录 | `$AG_OUTPUT_DIR`（缺省 `/workspace/output`）：`deploy-state.json`、`exports.env`、`logs/`、`raw/` |
 
@@ -150,11 +150,23 @@ SIGKILL（OOMKilled）不可捕获，由平台按 `k8s_reason` 区分归因。
 `AG_MODEL_PATH`，issue #306）+ `deploy-state` phase=ready，exit 0。
 `ready` 只代表地址可解析，可用性由 pre_check runner 判定（R1）。
 
+**排队完成后的就绪等待上限（issue #394）**：只有任务级队列项
+`/api/open/queue/services` 命中本 release 并实际观测到 `queueStatus=running|completed`
+时才记录 `deploy-state.queue_done_at`（RFC3339 UTC）并开始计时；`queued`/`blocked`、
+旧 Genet 无该接口、item 缺失或接口 5xx/超时都不会启动计时，也不会重置已记录的锚点。
+超过 `AG_DEPLOY_POST_QUEUE_TIMEOUT`（缺省 3600s，0/off 关闭）仍未就绪 →
+`phase=blocked`、`DEPLOY_BLOCKED`、`reason_code=post_queue_not_ready`、退出码 1；
+message 明确说明“排队已完成后的就绪等待超时”并保留发布/端点状态、Pod 进度/重启次数与
+Genet 提示，按 1/6（10 分钟）、1/2（30 分钟）、11/12（55 分钟）比例渐进告警。
+该上限只结束部署等待阶段，服务 ready 后 deploy 立即成功退出，后续 pre_check/test/clean
+按各自 timeout 执行；总窗口 `AG_DEPLOY_TIMEOUT` 先耗尽时仍按 `deploy_timeout` 收口。
+
 **失败归类（D-47）**：
 
 | 观测 | failure | exit |
 |---|---|---|
 | release status ∈ {failed, superseded, uninstalling, uninstalled} 或 endpoint.status=blocked | `{code: DEPLOY_BLOCKED, reason: blocked, reason_code: release_failed/endpoint_blocked, message: 中文结论, next_action: 建议}` | 1 |
+| 排完队后超过 `AG_DEPLOY_POST_QUEUE_TIMEOUT` 仍未 ready（issue #394） | `{code: DEPLOY_BLOCKED, reason: blocked, reason_code: post_queue_not_ready, message: 排队已完成后的就绪等待超时…, next_action}` | 1 |
 | Genet 调不通 / 5xx 轮询耗尽 / 超窗（`AG_DEPLOY_TIMEOUT`，缺省 259200s） | `{code: DEPLOY_BLOCKED, reason: timeout, reason_code: deploy_timeout, message, next_action}`（超窗）；`{code: DEPLOY_FAILED, reason: genet_call_failed, reason_code, message, next_action}`（创建被拒/认证除外） | 1 |
 | 参数/输入错误、凭据缺失或认证失败（401 / 响应体明确为凭据错误的 403） | `{code: DEPLOY_FAILED, reason: invalid_input / genet_auth_failed, reason_code: missing_* / invalid_* / genet_auth_failed, message, next_action}` | 2 |
 | 非鉴权 403（资源池策略/配额/节点/队列拒绝，如 fullPool policy 无可用节点） | `{code: DEPLOY_FAILED, reason: genet_rejected, reason_code: genet_rejected, message: 保留 Genet 原文, next_action: 检查队列/节点/资源池策略}` | 1 |
@@ -181,6 +193,7 @@ SIGKILL（OOMKilled）不可捕获，由平台按 `k8s_reason` 区分归因。
 | `exports` | 键 `^[A-Za-z_][A-Za-z0-9_]*$`，值不含换行 | ready 时的导出副本（`AG_MODEL_PATH` 仅在解析到模型路径时出现），写前 `tr -d '\r\n'` |
 | `identity` | 可选块（issue #310）；写了则 `task_id` 非空、`user_label` 是脱敏 K8s label value | 平台注入的身份 env 原样抄录：`AG_TASK_ID` / `AG_ATTEMPT` / `genet-deploy` / `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（独立运行缺省 unknown） |
 | `model_path` / `model_path_source` / `served_model_name` | 可选展示字段（issue #315B）；值不含换行 | 任何 phase 都写（失败终态也可见）；source ∈ {spec_top_key, script_body, serve_first, mount_infer, 空} |
+| `queue_done_at` | 可选 RFC3339 时间（issue #394）；旧快照缺省兼容 | 实际观测到任务级队列 running/completed 时写一次，单调保留（后续接口失败/item 消失不重置；重启用已有快照恢复） |
 | `failure` | code ∈ {DEPLOY_FAILED, DEPLOY_BLOCKED}；`reason` 为旧机器 token（`timeout` 仍用于超窗归类）；新增可选 `reason_code`（细分机器原码）/`next_action`（下一步建议）；`message` 为中文可读结论 | 见上表；旧字段 `code`/`reason`/`message` 保留，新字段前向兼容（旧平台忽略未知字段） |
 | `values_digest` / 未知字段 | Parse 放行未知字段（前向兼容，§9.5） | 记 spec sha256 前 16 位（R11） |
 | `namespace` / `label_selector` / `reason` | 无词法约束 | namespace 取 Genet 返回（API Key 绑定值，不自行推导，R7）；label_selector=`helm-release-name=<release>`（Pod 日志发现依据，E-7.2）；`reason` 为**中文可读**的阶段/终止说明（内部判据进诊断日志） |
@@ -245,3 +258,7 @@ bash runners/genet-deploy/tests/run_tests.sh
   `activeDeadlineSeconds` 与注入本 Runner 的 `AG_DEPLOY_TIMEOUT`（**秒**）三处同一个数（execution §5.1、K-6）；
   `runners[].timeout_seconds` 的 86400s 上限不适用于 deploy 行。窗口被平台终止时平台按最近快照归类
   `DEPLOY_BLOCKED(reason=timeout)`（C-5.3）；本 Runner 自己到窗口也会写终态并退出 1（兜底）。
+- **排队后等待上限（issue #394）**：`AG_DEPLOY_POST_QUEUE_TIMEOUT`（默认 3600s）是独立、更早的
+  判定——只在观测到任务级队列 `running/completed` 后开始计时，到期写
+  `DEPLOY_BLOCKED(reason_code=post_queue_not_ready)` 并退出 1；它只提前结束部署等待阶段，
+  服务就绪后的测试/清理仍按各自 timeout 执行，且总窗口先耗尽时仍按 `deploy_timeout` 收口。

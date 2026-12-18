@@ -56,12 +56,16 @@
 #   如 fullPool policy has no effective nodes in pool exclusive）按 Genet 业务拒绝处理：
 #   DEPLOY_FAILED/genet_rejected（退出 1），message 保留响应体可读原因，next_action 指向
 #   检查队列/节点资源/资源池策略，不再误导用户检查 API Key。
+#   v1.0.23 = 排队完成后的就绪等待上限（issue #394）：任务级队列项实际观测到 running/completed
+#   后开始计时（deploy-state.queue_done_at 单调保留），超过 AG_DEPLOY_POST_QUEUE_TIMEOUT
+#   （默认 3600s，0/off 关闭）仍未就绪则 DEPLOY_BLOCKED/post_queue_not_ready 提前结束部署阶段；
+#   旧 Genet 无任务级队列信息时不启动该计时；已就绪后的测试不受影响。
 #
 # 部署描述（values）怎么写：见本目录 README.md 与 CHANGELOG.md 的历史说明，示例见
 #   项目 genet-values/examples/（4 种带卡形态，全部实测跑通）。
 # =============================================================================
 name: genet-deploy
-version: 1.0.22
+version: 1.0.23
 display_name: Genet 服务部署（内置）
 
 # description：注册表/提交页展示给人或 Agent 的用途、输入、产物与限制说明。
@@ -71,7 +75,7 @@ description: |
 
   输入为整份 values YAML，没有单独的参数 schema；Web 提交页可切换结构化视图编辑，原文仍原样透传。必查项：`service.role` 要指向生成 API Service 的角色（缺失时 endpoint 会持续 pending）；`roles[].http.ports` 每个推理进程至少一个端口且同节点不冲突；`roles[].resources` 要写明加速卡等资源（不写会继承 `podDefaults`）；`environment.queue` 填已存在的 Volcano 队列名；建议在 values 顶层显式写 `model_path: /mnt/model/<模型目录>`，供导出与下游 tokenizer 使用。示例 values 见输入占位与 README，完整填写要点与历史说明见本目录 `CHANGELOG.md`。
 
-  前置条件：配置 `AG_GENET_BASE_URL`（如 `http://genet-backend.genet.svc:8080`）与 `GENET_API_KEY`（Task secrets；其所绑定 namespace 决定部署目标）。大模型冷启动约 20~35 分钟，请按需设置 `AG_DEPLOY_TIMEOUT`（默认 72 小时）和 `AG_DEPLOY_WARN_MEMORY_LIMIT`（默认 200Gi）。values 的预检/资源体检只发出 WARN，不阻止部署。产物为 `deploy-state.json` 与 `exports.env`。
+  前置条件：配置 `AG_GENET_BASE_URL`（如 `http://genet-backend.genet.svc:8080`）与 `GENET_API_KEY`（Task secrets；其所绑定 namespace 决定部署目标）。大模型冷启动约 20~35 分钟，请按需设置 `AG_DEPLOY_TIMEOUT`（默认 72 小时）和 `AG_DEPLOY_WARN_MEMORY_LIMIT`（默认 200Gi）。排队完成后另有可配置的就绪等待上限（`AG_DEPLOY_POST_QUEUE_TIMEOUT`，默认 3600 秒；0 或 off 关闭），服务长期起不来时提前结束部署等待并释放资源，已就绪后的测试不受该上限影响。values 的预检/资源体检只发出 WARN，不阻止部署。产物为 `deploy-state.json` 与 `exports.env`。
 
 # role: deploy —— 只有内置 runner 可以声明。用户目录里的 runner.yaml 写 role: deploy 会被拒绝。
 role: deploy
@@ -97,7 +101,7 @@ input_view: uc-stack-v3
 # image: runner 容器镜像 —— **CI / release 发布的默认引用**（tag = 本文件 version）。
 # 集群拉不到 ghcr 时**不要改这里**：用 Helm values 换仓库（runners.imagePrefixMap /
 # runners.imageOverrides / AG_RUNNER_IMAGE_*）——那条路径不参与内容哈希，也不会撞版本钉。
-image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.22
+image: ghcr.io/ucm-system/argus-runner-genet-deploy:1.0.23
 
 # resources: 只发 HTTP 轮询，不碰加速卡。
 resources:
@@ -277,6 +281,11 @@ env:
     secret: false
     description: |
       部署总窗口（秒），缺省 259200（72 小时），排队时间也计入。超窗时写入 failure{code: DEPLOY_BLOCKED, reason: timeout} 并以退出码 1 结束。建议按冷启动时间设成 3600~7200。
+  AG_DEPLOY_POST_QUEUE_TIMEOUT:
+    required: false
+    secret: false
+    description: |
+      排队完成后的服务就绪等待上限（秒），缺省 3600（1 小时），设 0 或 off 关闭。只有实际观测到任务级队列状态 running/completed 后才开始计时（记入 deploy-state.queue_done_at 且单调保留）；到期仍未就绪则写入 failure{code: DEPLOY_BLOCKED, reason_code: post_queue_not_ready} 并以退出码 1 结束，仅提前结束部署等待阶段，服务就绪后的测试不受影响。旧 Genet 无任务级队列信息时不启动此计时。
   AG_DEPLOY_WARN_MEMORY_LIMIT:
     required: false
     secret: false

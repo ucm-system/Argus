@@ -808,7 +808,7 @@ SUBMITTED → QUEUED → RUNNING ──► SUCCEEDED / FAILED / SERVICE_UNAVAILA
 ```
 
 - `RUNNING` 的内部推进 = runner 管道按序执行：`[service-deploy] → [pre_check…] → [test…] → [service-clean]`。**没有独立的 `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段**（v2 取消）：部署就是管道第一个 runner 在跑，拆除就是最后一个 runner 在跑，探活就是注入的第一个测试类 runner。前端在 Task 详情按 runner 时间线呈现执行链路。
-- **部署排队与长窗口**：Genet 可能排队数小时到数天（D-31 沿用）。service-deploy runner 必须按 §9.1 周期改写 `deploy-state.json`（`queued/accepted/deploying/ready/blocked` + 水位 + 已等待时长），UI 读它呈现；部署总窗口由平台配置（默认 72 小时），超窗判该 runner 失败（`DEPLOY_BLOCKED`，`detail.reason=timeout`）。
+- **部署排队与长窗口**：Genet 可能排队数小时到数天（D-31 沿用）。service-deploy runner 必须按 §9.1 周期改写 `deploy-state.json`（`queued/accepted/deploying/ready/blocked` + 水位 + 已等待时长），UI 读它呈现；部署总窗口由平台配置（默认 72 小时），超窗判该 runner 失败（`DEPLOY_BLOCKED`，`detail.reason=timeout`）。**排队完成后的就绪等待上限（issue #394）**：`genet-deploy` 另设独立上限 `AG_DEPLOY_POST_QUEUE_TIMEOUT`（默认 1 小时，0/off 关闭），仅在任务级队列项实际观测到 `running/completed` 后计时（`deploy-state.queue_done_at` 单调保留；无队列信息不启动），到期仍未 ready 则以 `DEPLOY_BLOCKED`/`reason_code=post_queue_not_ready` 提前结束部署等待；它只约束 deploy 阶段，服务 ready 后的 pre_check/test/clean 不受影响。
 - **取消**：任意非终态可取消；取消 = 终止当前 runner → 执行 service-clean → Task 落 `CANCELED`（§7.6）。
 - **不存在 `GATING` 阶段与 `GATE_FAILED` 终态**（D-02 沿用）：指标是否达标由下游系统或 Agent 判断。
 
