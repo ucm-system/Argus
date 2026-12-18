@@ -42,6 +42,8 @@ type Store struct {
 	UserProfiles *UserProfileRepo
 	// DeployYamls 是部署 YAML 库（D-89：条目元数据 + 追加式不可变的多版本 yaml）。
 	DeployYamls *DeployYamlRepo
+	// Skills 是 Skill 库（D-91：条目元数据 + 追加式不可变的多版本 Markdown 操作知识）。
+	Skills *SkillRepo
 
 	// notifier 可为 nil：置位后，提交与 ClaimForExecution 会在提交后 NOTIFY。
 	notifier *Notifier
@@ -101,6 +103,7 @@ func New(ctx context.Context, dsn string, maxConns int32) (*Store, error) {
 	s.ApiTokens = &ApiTokenRepo{s: s}
 	s.UserProfiles = &UserProfileRepo{s: s}
 	s.DeployYamls = &DeployYamlRepo{s: s}
+	s.Skills = &SkillRepo{s: s}
 	return s, nil
 }
 

@@ -51,7 +51,8 @@ executor/ deploystate/ registry/ report/ events/ logcollect/  adapter，不写 t
 | `clusters` / `execution_profiles` | 执行环境登记 | 权威 |
 | `secret_refs` | Secret 引用（无明文） | 权威 |
 | `api_tokens` | 个人访问令牌（PAT，D-83）：Agent / CLI / MCP 的机器凭据，只存哈希、可吊销 | 权威 |
-| `deploy_yaml_entries` / `deploy_yaml_versions` | 部署 YAML 库（D-89）：条目元数据 + 追加式不可变的多版本 yaml；条目只归档、版本只增不改 | 权威 |
+| `deploy_yaml_entries` / `deploy_yaml_versions` | 部署 YAML 库：条目元数据（含 `published_version` / `published_by` / `published_at`、最后操作人）+ 多版本 yaml；发布过的版本永久不可变（`locked`），只有最新未发布草稿可 PUT / DELETE；丢弃最新候选回退 `latest_version`，唯一草稿 v1 丢弃 = 归档条目；新建 / 追加版本是未发布候选，publish 才把 `published_version` 钉到已存在版本 | 权威 |
+| `skills` / `skill_versions` / `skill_version_files` | Skill 库：条目元数据（slug/kind/owner/runners/tags/状态，无 `runner_version_range`）+ 多版本包（`skill_versions.content` = SKILL.md 全文含规范 frontmatter、`refs`/`note`/`sha256`；`refs.kind` 无 `runner`；`skill_version_files` 存 scripts/ / references/ / assets/ 等附加文件，`content bytea` 支持文本与二进制，单包技术上限 10 MiB）；发布过的版本永久不可变（`locked`），只有最新未发布草稿可 PUT / DELETE（唯一草稿 v1 丢弃 = 删除草稿 Skill；`seq` 用 PostgreSQL 序列不复用）；`store.SkillRepo`（含 `GetFile`），API `internal/api/skills.go`；平台不执行 Skill 内脚本 | 权威 |
 | `artifacts` | 产物索引（下载用） | 派生，可重建 |
 | `audit_log` | 操作审计 | 权威 |
 

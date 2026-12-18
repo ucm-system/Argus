@@ -27,5 +27,8 @@
 # openapi 新增 UserDirectory schema 与 Me.display_name），已在 openapi 实现，白名单保持为空。
 # 2026-12-17：tqdm 进度侧通道 +2（GET /api/v1/tasks/{task_id}/runners/{seq}/progress 与
 # attempt 级同款，07-api.md §5.2；独立于日志字节流），均已在 openapi 实现，白名单保持为空。
-design_endpoints=85
-sha256=41e3e1a9d3f10c826a0219c43f46e0a7f186880b18e0b7ee728cdde6e564fcc0
+# 2026-12-18：Skill 库（D-91～D-101）新增 21 个设计端点：GET /skills/import 之外的
+# Skill 管理面 / 已发布面 / 版本 / 文件 / ZIP 端点，以及部署 YAML 草稿版本 PUT / DELETE；
+# 均已在 openapi 实现，白名单保持为空。
+design_endpoints=106
+sha256=3a757ef065b5c4ceb66136c40f992a5e88b4195f1833af7f367a60e421cfdf07

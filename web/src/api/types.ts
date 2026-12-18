@@ -736,6 +736,17 @@ export interface Runner {
   orphaned?: boolean
   source_file?: string
   registered_at?: Timestamp
+  /** D-91：适用该 Runner 名 + 当前版本的已发布 Skill 摘要（最多 5 条；不含正文） */
+  related_skills?: RunnerSkillRef[]
+}
+
+/** `RunnerSkillRef` schema：Runner 目录里的相关已发布 Skill 摘要（D-91）。 */
+export interface RunnerSkillRef {
+  slug: string
+  title: string
+  kind: SkillKind
+  summary: string
+  published_version: number
 }
 
 /* ================================================================ 集群 / 队列 */
@@ -769,22 +780,29 @@ export type SharedMountPatch = Partial<Omit<SharedMountWrite, 'name'>>
 /** `DeployYamlEntry` schema：部署 YAML 库的一条条目（D-89 / 07 §5.8）。 */
 export interface DeployYamlEntry {
   id: string
-  /** 稳定序号：创建时取当前最大值 +1，归档不重排、不复用。 */
+  /** 稳定序号：创建时取当前最大值 +1，归档不重排、不复用（YAML 条目永不物理删除）。 */
   seq: number
   model: string
   framework: string
   ucm: string
   machine_type: string
-  /** 已追加的最大版本号（版本只增不删，与 `version_count` 恒相等）。 */
+  /** 当前最新版本号（追加 +1；丢弃最新未发布草稿时回退，与 `version_count` 恒相等）。 */
   latest_version: number
   version_count: number
+  /** 最新版本尚未发布过（locked=false）才为 true；回滚发布后不能用 latest > published 推断。 */
+  has_unpublished_candidate?: boolean
+  /** D-92 当前已发布版本（Agent / 提交页默认读取）；null = 尚未发布，见 published_by/at。 */
+  published_version?: number | null
+  published_by?: string | null
+  published_at?: Timestamp | null
   created_by: string
   created_at: Timestamp
+  /** 最后操作人（改元数据 / 追加版本 / 发布 / 归档都会刷新）。 */
   updated_by: string
   updated_at: Timestamp
 }
 
-/** `DeployYamlVersion` schema：条目的一个版本（**追加式不可变**）。 */
+/** `DeployYamlVersion` schema：条目的一个版本（发布过的版本永久不可变；最新未发布草稿可改/可丢，D-99）。 */
 export interface DeployYamlVersion {
   entry_id: string
   version: number
@@ -792,6 +810,7 @@ export interface DeployYamlVersion {
   /** yaml 原文的 SHA-256 hex。 */
   sha256: string
   size_bytes: number
+  locked: boolean
   created_by: string
   created_at: Timestamp
   /** 只在单版本端点与写入响应里出现；条目详情里的版本列表只回元数据。 */
@@ -821,6 +840,171 @@ export type DeployYamlUpdateRequest = Partial<Pick<DeployYamlEntry, 'model' | 'f
 export interface DeployYamlVersionCreateRequest {
   yaml: string
   note?: string | null
+}
+
+/** `DeployYamlPublishRequest` schema：发布某个已存在版本为 published_version（D-92）。 */
+export interface DeployYamlPublishRequest {
+  version: number
+}
+
+/* ================================================================ Skill 库（D-91 / 07 §5.10） */
+
+/** `Skill.kind` 白名单：操作指南的类型。 */
+export type SkillKind = 'runner' | 'deploy' | 'test-design' | 'troubleshooting'
+
+/** `Skill.status` 生命周期：draft → published → deprecated。 */
+export type SkillStatus = 'draft' | 'published' | 'deprecated'
+
+/** `SkillRef.kind` 白名单：关联对象类型（平台不校验被引用对象是否存在）。 */
+export type SkillRefKind = 'deploy_yaml' | 'issue' | 'profile' | 'dataset' | 'url'
+
+/** `SkillRef` schema：Skill 版本里的一条关联对象引用。 */
+export interface SkillRef {
+  kind: SkillRefKind
+  ref: string
+  label?: string | null
+}
+
+/** `Skill` schema：Skill 库条目元数据（不含正文）。 */
+export interface Skill {
+  id: string
+  seq: number
+  slug: string
+  title: string
+  summary: string
+  kind: SkillKind
+  status: SkillStatus
+  owner: string
+  runners: string[]
+  tags: string[]
+  /** 当前最新版本号（追加 +1；丢弃最新未发布草稿时回退）。 */
+  latest_version: number
+  /** 最新版本尚未发布过（locked=false）才为 true；回滚发布后不能用 latest > published 推断。 */
+  has_unpublished_candidate?: boolean
+  /** 当前对 Agent 生效的版本；从未发布过为 null。 */
+  published_version?: number | null
+  published_by?: string | null
+  published_at?: Timestamp | null
+  deprecated_by?: string | null
+  deprecated_at?: Timestamp | null
+  deprecated_note?: string | null
+  created_by: string
+  created_at: Timestamp
+  updated_by: string
+  updated_at: Timestamp
+}
+
+/** `SkillFile` schema：Agent Skills 包里的一个附加文件（不含 SKILL.md）。 */
+export interface SkillFile {
+  path: string
+  size_bytes: number
+  sha256: string
+  /** 只在管理面单版本 / 写入响应 / 单文件端点出现；版本清单与已发布详情不含 */
+  content?: string
+  /** D-101：utf-8 文本或 base64 二进制；有 content 时返回 */
+  encoding?: 'utf-8' | 'base64'
+}
+
+/** 写入请求里的一个附加文本文件（`SkillFileInput`）。 */
+export interface SkillFileInput {
+  path: string
+  content: string
+  encoding?: 'utf-8' | 'base64'
+}
+
+/** `SkillFileContent` schema：按需读取单个附加文件的响应。 */
+export interface SkillFileContent {
+  skill_id: string
+  version: number
+  path: string
+  content: string
+  encoding: 'utf-8' | 'base64'
+  size_bytes: number
+  sha256: string
+}
+
+/** `SkillVersion` schema：Skill 的一个不可变版本（`content` 只在单版本/已发布详情/写入响应里出现）。 */
+export interface SkillVersion {
+  skill_id: string
+  version: number
+  note?: string | null
+  refs: SkillRef[]
+  /** 附加文件（scripts/ / references/ / assets/ …）；`content` 是 SKILL.md 全文（frontmatter + Markdown） */
+  files: SkillFile[]
+  sha256: string
+  size_bytes: number
+  /** 曾发布过 = true（永久不可原地修改）；仅最新且 locked=false 的草稿版本可编辑（D-97） */
+  locked: boolean
+  created_by: string
+  created_at: Timestamp
+  content?: string
+}
+
+/** `SkillDetail` schema：管理面详情（元数据 + 全部版本元数据，不含正文）。 */
+export interface SkillDetail {
+  skill: Skill
+  versions: SkillVersion[]
+}
+
+/** `SkillPublishedDetail` schema：Agent 只读面详情（published_version 的完整正文 + 来源标识）。 */
+export interface SkillPublishedDetail {
+  source: string
+  skill: Skill
+  version: SkillVersion
+}
+
+/** `SkillCreateRequest` schema：新建 Skill（带首版 content）。 */
+export interface SkillCreateRequest {
+  slug: string
+  title: string
+  summary: string
+  kind: SkillKind
+  owner: string
+  runners?: string[]
+  tags?: string[]
+  content: string
+  refs?: SkillRef[]
+  files?: SkillFileInput[]
+  note?: string | null
+}
+
+/** `SkillUpdateRequest` schema：PATCH 只改元数据。 */
+export interface SkillUpdateRequest {
+  title?: string
+  summary?: string
+  kind?: SkillKind
+  owner?: string
+  runners?: string[]
+  tags?: string[]
+}
+
+/** `SkillVersionCreateRequest` schema：追加一个不可变的新版本。 */
+export interface SkillVersionCreateRequest {
+  content: string
+  refs?: SkillRef[]
+  files?: SkillFileInput[]
+  note?: string | null
+}
+
+/** `SkillPublishRequest` schema：把某个已存在的版本钉为 published_version。 */
+export interface SkillPublishRequest {
+  version: number
+}
+
+/** `SkillDeprecateRequest` schema：已发布 → 已废弃（note 可空）。 */
+export interface SkillDeprecateRequest {
+  note?: string | null
+}
+
+/** `SkillListQuery`：管理面 / 已发布面列表的过滤条件。 */
+export interface SkillListQuery {
+  status?: string
+  kind?: SkillKind
+  runner?: string
+  tag?: string
+  q?: string
+  ref_kind?: SkillRefKind
+  ref?: string
 }
 
 /** `ModelListing` schema：`GET /models` 的应答（`available:false` 不是错误，前端回退手输框）。 */
@@ -1050,6 +1234,8 @@ export interface Meta {
   version: string
   api_version: string
   features?: Record<string, boolean>
+  /** 编译期能力清单（D-91 起含 skills 已发布只读入口；结构见 openapi Meta.agent_caps） */
+  agent_caps?: Record<string, unknown>
 }
 
 /* ================================================================ 访问令牌（PAT，D-79 / 07 §2.5） */

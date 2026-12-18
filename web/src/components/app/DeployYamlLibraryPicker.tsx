@@ -80,7 +80,8 @@ export function DeployYamlLibraryPicker({
     api
       .listDeployYamls()
       .then((items) => {
-        if (alive) setEntries(items)
+        // D-92：提交页只提供已发布版本；未发布条目 / 候选版本不在选择器里出现。
+        if (alive) setEntries(items.filter((item) => item.published_version != null))
       })
       .catch((e: unknown) => {
         if (alive) setError((e as Error).message || '部署 YAML 库读取失败')
@@ -183,7 +184,7 @@ export function DeployYamlLibraryPicker({
     setLoadingId(entry.id)
     setError(null)
     api
-      .getDeployYamlVersion(entry.id, entry.latest_version)
+      .getPublishedDeployYaml(entry.id)
       .then((version) => {
         setLoadingId(null)
         const label = [
@@ -221,7 +222,7 @@ export function DeployYamlLibraryPicker({
 
         {entries?.length === 0 ? (
           <p className="px-1 py-3 text-xs text-fg-3">
-            库里还没有条目；可在「部署 YAML 库」页面添加。
+            库里还没有已发布条目；可在「部署 YAML 库」页面添加并发布。
           </p>
         ) : null}
 
@@ -325,7 +326,7 @@ export function DeployYamlLibraryPicker({
                           <TD>
                             <div className="flex items-center gap-2">
                               <Badge tone="muted" data-testid="deploy-yaml-picker-version">
-                                v{entry.latest_version}
+                                v{entry.published_version ?? entry.latest_version}
                               </Badge>
                               {entry.version_count > 1 ? (
                                 <span className="whitespace-nowrap text-2xs text-fg-3">
@@ -341,10 +342,10 @@ export function DeployYamlLibraryPicker({
                               loading={loadingId === entry.id}
                               disabled={loadingId !== null}
                               data-testid={`deploy-yaml-entry-${entry.seq}-pick`}
-                              aria-label={`选择 #${entry.seq}：${metaOf(entry, 'model')} / ${metaOf(entry, 'framework')} / UCM ${metaOf(entry, 'ucm')} / ${metaOf(entry, 'machine_type')}，填入 v${entry.latest_version}`}
+                              aria-label={`选择 #${entry.seq}：${metaOf(entry, 'model')} / ${metaOf(entry, 'framework')} / UCM ${metaOf(entry, 'ucm')} / ${metaOf(entry, 'machine_type')}，填入 v${entry.published_version ?? entry.latest_version}`}
                               onClick={() => pick(entry)}
                             >
-                              {loadingId === entry.id ? '读取中…' : `填入 v${entry.latest_version}`}
+                              {loadingId === entry.id ? '读取中…' : `填入 v${entry.published_version ?? entry.latest_version}`}
                             </Button>
                           </TD>
                         </TR>

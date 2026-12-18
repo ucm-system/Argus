@@ -35,7 +35,7 @@ async function spyWrites(page: import('@playwright/test').Page) {
         return original.call(mod.mockApi, a, b)
       }
     }
-    for (const name of ['createDeployYaml', 'updateDeployYaml', 'createDeployYamlVersion', 'archiveDeployYaml']) {
+    for (const name of ['createDeployYaml', 'updateDeployYaml', 'createDeployYamlVersion', 'publishDeployYaml', 'archiveDeployYaml']) {
       record(name)
     }
   })
@@ -111,7 +111,7 @@ test('②③ 新建条目 → 追加版本（v1 原文不变）', async ({ page 
   await created.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
   const drawer = page.getByRole('dialog')
   await expect(drawer.getByTestId('deploy-yaml-view')).toContainText('port: 8080')
-  await drawer.getByTestId('deploy-yaml-version-picker').getByRole('button', { name: 'v1' }).click()
+  await drawer.getByTestId('deploy-yaml-version-picker').selectOption('1')
   await expect(drawer.getByTestId('deploy-yaml-view')).toContainText('port: 80')
   await expect(drawer.getByTestId('deploy-yaml-view')).not.toContainText('port: 8080')
 })
@@ -157,4 +157,182 @@ test('⑥ viewer 只读：能看能开抽屉，写按钮全部置灰且不发请
   await row.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
   await expect(page.getByTestId('deploy-yaml-view')).toContainText('role: engine')
   expect(await writes(page)).toEqual([])
+})
+
+test('⑦ D-92：新建 / 追加版本先成未发布候选，显式发布后才对提交页生效', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/deploy-yamls')
+  await expect(page.getByTestId('deploy-yaml-row').first()).toBeVisible({ timeout: 20_000 })
+
+  // 新建条目：只是草稿候选；新版本 v1 不自动发布。
+  await page.getByTestId('deploy-yaml-create').click()
+  await page.getByTestId('deploy-yaml-create-model').fill('DraftModel')
+  await page.getByTestId('deploy-yaml-create-framework').fill('vllm-ascend')
+  await page.getByTestId('deploy-yaml-create-ucm').fill('v0.20.0')
+  await page.getByTestId('deploy-yaml-create-machine_type').fill('A2 单机 8 卡')
+  await fillYaml(page, 'deploy-yaml-create-yaml', V1)
+  await page.getByTestId('deploy-yaml-create-save').click()
+  await expect(page.getByTestId('deploy-yaml-create-save')).toHaveCount(0)
+
+  const row = page.getByTestId('deploy-yaml-row').filter({ hasText: 'DraftModel' })
+  await expect(row).toHaveCount(1)
+  await expect(row.getByTestId('deploy-yaml-unpublished')).toBeVisible()
+  await expect(row).not.toContainText('已发布 v')
+
+  // 抽屉默认看候选 v1；审计行展示最后操作人；未发布版本不能提交 Task。
+  await row.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer.getByTestId('deploy-yaml-view')).toContainText('role: engine')
+  await expect(drawer.getByTestId('deploy-yaml-publish-state')).toHaveText('尚未发布')
+  await expect(drawer.getByTestId('deploy-yaml-last-operator')).toContainText('最后操作')
+  await expect(drawer.getByTestId('deploy-yaml-version-meta')).toContainText('dev')
+  await expect(drawer.getByTestId('deploy-yaml-submit-task')).toBeDisabled()
+  await expect(drawer.getByTestId('deploy-yaml-publish')).toBeVisible()
+
+  // 显式发布 v1 → 状态变为已发布，提交按钮放开。
+  await drawer.getByTestId('deploy-yaml-publish').click()
+  await page.getByTestId('deploy-yaml-publish-confirm').click()
+  await expect(page.getByTestId('deploy-yaml-publish-confirm')).toHaveCount(0)
+  await expect(drawer.getByTestId('deploy-yaml-publish-state')).toHaveText('已发布 v1')
+  await expect(drawer.getByTestId('deploy-yaml-published-mark')).toBeVisible()
+  await expect(drawer.getByTestId('deploy-yaml-submit-task')).toBeEnabled()
+  await expect(row.getByTestId('deploy-yaml-published-version')).toContainText('已发布 v1')
+
+  // 关闭抽屉，追加 v2：v2 是未发布候选，行仍显示已发布 v1 + 有未发布候选。
+  await drawer.getByRole('button', { name: '关闭' }).click()
+  await row.getByRole('button', { name: '新增版本' }).click()
+  await fillYaml(page, 'deploy-yaml-version-yaml', V2)
+  await page.getByTestId('deploy-yaml-version-save').click()
+  await expect(page.getByTestId('deploy-yaml-version-save')).toHaveCount(0)
+  await expect(row.getByTestId('deploy-yaml-published-version')).toContainText('已发布 v1')
+  await expect(row).toContainText('有未发布候选')
+
+  // 重新打开抽屉：默认仍选中已发布 v1（不是最新的未发布候选）。
+  await row.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
+  const drawer2 = page.getByRole('dialog')
+  await expect(drawer2.getByTestId('deploy-yaml-view')).toContainText('port: 80')
+  await expect(drawer2.getByTestId('deploy-yaml-published-mark')).toBeVisible()
+  // 切到候选 v2：可预览，但提交按钮置灰；发布 v2 后生效。
+  await drawer2.getByTestId('deploy-yaml-version-picker').selectOption('2')
+  await expect(drawer2.getByTestId('deploy-yaml-view')).toContainText('port: 8080')
+  await expect(drawer2.getByTestId('deploy-yaml-submit-task')).toBeDisabled()
+  await drawer2.getByTestId('deploy-yaml-publish').click()
+  await page.getByTestId('deploy-yaml-publish-confirm').click()
+  await expect(page.getByTestId('deploy-yaml-publish-confirm')).toHaveCount(0)
+  await expect(drawer2.getByTestId('deploy-yaml-publish-state')).toHaveText('已发布 v2')
+  await expect(drawer2.getByTestId('deploy-yaml-submit-task')).toBeEnabled()
+
+  // 回滚发布到 v1：v2 已锁定，不再算「未发布候选」；行不显示候选，v2 也不可编辑/丢弃。
+  await drawer2.getByTestId('deploy-yaml-version-picker').selectOption('1')
+  await drawer2.getByTestId('deploy-yaml-publish').click()
+  await page.getByTestId('deploy-yaml-publish-confirm').click()
+  await expect(page.getByTestId('deploy-yaml-publish-confirm')).toHaveCount(0)
+  await expect(drawer2.getByTestId('deploy-yaml-publish-state')).toHaveText('已发布 v1')
+  await drawer2.getByRole('button', { name: '关闭' }).click()
+  await expect(row).not.toContainText('有未发布候选')
+  await row.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
+  const drawer3 = page.getByRole('dialog')
+  await drawer3.getByTestId('deploy-yaml-version-picker').selectOption('2')
+  await expect(drawer3.getByTestId('deploy-yaml-view')).toContainText('port: 8080')
+  await expect(drawer3.getByTestId('deploy-yaml-edit-version')).toHaveCount(0)
+  await expect(drawer3.getByTestId('deploy-yaml-discard-version')).toHaveCount(0)
+})
+
+test('⑧ D-99：草稿版本可原地编辑 / 丢弃（v1 丢弃=归档，候选 v2 丢弃回退）', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/deploy-yamls')
+  await expect(page.getByTestId('deploy-yaml-row').first()).toBeVisible({ timeout: 20_000 })
+  const model = 'DraftEditModel'
+  await page.getByTestId('deploy-yaml-create').click()
+  await page.getByTestId('deploy-yaml-create-model').fill(model)
+  await page.getByTestId('deploy-yaml-create-framework').fill('vllm-ascend')
+  await page.getByTestId('deploy-yaml-create-ucm').fill('v0.20.0')
+  await page.getByTestId('deploy-yaml-create-machine_type').fill('A2 双机混部')
+  await fillYaml(page, 'deploy-yaml-create-yaml', V1)
+  await page.getByTestId('deploy-yaml-create-save').click()
+  await expect(page.getByTestId('deploy-yaml-create-save')).toHaveCount(0)
+
+  const row = page.getByTestId('deploy-yaml-row').filter({ hasText: model })
+  await expect(row).toHaveCount(1)
+  await row.getByRole('button', { name: new RegExp(`查看 ${model} 的部署 yaml`) }).click()
+  const drawer = page.getByTestId('deploy-yaml-drawer')
+  await expect(drawer.getByTestId('deploy-yaml-view')).toContainText('port: 80')
+  await expect(drawer.getByTestId('deploy-yaml-edit-version')).toBeVisible()
+  await expect(drawer.getByTestId('deploy-yaml-discard-version')).toBeVisible()
+
+  // 原地编辑 v1：YAML / 备注更新，版本号与版本数不变。
+  await drawer.getByTestId('deploy-yaml-edit-version').click()
+  const editedYaml = 'service:\n  role: engine\n  type: ClusterIP\n  port: 81\n'
+  await fillYaml(page, 'deploy-yaml-version-yaml', editedYaml)
+  await page.getByTestId('deploy-yaml-version-note').fill('草稿修正端口')
+  await page.getByTestId('deploy-yaml-edit-version-save').click()
+  await expect(page.getByTestId('deploy-yaml-edit-version-save')).toHaveCount(0)
+  await expect(drawer.getByTestId('deploy-yaml-view')).toContainText('port: 81')
+  await expect(drawer.getByTestId('deploy-yaml-version-picker').locator('option')).toHaveCount(1)
+  await expect(drawer.getByTestId('deploy-yaml-version-meta')).toContainText('草稿修正端口')
+
+  // 丢弃未发布条目的唯一草稿 v1：二次确认 → 归档整个条目，列表消失。
+  await drawer.getByTestId('deploy-yaml-discard-version').click()
+  await expect(page.getByTestId('deploy-yaml-discard-version-confirm')).toBeVisible()
+  await page.getByTestId('deploy-yaml-discard-version-confirm').click()
+  await expect(page.getByTestId('deploy-yaml-discard-version-confirm')).toHaveCount(0)
+  await expect(page.getByTestId('deploy-yaml-drawer')).toHaveCount(0)
+  await expect(page.getByTestId('deploy-yaml-row').filter({ hasText: model })).toHaveCount(0)
+
+  // 已发布 v1 不可改 / 不可丢；追加的 v2 候选可丢，丢弃后回退到已发布 v1。
+  const seedRow = page.getByTestId('deploy-yaml-row').filter({ hasText: 'GLM5.3' })
+  await seedRow.getByRole('button', { name: /查看 GLM5.3 的部署 yaml/ }).click()
+  const seedDrawer = page.getByTestId('deploy-yaml-drawer')
+  await expect(seedDrawer.getByTestId('deploy-yaml-published-mark')).toBeVisible()
+  await expect(seedDrawer.getByTestId('deploy-yaml-edit-version')).toHaveCount(0)
+  await expect(seedDrawer.getByTestId('deploy-yaml-discard-version')).toHaveCount(0)
+  await seedDrawer.getByTestId('deploy-yaml-add-version').click()
+  await fillYaml(page, 'deploy-yaml-version-yaml', V2)
+  await page.getByTestId('deploy-yaml-version-save').click()
+  await expect(page.getByTestId('deploy-yaml-version-save')).toHaveCount(0)
+  await expect(seedDrawer.getByTestId('deploy-yaml-version-picker').locator('option')).toHaveCount(2)
+  await seedDrawer.getByTestId('deploy-yaml-version-picker').selectOption('2')
+  await expect(seedDrawer.getByTestId('deploy-yaml-view')).toContainText('port: 8080')
+  await expect(seedDrawer.getByTestId('deploy-yaml-edit-version')).toBeVisible()
+  await seedDrawer.getByTestId('deploy-yaml-discard-version').click()
+  await page.getByTestId('deploy-yaml-discard-version-confirm').click()
+  await expect(page.getByTestId('deploy-yaml-discard-version-confirm')).toHaveCount(0)
+  await expect(seedDrawer.getByTestId('deploy-yaml-version-picker').locator('option')).toHaveCount(1)
+  await expect(seedDrawer.getByTestId('deploy-yaml-view')).toContainText('port: 80')
+  await expect(seedDrawer.getByTestId('deploy-yaml-published-mark')).toBeVisible()
+})
+
+test('⑨ D-92 回归：提交页深链只读取已发布 YAML，手改版本参数也不能预填草稿', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/deploy-yamls')
+  await expect(page.getByTestId('deploy-yaml-row').first()).toBeVisible({ timeout: 20_000 })
+  const draftId = await page.evaluate(async () => {
+    const mod = (await import('/src/api/mock.ts')) as {
+      mockApi: { createDeployYaml: (body: Record<string, unknown>) => Promise<{ id: string }> }
+    }
+    const created = await mod.mockApi.createDeployYaml({
+      model: 'DeepLinkDraftModel',
+      framework: 'vllm-ascend',
+      ucm: 'v0.20.0',
+      machine_type: 'A2 单机 8 卡',
+      yaml: 'service:\n  role: engine\n  type: ClusterIP\n  port: 9999\n',
+      note: null,
+    })
+    return created.id
+  })
+  // 必须走 SPA 内导航：整页刷新会重置内存 mock，草稿不存在就测不到「存在的草稿不能预填」。
+  const draftExists = await page.evaluate(async (id) => {
+    const mod = (await import('/src/api/mock.ts')) as {
+      mockApi: { listDeployYamls: () => Promise<Array<{ id: string }>> }
+    }
+    return (await mod.mockApi.listDeployYamls()).some((entry) => entry.id === id)
+  }, draftId)
+  expect(draftExists).toBe(true)
+  await page.evaluate((id) => {
+    window.history.pushState({}, '', `/submit?deploy_yaml_entry=${encodeURIComponent(id)}&deploy_yaml_version=1`)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }, draftId)
+  await expect(page).toHaveURL(/\/submit\?deploy_yaml_entry=/)
+  await expect(page.getByText('部署 YAML 预填失败')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByLabel('部署描述 YAML')).not.toContainText('port: 9999')
 })

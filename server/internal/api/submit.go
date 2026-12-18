@@ -55,7 +55,8 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 	taskID := store.NewTaskID(s.now())
 	pipeline, err := s.assemble.Assemble(ctx, m, taskID, Actor(ctx), Email(ctx), s.clock)
 	if err != nil {
-		s.failErr(w, r, err)
+		// 校验失败只附加 related_skills 摘要（发现性提示，不改变校验判定）；其它错误原样映射。
+		s.failErrWithSkillHints(w, r, err, manifestRunnerSkillSubjects(m))
 		return
 	}
 
@@ -109,6 +110,24 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 		"runners":         acceptedRunners(runners),
 		"default_secrets": pipeline.DefaultSecrets,
 	})
+}
+
+// manifestRunnerSkillSubjects 从 Manifest 里取出引用到的 Runner 名字 + 版本（deploy + runners[]），
+// 供提交校验失败的 related_skills 提示使用。解析失败 / 缺字段时返回空列表（不造提示）。
+func manifestRunnerSkillSubjects(m *orchestrator.Manifest) []runnerSkillSubject {
+	if m == nil {
+		return nil
+	}
+	var out []runnerSkillSubject
+	if d := m.Task.Deploy; d != nil && d.Runner != "" {
+		out = append(out, runnerSkillSubject{Runner: d.Runner, Version: d.Version})
+	}
+	for _, rr := range m.Task.Runners {
+		if rr.Runner != "" {
+			out = append(out, runnerSkillSubject{Runner: rr.Runner, Version: rr.Version})
+		}
+	}
+	return out
 }
 
 // submitMode 报告提交形态（审计载荷用）。

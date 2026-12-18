@@ -157,6 +157,10 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return a.cmdQueue(rest)
 	case "profiles":
 		return a.cmdProfiles(rest)
+	case "skills":
+		return a.cmdSkills(rest)
+	case "skill":
+		return a.cmdSkill(rest)
 	default:
 		fmt.Fprintf(stderr, "argus: 未知命令 %q\n", cmd)
 		fmt.Fprintln(stderr, "运行 `argus help` 查看用法")
@@ -366,6 +370,10 @@ func usage(w io.Writer) {
   runners [--role test|pre_check] [--orphaned] Runner 目录
   queue                                        队列与槽位（平台 + Volcano）
   profiles                                     Execution Profile 与挂载能力
+  skills [--runner <name>] [--kind <k>] [--tag <t>] [--q <text>]
+                                               已发布的 Skill 目录（草稿/已废弃不可见）
+  skill <slug> [--file <path>] [--json]        已发布 Skill 的 SKILL.md（默认）或附加文件
+                                               （文本模式 stdout 只写原文，来源/版本/owner 标注到 stderr）
   mcp                                          在 stdio 上启动 MCP server
   help                                         本帮助
 

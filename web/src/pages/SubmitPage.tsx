@@ -6,6 +6,7 @@ import { api, writeBlockedReason } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, ModelListing, Runner, RunnerParameter, RunnerSpec, TaskManifest, ValidationIssue } from '@/api/types'
 import { RunnerDrawer } from '@/components/app/RunnerDrawer'
+import { RelatedSkills } from '@/components/app/RelatedSkills'
 import { DeployYamlInput } from '@/components/app/DeployYamlInput'
 import { DeployStackInput } from '@/components/app/DeployStackInput'
 import { RunnerParamForm, type ParamFieldCopy } from '@/components/app/RunnerParamForm'
@@ -430,6 +431,16 @@ export function SubmitPage() {
     ? 'genet-deploy'
     : (platformDeployRunners[0]?.name ?? '')
   const deployRunnerObj = deployRunners.find((r) => r.name === deployRunnerName)
+  /** 当前表单涉及的 Runner（服务来源 + 测试步骤），用于展示相关已发布 Skill（D-91）。 */
+  const involvedRunnerNames = useMemo(() => {
+    const names = new Set<string>()
+    if (deployRunnerName) names.add(deployRunnerName)
+    for (const draft of runnerDrafts) {
+      const runnerName = draft.runner || defaultRunner
+      if (runnerName) names.add(runnerName)
+    }
+    return [...names]
+  }, [deployRunnerName, runnerDrafts, defaultRunner])
   /** 本次提交是「已有服务 · exist-deploy」形态（UI 分组 + 提交体映射都看它） */
   const serviceViaRunner = sourceMode === 'service' && !!existDeployRunner && deployRunnerName === existDeployRunner.name
   /** yaml 输入（genet-deploy）→ YAML 编辑器；jsonl（exist-deploy / mock-deploy）→ 表单或 JSONL 编辑器 */
@@ -449,18 +460,16 @@ export function SubmitPage() {
   }, [sourceMode, existDeployRunner, deployRunnerName])
 
   /**
-   * 部署 YAML 库预填（D-89）：`/submit?deploy_yaml_entry=<id>&deploy_yaml_version=<n>`
-   * （可选 `deploy_runner=<name>`，缺省取默认平台部署 runner）→ 拉该版本原文填进 deploy 输入草稿。
-   * 只填一次；之后表单随便改，提交仍然是同一个 `deploy.input` 原文。
+   * 部署 YAML 库预填：`/submit?deploy_yaml_entry=<id>`（可选 `deploy_runner=<name>`，缺省取默认平台部署 runner）。
+   * **只读取已发布版本**（`GET /deploy-yamls/{id}/published`）；旧链接里的 `deploy_yaml_version` 参数被忽略，
+   * 手改参数不能拿到未发布草稿 / 历史版本。只填一次；之后表单随便改，提交仍然是同一个 `deploy.input` 原文。
    */
   const deployYamlEntryId = params.get('deploy_yaml_entry')
-  const deployYamlVersionParam = Number.parseInt(params.get('deploy_yaml_version') ?? '1', 10)
   const deployYamlRunnerParam = params.get('deploy_runner')
   const deployYamlPrefilled = useRef(false)
   useEffect(() => {
     if (!deployYamlEntryId || deployYamlPrefilled.current || runners.loading) return
     deployYamlPrefilled.current = true
-    const version = Number.isFinite(deployYamlVersionParam) && deployYamlVersionParam >= 1 ? deployYamlVersionParam : 1
     const target =
       deployYamlRunnerParam && platformDeployRunners.some((r) => r.name === deployYamlRunnerParam)
         ? deployYamlRunnerParam
@@ -470,7 +479,7 @@ export function SubmitPage() {
       return
     }
     api
-      .getDeployYamlVersion(deployYamlEntryId, version)
+      .getPublishedDeployYaml(deployYamlEntryId)
       .then((v) => {
         setSourceMode('deploy')
         setDeployRunnerName(target)
@@ -482,7 +491,7 @@ export function SubmitPage() {
         toast({ title: '部署 YAML 预填失败', description: `${err.code}：${err.message}`, tone: 'err' })
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deployYamlEntryId, deployYamlVersionParam, deployYamlRunnerParam, runners.loading, defaultDeployRunnerName])
+  }, [deployYamlEntryId, deployYamlRunnerParam, runners.loading, defaultDeployRunnerName])
 
   /**
    * 模型列表（GET /models，D-81）：以下两种形态需要它——
@@ -1761,6 +1770,12 @@ export function SubmitPage() {
           </details>
         </CardBody>
       </Card>
+
+      {/* 相关已发布 Skill（D-91）：建议性知识，按当前选择的 Runner 匹配；没有匹配时整块不渲染。 */}
+      <RelatedSkills
+        runners={involvedRunnerNames}
+        className="flex flex-col gap-2 rounded-xl border border-line bg-surface px-4 py-3 shadow-xs"
+      />
 
         </div>
 

@@ -132,6 +132,10 @@ type runnerDTO struct {
 	RemovedAt    *time.Time `json:"removed_at"`
 	RegisteredAt time.Time  `json:"registered_at"`
 	RegisteredBy string     `json:"registered_by"`
+
+	// D-91 可发现性增强：适用该 Runner（名字 + 当前版本）的已发布 Skill 摘要，最多 5 条；
+	// 只含元数据（slug / title / kind / summary / published_version），不含正文。空数组（不是 null）。
+	RelatedSkills []runnerSkillRefDTO `json:"related_skills"`
 }
 
 // eventDTO 是 openapi Event 的投影：时间统一 UTC（`Z`），可空字段显式 null。
@@ -341,9 +345,10 @@ func toRunnerDTO(n *store.Runner) runnerDTO {
 		CleanRunner:      n.CleanRunner,
 		ContentSHA:       n.ContentSHA, SourceFile: n.SourceFile,
 		Orphaned: n.Orphaned, Retired: n.Orphaned,
-		RemovedAt:    utcPtr(n.RemovedAt),
-		RegisteredAt: n.RegisteredAt.UTC(),
-		RegisteredBy: n.RegisteredBy,
+		RemovedAt:     utcPtr(n.RemovedAt),
+		RegisteredAt:  n.RegisteredAt.UTC(),
+		RegisteredBy:  n.RegisteredBy,
+		RelatedSkills: []runnerSkillRefDTO{},
 	}
 }
 

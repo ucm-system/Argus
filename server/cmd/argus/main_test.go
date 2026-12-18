@@ -829,3 +829,151 @@ func TestGlobalFlagsBeforeCommand(t *testing.T) {
 		t.Fatalf("退出码 = %d，stderr=%s", code, stderr.String())
 	}
 }
+
+// ---- Skill 只读检索（D-91） -------------------------------------------------
+
+func TestSkillsPublishedListJSONAndHuman(t *testing.T) {
+	var gotQuery string
+	srv := newFakeControlPlane(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/skills/published" {
+			t.Errorf("路径 = %q（只允许已发布面，不能读管理面）", r.URL.Path)
+		}
+		gotQuery = r.URL.RawQuery
+		_, _ = io.WriteString(w, `{"items":[{"id":"sk_1","seq":1,"slug":"genet-deploy","title":"genet-deploy 部署指南","summary":"队列与排障\n第二行","kind":"deploy","status":"published","owner":"argus-platform","runners":["genet-deploy"],"tags":["values"],"latest_version":2,"published_version":1}],"has_more":false}`)
+	})
+	code, stdout, stderr := runCLI(t, srv.URL, "skills", "--runner", "genet-deploy",
+		"--kind", "deploy", "--tag", "values", "--q", "队列", "--json")
+	if code != exitOK {
+		t.Fatalf("退出码 = %d，stderr=%s", code, stderr)
+	}
+	for _, want := range []string{"runner=genet-deploy", "kind=deploy", "tag=values"} {
+		if !strings.Contains(gotQuery, want) {
+			t.Errorf("查询参数缺少 %q: %q", want, gotQuery)
+		}
+	}
+	out := decodeJSON(t, stdout)
+	if items, _ := out["items"].([]any); len(items) != 1 {
+		t.Errorf("skills --json 输出 = %+v", out)
+	}
+
+	code, stdout, stderr = runCLI(t, srv.URL, "skills", "--runner", "genet-deploy")
+	if code != exitOK {
+		t.Fatalf("退出码 = %d，stderr=%s", code, stderr)
+	}
+	for _, want := range []string{"genet-deploy@v1", "genet-deploy 部署指南", "owner: argus-platform", "runners: genet-deploy"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("skills 输出缺少 %q：%s", want, stdout)
+		}
+	}
+	// 摘要里的换行在列表里压成一行。
+	if strings.Contains(stdout, "队列与排障\n第二行") {
+		t.Errorf("列表摘要不应保留换行：%q", stdout)
+	}
+}
+
+func TestSkillPublishedDetail(t *testing.T) {
+	srv := newFakeControlPlane(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/skills/published/genet-deploy" {
+			t.Errorf("路径 = %q", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"source":"skill:genet-deploy@1","skill":{"id":"sk_1","slug":"genet-deploy","title":"部署指南","summary":"s","kind":"deploy","status":"published","owner":"argus-platform","runners":["genet-deploy"],"tags":[],"latest_version":2,"published_version":1},"version":{"skill_id":"sk_1","version":1,"note":null,"refs":[],"sha256":"abcdef0123456789","size_bytes":14,"created_by":"user:x","created_at":"2026-12-17T00:00:00Z","content":"# 部署指南\n\n正文\n"}}`)
+	})
+	code, stdout, stderr := runCLI(t, srv.URL, "skill", "genet-deploy")
+	if code != exitOK {
+		t.Fatalf("退出码 = %d，stderr=%s", code, stderr)
+	}
+	// stdout 只写正文（可管道），来源/版本/owner/sha256 标注在 stderr。
+	if stdout != "# 部署指南\n\n正文\n" {
+		t.Errorf("stdout 应只含正文原文，实际 %q", stdout)
+	}
+	for _, want := range []string{"source=skill:genet-deploy@1", "version=v1", "owner=argus-platform", "sha256=abcdef0123456789"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr 标注缺少 %q：%s", want, stderr)
+		}
+	}
+
+	code, stdout, stderr = runCLI(t, srv.URL, "skill", "genet-deploy", "--json")
+	if code != exitOK {
+		t.Fatalf("--json 退出码 = %d，stderr=%s", code, stderr)
+	}
+	detail := decodeJSON(t, stdout)
+	if detail["source"] != "skill:genet-deploy@1" {
+		t.Errorf("source = %v", detail["source"])
+	}
+	version, _ := detail["version"].(map[string]any)
+	if version["content"] != "# 部署指南\n\n正文\n" {
+		t.Errorf("version.content = %v", version["content"])
+	}
+
+	// 用法错误：缺 slug / 多参数 → exitUsage，不访问控制面。
+	code, _, _ = runCLI(t, srv.URL, "skill")
+	if code != exitUsage {
+		t.Errorf("skill 无参数退出码 = %d，期望 %d", code, exitUsage)
+	}
+	code, _, _ = runCLI(t, srv.URL, "skill", "a", "b")
+	if code != exitUsage {
+		t.Errorf("skill 多参数退出码 = %d，期望 %d", code, exitUsage)
+	}
+	code, _, _ = runCLI(t, srv.URL, "skills", "--runner-version", "1.2.3")
+	if code != exitUsage {
+		t.Errorf("skills --runner-version 缺 --runner 退出码 = %d，期望 %d", code, exitUsage)
+	}
+	code, _, _ = runCLI(t, srv.URL, "skills", "extra")
+	if code != exitUsage {
+		t.Errorf("skills 位置参数退出码 = %d，期望 %d", code, exitUsage)
+	}
+	code, _, _ = runCLI(t, srv.URL, "skills", "--kind", "bogus")
+	if code != exitUsage {
+		t.Errorf("skills 非法 --kind 退出码 = %d，期望 %d", code, exitUsage)
+	}
+}
+
+func TestSkillPublishedDraftIs404ExitOne(t *testing.T) {
+	srv := newFakeControlPlane(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"code":"NOT_FOUND","message":"已发布的 Skill 不存在","detail":{"slug":"draft-only"},"retryable":false}`)
+	})
+	code, stdout, stderr := runCLI(t, srv.URL, "skill", "draft-only")
+	if code != exitFailure {
+		t.Fatalf("404 退出码 = %d，期望 %d", code, exitFailure)
+	}
+	if stdout != "" {
+		t.Errorf("失败时 stdout 应干净，实际 %q", stdout)
+	}
+	if !strings.Contains(stderr, "NOT_FOUND") || !strings.Contains(stderr, "已发布的 Skill 不存在") {
+		t.Errorf("stderr 应带控制面错误：%s", stderr)
+	}
+}
+
+func TestSkillFileRead(t *testing.T) {
+	var gotPath, gotQuery string
+	srv := newFakeControlPlane(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		_, _ = io.WriteString(w, `{"skill_id":"sk_1","version":2,"path":"scripts/run.sh","content":"#!/usr/bin/env bash\necho hi\n","size_bytes":27,"sha256":"abc123"}`)
+	})
+	code, stdout, stderr := runCLI(t, srv.URL, "skill", "genet-deploy", "--file", "scripts/run.sh")
+	if code != exitOK {
+		t.Fatalf("退出码 = %d，stderr=%s", code, stderr)
+	}
+	if gotPath != "/api/v1/skills/published/genet-deploy/files" || gotQuery != "path=scripts%2Frun.sh" {
+		t.Errorf("只应走已发布面的单文件端点，得到 path=%q query=%q", gotPath, gotQuery)
+	}
+	if stdout != "#!/usr/bin/env bash\necho hi\n" {
+		t.Errorf("stdout 应只含文件原文: %q", stdout)
+	}
+	for _, want := range []string{"source=skill:genet-deploy@v2", "path=scripts/run.sh", "sha256=abc123"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr 标注缺少 %q: %s", want, stderr)
+		}
+	}
+	code, stdout, _ = runCLI(t, srv.URL, "skill", "genet-deploy", "--file", "scripts/run.sh", "--json")
+	if code != exitOK {
+		t.Fatalf("--json 退出码 = %d", code)
+	}
+	out := decodeJSON(t, stdout)
+	if out["content"] != "#!/usr/bin/env bash\necho hi\n" {
+		t.Errorf("--json content = %v", out["content"])
+	}
+}

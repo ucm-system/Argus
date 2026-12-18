@@ -1,5 +1,5 @@
 // Package api 是 HTTP 边界：路由、中间件、鉴权、错误映射、SSE（v2：/api/v1 全表对齐
-// server/api/openapi.yaml 的 67 路径 / 80 operations）。
+// server/api/openapi.yaml 的 80 路径 / 95 operations）。
 //
 // 规则（05 §3.1）：api 只做鉴权、校验、读写投影；不直接调 executor、不写 SQL，
 // 状态推进一律通过 store 门面 / 编排层出口。所有业务端点在 /api/v1 下（07 §1），
@@ -166,7 +166,7 @@ func New(d Deps) *Server {
 	return s
 }
 
-// Handler 组装路由（server/api/openapi.yaml 的 80 operations）。
+// Handler 组装路由（server/api/openapi.yaml 的 95 operations）。
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(s.middlewareRequestID)
@@ -217,7 +217,19 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/deploy-yamls", s.handleCreateDeployYaml)
 			r.Patch("/deploy-yamls/{entry_id}", s.handleUpdateDeployYaml)
 			r.Post("/deploy-yamls/{entry_id}/versions", s.handleCreateDeployYamlVersion)
+			r.Put("/deploy-yamls/{entry_id}/versions/{version}", s.handleUpdateDeployYamlVersion)
+			r.Delete("/deploy-yamls/{entry_id}/versions/{version}", s.handleDiscardDeployYamlVersion)
+			r.Post("/deploy-yamls/{entry_id}/publish", s.handlePublishDeployYaml)
 			r.Delete("/deploy-yamls/{entry_id}", s.handleArchiveDeployYaml)
+			// Skill 库写操作（D-91，07 §5.10）：元数据可改、版本只增不改、发布 = 钉版本、废弃 = 生命周期终态。
+			r.Post("/skills", s.handleCreateSkill)
+			r.Post("/skills/import", s.handleImportSkill)
+			r.Patch("/skills/{skill_id}", s.handleUpdateSkill)
+			r.Post("/skills/{skill_id}/versions", s.handleCreateSkillVersion)
+			r.Put("/skills/{skill_id}/versions/{version}", s.handleUpdateSkillVersion)
+			r.Delete("/skills/{skill_id}/versions/{version}", s.handleDiscardSkillVersion)
+			r.Post("/skills/{skill_id}/publish", s.handlePublishSkill)
+			r.Post("/skills/{skill_id}/deprecate", s.handleDeprecateSkill)
 		})
 
 		// 管理面（07 §5.4）：全部要求 admin。写操作同事务/事后写 audit_log（C-10）。
@@ -291,6 +303,17 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/deploy-yamls", s.handleListDeployYamls)
 		r.Get("/deploy-yamls/{entry_id}", s.handleGetDeployYaml)
 		r.Get("/deploy-yamls/{entry_id}/versions/{version}", s.handleGetDeployYamlVersion)
+		r.Get("/deploy-yamls/{entry_id}/published", s.handleGetPublishedDeployYaml)
+		// Skill 库（D-91，07 §5.10）：管理面可读全部状态；/skills/published* 是 Agent 只读面（只回已发布版本）。
+		r.Get("/skills", s.handleListSkills)
+		r.Get("/skills/published", s.handleListPublishedSkills)
+		r.Get("/skills/published/{slug}", s.handleGetPublishedSkill)
+		r.Get("/skills/published/{slug}/files", s.handleGetPublishedSkillFile)
+		r.Get("/skills/published/{slug}/package.zip", s.handleGetPublishedSkillPackageZip)
+		r.Get("/skills/{skill_id}", s.handleGetSkill)
+		r.Get("/skills/{skill_id}/versions/{version}", s.handleGetSkillVersion)
+		r.Get("/skills/{skill_id}/versions/{version}/files", s.handleGetSkillFile)
+		r.Get("/skills/{skill_id}/versions/{version}/package.zip", s.handleGetSkillPackageZip)
 
 		// 观测层（只读，viewer+；降级返回 200，观测指南 §4）。
 		r.Get("/pool", s.handlePool)
@@ -346,18 +369,39 @@ func (s *Server) middlewareRecover(next http.Handler) http.Handler {
 	})
 }
 
-// middlewareAPIBodyLimit 在 API 入口统一限制请求体为 1 MiB（07 §9）。
+// apiBodyLimit 返回本次请求允许的请求体上限：普通 API 为 1 MiB；
+// 携带 Skill 包（files / ZIP 导入）的 Skill 写请求放宽到 skillRequestBodyMaxBytes（20 MiB，D-101）。
+func (s *Server) apiBodyLimit(r *http.Request) int64 {
+	rel := strings.TrimPrefix(r.URL.Path, s.cfg.APIPrefix)
+	segs := strings.Split(strings.Trim(rel, "/"), "/")
+	if len(segs) > 0 && segs[0] == "skills" {
+		switch {
+		case r.Method == http.MethodPost && len(segs) == 1:
+			return skillRequestBodyMaxBytes
+		case r.Method == http.MethodPost && len(segs) == 2 && segs[1] == "import":
+			return skillRequestBodyMaxBytes
+		case r.Method == http.MethodPost && len(segs) == 3 && segs[2] == "versions":
+			return skillRequestBodyMaxBytes
+		case r.Method == http.MethodPut && len(segs) == 4 && segs[2] == "versions":
+			return skillRequestBodyMaxBytes
+		}
+	}
+	return maxBodyBytes
+}
+
+// middlewareAPIBodyLimit 在 API 入口统一限制请求体（默认 1 MiB，07 §9；Skill 包写请求按路径放通到 20 MiB）。
 // Content-Length 已超限时直接返回 JSON 413，避免先读入超大 body；未知长度（chunked）
 // 交给 MaxBytesReader 在读取时报 MaxBytesError，由各解码器映射为同一个 JSON 信封。
 func (s *Server) middlewareAPIBodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength > maxBodyBytes {
+		limit := s.apiBodyLimit(r)
+		if r.ContentLength > limit {
 			fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
-				"请求体超过 1 MiB", map[string]any{"limit_bytes": maxBodyBytes}, false)
+				fmt.Sprintf("请求体超过 %d MiB", limit>>20), map[string]any{"limit_bytes": limit}, false)
 			return
 		}
 		if r.Body != nil && r.Body != http.NoBody {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})

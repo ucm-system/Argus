@@ -108,7 +108,17 @@ tags:
     description: |
       部署 YAML 库：一条条目 = 序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml。
       读权限 viewer+、写权限 operator+；yaml 原文对平台不透明（只做语法级校验 + 100 KiB 上限），
-      版本追加式不可变，条目删除是归档（软删）。Agent 可用 PAT 读原文直接当 `deploy.input`。
+      已发布过的版本永久不可变；最新且未发布过的草稿版本可原地修改 / 丢弃，条目归档是软删。Agent 可用 PAT 读原文直接当 `deploy.input`。
+  - name: skills
+    description: |
+      Skill 库：**建议性、可版本化**的操作知识包——根文件 `SKILL.md`
+      （YAML frontmatter 的 `name` 必须等于 slug、`description` 必填 ≤1024 字符；后接 Markdown 正文）
+      + 可选附加文件（`scripts/` 可执行脚本、`references/` 引用文档、`assets/` 模板/数据等，文本或二进制）。二进制文件在 JSON 里以 `encoding: "base64"` 表示。
+      已发布过的版本永久不可变（`locked=true`）；最新且未发布过的草稿版本可原地修改 / 丢弃。Agent 按 progressive disclosure 读取：先元数据，再 SKILL.md，再按需 `files?path=` 取单个文件。
+      Skill 不是运行时配置，也不替代 `runner.yaml` / OpenAPI / 提交校验 / 后端逻辑里的强制约束。
+      读 viewer+、写 operator+；发布过的版本永久不可变，最新未发布草稿可原地修改 / 丢弃；生命周期 draft → published → deprecated，已发布历史无物理删除（仅从未发布过的唯一草稿可丢弃删除）。
+      `GET /skills*` 是管理接口（可读全部状态）；`GET /skills/published*` 是 Agent 只读面，
+      **只返回 status=published 的 `published_version`**——草稿、已废弃、未发布的新版本一律不可见。
   - name: images
     description: |
       镜像目录：提交页镜像选择器的**只读**数据源，argusd 代理 Harbor。
@@ -1992,10 +2002,10 @@ paths:
       description: |
         302 到 IdP 的授权端点，并下发 `ag_auth_tx` 中间态 Cookie（HttpOnly、10 分钟）。
         - `AG_AUTH_MODE=oidc`：302 到 discovery 的 `authorization_endpoint`，带 `response_type=code`、
-          `code_challenge`（S256）、`state`、`nonce`、`redirect_uri`。
+        `code_challenge`（S256）、`state`、`nonce`、`redirect_uri`。
         - `AG_AUTH_MODE=oauth2`（无 discovery、无 id_token 的企业 IdP）：302 到
-          `AG_OAUTH2_AUTHORIZE_URL`，只带 `response_type=code`、`client_id`、`redirect_uri`、
-          `scope`、`state`，**不带** `nonce` / `code_challenge`（对方不支持 PKCE）。
+        `AG_OAUTH2_AUTHORIZE_URL`，只带 `response_type=code`、`client_id`、`redirect_uri`、
+        `scope`、`state`，**不带** `nonce` / `code_challenge`（对方不支持 PKCE）。
         `return` 只接受站内相对路径（防开放重定向），非法值回退 `/`。
         `AG_AUTH_MODE=dev`（无登录流程）时本端点返回 404。
       tags: [auth]
@@ -2033,9 +2043,9 @@ paths:
       description: |
         先校验 `state`（与 `ag_auth_tx` 里的一致），再按模式换会话：
         - `oidc`：用 `code` + PKCE verifier 调 `token_endpoint`（支持 `client_secret_basic` 与
-          `client_secret_post`）→ 校验 ID token 签名/`iss`/`aud`/`exp`/`nonce`；
+        `client_secret_post`）→ 校验 ID token 签名/`iss`/`aud`/`exp`/`nonce`；
         - `oauth2`：`POST` JSON 换 token（`client_id`/`client_secret`/`redirect_uri`/
-          `grant_type=authorization_code`/`code`）→ `POST` userinfo 取档案 → 归一化身份。
+        `grant_type=authorization_code`/`code`）→ `POST` userinfo 取档案 → 归一化身份。
         成功后下发签名会话 Cookie（`ag_session`）→ 302 回 `return`。
         `state` 不匹配、`code` 缺失、IdP 返回业务错误（`errorCode`/`error`）→ 401 `UNAUTHENTICATED`。
       tags: [auth]
@@ -2125,6 +2135,7 @@ paths:
       summary: Runner 目录（含 entry / input_format / 参数 schema，只读）
       description: |
         按 `role`、`orphaned` 过滤。**默认每个 name 只回最新版本**；`include_retired=true` 时返回全部版本，条目的 `latest` / `retired` 说明是否最新、是否已退役。`parameters` 是 jsonl 输入的结构校验 schema（平台在提交期校验类型与 required）；枚举值、范围、跨字段约束由 Runner 自行处理。`exports[]` / `consumes[]` 用于组合期校验。`orphaned=true` 表示目录中已移除、但历史 Task 仍引用的 Runner；该标记持久保存，重启不丢。
+        **`related_skills`**：每项附带适用该 Runner 名的**已发布** Skill 摘要数组。Agent 可据此再调 `GET /api/v1/skills/published/{slug}` 或 MCP `argus_get_skill` 取正文；这只是发现性提示，不参与 Runner 校验。
       tags: [runners]
       parameters:
         - name: role
@@ -2179,6 +2190,7 @@ paths:
       description: |
         `GET /runners/{name}` 返回最新版本。指定版本走
         `/runners/{name}/versions/{version}`。版本不可覆盖：同 `name+version` 不同内容会被拒。
+        响应带 `related_skills`：适用该 Runner 名的已发布 Skill 摘要（最多 5 条；不含正文；不按版本过滤）。
       tags: [runners]
       parameters:
         - name: name
@@ -2213,6 +2225,7 @@ paths:
       description: |
         返回 `name + version` 精确命中的 Runner（含 `parameters` / `env` 声明）。
         版本不存在 → `RUNNER_NOT_FOUND`（404）。版本不可覆盖语义同 `/runners/{name}`。
+        响应带 `related_skills`：按适用 Runner 名匹配的已发布 Skill 摘要。
       tags: [runners]
       parameters:
         - name: name
@@ -2657,7 +2670,7 @@ paths:
           （403 文案指向账号的项目授权，而不是凭据无效）；若仓库元数据也被掩码为 401/403，则归
           `not_found` 的不确定文案，不归 `auth_failed`；
         - `registry_not_configured` / `tls_error` / `unreachable` / `upstream_error` 的语义与
-          `/images` 一致（降级即数据）。
+        `/images` 一致（降级即数据）。
 
         artifacts 返回空页时，argusd 会再探测仓库元数据
         `GET {harbor}/api/v2.0/projects/{project}/repositories/{repo}`：只有确认仓库存在才返回
@@ -2703,7 +2716,9 @@ paths:
       summary: 部署 YAML 条目列表（viewer+）
       description: |
         未归档条目，按稳定序号 `seq` 升序；每条带 `latest_version` /
-        `version_count`（版本只增不删，二者恒相等）。不分页——库是低频配置资源，页面端搜索过滤。
+        `version_count`（版本数 = latest_version；丢弃最新未发布候选时同步回退）与 `has_unpublished_candidate`（最新版本未锁定才为 true）与 `published_version` /
+        `published_by` / `published_at`。
+        追加版本不会自动改 `published_version`。不分页——库是低频配置资源，页面端搜索过滤。
       tags: [deploy-yamls]
       responses:
         '200':
@@ -2721,7 +2736,7 @@ paths:
       operationId: createDeployYaml
       summary: 新建部署 YAML 条目（operator+，含首版 yaml）
       description: |
-        必须带 `yaml`（创建时成为版本 1）。yaml 原文对平台不透明：只做语法级校验 + 100 KiB 上限，语义归 Runner 与 Genet。校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`model`, `framework`, `ucm`, `machine_type`, `yaml`, `note`}。`seq` 取当前最大序号 +1（稳定，归档不回收）。写审计 `deploy_yaml_created`（`object_type=deploy_yaml_entry`）。
+        必须带 `yaml`（创建时成为版本 1）。**首版只是未发布候选**，需显式 `POST /deploy-yamls/{entry_id}/publish` 才对 Agent / 提交页生效。yaml 原文对平台不透明：只做语法级校验 + 100 KiB 上限，语义归 Runner 与 Genet。校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`model`, `framework`, `ucm`, `machine_type`, `yaml`, `note`}。`seq` 取当前最大序号 +1（稳定，归档不回收）。写审计 `deploy_yaml_created`（`object_type=deploy_yaml_entry`）。
       tags: [deploy-yamls]
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -2733,7 +2748,7 @@ paths:
               $ref: '#/components/schemas/DeployYamlCreateRequest'
       responses:
         '201':
-          description: 已创建（`latest_version` = 1）
+          description: 已创建（`latest_version` = 1；未发布，`published_version` = null）
           headers:
             X-Request-Id:
               $ref: '#/components/headers/X-Request-Id'
@@ -2759,8 +2774,10 @@ paths:
       operationId: getDeployYaml
       summary: 部署 YAML 条目详情（viewer+）
       description: |
-        条目 + 全部版本**元数据**（不含 yaml 正文，带 `sha256` / `size_bytes`）；
-        取原文用单版本端点。条目不存在或已归档 → 404 `NOT_FOUND`。
+        条目（含 `published_version` / `published_by` / `published_at` 与最后操作人 `updated_by` / `updated_at`）
+        + 全部版本**元数据**（不含 yaml 正文，带 `sha256` / `size_bytes` / `created_by` / `created_at`）；
+        取原文：Agent / 提交页用 `/deploy-yamls/{entry_id}/published`，管理接口预览任意版本用单版本端点。
+        条目不存在或已归档 → 404 `NOT_FOUND`。
       tags: [deploy-yamls]
       parameters:
         - name: entry_id
@@ -2789,7 +2806,7 @@ paths:
       operationId: updateDeployYaml
       summary: 修改条目元数据（operator+）
       description: |
-        只改元数据；省略的字段保留旧值。**yaml 版本不可改**——要换 yaml 请追加新版本：
+        只改元数据；省略的字段保留旧值。**本端点不接受 yaml / note / version**——要改 YAML 原内容请用草稿版本的 PUT（仅最新未发布版本）或追加新版本：
         请求体里出现 `yaml` / `note` / `version` 一律 400（`detail.issues[].code = UNSUPPORTED`），
         绝不静默忽略后回 200。写审计 `deploy_yaml_updated`。
       tags: [deploy-yamls]
@@ -2861,9 +2878,12 @@ paths:
   /api/v1/deploy-yamls/{entry_id}/versions:
     post:
       operationId: createDeployYamlVersion
-      summary: 追加一个不可变的新版本（operator+）
+      summary: 追加一个新的未发布版本（operator+；最新草稿可编辑/丢弃，发布后冻结）
       description: |
-        版本号 = 条目 `latest_version` + 1（同事务回写）；已存在的版本**没有任何**改写或删除端点。
+        版本号 = 条目 `latest_version` + 1（同事务回写）；新版本初始 `locked=false` 且是最新的未发布候选，
+        发布前可由 `PUT /deploy-yamls/{entry_id}/versions/{version}` 原地修改或 `DELETE` 丢弃；
+        发布过的版本永久不可变。
+        新版只是**未发布候选**：`published_version` 保持不变，需 `POST /deploy-yamls/{entry_id}/publish` 才生效。
         校验同建条目（yaml 非空、≤100 KiB、语法可解析；note ≤500 字节）。
         写审计 `deploy_yaml_version_added`。
       tags: [deploy-yamls]
@@ -2911,7 +2931,9 @@ paths:
       operationId: getDeployYamlVersion
       summary: 读取单个版本的 yaml 全文（viewer+）
       description: |
-        `yaml` 原文可直接作为 `task.deploy.input` 提交（genet-deploy 的 `input_format: yaml`）。
+        管理接口预览任意版本（**可读未发布草稿**）；`yaml` 原文可直接作为 `task.deploy.input` 提交
+        （genet-deploy 的 `input_format: yaml`）。Agent / 提交页应优先使用
+        `GET /deploy-yamls/{entry_id}/published`（只回已发布版本）。
         条目已归档或版本不存在 → 404 `NOT_FOUND`；`version` 非 ≥1 的整数 → 400。
       tags: [deploy-yamls]
       parameters:
@@ -2944,6 +2966,1031 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+
+    put:
+      operationId: updateDeployYamlVersion
+      summary: 原地修改最新且未发布过的 yaml 草稿版本
+      description: |
+        发布前修正草稿 / 未发布候选：请求体同追加版本（`yaml` 必填；`note` 可选）。
+        只有**最新版本**（`version = latest_version`）且**从未发布过**（`locked = false`）的版本可改；
+        更新 yaml / note / sha256，版本号、`latest_version`、`published_version` 不变，`created_by` / `created_at`
+        保持首次创建，更新 `skills` 对应的条目 `updated_by` / `updated_at`；写审计 `deploy_yaml_version_updated`。
+        已发布过 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`），包括回滚发布后曾经发布的版本；
+        非最新 → 409 `CONFLICT`（`detail.reason = NOT_LATEST`）；不存在 / 已归档 → 404；校验失败 → 400。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeployYamlVersionCreateRequest'
+      responses:
+        '200':
+          description: 已原地更新（返回该版本，版本号不变）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: discardDeployYamlVersion
+      summary: 丢弃最新且未发布过的 yaml 草稿版本
+      description: |
+        丢弃草稿 / 未发布候选：
+        - `latest_version > 1`：删除该版本行，`latest_version` 回退到 `version-1`（已发布版本保持不动）；
+        - `latest_version = 1`：这是从未发布过的唯一草稿版本，丢弃 = **归档整个条目**（软删：行与版本保留供审计，
+        列表 / 详情 / 单版本 / 已发布面均不再返回，序号不复用）。
+        只有最新且 `locked = false` 的版本可丢弃；已发布过 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`）；
+        非最新 → 409 `CONFLICT`（`detail.reason = NOT_LATEST`）；不存在 / 已归档 → 404。
+        写审计 `deploy_yaml_version_discarded`（带 latest_version / entry_archived）。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: 已丢弃草稿版本（或归档唯一草稿条目）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/deploy-yamls/{entry_id}/published:
+    get:
+      operationId: getPublishedDeployYaml
+      summary: 读取条目的已发布版本 yaml 全文（viewer+；Agent / 提交页的只读入口）
+      description: |
+        只返回 `published_version` 的 yaml 原文（带 `version` / `sha256` / `size_bytes` /
+        `created_by` / `created_at`），可直接作为 `task.deploy.input`。未发布过（`published_version` 为 null）、
+        条目已归档或不存在 → 404 `NOT_FOUND`。管理接口预览未发布条目 / 草稿版本走
+        `/deploy-yamls/{entry_id}/versions/{version}`。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 条目 ID（`dye_…`，不透明）
+      responses:
+        '200':
+          description: 已发布版本（含 yaml 原文）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/deploy-yamls/{entry_id}/publish:
+    post:
+      operationId: publishDeployYaml
+      summary: 发布某个已存在版本
+      description: |
+        `{version}` 必须是该条目已存在的版本（1..latest_version），否则 404 `NOT_FOUND`。
+        把 `published_version` 钉到该版本（可发布旧版本 / 回滚），同时刷新 `published_by` /
+        `published_at` 与 `updated_by` / `updated_at`。发布日期/发布人写入条目；目标版本及曾发布过的版本永久锁定（`locked=true`，回滚不会解锁）。
+        条目不存在或已归档 → 404 `NOT_FOUND`；写审计 `deploy_yaml_published`（带 version / previous_version）。
+      tags: [deploy-yamls]
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 条目 ID（`dye_…`，不透明）
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeployYamlPublishRequest'
+      responses:
+        '200':
+          description: 已发布（返回条目）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeployYamlEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  # ======================================================================
+  # Skill 库（D-91；views/07 §5.10）
+  # ======================================================================
+  /api/v1/skills/import:
+    post:
+      operationId: importSkillZip
+      summary: 从标准 Agent Skills ZIP 包导入 Skill
+      description: |
+        一次 multipart 请求完成「上传 ZIP → 解析 SKILL.md 与全部附加文件 → 创建 Skill 草稿（v1）」。
+        ZIP 结构同 `package.zip`：根目录 `SKILL.md`（也支持 GitHub 常见的单层包装目录 `foo/SKILL.md`）
+        + `scripts/` / `references/` / `assets/` 等任意附加文件（UTF-8 文本或二进制；二进制按原始字节保存，
+        JSON 里以 `encoding: "base64"` 表示）；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；
+        普通 ZIP（store / deflate；不支持加密 / 分卷 / ZIP64）；不再限制文件个数 / 单文件大小 / 文本类型，
+        只保留平台单包技术上限 10 MiB（解压后总字节；请求体上限 20 MiB，其余 API 仍 1 MiB）。
+
+        `slug` 取自 `SKILL.md` frontmatter 的 `name`（必须合法且等于包内目录名，导入后不可改）；`summary`
+        默认取 `description`（超过平台 500 字节时按 UTF-8 边界截断）；`kind` / `owner` 默认取
+        `metadata.argus_kind` / `metadata.argus_owner`，缺失时回退 `runner` / 当前操作人；`title` 默认取 slug。
+        可用同名表单字段覆盖：`title`、`summary`、`kind`、`owner`、`runners`（逗号或空格分隔）、
+        `tags`（逗号或空格分隔）、`note`。不自动发布；校验失败 → 400
+        `VALIDATION_ERROR`（ZIP 结构问题 `issues[].path = file`；frontmatter 问题 `content.name` 等；
+        元数据 / 文件同 `POST /skills`）。slug 已存在 → 409 `CONFLICT`；写审计 `skill_created`
+        （`source=zip_import`）。成功返回与 `POST /skills` 同形的 `Skill`（draft）。
+      tags: [skills]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              additionalProperties: false
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: 标准 Agent Skills ZIP 包（请求体 ≤20 MiB；解压后整包 ≤10 MiB；支持文本与二进制文件）
+                title:
+                  type: string
+                  description: 可选；覆盖默认标题（默认 = slug）
+                summary:
+                  type: string
+                  description: 可选；覆盖默认摘要（默认 = description，最多 500 字节）
+                kind:
+                  type: string
+                  enum: [runner, deploy, test-design, troubleshooting]
+                  description: 可选；默认取 metadata.argus_kind，否则 runner
+                owner:
+                  type: string
+                  description: 可选；默认取 metadata.argus_owner，否则当前操作人
+                runners:
+                  type: string
+                  description: 可选；适用 Runner 名，逗号或空格分隔
+                tags:
+                  type: string
+                  description: 可选；标签，逗号或空格分隔
+                note:
+                  type: string
+                  description: 可选；首版变更说明（≤500 字节）
+      responses:
+        '201':
+          description: 导入成功（Skill 草稿，v1）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/skills:
+    get:
+      operationId: listSkills
+      summary: Skill 管理接口列表（viewer+，含草稿/已发布/已废弃）
+      description: |
+        管理接口列表：默认返回全部状态（draft / published / deprecated），按稳定序号 `seq` 升序；
+        只回元数据，不含正文（取正文用 `/skills/{skill_id}/versions/{version}`）。
+        过滤条件全部 AND 组合：`status`（可逗号分隔多个）、`kind`、`runner`、
+        `tag`、`q`（slug/title/summary/owner 大小写不敏感子串）、`ref_kind`+`ref`（只匹配已发布版本的 refs）。
+        **Agent 应使用 `/skills/published*`，不要读管理接口（草稿/未发布版本不可用于指导执行）。**
+      tags: [skills]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 状态过滤，可逗号分隔多个（draft|published|deprecated）；缺省 = 全部
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [runner, deploy, test-design, troubleshooting]
+        - name: runner
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 适用 Runner 名（精确命中 runners 数组；小写字母/数字/连字符，≤63）
+        - name: tag
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: ref_kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [deploy_yaml, issue, profile, dataset, url]
+        - name: ref
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Skill 列表（全部状态）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    post:
+      operationId: createSkill
+      summary: 新建 Skill 并写入首版包（operator+，状态 draft；v1 发布前可编辑）
+      description: |
+        建 Skill 并写入首版 v1 包（Agent Skills 规范；发布前可原地编辑，发布后永久不可变）。`content` 是 SKILL.md 全文：符合规范时以
+        YAML frontmatter 开头（name 必填且必须等于 slug、description 必填 1–1024 字符；可选 license /
+        compatibility / metadata / allowed-tools），后接 Markdown 正文；只写 Markdown 正文时服务端按
+        slug / 摘要 / owner / kind 自动补齐规范 frontmatter。`files` 是可选附加文件
+        （scripts/ / references/ / assets/ …；不含 SKILL.md；文本或 base64 二进制；不限制文件个数 / 单文件大小，整包 ≤10 MiB 技术上限）。
+        初始 `status=draft`（不会出现在 Agent 只读面）。
+        校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`slug`, `title`, `summary`, `kind`,
+        `owner`, `runners[i]`, `tags[i]`, `content`, `content.name`,
+        `content.description`, `content.compatibility`, `content.metadata.<key>`, `files[i].path`,
+        `files[i].content`, `files[i].encoding`, `refs[i].kind`, `refs[i].ref`, `refs[i].label`, `note`}。
+        slug 全局唯一（冲突 → 409 `CONFLICT`）；创建后 slug 不可改。`content` 非空、≤200 KiB，计算 `sha256`。
+        写审计 `skill_created`（`object_type=skill`）。
+      tags: [skills]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillCreateRequest'
+      responses:
+        '201':
+          description: 已创建（draft，`latest_version` = 1）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/skills/published:
+    get:
+      operationId: listPublishedSkills
+      summary: Agent 只读面：已发布 Skill 列表（viewer+，只回 published）
+      description: |
+        **Agent / CLI / MCP 的检索入口**：只返回 `status=published` 的 Skill 元数据（不含正文），
+        按稳定序号升序；草稿、已废弃、未发布的新版本一律不可见。
+        过滤条件同管理接口（不含 status）：`runner`、`kind`、`tag`、`q`、
+        `ref_kind`+`ref`（匹配 **published_version** 的 refs）。
+        返回条目的 `latest_version` 可能大于 `published_version`（有未发布候选版本）；
+        正文必须通过 `/skills/published/{slug}` 取 `published_version`，不要用 `latest_version`。
+      tags: [skills]
+      parameters:
+        - name: runner
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 适用 Runner 名（精确命中 runners 数组）
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [runner, deploy, test-design, troubleshooting]
+        - name: tag
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: ref_kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [deploy_yaml, issue, profile, dataset, url]
+        - name: ref
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 已发布 Skill 列表
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+
+  /api/v1/skills/published/{slug}:
+    get:
+      operationId: getPublishedSkill
+      summary: Agent 只读面：取已发布 Skill 的 published_version（SKILL.md + files 清单；viewer+）
+      description: |
+        返回已发布 Skill 的元数据 + **`published_version`** 的 Agent Skills 包快照：
+        `version.content` = SKILL.md 全文（YAML frontmatter + Markdown 正文），`version.files` = 附加文件清单
+        （不含 content：scripts/ / references/ / assets/ … 的路径、大小、sha256，按需用
+        `/skills/published/{slug}/files?path=` 取单个文件），以及 `refs`；
+        并带 `source`（`skill:<slug>@<published_version>`）；Agent 引用时应连同 `skill.slug`、
+        `version.version`、`skill.owner`、`version.sha256` 一起标注。
+        草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND`（不泄露未发布内容）；未发布的新版本不会返回。
+      tags: [skills]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Skill 的稳定 slug（如 `genet-deploy`）
+      responses:
+        '200':
+          description: 已发布 Skill 详情（SKILL.md 全文 + files 清单，不含附加文件正文）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillPublishedDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/skills/published/{slug}/files:
+    get:
+      operationId: getPublishedSkillFile
+      summary: Agent 只读面：按需读取已发布 Skill 包里的一个附加文件
+      description: |
+        Agent Skills 规范包的 progressive disclosure：先 GET `/skills/published/{slug}` 拿 SKILL.md 与
+        `version.files` 清单，再按需用本端点取单个附加文件的全文（scripts/ / references/ / assets/ …）。
+        只读 `published_version` 的文件；草稿 / 已废弃 / 不存在的 Skill 统一 404 `NOT_FOUND`；
+        文件不存在 → 404 `NOT_FOUND`；`path` 缺失 / 非法 / 指向 SKILL.md → 400 `VALIDATION_ERROR`
+        （SKILL.md 请读详情响应的 `version.content`）。
+      tags: [skills]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Skill 的稳定 slug
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+          description: 附加文件相对路径（来自 `version.files[].path`，如 `scripts/run.sh`）；不能是 SKILL.md
+      responses:
+        '200':
+          description: 单文件全文（含 skill_id / version / path / content / size_bytes / sha256）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillFileContent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/skills/published/{slug}/package.zip:
+    get:
+      operationId: downloadPublishedSkillPackage
+      summary: Agent 只读面：下载已发布 Skill 的完整 ZIP 包
+      description: |
+        按 Agent Skills 目录结构返回 `application/zip`：根下 `SKILL.md`（含 frontmatter）+
+        `version.files` 里的附加文件按各自相对路径平铺（scripts/ / references/ / assets/ …）。
+        只打包 `published_version`；草稿 / 已废弃 / 不存在统一 404 `NOT_FOUND`。
+        `Content-Disposition` 给出 `<slug>-v<version>.zip`；`X-Skill-Version` 为版本号；
+        `X-Package-Sha256` 是 ZIP 字节的 SHA-256（同版本内容稳定，可用于下载校验）。
+      tags: [skills]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Skill 的稳定 slug
+      responses:
+        '200':
+          description: 完整 Skill 包 ZIP（SKILL.md + 附加文件）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            Content-Disposition:
+              description: 附件文件名，形如 `attachment; filename="genet-deploy-v1.zip"`
+              schema:
+                type: string
+            X-Package-Sha256:
+              description: ZIP 字节的 SHA-256 hex（同版本内容稳定）
+              schema:
+                type: string
+            X-Skill-Version:
+              description: 实际打包的版本号
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/skills/{skill_id}:
+    get:
+      operationId: getSkill
+      summary: Skill 管理接口详情（viewer+）：元数据 + 全部版本元数据
+      description: |
+        管理接口：返回 Skill 元数据 + 全部版本**元数据**（不含 `content` 正文，带 `refs` / `sha256` / `size_bytes`）。
+        取某个版本的正文用 `/skills/{skill_id}/versions/{version}`。Skill 不存在 → 404 `NOT_FOUND`。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Skill ID（`sk_…`，不透明）
+      responses:
+        '200':
+          description: Skill 与版本元数据
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateSkill
+      summary: 修改 Skill 元数据（operator+；正文/版本走版本端点）
+      description: |
+        只改元数据：`title` / `summary` / `kind` / `owner` / `runners` / `tags`；
+        省略的字段保留旧值；`runners: []` / `tags: []` 清空。已移除 `runner_version_range`（不再有版本范围约束）。
+        请求体出现 `slug` / `status` / `content` / `refs` / `files` / `version` / `published_version` /
+        `latest_version` / `note` 一律 400 `VALIDATION_ERROR`（`detail.issues[].code = UNSUPPORTED`），
+        绝不静默忽略。要改正文/refs 请 `POST /skills/{skill_id}/versions` 追加新版本；
+        状态变更走 publish / deprecate。写审计 `skill_updated`。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillUpdateRequest'
+      responses:
+        '200':
+          description: 已更新
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/skills/{skill_id}/versions:
+    post:
+      operationId: createSkillVersion
+      summary: 追加一个新的未发布版本（operator+；最新草稿可原地编辑，发布后冻结）
+      description: |
+        版本号 = Skill `latest_version` + 1（同事务回写）；新版本初始 `locked=false` 且是最新的未发布候选，
+        发布前可由 `PUT /skills/{id}/versions/{version}` 原地修改或 `DELETE` 丢弃；发布过的版本永久不可变。
+        新版追加后**不会自动上线**：`published_version` 保持不变，新版是未发布候选；
+        需要 `POST /skills/{skill_id}/publish` 才切换。校验：`content` 是 SKILL.md 全文（规则同建 Skill：
+        frontmatter name 必须等于该 Skill 的 slug、description 必填；缺 frontmatter 时按当前元数据补齐，
+        已有 frontmatter 不合法 → 400）；`files` 是附加文件；
+        `refs` ≤50 条；`note` ≤500 字节。写审计 `skill_version_added`（带真实 version / sha256 / file_count）。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillVersionCreateRequest'
+      responses:
+        '201':
+          description: 已追加（含 content 正文与 sha256）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/skills/{skill_id}/versions/{version}:
+    get:
+      operationId: getSkillVersion
+      summary: 读取单个版本（SKILL.md + 附加文件全文；viewer+，管理接口；可含未发布草稿版本）
+      description: |
+        返回该版本的 `content`（SKILL.md 全文）与 `refs`，并带 `files`（附加文件**含 content 与 encoding**，供编辑器复制修改；
+        文本为 UTF-8，二进制为 base64；不限制文件个数 / 单文件大小，整包 ≤10 MiB）。管理接口可见草稿版本。
+        Agent 应走 `/skills/published/{slug}`，不要用本端点读未发布内容。
+        Skill 或版本不存在 → 404 `NOT_FOUND`；`version` 非 ≥1 的整数 → 400。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+          description: Skill 内版本号（从 1 起）
+      responses:
+        '200':
+          description: 单版本（SKILL.md 全文 + 附加文件含 content + refs）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      operationId: updateSkillVersion
+      summary: 原地修改最新且未发布过的草稿版本
+      description: |
+        允许在发布前直接修改草稿 / 未发布候选，避免为改错字追加新版本：请求体与追加版本相同
+        （`content` 必填 = SKILL.md 全文；`files` / `refs` / `note` 可选，整包替换该版本快照）。
+        只有**最新版本**（`version = latest_version`）且**从未发布过**（`locked = false`）的版本可改；
+        写入后版本号、`latest_version`、`published_version` 都不变，`created_by` / `created_at` 保持首次创建，
+        更新 `skills.updated_by` / `updated_at`，写审计 `skill_version_updated`（带 version / sha256 / file_count）。
+
+        已发布过的版本永久 `locked = true`：再改 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`），
+        包括回滚发布旧版本后再次尝试改曾经发布过的最新版本；非最新版本 → 409 `CONFLICT`
+        （`detail.reason = NOT_LATEST`）。只能追加新版本。校验规则与 `POST /skills/{skill_id}/versions`
+        相同（frontmatter name 必须等于 slug、description 必填、files 不超过单包 10 MiB 等）。
+        Skill 或版本不存在 → 404 `NOT_FOUND`；校验失败 → 400 `VALIDATION_ERROR`。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillVersionCreateRequest'
+      responses:
+        '200':
+          description: 已原地更新（返回该版本，版本号不变）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+    delete:
+      operationId: discardSkillVersion
+      summary: 丢弃最新且未发布过的 Skill 草稿版本
+      description: |
+        丢弃草稿 / 未发布候选：
+        - `latest_version > 1`：删除该版本及其附加文件，`latest_version` 回退到 `version-1`（已发布版本保持不动）；
+        - `latest_version = 1`：这是从未发布过的唯一草稿版本，丢弃 = **删除整个草稿 Skill**（行 / 版本 / 附件；仅限从未发布过的草稿）。
+        只有最新且 `locked = false` 的版本可丢弃；已发布过 → 409 `CONFLICT`（`detail.reason = VERSION_LOCKED`）；
+        非最新 → 409 `CONFLICT`（`detail.reason = NOT_LATEST`）；不存在 → 404。
+        写审计 `skill_version_discarded`（带 latest_version / skill_deleted）。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: 已丢弃草稿版本（或删除唯一草稿 Skill）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/skills/{skill_id}/versions/{version}/files:
+    get:
+      operationId: getSkillFile
+      summary: 管理接口按需读取某版本的一个附加文件
+      description: |
+        管理接口按需读取某个版本（可含未发布草稿）的附加文件全文（scripts/ / references/ / assets/ …；
+        SKILL.md 走版本详情的 `content`）。文件不存在 / Skill 或版本不存在 → 404 `NOT_FOUND`；
+        `path` 缺失 / 非法 / 指向 SKILL.md → 400 `VALIDATION_ERROR`。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: path
+          in: query
+          required: true
+          schema:
+            type: string
+          description: 附加文件相对路径（如 `scripts/run.sh`）；不能是 SKILL.md
+      responses:
+        '200':
+          description: 单文件全文
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillFileContent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/skills/{skill_id}/versions/{version}/package.zip:
+    get:
+      operationId: downloadSkillPackage
+      summary: 管理接口下载任意版本的完整 ZIP 包
+      description: |
+        下载某个版本（可含未发布草稿）的完整 Agent Skills 包（`application/zip`）：
+        根下 `SKILL.md` + 该版本的 `files` 按相对路径平铺（ZIP 内 scripts/ 下文件带可执行位）。
+        `Content-Disposition` 给出 `<slug>-v<version>.zip`；`X-Skill-Version` 为版本号；
+        `X-Package-Sha256` 是 ZIP 字节的 SHA-256（同版本内容稳定）。Skill 或版本不存在 → 404。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: 完整 Skill 包 ZIP（该版本快照）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            Content-Disposition:
+              description: 附件文件名，形如 `attachment; filename="genet-deploy-v1.zip"`
+              schema:
+                type: string
+            X-Package-Sha256:
+              description: ZIP 字节的 SHA-256 hex（同版本内容稳定）
+              schema:
+                type: string
+            X-Skill-Version:
+              description: 实际打包的版本号
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/skills/{skill_id}/publish:
+    post:
+      operationId: publishSkill
+      summary: 发布某个已存在版本（operator+）
+      description: |
+        `{version}` 必须是该 Skill 已存在的版本（1..latest_version），否则 404 `NOT_FOUND`。
+        把 `published_version` 钉到该版本并置 `status=published`（draft / deprecated 由此上线或重新启用，
+        同时清掉上一轮废弃标记；历史在审计日志里）。允许发布旧版本（回滚/钉版本）。
+        写审计 `skill_published`（带 version / previous_version）。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillPublishRequest'
+      responses:
+        '200':
+          description: 已发布（返回 Skill 条目）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/skills/{skill_id}/deprecate:
+    post:
+      operationId: deprecateSkill
+      summary: 废弃已发布 Skill（operator+）
+      description: |
+        仅 `status=published` 的 Skill 可废弃（其它状态 → 409 `CONFLICT`）。置 `status=deprecated`，
+        记录 `deprecated_by` / `deprecated_at` / `deprecated_note`；**行与全部版本保留**（无物理删除）。
+        废弃后 Agent 只读面立即不再返回该 Skill（列表不含、详情 404），管理接口仍可读；
+        之后可再次 `publish` 重新启用。写审计 `skill_deprecated`。
+      tags: [skills]
+      parameters:
+        - name: skill_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillDeprecateRequest'
+      responses:
+        '200':
+          description: 已废弃（返回 Skill 条目）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Skill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /api/v1/admin/profiles:
     post:
@@ -3076,7 +4123,7 @@ paths:
       description: |
         `name`/`api_server`/`kubeconfig_key` 必填；`name` 冲突 409 `CONFLICT`。
         **`kubeconfig_key` 只是挂载目录（CLUSTERS_DIR）里的文件名**，凭据内容永不入库
-        ：请求里带 `kubeconfig` / `kubeconfig_content` / `content`，或文件名里出现
+        请求里带 `kubeconfig` / `kubeconfig_content` / `content`，或文件名里出现
         路径分隔符 / 换行 / YAML 关键字，一律 400 `VALIDATION_ERROR`。
         写操作记 `audit_log`（action=`register`，只记文件名，不记内容）。
       tags: [admin]
@@ -5992,6 +7039,28 @@ components:
             report_md: true
             deploy_state: true
             queue_status: true
+            skill_library: true
+        agent_caps:
+          type: object
+          additionalProperties: true
+          description: |
+            Agent 集成能力清单（编译期事实，不是数据状态）：`llms_txt` / `openapi` / `mcp`
+            （transport + 工具数）/ `cli` / `pagination` / `error_envelope` / `skills`。
+            起 `agent_caps.skills` 给出 Skill 库的已发布只读入口与 MCP / CLI 名称，
+            Agent 可据此在提交前按 Runner / 版本读取操作指南（Skill 只是建议性知识，不替代校验）。
+          example:
+            llms_txt: /llms.txt
+            openapi: /openapi.yaml
+            mcp: {transport: stdio, tools: 16}
+            cli: argus
+            skills:
+              published_only: true
+              list: /api/v1/skills/published
+              detail: /api/v1/skills/published/{slug}
+              file: "/api/v1/skills/published/{slug}/files?path="
+              package: "/api/v1/skills/published/{slug}/package.zip"
+              mcp_tools: [argus_list_skills, argus_get_skill, argus_get_skill_file]
+              cli: [argus skills, "argus skill <slug>", "argus skill <slug> --file <path>"]
 
     # ------------------------------------------------------------------
     # Runner 目录（runner.yaml，ARCHITECTURE 附录 C v2）
@@ -6147,6 +7216,34 @@ components:
               format: date-time
             registered_by:
               type: string
+            related_skills:
+              type: array
+              description: |
+                可发现性增强：适用该 Runner 名的**已发布** Skill 摘要（最多 5 条；不含正文；不按版本过滤）。
+                没有匹配时为空数组；Skill 读取失败时降级为空数组，不阻断 Runner 目录。
+              items:
+                $ref: '#/components/schemas/RunnerSkillRef'
+
+    RunnerSkillRef:
+      type: object
+      description: Runner 目录 / 详情里的相关已发布 Skill 摘要
+      required: [slug, title, kind, summary, published_version]
+      additionalProperties: true
+      properties:
+        slug:
+          type: string
+          description: Skill 稳定 slug（传给 `/skills/published/{slug}` 或 `argus_get_skill`）
+        title:
+          type: string
+        kind:
+          type: string
+          enum: [runner, deploy, test-design, troubleshooting]
+        summary:
+          type: string
+        published_version:
+          type: integer
+          minimum: 1
+          description: 当前对 Agent 生效的版本（不是 latest_version）
 
     RunnerParameter:
       type: object
@@ -6480,9 +7577,11 @@ components:
       type: object
       description: |
         部署 YAML 库的一条条目：序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml。
-        `seq` 是稳定序号（创建时取当前最大值 +1，归档不重排、不复用）；
-        `version_count` 与 `latest_version` 恒相等（版本只增不删）。
-      required: [id, seq, model, framework, ucm, machine_type, latest_version, version_count,
+        `seq` 是稳定序号（创建时取当前最大值 +1，归档不重排、不复用；条目永不物理删除）。
+        `version_count` 与 `latest_version` 恒相等（追加 +1；丢弃最新未发布草稿时同步回退）。
+        `published_version` 是当前对 Agent / 提交页生效的版本（从未发布 / 仅草稿为 null）。
+        `has_unpublished_candidate=true` 才表示存在未发布候选（最新版本未锁定；回滚发布后不能用 latest > published 推断）。
+      required: [id, seq, model, framework, ucm, machine_type, latest_version, version_count, has_unpublished_candidate,
                  created_by, created_at, updated_by, updated_at]
       additionalProperties: true
       properties:
@@ -6509,18 +7608,34 @@ components:
         latest_version:
           type: integer
           minimum: 0
-          description: 已追加的最大版本号（0 = 还没有 yaml；建条目时必带首版，故实际 ≥1）
+          description: 当前最新版本号（追加 +1；丢弃最新未发布草稿时回退；0 = 还没有 yaml，建条目时必带首版，故实际 ≥1）
         version_count:
           type: integer
           minimum: 0
-          description: 条目内的版本数（版本只增不删，恒等于 `latest_version`）
+          description: 条目内的版本数（恒等于 `latest_version`；丢弃最新未发布草稿时同步回退）
+        has_unpublished_candidate:
+          type: boolean
+          description: 最新版本尚未发布过（locked=false）才为 true；回滚发布后仍为 false
+        published_version:
+          type: [integer, 'null']
+          minimum: 1
+          description:  当前已发布版本（Agent / 提交页默认读取的版本）；null = 尚未发布
+        published_by:
+          type: [string, 'null']
+          description: 最近一次发布的操作人
+        published_at:
+          type: [string, 'null']
+          format: date-time
+          description: 最近一次发布时间（UTC）
         created_by:
           type: string
+          description: 创建人（最后操作人见 updated_by）
         created_at:
           type: string
           format: date-time
         updated_by:
           type: string
+          description: 最后操作人（改元数据 / 追加版本 / 发布 / 归档都会刷新）
         updated_at:
           type: string
           format: date-time
@@ -6543,9 +7658,10 @@ components:
     DeployYamlVersion:
       type: object
       description: |
-        条目的一个版本。**追加式不可变**：没有任何端点能改写或删除已存在的版本。
+        条目的一个版本。发布过的版本永久不可变（`locked=true`）；只有最新且从未发布过的草稿版本可由
+        `PUT /deploy-yamls/{entry_id}/versions/{version}` 原地修改或 `DELETE` 丢弃。
         `yaml` 只在单版本端点与写入响应里出现；条目详情里的版本列表只回元数据。
-      required: [entry_id, version, sha256, size_bytes, created_by, created_at]
+      required: [entry_id, version, sha256, size_bytes, locked, created_by, created_at]
       additionalProperties: true
       properties:
         entry_id:
@@ -6564,6 +7680,9 @@ components:
           type: integer
           minimum: 1
           description: yaml 原文字节数
+        locked:
+          type: boolean
+          description: 是否已永久冻结（曾发布过 = true）；仅最新且 locked=false 的草稿版本可编辑 / 丢弃
         created_by:
           type: string
         created_at:
@@ -6637,6 +7756,416 @@ components:
         note:
           type: [string, 'null']
           description: 版本备注（≤500 字节）
+
+    DeployYamlPublishRequest:
+      type: object
+      description: 发布请求体：把某个已存在版本设为 published_version
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          description: 要发布的版本号（必须已存在）
+
+    # ------------------------------------------------------------------
+    # Skill 库（D-91；views/07 §5.10）
+    # ------------------------------------------------------------------
+    SkillRef:
+      type: object
+      description: |
+        Skill 版本里的一条关联对象引用（示例/模板/相关 issue）。平台**不校验**被引用对象是否存在
+        （引用可以是历史版本或尚未登记的条目），只做形状与长度校验。
+      required: [kind, ref]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [deploy_yaml, issue, profile, dataset, url]
+          description: |
+            引用类型：`deploy_yaml`（部署 YAML 库条目 id）、`issue`（issue 编号或链接）、
+            `profile`（Execution Profile 名）、`dataset`（数据集标识）、`url`。已移除 `runner`：
+            Skill 与 Runner 的关系只由 `runners[]` 表达。
+        ref:
+          type: string
+          description: 引用值（非空、≤500 字节）
+        label:
+          type: [string, 'null']
+          description: 可选的展示标签（≤200 字节）
+
+    Skill:
+      type: object
+      description: |
+        Skill 库的一条条目元数据（不含正文）。生命周期 `draft` → `published` → `deprecated`；
+        `published_version` 指向对 Agent 生效的版本（从未发布过为 null）；`latest_version` 是当前最新
+        版本号（追加 +1；丢弃最新未发布草稿时回退）。`has_unpublished_candidate=true` 才表示有未发布候选
+        （最新版本未锁定；回滚发布后不能用 latest > published 推断）。
+      required: [id, seq, slug, title, summary, kind, status, owner, runners, tags, latest_version, has_unpublished_candidate,
+                 created_by, created_at, updated_by, updated_at]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          description: Skill ID（`sk_<unixNano>_<12hex>`，不透明）
+          example: sk_1796899200000000000_ABCDEF123456
+        seq:
+          type: integer
+          minimum: 1
+          description: 稳定序号（列表按它升序；不重排、不复用）
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
+          description: 稳定检索键 + Agent Skills 包目录名（1–64 位小写字母/数字，单个连字符分隔；创建后不可改；等于 SKILL.md frontmatter 的 name）
+        title:
+          type: string
+          description: 标题（非空，≤200 字节）
+        summary:
+          type: string
+          description: 摘要（非空，≤500 字节；可含换行）
+        kind:
+          type: string
+          enum: [runner, deploy, test-design, troubleshooting]
+        status:
+          type: string
+          enum: [draft, published, deprecated]
+        owner:
+          type: string
+          description: 责任人或团队（自由文本，非空、≤200 字节）
+        runners:
+          type: array
+          items:
+            type: string
+          description: 适用的 Runner 名列表（≤20 项；空数组 = 通用/不绑定具体 Runner）
+        tags:
+          type: array
+          items:
+            type: string
+          description: 场景 / 主题标签（≤20 项，每项 ≤50 字节）
+        latest_version:
+          type: integer
+          minimum: 0
+          description: 当前最新版本号（追加 +1；丢弃最新未发布草稿时回退）
+        has_unpublished_candidate:
+          type: boolean
+          description: 最新版本尚未发布过（locked=false）才为 true；回滚发布后仍为 false
+        published_version:
+          type: [integer, 'null']
+          minimum: 1
+          description: 当前对 Agent 生效的版本（未发布过 / 仅草稿为 null）
+        published_by:
+          type: [string, 'null']
+        published_at:
+          type: [string, 'null']
+          format: date-time
+        deprecated_by:
+          type: [string, 'null']
+        deprecated_at:
+          type: [string, 'null']
+          format: date-time
+        deprecated_note:
+          type: [string, 'null']
+          description: 废弃原因 / 替代指引（≤500 字节）
+        created_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+
+    SkillList:
+      type: object
+      description: Skill 列表信封（不分页：`has_more` 恒为 false、`next_cursor` 恒为 null）
+      required: [items, has_more]
+      additionalProperties: true
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Skill'
+        next_cursor:
+          type: [string, 'null']
+        has_more:
+          type: boolean
+
+    SkillFileInput:
+      type: object
+      description: 写入请求里的一个附加文件
+      required: [path, content]
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+          description: 相对 Skill 根目录的 POSIX 路径（如 scripts/run.sh、references/REFERENCE.md、assets/template.yaml）；不能是 SKILL.md，不能有 .. / 绝对路径 / 反斜杠
+        content:
+          type: string
+          description: 文件内容；encoding=utf-8（缺省）时为 UTF-8 文本（不能含 NUL 字节），encoding=base64 时为原始字节的标准 base64。不再限制文件个数 / 单文件大小
+        encoding:
+          type: string
+          enum: [utf-8, base64]
+          default: utf-8
+          description: 内容编码；二进制文件用 base64
+
+    SkillFile:
+      type: object
+      description: |
+        Skill 包里的一个附加文件（不含 SKILL.md——SKILL.md 是 `content`）。
+        版本详情 / files 清单里只回元数据（path / size_bytes / sha256）；
+        管理接口单版本详情（编辑读取用）、写入响应与单文件端点带 `content` 与 `encoding`。
+      required: [path, size_bytes, sha256]
+      additionalProperties: true
+      properties:
+        path:
+          type: string
+          description: 相对 Skill 根目录的 POSIX 路径（如 scripts/run.sh）
+        size_bytes:
+          type: integer
+          minimum: 0
+        sha256:
+          type: string
+          description: content 原文的 SHA-256 hex
+        content:
+          type: string
+          description: 文件内容（只在单版本管理读取 / 写入响应 / 单文件端点里出现；清单与已发布详情不含）；encoding=base64 时为 base64 文本
+        encoding:
+          type: string
+          enum: [utf-8, base64]
+          description: content 的编码；仅带 content 的响应返回
+
+    SkillFileContent:
+      type: object
+      description: 按需读取单个附加文件的响应
+      required: [skill_id, version, path, content, encoding, size_bytes, sha256]
+      additionalProperties: true
+      properties:
+        skill_id:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        path:
+          type: string
+        content:
+          type: string
+          description: encoding=utf-8 时为文本，encoding=base64 时为原始字节的 base64
+        encoding:
+          type: string
+          enum: [utf-8, base64]
+        size_bytes:
+          type: integer
+          minimum: 0
+        sha256:
+          type: string
+
+    SkillVersion:
+      type: object
+      description: |
+        Skill 的一个版本。发布过的版本**永久不可变**（`locked=true`）、非最新版本不可改；
+        只有最新且从未发布过的草稿版本可由 `PUT /skills/{skill_id}/versions/{version}` 原地替换，
+        或由 `DELETE /skills/{skill_id}/versions/{version}` 丢弃（最新候选回退 latest_version；
+        唯一草稿 v1 丢弃 = 删除整个从未发布过的草稿 Skill；已发布版本永不删除）；
+        `sha256` 是 `content` 的 SHA-256 hex。`content` 是 **SKILL.md 全文**（YAML frontmatter + Markdown 正文；
+        frontmatter 的 name 必填且等于 slug、description 必填 ≤1024 字符）；`files` 是附加文件清单
+        （scripts/ / references/ / assets/ …，不含 SKILL.md；清单里不含 content，按需走单文件端点）。
+        `content` 只在单版本端点、已发布面详情与写入响应里出现；条目详情里的版本列表只回元数据。
+        管理接口单版本端点（`/skills/{skill_id}/versions/{version}`）里的 `files[].content` 也带上，供编辑器复制修改。
+      required: [skill_id, version, refs, files, sha256, size_bytes, locked, created_by, created_at]
+      additionalProperties: true
+      properties:
+        skill_id:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+          description: Skill 内版本号（从 1 起递增）
+        note:
+          type: [string, 'null']
+          description: 变更说明（可空，≤500 字节）
+        refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillRef'
+          description: 关联对象引用（≤50 条）
+        files:
+          type: array
+          description: |
+            附加文件清单。
+            已发布详情 / 版本列表里只回元数据（无 content）；管理接口单版本与写入响应带 content。
+          items:
+            $ref: '#/components/schemas/SkillFile'
+        sha256:
+          type: string
+          description: content 原文的 SHA-256 hex（可复现性核对）
+        size_bytes:
+          type: integer
+          minimum: 1
+          description: content 原文字节数
+        locked:
+          type: boolean
+          description: 是否已永久冻结（曾发布过 = true）；仅最新且 locked=false 的草稿版本可原地修改 / 丢弃
+        created_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        content:
+          type: string
+          description: SKILL.md 全文（YAML frontmatter + Markdown 正文；只出现在单版本 / 已发布详情 / 写入响应）
+
+    SkillDetail:
+      type: object
+      description: 管理接口详情：Skill 元数据 + 全部版本元数据（不含正文）
+      required: [skill, versions]
+      additionalProperties: true
+      properties:
+        skill:
+          $ref: '#/components/schemas/Skill'
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillVersion'
+
+    SkillPublishedDetail:
+      type: object
+      description: |
+        Agent 只读面详情：Skill 元数据 + **published_version** 的完整正文与 refs。
+        `source` 是稳定来源标识（`skill:<slug>@<published_version>`）；引用时应连同版本 / owner / sha256 标注。
+      required: [source, skill, version]
+      additionalProperties: true
+      properties:
+        source:
+          type: string
+          example: skill:genet-deploy@2
+        skill:
+          $ref: '#/components/schemas/Skill'
+        version:
+          $ref: '#/components/schemas/SkillVersion'
+
+    SkillCreateRequest:
+      type: object
+      description: 建 Skill 的请求体；必须带首版 `content`（SKILL.md 全文，成为 v1；发布前可原地编辑，发布后永久不可变）与可选附加文件 `files`
+      required: [slug, title, summary, kind, owner, content]
+      additionalProperties: false
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
+          description: 稳定检索键 + Agent Skills 包目录名（全局唯一，创建后不可改；1–64 位小写字母/数字，用单个连字符分隔，无首尾连字符、无连续连字符；必须等于 SKILL.md frontmatter 的 name）
+        title:
+          type: string
+          description: 标题（非空，≤200 字节）
+        summary:
+          type: string
+          description: 摘要（非空，≤500 字节）
+        kind:
+          type: string
+          enum: [runner, deploy, test-design, troubleshooting]
+        owner:
+          type: string
+          description: 责任人或团队（非空，≤200 字节）
+        runners:
+          type: array
+          items:
+            type: string
+          description: 适用 Runner 名（每项小写字母/数字/连字符、≤63；最多 20 项；可空）
+        tags:
+          type: array
+          items:
+            type: string
+          description: 标签（每项 ≤50 字节；最多 20 项）
+        content:
+          type: string
+          description: |
+            首版 SKILL.md 全文（≤200 KiB）。符合 Agent Skills 规范时以 YAML frontmatter 开头
+            （name 必填且等于 slug、description 必填 1–1024 字符；可选 license / compatibility / metadata / allowed-tools），
+            后接 Markdown 正文；只写 Markdown 正文时服务端按 slug / 摘要 / owner / kind 自动补齐规范 frontmatter。
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillFileInput'
+          description: 附加文件（不限制个数 / 单文件大小，整包 ≤10 MiB；文本或 base64 二进制；scripts/ / references/ / assets/ …；不含 SKILL.md）
+        refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillRef'
+          description: 关联对象引用（≤50 条；可空）
+        note:
+          type: [string, 'null']
+          description: 首版变更说明（≤500 字节）
+
+    SkillUpdateRequest:
+      type: object
+      description: |
+        PATCH 的请求体：只改元数据，省略的字段保留旧值；slug / 状态 / 正文 / refs / files / 版本不可改
+        （请求体带这些字段一律 400 UNSUPPORTED）。`runners: []` / `tags: []` 清空。
+        不再有 `runner_version_range`。
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+        summary:
+          type: string
+        kind:
+          type: string
+          enum: [runner, deploy, test-design, troubleshooting]
+        owner:
+          type: string
+        runners:
+          type: array
+          items:
+            type: string
+        tags:
+          type: array
+          items:
+            type: string
+
+    SkillVersionCreateRequest:
+      type: object
+      description: 追加版本的请求体（追加后不自动上线，需 publish）
+      required: [content]
+      additionalProperties: false
+      properties:
+        content:
+          type: string
+          description: |
+            新版 SKILL.md 全文（≤200 KiB）；规范与建 Skill 相同（frontmatter name = slug、description 必填；
+            缺 frontmatter 时按当前 Skill 元数据自动补齐；已有 frontmatter 则严格校验，不合法 → 400）。
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillFileInput'
+          description: 新版附加文件
+        refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillRef'
+          description: 关联对象引用（≤50 条；可空）
+        note:
+          type: [string, 'null']
+          description: 变更说明（≤500 字节）
+
+    SkillPublishRequest:
+      type: object
+      description: 发布请求体：把某个已存在的版本钉为 published_version
+      required: [version]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          description: 要发布的版本号（必须已存在）
+
+    SkillDeprecateRequest:
+      type: object
+      description: 废弃请求体（note 可空）
+      additionalProperties: false
+      properties:
+        note:
+          type: [string, 'null']
+          description: 废弃原因 / 替代指引（≤500 字节）
 
     SharedMountUpsert:
       type: object
