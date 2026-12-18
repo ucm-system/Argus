@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowDown, ArrowUp, Box, Cpu, FileCode, Gauge, Link2, Play, Plus, SlidersHorizontal, Trash2, Wand2, X, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Combobox } from '@/components/ui/combobox'
 import { useToast } from '@/components/ui/toast'
 import { Input, Select, Textarea } from '@/components/ui/input'
 import { Tabs, tabPanelProps } from '@/components/ui/tabs'
@@ -203,7 +204,6 @@ export function StackRolesEditor({
   }
   const examplePorts = example?.ports ?? []
   const resourceKeySuggestions = [...new Set([...(example?.resourceKeys ?? []), ...RESOURCE_KEY_SUGGESTIONS])]
-  const resourceKeyListId = `${testId}-resource-keys`
 
   /** 按示例补全**当前角色缺失**的键（已填的不覆盖）。 */
   const fillFromExample = () => {
@@ -739,20 +739,18 @@ export function StackRolesEditor({
 
             {/* 新增行：键（常用键候选）+ 申请量 + 上限 + 添加 */}
             <div className={RESOURCE_ROW}>
-              <Input
+              <Combobox
                 id={`${testId}-new-resource-key`}
-                aria-label="新资源键"
-                list={resourceKeyListId}
+                ariaLabel="新资源键"
+                testId={`${testId}-new-resource-key`}
                 className={CELL_KEY}
                 placeholder="资源键，如 huawei.com/Ascend910"
                 value={newResourceKey}
-                onChange={(event) => setNewResourceKey(event.target.value)}
+                onChange={setNewResourceKey}
+                options={resourceKeySuggestions}
+                toggleLabel="资源键候选"
+                emptyText="没有匹配的资源键，可直接使用当前输入"
               />
-              <datalist id={resourceKeyListId}>
-                {resourceKeySuggestions.map((key) => (
-                  <option key={key} value={key} />
-                ))}
-              </datalist>
               <Button
                 size="sm"
                 variant="ghost"

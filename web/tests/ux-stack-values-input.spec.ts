@@ -496,16 +496,16 @@ test('资源表：新增行只写填了值的那个桶；两个桶都空时不�
   await openRoleTab(page, '计算资源', 'resources')
 
   // 新增一行：只填 requests → limits 的键不写入
-  await page.getByLabel('新资源键').fill('huawei.com/Ascend910')
+  await page.getByLabel('新资源键', { exact: true }).fill('huawei.com/Ascend910')
   await page.getByLabel('requests 新资源数量').fill('8')
   await page.getByTestId('stack-values-input-roles-resources-add').click()
   await expect(raw).toHaveValue(/huawei.com\/Ascend910: "8"/)
   await expect(page.getByLabel('limits huawei.com/Ascend910 数量')).toHaveValue('')
-  await expect(page.getByLabel('新资源键')).toHaveValue('')
+  await expect(page.getByLabel('新资源键', { exact: true })).toHaveValue('')
   await expect(page.getByLabel('requests 新资源数量')).toHaveValue('')
 
   // 两个桶都空：不写入，报错
-  await page.getByLabel('新资源键').fill('nvidia.com/gpu')
+  await page.getByLabel('新资源键', { exact: true }).fill('nvidia.com/gpu')
   await page.getByTestId('stack-values-input-roles-resources-add').click()
   await expect(form.getByRole('alert')).toContainText('至少填一项')
   await expect(raw).not.toHaveValue(/nvidia.com\/gpu/)
@@ -678,7 +678,7 @@ test('提交前提示可跳转：点一条就跳到要填的控件并聚焦', as
   await expect(page.getByTestId('stack-values-input-roles-field-image')).toBeFocused()
   // 加速卡 → 「计算资源」的新增行
   await hints.getByRole('button', { name: /加速卡/ }).click()
-  await expect(page.getByLabel('新资源键')).toBeFocused()
+  await expect(page.getByLabel('新资源键', { exact: true })).toBeFocused()
 })
 
 test('添加角色：空名与重名有提示；填名称后进入新角色', async ({ page }) => {
@@ -737,4 +737,22 @@ test('状态配色：有待补的项标琥珀色，齐了标绿色（顶部摘�
   await page.getByTestId('stack-values-input-queue').fill('genet-exclusive')
   await expect(page.getByTestId('stack-values-input-summary')).toHaveAttribute('data-tone', 'ok')
   await expect(page.getByTestId('stack-values-input-topology').locator('[data-tone]')).toHaveAttribute('data-tone', 'ok')
+})
+
+test('资源键候选：点一下就展开，选中候选后回填（与站内其他下拉同一套外观）', async ({ page }) => {
+  await openSubmit(page)
+  await toStructured(page, MULTI_ROLE)
+  await openRoleTab(page, '计算资源', 'resources')
+  const key = page.getByLabel('新资源键', { exact: true })
+
+  // 点一下就展开（不是浏览器原生的候选列表）
+  await key.click()
+  const listbox = page.getByTestId('stack-values-input-roles-new-resource-key-listbox')
+  await expect(listbox).toBeVisible()
+  await expect(listbox.getByRole('option', { name: 'huawei.com/Ascend910' })).toBeVisible()
+
+  // 选中候选 → 回填并收起
+  await listbox.getByRole('option', { name: 'huawei.com/Ascend910' }).click()
+  await expect(key).toHaveValue('huawei.com/Ascend910')
+  await expect(listbox).toHaveCount(0)
 })
