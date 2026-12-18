@@ -3838,6 +3838,7 @@ components:
         - IMAGE_PULL_FAILED
         - MOUNT_UNAVAILABLE
         - EXECUTOR_POD_ERROR
+        - EXECUTOR_OOM_KILLED
         - EXPORT_INVALID
         - DEPLOY_FAILED
         - DEPLOY_BLOCKED

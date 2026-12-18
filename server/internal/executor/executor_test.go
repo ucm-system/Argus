@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -333,9 +334,12 @@ func TestClassifyOutcomeFromPods(t *testing.T) {
 			}},
 		}}
 		out, terminal := classifyOutcome(nil, pod, time.Unix(1_700_000_000, 0))
-		// Pod 异常终止统一归 EXECUTOR_POD_ERROR（附录 D），不再是笼统的 INTERNAL_ERROR。
-		if !terminal || OutcomeCode(*out) != CodeExecutorPodError {
+		// issue #284：运行中 OOMKilled 有独立错误码 + 调大 resources.memory 的提示。
+		if !terminal || OutcomeCode(*out) != CodeExecutorOOMKilled {
 			t.Fatalf("out = %+v code=%q", out, OutcomeCode(*out))
+		}
+		if !strings.Contains(out.Message, "内存不足") || !strings.Contains(out.Message, "resources") {
+			t.Fatalf("OOM message 应带调大 resources 的提示: %q", out.Message)
 		}
 		if out.K8sReason != "OOMKilled" {
 			t.Fatalf("K8sReason = %q, 期望 OOMKilled（原样保留）", out.K8sReason)

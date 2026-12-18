@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -659,7 +660,9 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		// Pod 异常的事实可能只留在 message 前缀里（K8sReason 需要观测到 Pod 终止态；
 		// 控制器重启/Job 先被删时可能拿不到）。两者任一命中都按"平台侧终止"处理：
 		// 不查产物，避免残留 result.json 把节点故障改写成 runner 自报码（#259 家族）。
-		podAbnormal := o.K8sReason != "" || executor.OutcomeCode(o) == domain.CodeExecutorPodError
+		podAbnormal := o.K8sReason != "" ||
+			executor.OutcomeCode(o) == domain.CodeExecutorPodError ||
+			executor.OutcomeCode(o) == domain.CodeExecutorOOMKilled
 		if !podAbnormal {
 			if o.Phase == "failed" && s.validator != nil && s.cfg.StorageRoot != "" {
 				dir := s.runnerDir(k.TaskID, k.AttemptNo, k.Seq, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
@@ -857,6 +860,12 @@ func (s *Scheduler) failureFromOutcome(rr *store.RunnerRun, o ports.JobOutcome) 
 	}
 	code := executor.OutcomeCode(o)
 	switch {
+	case code == domain.CodeExecutorOOMKilled:
+		// 执行器已归因为运行中 OOM；保留独立码。
+	case o.ExitCode != nil && *o.ExitCode == 137 &&
+		(o.K8sReason == "" || o.K8sReason == "Error" || o.K8sReason == "OOMKilled"):
+		// issue #284：exit=137 fallback；OOMKilled 但 exit!=137 不算 OOM（留在 PodError）。
+		code = domain.CodeExecutorOOMKilled
 	case o.K8sReason != "":
 		// Pod 异常终止（Evicted / OOMKilled / StartError / 节点驱逐…）：平台/节点侧错误，
 		// **优先于退出码**（issue #259）。StartError 的 exit 128、Evicted/OOMKilled 的 137
@@ -868,13 +877,19 @@ func (s *Scheduler) failureFromOutcome(rr *store.RunnerRun, o ports.JobOutcome) 
 	case code == "":
 		code = domain.CodeInternalError
 	}
+	message := firstNonEmpty(o.Message, "runner failed")
+	if code == domain.CodeExecutorOOMKilled && !strings.Contains(message, "内存不足") {
+		message = "容器内存不足（OOMKilled），请调大 Runner 的 resources.memory 后重试（" + message + "）"
+	}
 	f := domain.Failure{
 		Code:      code,
-		Message:   firstNonEmpty(o.Message, "runner failed"),
+		Message:   message,
 		Retryable: domain.Retryable(code),
 		Detail:    map[string]any{"phase": o.Phase},
 	}
-	if o.K8sReason != "" {
+	if code == domain.CodeExecutorOOMKilled && (o.K8sReason == "" || o.K8sReason == "Error") {
+		f.Detail["k8s_reason"] = "OOMKilled"
+	} else if o.K8sReason != "" {
 		f.Detail["k8s_reason"] = o.K8sReason
 	}
 	if o.ExitCode != nil {

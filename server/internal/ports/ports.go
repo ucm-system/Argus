@@ -164,8 +164,8 @@ type JobOutcome struct {
 	ExitCode    *int32
 	Message     string
 	ImageDigest string // 从 Pod status.containerStatuses[].imageID 采集（D-36：引用是要什么，digest 是实际跑了什么）
-	// K8sReason 是 Pod 异常终止的 K8s 原文原因（Evicted / OOMKilled / …）。
-	// 只对 EXECUTOR_POD_ERROR 有意义；编排层落进 Failure.detail.k8s_reason。
+	// K8sReason 是 Pod/节点异常终止的 K8s 原文原因（Evicted / NodeLost / OOMKilled …）。
+	// 对 EXECUTOR_POD_ERROR 与 EXECUTOR_OOM_KILLED 都保留；编排层落进 Failure.detail.k8s_reason。
 	K8sReason  string
 	FinishedAt time.Time
 	// LogRef / ArtifactRef 是执行器采集的落盘引用（相对 Task 目录）。

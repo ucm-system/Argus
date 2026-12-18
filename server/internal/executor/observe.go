@@ -28,9 +28,11 @@ const (
 	CodeMountUnavailable  = domain.CodeMountUnavailable  // "MOUNT_UNAVAILABLE"
 	CodeInternalError     = domain.CodeInternalError     // "INTERNAL_ERROR"
 	CodeExecutorUnavail   = domain.CodeExecutorUnavailable
-	// CodeExecutorPodError 是 Pod 异常终止（Evicted/OOMKilled/节点驱逐）：
-	// 平台侧错误、可重试；detail.k8s_reason 保留 K8s 原文原因（附录 D / 票 #22）。
-	CodeExecutorPodError = domain.CodeExecutorPodError
+	// CodeExecutorPodError 是 Pod/节点侧异常终止（Evicted/NodeLost/Shutdown/StartError 等，
+	// 含启动期 runtime 故障）；平台侧错误、可重试，detail.k8s_reason 保留原文。
+	// 运行中 cgroup OOM（OOMKilled/exit=137 fallback）见 CodeExecutorOOMKilled。
+	CodeExecutorPodError  = domain.CodeExecutorPodError
+	CodeExecutorOOMKilled = domain.CodeExecutorOOMKilled
 )
 
 // 观测相位（ports.JobOutcome.Phase 的取值，附录 B 枚举）。
@@ -240,8 +242,11 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 		podTerminal bool
 		imageDigest string
 	)
-	var podK8sReason string
+	var podK8sReason, podStatusReason string
+	var lastK8sReason, lastMessage string
+	var lastExit *int32
 	if pod != nil {
+		podStatusReason = pod.Status.Reason
 		imageDigest = podImageDigest(pod)
 		facts := podFacts(pod)
 		podK8sReason = facts.terminatedReason
@@ -250,6 +255,9 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 		podMessage = facts.message
 		podCode = facts.code
 		podTerminal = facts.terminal
+		lastK8sReason = facts.lastTerminatedReason
+		lastExit = facts.lastExitCode
+		lastMessage = facts.lastMessage
 	}
 	out.ExitCode = podExit
 	out.ImageDigest = imageDigest
@@ -264,14 +272,50 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 
 	// 2. Pod 已终止：以退出码为准（矛盾时 Pod 更细）。
 	if podTerminal {
+		// Pod 级原因（如 Evicted）优先于容器的空/Error + exit=137 fallback：被节点驱逐时
+		// 容器可能只剩 SIGKILL，不能误报为 cgroup OOM。
+		effectiveReason := podReason
+		if (effectiveReason == "" || effectiveReason == "Error") && podStatusReason != "" {
+			effectiveReason = podStatusReason
+		}
+		// Job 的 DeadlineExceeded 是平台超时，exit=137 fallback 不得把它改写成 OOM；
+		// 显式 container reason=OOMKilled 仍以更细的 Pod 事实为准。
+		jobDeadlineExceeded := false
+		jobDeadlineMsg := ""
+		if job != nil {
+			for _, c := range job.Status.Conditions {
+				if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue && c.Reason == "DeadlineExceeded" {
+					jobDeadlineExceeded, jobDeadlineMsg = true, reasonText(c.Message, c.Reason)
+				}
+			}
+		}
 		out.Phase = phaseFromPod(podExit, podReason)
-		if isPodAbnormalReason(podReason) {
+		oom := isPodOOMKilled(effectiveReason, podExit)
+		if oom && jobDeadlineExceeded && effectiveReason != "OOMKilled" {
+			out.Phase = PhaseTimeout
+			out.Message = CodeRunnerTimeout + ": " + jobDeadlineMsg
+			out.FinishedAt = finished
+			return out, true
+		}
+		if oom || isPodAbnormalReason(effectiveReason) {
 			// Pod 异常终止（Evicted/OOMKilled/…）：平台侧错误码 + K8s 原文原因（附录 D）。
 			out.Phase = PhaseFailed
-			out.Message = CodeExecutorPodError + ": " + reasonText(podMessage, podReason)
-			out.K8sReason = podK8sReason
+			if oom {
+				// issue #284：运行中容器被 cgroup OOM 杀（OOMKilled 或 exit=137 fallback）
+				// → 独立码 + 可操作提示；reason=OOMKilled 但 exit!=137 或其他启动期
+				// runtime 故障留在 EXECUTOR_POD_ERROR，避免把所有 Pod 异常都当内存不足。
+				out.K8sReason = "OOMKilled"
+				out.Message = oomKilledMessage(podMessage)
+			} else {
+				out.Message = CodeExecutorPodError + ": " + reasonText(podMessage, effectiveReason)
+				if podK8sReason != "" && podK8sReason != "Error" {
+					out.K8sReason = podK8sReason
+				} else {
+					out.K8sReason = effectiveReason
+				}
+			}
 		} else {
-			out.Message = messageFor(out.Phase, podExit, podReason, podMessage)
+			out.Message = messageFor(out.Phase, podExit, effectiveReason, podMessage)
 		}
 		out.FinishedAt = finished
 		return out, true
@@ -297,9 +341,41 @@ func classifyOutcome(job *batchv1.Job, pod *corev1.Pod, now time.Time) (*ports.J
 					return out, true
 				}
 				out.Phase = PhaseFailed
+				// 当前容器状态不是 Terminated（如 CrashLoopBackOff/Waiting）时，从
+				// LastTerminationState 读取上一次 OOMKilled/exit=137；仅在 Job 已失败时归因。
+				reason, exit, detail := podReason, podExit, podMessage
+				if podReason == "" && lastExit != nil {
+					reason, exit, detail = lastK8sReason, lastExit, lastMessage
+				}
+				// Pod 级非 OOM 原因（Evicted/NodeLost/Shutdown/Terminated 等）优先于
+				// LastTerminationState 的旧 OOM 记录：节点/驱逐事实比上一次容器退出更具体。
+				if podStatusReason != "" && podStatusReason != "OOMKilled" && isPodAbnormalReason(podStatusReason) {
+					out.Phase = PhaseFailed
+					out.K8sReason = podStatusReason
+					out.Message = CodeExecutorPodError + ": " + reasonText(detail, podStatusReason)
+					if out.ExitCode == nil {
+						out.ExitCode = exit
+					}
+					out.FinishedAt = finished
+					return out, true
+				}
+				if isPodOOMKilled(reason, exit) {
+					out.Phase = PhaseFailed
+					out.K8sReason = "OOMKilled"
+					out.ExitCode = exit // 从 LastTerminationState 命中 OOM 时回填 137
+					out.Message = oomKilledMessage(detail)
+					out.FinishedAt = finished
+					return out, true
+				}
 				code := CodeRunnerNonZeroExit
 				if c.Reason == "BackoffLimitExceeded" {
-					code = reasonCodeFromPods(job, podReason, podExit)
+					code = reasonCodeFromPods(job, reason, exit)
+				}
+				if code == CodeExecutorPodError && isPodAbnormalReason(reason) {
+					out.K8sReason = reason
+					if out.ExitCode == nil {
+						out.ExitCode = exit
+					}
 				}
 				out.Message = code + ": " + reasonText(c.Message, c.Reason)
 				return out, true
@@ -329,20 +405,51 @@ func jobTerminal(job *batchv1.Job) bool {
 	return false
 }
 
-// isPodAbnormalReason 报告 Pod 是否因**平台/节点**原因异常终止。
-// 注意：**Unschedulable 不在此列**（ARCHITECTURE §6.9 / 附录 D：仍留排队态，不许判失败）。
+// isPodAbnormalReason 报告 Pod/容器是否因**平台/节点**原因异常终止。
+// 黑名单式排除正常/未启动阶段原因：K8s well-known 的 NodeLost / Shutdown / Terminated
+// 以及版本新增的节点/准入异常（非明确良性值）都必须归 EXECUTOR_POD_ERROR 并保留
+// K8sReason，否则 exit=137 fallback 会在编排层把它们误改写成 OOM（#284 三轮评审）。
+// 注意：**Unschedulable / SchedulingGated 是良性排队原因，不在此列**（ARCHITECTURE §6.9 /
+// 附录 D：仍留排队态，不许判失败）；Pod 级 **Unknown** 不是良性——Kubernetes PodUnknown
+// 表示无法获取 Pod 状态（通常节点通信失败），必须归异常。
 func isPodAbnormalReason(reason string) bool {
 	switch reason {
-	case "Evicted", "OOMKilled", "NodeShutdown", "NodeAffinity", "UnexpectedAdmissionError",
-		"ContainerStatusUnknown", "DeadlineExceeded", "Preempted",
-		// 容器从未启动（issue #256）：节点侧 containerd/runtime 故障（sandbox 创建失败等）。
-		// 表现为 Terminated.Reason=StartError 等、ExitCode=128——若不列入，非零退出码会被
-		// 误归 RUNNER_NONZERO_EXIT（不可重试），把节点故障引去查 runner。
-		"StartError", "CreateContainerError", "RunContainerError":
+	case "", "Running", "Succeeded", "Completed", "Pending", "ContainerCreating", "PodInitializing",
+		"Error", "Unschedulable", "SchedulingGated":
+		return false
+	default:
+		// Evicted/OOMKilled/NodeShutdown/NodeAffinity/UnexpectedAdmissionError/
+		// ContainerStatusUnknown/DeadlineExceeded/Preempted/StartError/
+		// CreateContainerError/RunContainerError/NodeLost/Shutdown/Terminated/Unknown 等。
+		return true
+	}
+}
+
+// isPodOOMKilled 判定是否应归因为运行中容器被 cgroup OOM 杀（issue #284）：
+//   - K8s 原因为 OOMKilled 且 exit=137；或
+//   - exit=137（SIGKILL）且 reason 为空/Error（部分运行时/代理会丢掉 OOMKilled 详情）。
+//
+// 启动期 runtime 故障（StartError/CreateContainerError/RunContainerError）、Evicted、
+// OOMKilled 但 exit!=137 等仍归 EXECUTOR_POD_ERROR，不误报“内存不足”。
+func isPodOOMKilled(reason string, exit *int32) bool {
+	if exit == nil || *exit != 137 {
+		return false
+	}
+	switch reason {
+	case "", "Error", "OOMKilled":
 		return true
 	default:
 		return false
 	}
+}
+
+// oomKilledMessage 是 EXECUTOR_OOM_KILLED 的统一可操作提示（executor 与 deploy 收口共用口径）。
+func oomKilledMessage(k8sMessage string) string {
+	msg := CodeExecutorOOMKilled + ": 容器内存不足（OOMKilled），请调大 Runner 的 resources.memory 后重试"
+	if m := strings.TrimSpace(k8sMessage); m != "" {
+		msg += "；K8s 说明：" + truncate(m, 200)
+	}
+	return msg
 }
 
 func phaseFromPod(exit *int32, reason string) string {
@@ -391,8 +498,11 @@ func reasonText(primary, fallback string) string {
 }
 
 func reasonCodeFromPods(job *batchv1.Job, reason string, exit *int32) string {
-	if reason == "OOMKilled" || reason == "Evicted" {
-		return CodeInternalError
+	if isPodOOMKilled(reason, exit) {
+		return CodeExecutorOOMKilled
+	}
+	if isPodAbnormalReason(reason) {
+		return CodeExecutorPodError
 	}
 	return CodeRunnerNonZeroExit
 }
@@ -426,7 +536,7 @@ func isKnownCode(code string) bool {
 	switch code {
 	case CodeRunnerNonZeroExit, CodeRunnerTimeout, CodeImagePullFailed,
 		CodeMountUnavailable, CodeInternalError, CodeExecutorUnavail,
-		CodeExecutorPodError:
+		CodeExecutorPodError, CodeExecutorOOMKilled:
 		return true
 	}
 	return false
@@ -480,6 +590,11 @@ type podFactsView struct {
 	message          string
 	code             string
 	terminal         bool
+	// lastTerminatedReason/lastExitCode 来自容器 LastTerminationState（当前状态
+	// 不是 Terminated 时，如 CrashLoopBackOff 中 Job 已 BackoffLimitExceeded）。
+	lastTerminatedReason string
+	lastExitCode         *int32
+	lastMessage          string
 }
 
 func podFacts(pod *corev1.Pod) podFactsView {
@@ -496,6 +611,12 @@ func podFacts(pod *corev1.Pod) podFactsView {
 			f.message = state.Message
 			f.terminal = true
 			continue
+		}
+		if last := cs.LastTerminationState.Terminated; last != nil && f.lastExitCode == nil {
+			code := last.ExitCode
+			f.lastExitCode = &code
+			f.lastTerminatedReason = last.Reason
+			f.lastMessage = last.Message
 		}
 		if waiting := cs.State.Waiting; waiting != nil {
 			if _, ok := imagePullWaitingReasons[waiting.Reason]; ok {

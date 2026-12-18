@@ -2,6 +2,13 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.8.7（2026-12-17）
+
+- 区分「探测点进程异常退出 / 指标无数据」与「SLA 阈值不满足」（issue #284）：`PointResult` 增加 `failure_kind`（`sla` / `unevaluable`）与 `unevaluable_reason`，摘要/CSV 行随点输出；预检遇到执行异常或指标无数据时状态为 `preflight_unevaluable`（其余预检阈值越线仍为 `preflight_failed`），起始并发点无法判定时整体状态为 `unevaluable`。这两种情况不给出「阈值与服务能力矛盾、请放宽 SLA」的提示，改为提示先排查执行/服务/指标并指向点日志。
+- `run.sh` 读取 `sla_summary.json` 的 status/note：`preflight_unevaluable` / `unevaluable` 映射为 `RUNNER_NONZERO_EXIT`（原因写明不可判定与点日志位置），只有真正的阈值越线才保留 `SLA_PRECHECK_FAILED` / `SLA_NO_FEASIBLE_CONCURRENCY`。
+- 测试：新增 `tests/test_failure_classification.py` 覆盖进程异常、指标无数据与阈值越线的分类及提示差异。
+- 内容变化，`version`、`image` tag 与 `run.sh` 的 `VERSION` 同步从 0.8.6 升到 0.8.7；新镜像需由下一次 Runner 发布流水线构建。
+
 ## 0.8.6（2026-12-17）
 
 - AISBench 探测点子进程统一走共享进度适配器 `argus_progress.py`：PTY 下维护 tqdm 当前进度并写 `$AG_OUTPUT_DIR/.argus-progress.json`，stdout / 点日志只保留普通日志与最终进度行，不再产生逐 revision 的行洪泛。

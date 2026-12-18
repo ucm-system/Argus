@@ -162,6 +162,10 @@ func deployTerminalDisplay(rr *store.RunnerRun, pf domain.Failure) (code, legacy
 			nextDetail = "请检查部署配置和 Genet 服务状态后重试任务。"
 		}
 		return "DEPLOY_FAILED", reason, srcCode, m, nextDetail
+	case domain.CodeExecutorOOMKilled:
+		return "DEPLOY_BLOCKED", "terminated", "oom_killed",
+			"部署进程内存不足（OOMKilled），服务未完成部署。",
+			"请调大部署 Runner 的 resources.memory，并检查部署资源限制后重试任务。"
 	case domain.CodeExecutorPodError:
 		rc := "pod_error"
 		switch k8sReason {

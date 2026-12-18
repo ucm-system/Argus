@@ -178,7 +178,7 @@ CSV_FIELDS = [
     "kind", "concurrency", "seed", "output_len", "verdict",
     # 并发是否被真正压满（评审 #62）：degraded=true 的点不参与最大并发
     "degraded", "degraded_reason", "measured_concurrency_ratio",
-    "reason",
+    "reason", "failure_kind", "unevaluable_reason",
     "request_rate",
     *ALL_METRIC_KEYS,
     "hbm_hit_rate", "ext_hit_rate", "hit_rate_note",

@@ -104,6 +104,17 @@ func TestTerminalDeployStateOverlay(t *testing.T) {
 			t.Fatalf("OOMKilled 应归 oom_killed（不能因 detail.reason=timeout 误归超窗）: %+v", ds)
 		}
 	})
+	t.Run("executor OOM code keeps oom_killed and memory hint", func(t *testing.T) {
+		rr := overlayTestRun(string(domain.RunnerFailed), &domain.Failure{
+			Code:   domain.CodeExecutorOOMKilled,
+			Detail: map[string]any{"k8s_reason": "OOMKilled", "exit_code": 137},
+		})
+		ds, _ := deploystate.Parse(terminalDeployStateOverlay(deploying, rr, overlayNow()))
+		if ds == nil || ds.Failure == nil || ds.Failure.ReasonCode != "oom_killed" ||
+			!strings.Contains(ds.Failure.Message, "内存不足") || !strings.Contains(ds.Failure.NextAction, "resources.memory") {
+			t.Fatalf("EXECUTOR_OOM_KILLED 应保留 oom_killed 与内存提示: %+v", ds)
+		}
+	})
 
 	for _, tc := range []struct {
 		status, wantReason string

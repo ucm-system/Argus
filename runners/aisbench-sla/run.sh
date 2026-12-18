@@ -61,7 +61,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.8.6"
+VERSION="0.8.7"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 LOG_DIR="${OUT}/logs"
 RAW_DIR="${OUT}/raw"
@@ -1471,13 +1471,46 @@ for ((G=1; G<=GROUP_COUNT; G++)); do
   "${CMD[@]}" 2>&1 | tee -a "${LOG}"
   GROUP_RC="${PIPESTATUS[0]}"
 
+  # issue #284：工具 exit=2/3 可能来自「执行异常 / 指标无数据」而不是 SLA 阈值不满足。
+  # 读摘要里的 status/note，避免把前者误导成「阈值与能力矛盾，请放宽 SLA」。
+  SUMMARY_STATUS=""
+  SUMMARY_NOTE=""
+  if [ -s "${GROUP_SLA_OUT}/sla_summary.json" ]; then
+    SUMMARY_JSON="$(python3 - "${GROUP_SLA_OUT}/sla_summary.json" <<'PYMETA'
+import json
+import sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        data = json.load(fh)
+    clean = lambda value: " ".join(str(value or "").split())
+    print(json.dumps({"status": clean(data.get("status")), "note": clean(data.get("note"))}, ensure_ascii=False))
+except Exception:
+    print("{}")
+PYMETA
+)"
+    SUMMARY_STATUS="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("status",""))' "${SUMMARY_JSON}" 2>/dev/null || true)"
+    SUMMARY_NOTE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("note",""))' "${SUMMARY_JSON}" 2>/dev/null || true)"
+  fi
+
   case "${GROUP_RC}" in
     0) GROUP_STATUS="succeeded"; GROUP_CODE=""; GROUP_EXIT_CODE=0; GROUP_RETRYABLE="false"
        GROUP_REASON="工具退出码 0：已得到 SLA 搜索结论" ;;
-    2) GROUP_STATUS="failed"; GROUP_CODE="SLA_PRECHECK_FAILED"; GROUP_EXIT_CODE=1; GROUP_RETRYABLE="false"
-       GROUP_REASON="工具退出码 2：预检（并发=1）不满足 SLA，阈值与服务实际能力矛盾" ;;
-    3) GROUP_STATUS="failed"; GROUP_CODE="SLA_NO_FEASIBLE_CONCURRENCY"; GROUP_EXIT_CODE=1; GROUP_RETRYABLE="false"
-       GROUP_REASON="工具退出码 3：没有任何并发点满足 SLA" ;;
+    2) GROUP_STATUS="failed"; GROUP_EXIT_CODE=1; GROUP_RETRYABLE="false"
+       if [ "${SUMMARY_STATUS}" = "preflight_unevaluable" ]; then
+         GROUP_CODE="RUNNER_NONZERO_EXIT"
+         GROUP_REASON="预检未得到可判定结果：${SUMMARY_NOTE:-进程异常退出或指标无数据}（点日志见 sla_out/g${G}/points/c1/full.log；请先排查执行/服务/指标，不要据此放宽 SLA）"
+       else
+         GROUP_CODE="SLA_PRECHECK_FAILED"
+         GROUP_REASON="工具退出码 2：预检（并发=1）不满足 SLA，阈值与服务实际能力矛盾"
+       fi ;;
+    3) GROUP_STATUS="failed"; GROUP_EXIT_CODE=1; GROUP_RETRYABLE="false"
+       if [ "${SUMMARY_STATUS}" = "unevaluable" ]; then
+         GROUP_CODE="RUNNER_NONZERO_EXIT"
+         GROUP_REASON="没有可判定的并发点：${SUMMARY_NOTE:-进程异常退出或指标无数据}（点日志见 sla_out/g${G}/points/；请先排查执行/服务/指标，不要据此放宽 SLA）"
+       else
+         GROUP_CODE="SLA_NO_FEASIBLE_CONCURRENCY"
+         GROUP_REASON="工具退出码 3：没有任何并发点满足 SLA"
+       fi ;;
     1) GROUP_STATUS="failed"; GROUP_CODE="RUNNER_NONZERO_EXIT"; GROUP_EXIT_CODE=1; GROUP_RETRYABLE="false"
        GROUP_REASON="工具退出码 1：参数或执行错误（详见 sla_out/g${G}/run.log）" ;;
     *) GROUP_STATUS="failed"; GROUP_CODE="RUNNER_NONZERO_EXIT"; GROUP_EXIT_CODE=1; GROUP_RETRYABLE="false"

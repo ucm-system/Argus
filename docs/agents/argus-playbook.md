@@ -316,6 +316,7 @@ MCP：`argus_retry_task` / `argus_cancel_task` / `argus_clean_task`。CLI：`arg
 | `IMAGE_PULL_FAILED` | 502 | 是 | 镜像引用/DNS 问题；核对 `runner.yaml` image 与集群可见性 |
 | `MOUNT_UNAVAILABLE` | 502 | 否 | PVC / 挂载配置问题；人工处理 |
 | `EXECUTOR_POD_ERROR` | 502 | 是 | Pod 异常终止；`error.detail.k8s_reason` 给原因 |
+| `EXECUTOR_OOM_KILLED` | 502 | 是 | 运行中容器内存不足（OOMKilled 或 exit=137 fallback）；调大 Runner 的 `resources.memory` 后重试，不是测试断言失败 |
 | `EXPORT_INVALID` | 500 | 否 | runner 退出码 0 但 exports.env 不合法——改 Runner 产物，或换版本 |
 | `DEPLOY_FAILED` | 502 | 否 | Genet 调用失败；`detail.reason` 是 Genet 原文（D-47）——按 reason 修 deploy.spec |
 | `DEPLOY_BLOCKED` | 502 | 是 | 部署 blocked/超窗；`detail.reason ∈ {blocked,timeout,…}`；可整 Task retry（fresh deploy） |

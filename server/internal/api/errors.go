@@ -43,6 +43,7 @@ var httpStatusByCode = map[string]int{
 	domain.CodeArtifactQuotaExceeded:   http.StatusInsufficientStorage,
 	domain.CodeExecutorUnavailable:     http.StatusServiceUnavailable,
 	domain.CodeExecutorPodError:        http.StatusBadGateway,
+	domain.CodeExecutorOOMKilled:       http.StatusBadGateway,
 	domain.CodeImagePullFailed:         http.StatusBadGateway,
 	domain.CodeMountUnavailable:        http.StatusBadGateway,
 	domain.CodeExportInvalid:           http.StatusBadRequest,
