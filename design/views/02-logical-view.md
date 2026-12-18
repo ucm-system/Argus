@@ -18,8 +18,8 @@
 | **ExecutionProfile / Cluster** | — | admin 维护 | 被 runner 引用时做存在性校验；不随 Task 变更 |
 | **SecretRef** | — | admin 维护 | 只存引用；不进入 Task 聚合 |
 | **ArtifactIndex** | — | 随 attempt / runner 目录派生 | 由报告/索引任务写，可重建 |
-| **DeployYamlLibrary**（D-89） | 条目（`deploy_yaml_entries`）+ 版本（`deploy_yaml_versions`，条目内 1..n） | 永久；条目只归档、版本只增不改 | **无状态机**：只有 `archived_at` 标记；追加版本与 `latest_version` 回写在同一事务；yaml 原文不解析 |
-| **SkillLibrary**（D-91） | Skill（`skills`）+ 版本（`skill_versions`，条目内 1..n，Markdown 正文 + `refs`） | 永久；无物理删除，废弃保留全部版本 | 生命周期 `draft → published → deprecated`（可再次 publish 恢复）；追加版本与 `latest_version` 回写同事务、不改 `published_version`；发布把 `published_version` 钉到已存在版本；Skill 内容不参与 Task 校验 |
+| **DeployYamlLibrary**（D-89） | 条目（`deploy_yaml_entries`）+ 版本（`deploy_yaml_versions`，条目内 1..n） | 永久；条目归档；发布过的版本永久不可变，最新未发布草稿可修改 / 丢弃 | **无状态机**：只有 `archived_at` 标记；追加版本与 `latest_version` 回写在同一事务；丢弃最新未发布候选回退 `latest_version`（唯一草稿 v1 丢弃 = 归档条目）；yaml 原文不解析 |
+| **SkillLibrary**（D-91） | Skill（`skills`）+ 版本（`skill_versions`，条目内 1..n，Markdown 正文 + `refs`）+ 附件（`skill_version_files`） | 发布过的版本永久保留；最新未发布草稿可修改 / 丢弃；唯一未发布草稿 v1 丢弃 = 删除整个草稿 Skill（seq 序列不复用） | 生命周期 `draft → published → deprecated`（可再次 publish 恢复）；追加版本与 `latest_version` 回写同事务、不改 `published_version`；发布把 `published_version` 钉到已存在版本并锁定；Skill 内容不参与 Task 校验 |
 
 ### 1.2 实体关系
 
@@ -33,8 +33,8 @@ erDiagram
     TASKS ||--o{ STATE_EVENTS : "emits"
     TASKS ||--o{ ARTIFACTS : "produces"
     TASK_RUNNERS ||--o{ ENDPOINT_LEASES : "holds at most 1 (external mode only)"
-    DEPLOY_YAML_ENTRIES ||--o{ DEPLOY_YAML_VERSIONS : "append-only versions (D-89)"
-    SKILLS ||--o{ SKILL_VERSIONS : "append-only versions (D-91)"
+    DEPLOY_YAML_ENTRIES ||--o{ DEPLOY_YAML_VERSIONS : "version history (latest draft mutable)"
+    SKILLS ||--o{ SKILL_VERSIONS : "version history (latest draft mutable)"
     SKILLS }o--|| SKILL_VERSIONS : "published_version pins version"
 ```
 

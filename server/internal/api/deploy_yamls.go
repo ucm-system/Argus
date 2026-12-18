@@ -53,14 +53,15 @@ var yamlErrLineRe = regexp.MustCompile(`line (\d+)`)
 // ---- DTO ------------------------------------------------------------------
 
 type deployYamlEntryDTO struct {
-	ID            string `json:"id"`
-	Seq           int    `json:"seq"`
-	Model         string `json:"model"`
-	Framework     string `json:"framework"`
-	UCM           string `json:"ucm"`
-	MachineType   string `json:"machine_type"`
-	LatestVersion int    `json:"latest_version"`
-	VersionCount  int    `json:"version_count"`
+	ID                      string `json:"id"`
+	Seq                     int    `json:"seq"`
+	Model                   string `json:"model"`
+	Framework               string `json:"framework"`
+	UCM                     string `json:"ucm"`
+	MachineType             string `json:"machine_type"`
+	LatestVersion           int    `json:"latest_version"`
+	VersionCount            int    `json:"version_count"`
+	HasUnpublishedCandidate bool   `json:"has_unpublished_candidate"`
 	// D-92：当前对 Agent / 提交页生效的版本；未发布过为 null。
 	PublishedVersion *int       `json:"published_version"`
 	PublishedBy      *string    `json:"published_by"`
@@ -94,9 +95,10 @@ func toDeployYamlEntryDTO(e *store.DeployYamlEntry) deployYamlEntryDTO {
 	return deployYamlEntryDTO{
 		ID: e.ID, Seq: e.Seq, Model: e.Model, Framework: e.Framework, UCM: e.UCM,
 		MachineType: e.MachineType, LatestVersion: e.LatestVersion,
-		// 版本只增不删：条目内的版本数恒等于 latest_version。
-		VersionCount:     e.LatestVersion,
-		PublishedVersion: e.PublishedVersion, PublishedBy: e.PublishedBy, PublishedAt: e.PublishedAt,
+		// 条目内版本数始终等于 latest_version（丢弃最新未发布候选时同时回退）。
+		VersionCount:            e.LatestVersion,
+		HasUnpublishedCandidate: e.HasUnpublishedCandidate,
+		PublishedVersion:        e.PublishedVersion, PublishedBy: e.PublishedBy, PublishedAt: e.PublishedAt,
 		CreatedBy: e.CreatedBy, CreatedAt: e.CreatedAt,
 		UpdatedBy: e.UpdatedBy, UpdatedAt: e.UpdatedAt,
 	}

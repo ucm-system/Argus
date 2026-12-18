@@ -26,35 +26,34 @@ import (
 	"github.com/ucm-system/testplane/server/internal/domain"
 )
 
-// skillSeqLockKey 是"取下一个 seq"的串行化锁键（pg_advisory_xact_lock）。
-const skillSeqLockKey int64 = 8907002
-
 // SkillRepo 是 Skill 库的仓储。
 type SkillRepo struct{ s *Store }
 
 // Skill 是 skills 的一行（条目元数据；不含正文）。
 type Skill struct {
-	ID               string
-	Seq              int
-	Slug             string
-	Title            string
-	Summary          string
-	Kind             string
-	Status           string
-	Owner            string
-	Runners          []string
-	Tags             []string
-	LatestVersion    int
-	PublishedVersion *int
-	PublishedBy      *string
-	PublishedAt      *time.Time
-	DeprecatedBy     *string
-	DeprecatedAt     *time.Time
-	DeprecatedNote   *string
-	CreatedBy        string
-	CreatedAt        time.Time
-	UpdatedBy        string
-	UpdatedAt        time.Time
+	ID            string
+	Seq           int
+	Slug          string
+	Title         string
+	Summary       string
+	Kind          string
+	Status        string
+	Owner         string
+	Runners       []string
+	Tags          []string
+	LatestVersion int
+	// HasUnpublishedCandidate 为 true 表示最新版本尚未发布过（locked=false）；回滚发布后最新版本可能已锁定。
+	HasUnpublishedCandidate bool
+	PublishedVersion        *int
+	PublishedBy             *string
+	PublishedAt             *time.Time
+	DeprecatedBy            *string
+	DeprecatedAt            *time.Time
+	DeprecatedNote          *string
+	CreatedBy               string
+	CreatedAt               time.Time
+	UpdatedBy               string
+	UpdatedAt               time.Time
 }
 
 // SkillRef 是版本里一条关联对象（refs[] 的元素）。
@@ -124,7 +123,7 @@ func scanSkill(row interface{ Scan(...any) error }) (*Skill, error) {
 	if err := row.Scan(&sk.ID, &sk.Seq, &sk.Slug, &sk.Title, &sk.Summary, &sk.Kind, &sk.Status,
 		&sk.Owner, &runners, &tags, &sk.LatestVersion, &sk.PublishedVersion,
 		&sk.PublishedBy, &sk.PublishedAt, &sk.DeprecatedBy, &sk.DeprecatedAt, &sk.DeprecatedNote,
-		&sk.CreatedBy, &sk.CreatedAt, &sk.UpdatedBy, &sk.UpdatedAt); err != nil {
+		&sk.CreatedBy, &sk.CreatedAt, &sk.UpdatedBy, &sk.UpdatedAt, &sk.HasUnpublishedCandidate); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(runners, &sk.Runners); err != nil {
@@ -262,12 +261,13 @@ func qualifySkillCols(alias string) string {
 	for i, c := range cols {
 		cols[i] = alias + "." + strings.TrimSpace(c)
 	}
-	return strings.Join(cols, ", ")
+	return strings.Join(cols, ", ") +
+		`, COALESCE((SELECT NOT v.locked FROM skill_versions v WHERE v.skill_id = ` + alias + `.id AND v.version = ` + alias + `.latest_version), false)`
 }
 
 // Get 读一条 Skill；不存在返回 domain.ErrNotFound。
 func (r *SkillRepo) Get(ctx context.Context, tx pgx.Tx, id string) (*Skill, error) {
-	row := r.s.db(tx).QueryRow(ctx, `SELECT `+skillCols+` FROM skills WHERE id = $1`, id)
+	row := r.s.db(tx).QueryRow(ctx, `SELECT `+qualifySkillCols("s")+` FROM skills s WHERE s.id = $1`, id)
 	sk, err := scanSkill(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("store: skill %s: %w", id, domain.ErrNotFound)
@@ -280,7 +280,7 @@ func (r *SkillRepo) Get(ctx context.Context, tx pgx.Tx, id string) (*Skill, erro
 
 // GetBySlug 按稳定 slug 读 Skill；不存在返回 domain.ErrNotFound。
 func (r *SkillRepo) GetBySlug(ctx context.Context, tx pgx.Tx, slug string) (*Skill, error) {
-	row := r.s.db(tx).QueryRow(ctx, `SELECT `+skillCols+` FROM skills WHERE slug = $1`, slug)
+	row := r.s.db(tx).QueryRow(ctx, `SELECT `+qualifySkillCols("s")+` FROM skills s WHERE s.slug = $1`, slug)
 	sk, err := scanSkill(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("store: skill slug %s: %w", slug, domain.ErrNotFound)
@@ -291,7 +291,7 @@ func (r *SkillRepo) GetBySlug(ctx context.Context, tx pgx.Tx, slug string) (*Ski
 	return sk, nil
 }
 
-// Create 插入一条 Skill：ID 缺省时生成，seq 取当前最大值 +1（稳定序号）。
+// Create 插入一条 Skill：ID 缺省时生成，seq 取自 PostgreSQL 序列（删除唯一草稿后也不复用）。
 func (r *SkillRepo) Create(ctx context.Context, tx pgx.Tx, sk *Skill) error {
 	now := r.s.now()
 	if sk.ID == "" {
@@ -300,10 +300,7 @@ func (r *SkillRepo) Create(ctx context.Context, tx pgx.Tx, sk *Skill) error {
 	if sk.Status == "" {
 		sk.Status = domain.SkillStatusDraft
 	}
-	if _, err := r.s.db(tx).Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, skillSeqLockKey); err != nil {
-		return fmt.Errorf("store: lock skill seq: %w", err)
-	}
-	if err := r.s.db(tx).QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM skills`).Scan(&sk.Seq); err != nil {
+	if err := r.s.db(tx).QueryRow(ctx, `SELECT nextval('skills_seq_seq')`).Scan(&sk.Seq); err != nil {
 		return fmt.Errorf("store: next skill seq: %w", err)
 	}
 	if _, err := r.s.db(tx).Exec(ctx, `
@@ -321,6 +318,7 @@ func (r *SkillRepo) Create(ctx context.Context, tx pgx.Tx, sk *Skill) error {
 	}
 	sk.CreatedAt, sk.UpdatedAt = now, now
 	sk.CreatedBy, sk.UpdatedBy = actorOf(sk.CreatedBy), actorOf(sk.CreatedBy)
+	sk.HasUnpublishedCandidate = true
 	return nil
 }
 
@@ -409,33 +407,36 @@ func (r *SkillRepo) UpdateDraftVersion(ctx context.Context, tx pgx.Tx, v *SkillV
 	sum := sha256.Sum256([]byte(v.Content))
 	v.SHA256 = hex.EncodeToString(sum[:])
 	v.SizeBytes = len(v.Content)
-	tag, err := r.s.db(tx).Exec(ctx, `
-		UPDATE skill_versions v
-		   SET content = $3, refs = $4::jsonb, note = $5, sha256 = $6
-		  FROM skills s
-		 WHERE v.skill_id = $1 AND v.version = $2 AND s.id = v.skill_id
-		   AND v.version = s.latest_version AND v.locked = false`,
-		v.SkillID, v.Version, v.Content, string(marshalSkillRefs(v.Refs)), v.Note, v.SHA256)
-	if err != nil {
-		return fmt.Errorf("store: update skill version %s@%d: %w", v.SkillID, v.Version, err)
+	// 锁顺序统一为父 Skill → 版本行（与 DiscardDraftVersion / Publish 一致），避免并发 PUT 与发布/丢弃死锁；
+	// 在持有父行锁后重新校验 latest / locked，避免依据旧快照改写已发布或已不是 latest 的草稿。
+	var latest int
+	err := r.s.db(tx).QueryRow(ctx, `
+		SELECT latest_version FROM skills WHERE id = $1 FOR UPDATE`, v.SkillID).Scan(&latest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("store: skill version %s@%d: %w", v.SkillID, v.Version, domain.ErrNotFound)
 	}
-	if tag.RowsAffected() == 0 {
-		var latest int
-		var locked bool
-		err := r.s.db(tx).QueryRow(ctx, `
-			SELECT s.latest_version, v.locked
-			  FROM skills s JOIN skill_versions v ON v.skill_id = s.id AND v.version = $2
-			 WHERE s.id = $1`, v.SkillID, v.Version).Scan(&latest, &locked)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("store: skill version %s@%d: %w", v.SkillID, v.Version, domain.ErrNotFound)
-		}
-		if err != nil {
-			return fmt.Errorf("store: inspect skill version %s@%d: %w", v.SkillID, v.Version, err)
-		}
-		if locked || latest != v.Version {
-			return fmt.Errorf("store: skill version %s@%d is locked or not latest: %w", v.SkillID, v.Version, domain.ErrConflict)
-		}
-		return fmt.Errorf("store: skill version %s@%d not editable: %w", v.SkillID, v.Version, domain.ErrConflict)
+	if err != nil {
+		return fmt.Errorf("store: lock skill %s: %w", v.SkillID, err)
+	}
+	var locked bool
+	err = r.s.db(tx).QueryRow(ctx, `
+		SELECT locked FROM skill_versions WHERE skill_id = $1 AND version = $2 FOR UPDATE`,
+		v.SkillID, v.Version).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("store: skill version %s@%d: %w", v.SkillID, v.Version, domain.ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("store: lock skill version %s@%d: %w", v.SkillID, v.Version, err)
+	}
+	if locked || latest != v.Version {
+		return fmt.Errorf("store: skill version %s@%d is locked or not latest: %w", v.SkillID, v.Version, domain.ErrConflict)
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `
+		UPDATE skill_versions
+		   SET content = $3, refs = $4::jsonb, note = $5, sha256 = $6
+		 WHERE skill_id = $1 AND version = $2`,
+		v.SkillID, v.Version, v.Content, string(marshalSkillRefs(v.Refs)), v.Note, v.SHA256); err != nil {
+		return fmt.Errorf("store: update skill version %s@%d: %w", v.SkillID, v.Version, err)
 	}
 	if _, err := r.s.db(tx).Exec(ctx, `DELETE FROM skill_version_files WHERE skill_id = $1 AND version = $2`,
 		v.SkillID, v.Version); err != nil {
@@ -487,7 +488,7 @@ func (r *SkillRepo) DiscardDraftVersion(ctx context.Context, tx pgx.Tx, skillID 
 	}
 	var locked bool
 	err = r.s.db(tx).QueryRow(ctx,
-		`SELECT locked FROM skill_versions WHERE skill_id = $1 AND version = $2`, skillID, version).Scan(&locked)
+		`SELECT locked FROM skill_versions WHERE skill_id = $1 AND version = $2 FOR UPDATE`, skillID, version).Scan(&locked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("store: skill version %s@%d: %w", skillID, version, domain.ErrNotFound)
 	}

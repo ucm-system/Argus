@@ -68,8 +68,10 @@ const (
 	// Agent Skills 规范包（D-93）：SKILL.md 是 content；其余文件放 files（scripts/ / references/ / assets/ …）。
 	skillFilePathMaxLen = 255
 	// D-101：只保留平台单包技术上限（10 MiB）；不再限制文件个数 / 单文件大小 / UTF-8 文本。
-	skillPackageMaxBytes     = 10 * 1024 * 1024
-	skillRequestBodyMaxBytes = skillPackageMaxBytes + (1 << 20)
+	skillPackageMaxBytes = 10 * 1024 * 1024
+	// 二进制附件经 base64 后膨胀约 4/3（10 MiB 包 ≈ 13.3 MiB JSON），另留 SKILL.md / JSON 包装余量；
+	// 中间件按路径为携带 files 的 Skill 写请求放通这个上限，其余 API 仍为 1 MiB。
+	skillRequestBodyMaxBytes = 20 << 20
 
 	// runnerRelatedSkillsLimit 是 Runner 目录 / 详情里 related_skills 摘要的条数上限
 	// （只回元数据摘要，不把正文塞进目录；Agent 需要正文时再调 argus_get_skill）。
@@ -79,27 +81,28 @@ const (
 // ---- DTO ------------------------------------------------------------------
 
 type skillDTO struct {
-	ID               string     `json:"id"`
-	Seq              int        `json:"seq"`
-	Slug             string     `json:"slug"`
-	Title            string     `json:"title"`
-	Summary          string     `json:"summary"`
-	Kind             string     `json:"kind"`
-	Status           string     `json:"status"`
-	Owner            string     `json:"owner"`
-	Runners          []string   `json:"runners"`
-	Tags             []string   `json:"tags"`
-	LatestVersion    int        `json:"latest_version"`
-	PublishedVersion *int       `json:"published_version"`
-	PublishedBy      *string    `json:"published_by"`
-	PublishedAt      *time.Time `json:"published_at"`
-	DeprecatedBy     *string    `json:"deprecated_by"`
-	DeprecatedAt     *time.Time `json:"deprecated_at"`
-	DeprecatedNote   *string    `json:"deprecated_note"`
-	CreatedBy        string     `json:"created_by"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedBy        string     `json:"updated_by"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID                      string     `json:"id"`
+	Seq                     int        `json:"seq"`
+	Slug                    string     `json:"slug"`
+	Title                   string     `json:"title"`
+	Summary                 string     `json:"summary"`
+	Kind                    string     `json:"kind"`
+	Status                  string     `json:"status"`
+	Owner                   string     `json:"owner"`
+	Runners                 []string   `json:"runners"`
+	Tags                    []string   `json:"tags"`
+	LatestVersion           int        `json:"latest_version"`
+	HasUnpublishedCandidate bool       `json:"has_unpublished_candidate"`
+	PublishedVersion        *int       `json:"published_version"`
+	PublishedBy             *string    `json:"published_by"`
+	PublishedAt             *time.Time `json:"published_at"`
+	DeprecatedBy            *string    `json:"deprecated_by"`
+	DeprecatedAt            *time.Time `json:"deprecated_at"`
+	DeprecatedNote          *string    `json:"deprecated_note"`
+	CreatedBy               string     `json:"created_by"`
+	CreatedAt               time.Time  `json:"created_at"`
+	UpdatedBy               string     `json:"updated_by"`
+	UpdatedAt               time.Time  `json:"updated_at"`
 }
 
 type skillVersionDTO struct {
@@ -167,7 +170,8 @@ func toSkillDTO(sk *store.Skill) skillDTO {
 		Kind: sk.Kind, Status: sk.Status, Owner: sk.Owner, Runners: runners,
 		Tags:          tags,
 		LatestVersion: sk.LatestVersion, PublishedVersion: sk.PublishedVersion,
-		PublishedBy: sk.PublishedBy, PublishedAt: sk.PublishedAt,
+		HasUnpublishedCandidate: sk.HasUnpublishedCandidate,
+		PublishedBy:             sk.PublishedBy, PublishedAt: sk.PublishedAt,
 		DeprecatedBy: sk.DeprecatedBy, DeprecatedAt: sk.DeprecatedAt, DeprecatedNote: sk.DeprecatedNote,
 		CreatedBy: sk.CreatedBy, CreatedAt: sk.CreatedAt,
 		UpdatedBy: sk.UpdatedBy, UpdatedAt: sk.UpdatedAt,
@@ -409,7 +413,7 @@ type skillDeprecateRequest struct {
 
 // ---- 校验 -----------------------------------------------------------------
 
-// decodeSkillJSON 用于可能携带 files 的 Skill 写入请求：上限放宽到 skillRequestBodyMaxBytes（11 MiB），
+// decodeSkillJSON 用于可能携带 files 的 Skill 写入请求：上限放宽到 skillRequestBodyMaxBytes（20 MiB），
 // 以容纳 10 MiB 的 Skill 包（D-101；普通管理 JSON 仍为 1 MiB）。
 func (s *Server) decodeSkillJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, skillRequestBodyMaxBytes)
@@ -418,7 +422,7 @@ func (s *Server) decodeSkillJSON(w http.ResponseWriter, r *http.Request, v any) 
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
-				"请求体超过 11 MiB", map[string]any{"limit_bytes": skillRequestBodyMaxBytes}, false)
+				"请求体超过 20 MiB", map[string]any{"limit_bytes": skillRequestBodyMaxBytes}, false)
 			return false
 		}
 		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "读取请求体失败", nil, false)

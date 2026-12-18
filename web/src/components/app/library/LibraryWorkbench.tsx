@@ -31,6 +31,8 @@ import { formatDateTime, formatNumber } from '@/lib/utils'
 export interface LibraryItemBase {
   id: string
   seq: number
+  /** 生命周期状态（如 Skill 的 draft/published/deprecated）；没有独立生命周期的库可省略 */
+  status?: string
   latest_version: number
   published_version?: number | null
   published_by?: string | null
@@ -190,7 +192,7 @@ export interface LibraryWorkbenchAdapter<
     item: TItem,
     ctx: { versions: TListVersion[]; selectVersion: (version: number) => void; isPublished: boolean },
   ) => ReactNode
-  /** 额外的抽屉操作（如 Skill 的下载 ZIP / 复制安装 Prompt）；由 adapter 提供按钮 */ 
+  /** 额外的抽屉操作（如 Skill 的下载 ZIP / 复制安装 Prompt）；由 adapter 提供按钮 */
   renderDrawerActions?: (ctx: {
     item: TItem
     version: number | null
@@ -857,7 +859,13 @@ function LibraryDrawer<
 
   const current = versionData && versionData.version === version ? versionData : null
   const currentMeta = versions.find((v) => v.version === version) ?? null
-  const isPublished = item !== null && item.published_version === version && version !== null
+  // 已废弃的 Skill 即使 published_version 仍指向某个版本，也不处于已发布状态；
+  // 必须显示「发布此版本」让管理员重新发布恢复（不能把 deprecated 误当成已发布）。
+  const isPublished =
+    item !== null &&
+    (item.status === undefined || item.status === 'published') &&
+    item.published_version === version &&
+    version !== null
   const close = adapter.close
   const showClose = close && item && (!close.visible || close.visible(item))
   const editableDraft =

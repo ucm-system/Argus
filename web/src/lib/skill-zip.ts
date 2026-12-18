@@ -1,5 +1,5 @@
 import type { SkillFileInput } from '@/api/types'
-import { unzipBytes } from './zip'
+import { MAX_SKILL_ZIP_BYTES, unzipBytes } from './zip'
 
 /**
  * 从上传的 ZIP / 文件夹读取标准 Agent Skills 包（D-96 / D-100）：
@@ -99,11 +99,14 @@ function assembleSkillEntries(raw: Array<{ path: string; data: Uint8Array }>): I
 }
 
 export async function importSkillZip(input: ArrayBuffer): Promise<ImportedSkillPackage> {
+  if (input.byteLength > MAX_SKILL_ZIP_BYTES) throw new Error('ZIP 文件超过 11 MiB 上传上限')
   return assembleSkillEntries(await unzipBytes(input))
 }
 
 /** 从 <input webkitdirectory> 选择的文件夹文件读取（相对路径来自 webkitRelativePath）。 */
 export async function importSkillFolderFiles(files: File[]): Promise<ImportedSkillPackage> {
+  const total = files.reduce((n, file) => n + file.size, 0)
+  if (total > 10 * 1024 * 1024) throw new Error('Skill 包总大小超过 10 MiB 上限（SKILL.md + 附加文件）')
   const entries: Array<{ path: string; data: Uint8Array }> = []
   for (const file of files) {
     const path = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name

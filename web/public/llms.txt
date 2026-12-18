@@ -62,7 +62,7 @@ curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>/published" -H "Authorizati
 curl -sS "$AG_BASE_URL/api/v1/deploy-yamls/<entry_id>/versions/1" -H "Authorization: Bearer $AG_TOKEN"
 ```
 
-写操作（`operator+`）：`POST /api/v1/deploy-yamls`（建条目 + 首版 yaml，未发布候选）、`PATCH /api/v1/deploy-yamls/{entry_id}`（只改元数据）、`POST /api/v1/deploy-yamls/{entry_id}/versions`（追加新版本，未发布候选）、`POST /api/v1/deploy-yamls/{entry_id}/publish {"version":N}`（显式发布，可回滚旧版本）、`DELETE /api/v1/deploy-yamls/{entry_id}`（归档）。版本**追加式不可变**：没有改写或删除已有版本的端点；条目归档后列表不再返回。yaml 原文平台不解析语义（只做语法校验 + 100 KiB 上限），语义归 Runner 与 Genet——照抄进 Manifest 前仍按 Runner 的 `description` 自检。
+写操作（`operator+`）：`POST /api/v1/deploy-yamls`（建条目 + 首版 yaml，未发布候选）、`PATCH /api/v1/deploy-yamls/{entry_id}`（只改元数据）、`POST /api/v1/deploy-yamls/{entry_id}/versions`（追加新版本，未发布候选）、`PUT /api/v1/deploy-yamls/{entry_id}/versions/{version}`（原地修改最新未发布草稿）、`DELETE /api/v1/deploy-yamls/{entry_id}/versions/{version}`（丢弃最新未发布草稿；v1 草稿丢弃 = 归档条目）、`POST /api/v1/deploy-yamls/{entry_id}/publish {"version":N}`（显式发布，可回滚旧版本）、`DELETE /api/v1/deploy-yamls/{entry_id}`（归档）。发布过的版本永久不可变（`locked=true`，回滚不解锁）；只有最新且从未发布过的草稿可修改/丢弃，条目 `latest_version` 会随丢弃回退、`has_unpublished_candidate` 标识是否仍有未发布候选。条目归档后列表不再返回。yaml 原文平台不解析语义（只做语法校验 + 100 KiB 上限），语义归 Runner 与 Genet——照抄进 Manifest 前仍按 Runner 的 `description` 自检。
 
 ## Skill library
 

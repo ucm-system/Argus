@@ -786,7 +786,7 @@ function mockListSkills(query: SkillListQuery | undefined, publishedOnly: boolea
       }
       return true
     })
-    .map(({ skill }) => clone(skill))
+    .map(({ skill }) => withSkillPending(skill))
 }
 
 /** mock 的 Runner related_skills 摘要（D-91 可发现性增强，口径同后端 applicableRunnerSkills）。 */
@@ -1165,6 +1165,21 @@ const state: MockState = {
   audit: [],
   timers: new Map(),
 }
+
+/** API 派生字段（与后端同口径）：最新版本未锁定才存在未发布候选；回滚发布后不能只看 latest > published。 */
+function withSkillPending(skill: Skill): Skill {
+  const row = state.skills.find((item) => item.skill.id === skill.id)
+  const latest = row?.versions.find((v) => v.version === skill.latest_version)
+  return { ...clone(skill), has_unpublished_candidate: Boolean(latest && !latest.locked) }
+}
+
+function withDeployYamlPending(entry: DeployYamlEntry): DeployYamlEntry {
+  const row = state.deployYamls.find((item) => item.entry.id === entry.id)
+  const latest = row?.versions.find((v) => v.version === entry.latest_version)
+  return { ...clone(entry), has_unpublished_candidate: Boolean(latest && !latest.locked) }
+}
+
+let nextMockSkillSeq = state.skills.reduce((max, row) => Math.max(max, row.skill.seq), 0)
 
 /** mock 的"长时间运行"runner：状态机不推进它（用来演示 / 验证日志轮询） */
 const stickyRunners = new Set<string>()
@@ -4675,7 +4690,7 @@ export const mockApi: Api = {
 
   async listDeployYamls(): Promise<DeployYamlEntry[]> {
     await delay(90)
-    return clone(state.deployYamls.filter((item) => !item.archived).map((item) => item.entry))
+    return state.deployYamls.filter((item) => !item.archived).map((item) => withDeployYamlPending(item.entry))
   },
 
   async getDeployYaml(entryId: string): Promise<DeployYamlDetail> {
@@ -4683,8 +4698,8 @@ export const mockApi: Api = {
     const item = state.deployYamls.find((row) => row.entry.id === entryId && !row.archived)
     if (!item) notFound(`部署 YAML 条目 ${entryId}`)
     // 详情只回版本元数据（不含 yaml 正文），与后端同口径
-    return clone({
-      entry: item.entry,
+    return {
+      entry: withDeployYamlPending(item.entry),
       versions: item.versions.map((v) => ({
         entry_id: v.entry_id,
         version: v.version,
@@ -4695,7 +4710,7 @@ export const mockApi: Api = {
         created_by: v.created_by,
         created_at: v.created_at,
       })),
-    })
+    }
   },
 
   async getDeployYamlVersion(entryId: string, version: number): Promise<DeployYamlVersion> {
@@ -4767,7 +4782,7 @@ export const mockApi: Api = {
         },
       ],
     })
-    return clone(entry)
+    return withDeployYamlPending(entry)
   },
 
   async updateDeployYaml(entryId: string, body: DeployYamlUpdateRequest): Promise<DeployYamlEntry> {
@@ -4790,7 +4805,7 @@ export const mockApi: Api = {
       updated_by: getCurrentUser(),
       updated_at: nowIso(),
     })
-    return clone(item.entry)
+    return withDeployYamlPending(item.entry)
   },
 
   async createDeployYamlVersion(entryId: string, body: DeployYamlVersionCreateRequest): Promise<DeployYamlVersion> {
@@ -4901,7 +4916,7 @@ export const mockApi: Api = {
       updated_by: actor,
       updated_at: now,
     })
-    return clone(item.entry)
+    return withDeployYamlPending(item.entry)
   },
 
   async archiveDeployYaml(entryId: string): Promise<void> {
@@ -4923,10 +4938,10 @@ export const mockApi: Api = {
     await delay(90)
     const item = state.skills.find((row) => row.skill.id === skillId)
     if (!item) notFound(`Skill ${skillId}`)
-    return clone({
-      skill: item.skill,
+    return {
+      skill: withSkillPending(item.skill),
       versions: item.versions.map(skillVersionMeta),
-    })
+    }
   },
 
   async getSkillVersion(skillId: string, version: number): Promise<SkillVersion> {
@@ -4970,7 +4985,8 @@ export const mockApi: Api = {
     if (state.skills.some((row) => row.skill.slug === meta.slug)) {
       throw skillConflict('slug 已存在')
     }
-    const seq = state.skills.reduce((max, row) => Math.max(max, row.skill.seq), 0) + 1
+    nextMockSkillSeq += 1
+    const seq = nextMockSkillSeq
     const now = nowIso()
     const actor = getCurrentUser()
     const id = `sk_mock_${seq}_${Math.random().toString(16).slice(2, 8)}`
@@ -5011,7 +5027,7 @@ export const mockApi: Api = {
       updated_at: now,
     }
     state.skills.push({ skill, versions: [version] })
-    return clone(skill)
+    return withSkillPending(skill)
   },
 
   async updateSkill(skillId: string, body: SkillUpdateRequest): Promise<Skill> {
@@ -5042,7 +5058,7 @@ export const mockApi: Api = {
       updated_by: getCurrentUser(),
       updated_at: nowIso(),
     })
-    return clone(item.skill)
+    return withSkillPending(item.skill)
   },
 
   async createSkillVersion(skillId: string, body: SkillVersionCreateRequest): Promise<SkillVersion> {
@@ -5190,7 +5206,7 @@ export const mockApi: Api = {
       updated_by: actor,
       updated_at: now,
     })
-    return clone(item.skill)
+    return withSkillPending(item.skill)
   },
 
   async deprecateSkill(skillId: string, body: SkillDeprecateRequest): Promise<Skill> {
@@ -5211,7 +5227,7 @@ export const mockApi: Api = {
       updated_by: actor,
       updated_at: now,
     })
-    return clone(item.skill)
+    return withSkillPending(item.skill)
   },
 
   async listPublishedSkills(query?: SkillListQuery): Promise<Skill[]> {

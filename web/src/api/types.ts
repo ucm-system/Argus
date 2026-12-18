@@ -780,15 +780,17 @@ export type SharedMountPatch = Partial<Omit<SharedMountWrite, 'name'>>
 /** `DeployYamlEntry` schema：部署 YAML 库的一条条目（D-89 / 07 §5.8）。 */
 export interface DeployYamlEntry {
   id: string
-  /** 稳定序号：创建时取当前最大值 +1，归档不重排、不复用。 */
+  /** 稳定序号：创建时取当前最大值 +1，归档不重排、不复用（YAML 条目永不物理删除）。 */
   seq: number
   model: string
   framework: string
   ucm: string
   machine_type: string
-  /** 已追加的最大版本号（版本只增不删，与 `version_count` 恒相等）。 */
+  /** 当前最新版本号（追加 +1；丢弃最新未发布草稿时回退，与 `version_count` 恒相等）。 */
   latest_version: number
   version_count: number
+  /** 最新版本尚未发布过（locked=false）才为 true；回滚发布后不能用 latest > published 推断。 */
+  has_unpublished_candidate?: boolean
   /** D-92 当前已发布版本（Agent / 提交页默认读取）；null = 尚未发布，见 published_by/at。 */
   published_version?: number | null
   published_by?: string | null
@@ -875,8 +877,10 @@ export interface Skill {
   owner: string
   runners: string[]
   tags: string[]
-  /** 已追加的最大版本号（只增不减）。 */
+  /** 当前最新版本号（追加 +1；丢弃最新未发布草稿时回退）。 */
   latest_version: number
+  /** 最新版本尚未发布过（locked=false）才为 true；回滚发布后不能用 latest > published 推断。 */
+  has_unpublished_candidate?: boolean
   /** 当前对 Agent 生效的版本；从未发布过为 null。 */
   published_version?: number | null
   published_by?: string | null

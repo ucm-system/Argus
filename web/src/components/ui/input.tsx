@@ -92,7 +92,8 @@ export const AutoGrowTextarea = forwardRef<HTMLTextAreaElement, AutoGrowTextarea
           onChange?.(e)
         }}
         onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
-          if (singleLine && e.key === 'Enter') e.preventDefault()
+          // 中文 / 日文输入法确认候选词的 Enter 不能拦截（isComposing / keyCode 229）。
+          if (singleLine && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.preventDefault()
           onKeyDown?.(e)
         }}
       />

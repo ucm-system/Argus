@@ -2190,7 +2190,7 @@ paths:
       description: |
         `GET /runners/{name}` 返回最新版本。指定版本走
         `/runners/{name}/versions/{version}`。版本不可覆盖：同 `name+version` 不同内容会被拒。
-        响应带 `related_skills`：适用该 Runner 名 + 该版本的已发布 Skill 摘要（最多 5 条；不含正文）。
+        响应带 `related_skills`：适用该 Runner 名的已发布 Skill 摘要（最多 5 条；不含正文；不按版本过滤）。
       tags: [runners]
       parameters:
         - name: name
@@ -2716,7 +2716,7 @@ paths:
       summary: 部署 YAML 条目列表（viewer+）
       description: |
         未归档条目，按稳定序号 `seq` 升序；每条带 `latest_version` /
-        `version_count`（版本只增不删，二者恒相等）与 `published_version` /
+        `version_count`（版本数 = latest_version；丢弃最新未发布候选时同步回退）与 `has_unpublished_candidate`（最新版本未锁定才为 true）与 `published_version` /
         `published_by` / `published_at`。
         追加版本不会自动改 `published_version`。不分页——库是低频配置资源，页面端搜索过滤。
       tags: [deploy-yamls]
@@ -2806,7 +2806,7 @@ paths:
       operationId: updateDeployYaml
       summary: 修改条目元数据（operator+）
       description: |
-        只改元数据；省略的字段保留旧值。**yaml 版本不可改**——要换 yaml 请追加新版本：
+        只改元数据；省略的字段保留旧值。**本端点不接受 yaml / note / version**——要改 YAML 原内容请用草稿版本的 PUT（仅最新未发布版本）或追加新版本：
         请求体里出现 `yaml` / `note` / `version` 一律 400（`detail.issues[].code = UNSUPPORTED`），
         绝不静默忽略后回 200。写审计 `deploy_yaml_updated`。
       tags: [deploy-yamls]
@@ -3070,7 +3070,7 @@ paths:
       operationId: getPublishedDeployYaml
       summary: 读取条目的已发布版本 yaml 全文（viewer+；Agent / 提交页的只读入口）
       description: |
-        ：只返回 `published_version` 的 yaml 原文（带 `version` / `sha256` / `size_bytes` /
+        只返回 `published_version` 的 yaml 原文（带 `version` / `sha256` / `size_bytes` /
         `created_by` / `created_at`），可直接作为 `task.deploy.input`。未发布过（`published_version` 为 null）、
         条目已归档或不存在 → 404 `NOT_FOUND`。管理接口预览未发布条目 / 草稿版本走
         `/deploy-yamls/{entry_id}/versions/{version}`。
@@ -3106,7 +3106,7 @@ paths:
       description: |
         `{version}` 必须是该条目已存在的版本（1..latest_version），否则 404 `NOT_FOUND`。
         把 `published_version` 钉到该版本（可发布旧版本 / 回滚），同时刷新 `published_by` /
-        `published_at` 与 `updated_by` / `updated_at`。发布日期/发布人写入条目；版本内容不可变。
+        `published_at` 与 `updated_by` / `updated_at`。发布日期/发布人写入条目；目标版本及曾发布过的版本永久锁定（`locked=true`，回滚不会解锁）。
         条目不存在或已归档 → 404 `NOT_FOUND`；写审计 `deploy_yaml_published`（带 version / previous_version）。
       tags: [deploy-yamls]
       parameters:
@@ -3156,7 +3156,7 @@ paths:
       description: |
         一次 multipart 请求完成「上传 ZIP → 解析 SKILL.md 与全部附加文件 → 创建 Skill 草稿（v1）」。
         ZIP 结构同 `package.zip`：根目录 `SKILL.md`（也支持 GitHub 常见的单层包装目录 `foo/SKILL.md`）
-        + `scripts/` / `references/` / `assets/` 等任意附加文件（UTF-8 文本或二进制，；二进制按原始字节保存，
+        + `scripts/` / `references/` / `assets/` 等任意附加文件（UTF-8 文本或二进制；二进制按原始字节保存，
         JSON 里以 `encoding: "base64"` 表示）；忽略 `__MACOSX`、`.DS_Store`、`Thumbs.db`；
         普通 ZIP（store / deflate；不支持加密 / 分卷 / ZIP64）；不再限制文件个数 / 单文件大小 / 文本类型，
         只保留平台单包技术上限 10 MiB（解压后总字节；请求体上限 11 MiB）。
@@ -3303,7 +3303,7 @@ paths:
         YAML frontmatter 开头（name 必填且必须等于 slug、description 必填 1–1024 字符；可选 license /
         compatibility / metadata / allowed-tools），后接 Markdown 正文；只写 Markdown 正文时服务端按
         slug / 摘要 / owner / kind 自动补齐规范 frontmatter。`files` 是可选附加文件
-        。
+        （scripts/ / references/ / assets/ …；不含 SKILL.md；文本或 base64 二进制；不限制文件个数 / 单文件大小，整包 ≤10 MiB 技术上限）。
         初始 `status=draft`（不会出现在 Agent 只读面）。
         校验失败 → 400 `VALIDATION_ERROR`，`detail.issues[].path` ∈ {`slug`, `title`, `summary`, `kind`,
         `owner`, `runners[i]`, `tags[i]`, `content`, `content.name`,
@@ -3564,10 +3564,10 @@ paths:
           $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateSkill
-      summary: 修改 Skill 元数据（operator+；版本正文不可改）
+      summary: 修改 Skill 元数据（operator+；正文/版本走版本端点）
       description: |
         只改元数据：`title` / `summary` / `kind` / `owner` / `runners` / `tags`；
-        省略的字段保留旧值；`runners: []` / `tags: []` 清空。 起移除 `runner_version_range`（不再有版本范围约束）。
+        省略的字段保留旧值；`runners: []` / `tags: []` 清空。已移除 `runner_version_range`（不再有版本范围约束）。
         请求体出现 `slug` / `status` / `content` / `refs` / `files` / `version` / `published_version` /
         `latest_version` / `note` 一律 400 `VALIDATION_ERROR`（`detail.issues[].code = UNSUPPORTED`），
         绝不静默忽略。要改正文/refs 请 `POST /skills/{skill_id}/versions` 追加新版本；
@@ -3666,7 +3666,7 @@ paths:
       summary: 读取单个版本（SKILL.md + 附加文件全文；viewer+，管理接口；可含未发布草稿版本）
       description: |
         返回该版本的 `content`（SKILL.md 全文）与 `refs`，并带 `files`（附加文件**含 content 与 encoding**，供编辑器复制修改；
-        文本为 UTF-8，二进制为 base64；不限制文件个数 / 单文件大小，整包 ≤10 MiB，）。管理接口可见草稿版本。
+        文本为 UTF-8，二进制为 base64；不限制文件个数 / 单文件大小，整包 ≤10 MiB）。管理接口可见草稿版本。
         Agent 应走 `/skills/published/{slug}`，不要用本端点读未发布内容。
         Skill 或版本不存在 → 404 `NOT_FOUND`；`version` 非 ≥1 的整数 → 400。
       tags: [skills]
@@ -4123,7 +4123,7 @@ paths:
       description: |
         `name`/`api_server`/`kubeconfig_key` 必填；`name` 冲突 409 `CONFLICT`。
         **`kubeconfig_key` 只是挂载目录（CLUSTERS_DIR）里的文件名**，凭据内容永不入库
-        ：请求里带 `kubeconfig` / `kubeconfig_content` / `content`，或文件名里出现
+        请求里带 `kubeconfig` / `kubeconfig_content` / `content`，或文件名里出现
         路径分隔符 / 换行 / YAML 关键字，一律 400 `VALIDATION_ERROR`。
         写操作记 `audit_log`（action=`register`，只记文件名，不记内容）。
       tags: [admin]
@@ -7577,11 +7577,11 @@ components:
       type: object
       description: |
         部署 YAML 库的一条条目：序号 / 模型 / 框架 / UCM / 机型 + 多版本 yaml。
-        `seq` 是稳定序号（创建时取当前最大值 +1，归档不重排、不复用）；
-        `version_count` 与 `latest_version` 恒相等（版本只增不删）。
-        ：`published_version` 是当前对 Agent / 提交页生效的版本（从未发布 / 仅草稿为 null）；
-        `latest_version > published_version` 或 `published_version` 为 null 时表示有未发布候选。
-      required: [id, seq, model, framework, ucm, machine_type, latest_version, version_count,
+        `seq` 是稳定序号（创建时取当前最大值 +1，归档不重排、不复用；条目永不物理删除）。
+        `version_count` 与 `latest_version` 恒相等（追加 +1；丢弃最新未发布草稿时同步回退）。
+        `published_version` 是当前对 Agent / 提交页生效的版本（从未发布 / 仅草稿为 null）。
+        `has_unpublished_candidate=true` 才表示存在未发布候选（最新版本未锁定；回滚发布后不能用 latest > published 推断）。
+      required: [id, seq, model, framework, ucm, machine_type, latest_version, version_count, has_unpublished_candidate,
                  created_by, created_at, updated_by, updated_at]
       additionalProperties: true
       properties:
@@ -7608,11 +7608,14 @@ components:
         latest_version:
           type: integer
           minimum: 0
-          description: 已追加的最大版本号（0 = 还没有 yaml；建条目时必带首版，故实际 ≥1）
+          description: 当前最新版本号（追加 +1；丢弃最新未发布草稿时回退；0 = 还没有 yaml，建条目时必带首版，故实际 ≥1）
         version_count:
           type: integer
           minimum: 0
-          description: 条目内的版本数（版本只增不删，恒等于 `latest_version`）
+          description: 条目内的版本数（恒等于 `latest_version`；丢弃最新未发布草稿时同步回退）
+        has_unpublished_candidate:
+          type: boolean
+          description: 最新版本尚未发布过（locked=false）才为 true；回滚发布后仍为 false
         published_version:
           type: [integer, 'null']
           minimum: 1
@@ -7781,7 +7784,7 @@ components:
           enum: [deploy_yaml, issue, profile, dataset, url]
           description: |
             引用类型：`deploy_yaml`（部署 YAML 库条目 id）、`issue`（issue 编号或链接）、
-            `profile`（Execution Profile 名）、`dataset`（数据集标识）、`url`。 起移除 `runner`：
+            `profile`（Execution Profile 名）、`dataset`（数据集标识）、`url`。已移除 `runner`：
             Skill 与 Runner 的关系只由 `runners[]` 表达。
         ref:
           type: string
@@ -7794,9 +7797,10 @@ components:
       type: object
       description: |
         Skill 库的一条条目元数据（不含正文）。生命周期 `draft` → `published` → `deprecated`；
-        `published_version` 指向对 Agent 生效的版本（从未发布过为 null）；`latest_version` 是已追加的
-        最大版本号。`status=published` 且 `latest_version > published_version` 表示有未发布的新版本。
-      required: [id, seq, slug, title, summary, kind, status, owner, runners, tags, latest_version,
+        `published_version` 指向对 Agent 生效的版本（从未发布过为 null）；`latest_version` 是当前最新
+        版本号（追加 +1；丢弃最新未发布草稿时回退）。`has_unpublished_candidate=true` 才表示有未发布候选
+        （最新版本未锁定；回滚发布后不能用 latest > published 推断）。
+      required: [id, seq, slug, title, summary, kind, status, owner, runners, tags, latest_version, has_unpublished_candidate,
                  created_by, created_at, updated_by, updated_at]
       additionalProperties: true
       properties:
@@ -7840,7 +7844,10 @@ components:
         latest_version:
           type: integer
           minimum: 0
-          description: 当前最新版本号
+          description: 当前最新版本号（追加 +1；丢弃最新未发布草稿时回退）
+        has_unpublished_candidate:
+          type: boolean
+          description: 最新版本尚未发布过（locked=false）才为 true；回滚发布后仍为 false
         published_version:
           type: [integer, 'null']
           minimum: 1
@@ -7907,7 +7914,7 @@ components:
       description: |
         Skill 包里的一个附加文件（不含 SKILL.md——SKILL.md 是 `content`）。
         版本详情 / files 清单里只回元数据（path / size_bytes / sha256）；
-        管理接口单版本编辑（withContent=true 的端点）、写入响应与单文件端点带 `content` 与 `encoding`。
+        管理接口单版本详情（编辑读取用）、写入响应与单文件端点带 `content` 与 `encoding`。
       required: [path, size_bytes, sha256]
       additionalProperties: true
       properties:
@@ -7958,7 +7965,8 @@ components:
       description: |
         Skill 的一个版本。发布过的版本**永久不可变**（`locked=true`）、非最新版本不可改；
         只有最新且从未发布过的草稿版本可由 `PUT /skills/{skill_id}/versions/{version}` 原地替换，
-        不存在删除版本的端点；
+        或由 `DELETE /skills/{skill_id}/versions/{version}` 丢弃（最新候选回退 latest_version；
+        唯一草稿 v1 丢弃 = 删除整个从未发布过的草稿 Skill；已发布版本永不删除）；
         `sha256` 是 `content` 的 SHA-256 hex。`content` 是 **SKILL.md 全文**（YAML frontmatter + Markdown 正文；
         frontmatter 的 name 必填且等于 slug、description 必填 ≤1024 字符）；`files` 是附加文件清单
         （scripts/ / references/ / assets/ …，不含 SKILL.md；清单里不含 content，按需走单文件端点）。
@@ -8093,7 +8101,7 @@ components:
       description: |
         PATCH 的请求体：只改元数据，省略的字段保留旧值；slug / 状态 / 正文 / refs / files / 版本不可改
         （请求体带这些字段一律 400 UNSUPPORTED）。`runners: []` / `tags: []` 清空。
-        起不再有 `runner_version_range`。
+        不再有 `runner_version_range`。
       additionalProperties: false
       properties:
         title:

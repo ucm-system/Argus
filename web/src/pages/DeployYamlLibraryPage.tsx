@@ -273,7 +273,7 @@ const deployYamlAdapter: LibraryWorkbenchAdapter<
               未发布
             </Badge>
           )}
-          {entry.published_version != null && entry.latest_version > entry.published_version ? (
+          {entry.published_version != null && entry.has_unpublished_candidate === true ? (
             <span className="ml-2 text-2xs text-fg-3">有未发布候选</span>
           ) : null}
           {entry.version_count > 1 ? (

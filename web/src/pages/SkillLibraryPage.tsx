@@ -28,6 +28,7 @@ import {
 } from '@/lib/skills'
 import { copyText, formatDateTime, formatNumber } from '@/lib/utils'
 import { importSkillZip } from '@/lib/skill-zip'
+import { MAX_SKILL_ZIP_BYTES } from '@/lib/zip'
 
 /**
  * Skill 库（D-91；D-92 发布态；D-93 Agent Skills 多文件包；D-94 共用 LibraryWorkbench；
@@ -299,6 +300,7 @@ function SkillZipFillButton({
     setBusy(true)
     setError(null)
     try {
+      if (file.size > MAX_SKILL_ZIP_BYTES) throw new Error('ZIP 文件超过 11 MiB 上传上限')
       const parsed = await importSkillZip(await file.arrayBuffer())
       onChange({
         ...draft,
@@ -515,7 +517,7 @@ function SkillDrawerMeta({ skill }: { skill: Skill }) {
           )}
           {skill.status === 'published' &&
           skill.published_version != null &&
-          skill.latest_version > skill.published_version ? (
+          skill.has_unpublished_candidate === true ? (
             <Tag data-testid="skill-pending-version">最新 v{skill.latest_version} 未发布</Tag>
           ) : null}
         </dd>
@@ -1056,7 +1058,7 @@ const skillAdapter: LibraryWorkbenchAdapter<
           <Badge tone={STATUS_TONE[skill.status]}>{SKILL_STATUS_LABEL[skill.status]}</Badge>
           {skill.status === 'published' &&
           skill.published_version != null &&
-          skill.latest_version > skill.published_version ? (
+          skill.has_unpublished_candidate === true ? (
             <span className="ml-2 text-2xs text-fg-3" title="最新版本尚未发布，Agent 仍读已发布版本">
               候选 v{skill.latest_version}
             </span>

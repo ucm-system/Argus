@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1439,6 +1440,7 @@ func (a *app) cmdSkill(args []string) int {
 			Version   int    `json:"version"`
 			Path      string `json:"path"`
 			Content   string `json:"content"`
+			Encoding  string `json:"encoding"`
 			SizeBytes int    `json:"size_bytes"`
 			SHA256    string `json:"sha256"`
 		}
@@ -1447,6 +1449,16 @@ func (a *app) cmdSkill(args []string) int {
 		}
 		fmt.Fprintf(a.stderr, "argus skill: source=skill:%s@v%d path=%s bytes=%d sha256=%s\n",
 			slug, file.Version, file.Path, file.SizeBytes, file.SHA256)
+		if file.Encoding == "base64" {
+			raw, derr := base64.StdEncoding.DecodeString(file.Content)
+			if derr != nil {
+				return a.fail(fmt.Errorf("控制面返回的二进制 Skill 文件 base64 非法: %w", derr))
+			}
+			if _, err := a.stdout.Write(raw); err != nil {
+				return a.fail(err)
+			}
+			return exitOK
+		}
 		if _, err := io.WriteString(a.stdout, file.Content); err != nil {
 			return a.fail(err)
 		}

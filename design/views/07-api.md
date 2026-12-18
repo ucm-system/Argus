@@ -697,7 +697,7 @@ D-101 移除 `runner_version_range`，Runner 关系只由 `runners[]` 表达）�
 （移除 `runner` kind，避免和 `runners[]` 重复）、变更说明、`sha256`（SKILL.md 原文摘要）。
 **不是运行时配置，也不替代校验器**：强制约束仍在 `runner.yaml`、OpenAPI、提交校验与后端逻辑里；
 Skill 内容不参与 Task 提交校验，平台**不执行** Skill 内的脚本（脚本只是随包文件），
-不保存密钥 / 真实任务数据 / 内网地址。不提供物理删除；`slug` / `seq` 稳定，`slug` 创建后不可改，
+不保存密钥 / 真实任务数据 / 内网地址。已发布版本无物理删除（仅最新未发布草稿可改 / 丢；唯一草稿 v1 丢弃 = 删除整个草稿 Skill）；`slug` / `seq` 稳定（`seq` 由数据库序列分配，删除草稿后不复用），`slug` 创建后不可改，
 且必须满足规范 name（1–64 位小写字母/数字，用单个连字符分隔，无首尾连字符 / 连续连字符）。
 
 `content` 字段即 **SKILL.md 全文**（frontmatter + Markdown）；只写 Markdown 正文（不以 `---` 开头）

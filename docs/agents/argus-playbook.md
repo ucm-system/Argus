@@ -165,7 +165,7 @@ curl -sS "$API/api/v1/deploy-yamls/<entry_id>/versions/<n>" -H "Authorization: B
   `description`（`GET /api/v1/runners/genet-deploy`）自检，缺 `service.role` / `roles[].http.ports`
   会被 runner 的 values 预检告警（1.0.12 起恒为 warn-only：只 WARN 继续部署，由 endpoint
   pending 节流告警与超窗兜底；`AG_DEPLOY_PRECHECK` 已废弃并被忽略，issue #306）。
-- 版本不可变、条目只归档：想改 yaml 就追加新版本，不要指望原地覆盖。
+- 发布过的版本永久不可变（回滚发布也不解锁）；只有最新且从未发布过的草稿可用 `PUT` 原地修改或 `DELETE` 丢弃（丢弃最新候选回退 `latest_version`；未发布条目的唯一草稿 v1 丢弃 = 归档整个条目）。条目归档为软删；回滚发布后 `has_unpublished_candidate=false`，不要用 `latest_version > published_version` 判断是否有未发布候选。
 
 ### 2.2 Skill 库：先按 Runner 读已发布的操作指南（D-91 / Agent Skills 规范包 D-93）
 
@@ -221,7 +221,7 @@ argus skill genet-deploy --file scripts/check-placeholders.sh
   详情响应自带 `related_skills`（按适用 Runner 名匹配的已发布 Skill 摘要，最多 5 条、不含正文）；
   `POST /api/v1/tasks` 校验失败的 `detail.related_skills` 也会给出同样提示（只是提示，不改变错误码 /
   issues，也不拿 Skill 当校验器）；MCP `initialize.instructions` 会提示先看这些入口。
-- 管理端写操作（新建 / 追加版本 / 发布 / 废弃）需 `operator+`；发布过的版本永久不可变，最新且未发布过的草稿可原地修改（D-97）；追加新版本**不会自动上线**，
+- 管理端写操作（新建 / 追加版本 / 发布 / 废弃）需 `operator+`；发布过的版本永久不可变，最新且未发布过的草稿可原地修改 / 丢弃（D-97 / D-99）；追加新版本**不会自动上线**，
   `POST /api/v1/skills/{id}/publish {"version":N}` 才切换 `published_version`。
 - **D-97 / D-98 / D-99 管理端补充**：发布过的版本永久不可变；只有最新且未发布过的草稿版本可用
   `PUT /api/v1/skills/{id}/versions/{version}` 原地修改（请求体同追加版本；`SkillVersion.locked`

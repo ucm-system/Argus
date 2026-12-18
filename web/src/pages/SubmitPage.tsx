@@ -460,18 +460,16 @@ export function SubmitPage() {
   }, [sourceMode, existDeployRunner, deployRunnerName])
 
   /**
-   * 部署 YAML 库预填（D-89）：`/submit?deploy_yaml_entry=<id>&deploy_yaml_version=<n>`
-   * （可选 `deploy_runner=<name>`，缺省取默认平台部署 runner）→ 拉该版本原文填进 deploy 输入草稿。
-   * 只填一次；之后表单随便改，提交仍然是同一个 `deploy.input` 原文。
+   * 部署 YAML 库预填：`/submit?deploy_yaml_entry=<id>`（可选 `deploy_runner=<name>`，缺省取默认平台部署 runner）。
+   * **只读取已发布版本**（`GET /deploy-yamls/{id}/published`）；旧链接里的 `deploy_yaml_version` 参数被忽略，
+   * 手改参数不能拿到未发布草稿 / 历史版本。只填一次；之后表单随便改，提交仍然是同一个 `deploy.input` 原文。
    */
   const deployYamlEntryId = params.get('deploy_yaml_entry')
-  const deployYamlVersionParam = Number.parseInt(params.get('deploy_yaml_version') ?? '1', 10)
   const deployYamlRunnerParam = params.get('deploy_runner')
   const deployYamlPrefilled = useRef(false)
   useEffect(() => {
     if (!deployYamlEntryId || deployYamlPrefilled.current || runners.loading) return
     deployYamlPrefilled.current = true
-    const version = Number.isFinite(deployYamlVersionParam) && deployYamlVersionParam >= 1 ? deployYamlVersionParam : 1
     const target =
       deployYamlRunnerParam && platformDeployRunners.some((r) => r.name === deployYamlRunnerParam)
         ? deployYamlRunnerParam
@@ -481,7 +479,7 @@ export function SubmitPage() {
       return
     }
     api
-      .getDeployYamlVersion(deployYamlEntryId, version)
+      .getPublishedDeployYaml(deployYamlEntryId)
       .then((v) => {
         setSourceMode('deploy')
         setDeployRunnerName(target)
@@ -493,7 +491,7 @@ export function SubmitPage() {
         toast({ title: '部署 YAML 预填失败', description: `${err.code}：${err.message}`, tone: 'err' })
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deployYamlEntryId, deployYamlVersionParam, deployYamlRunnerParam, runners.loading, defaultDeployRunnerName])
+  }, [deployYamlEntryId, deployYamlRunnerParam, runners.loading, defaultDeployRunnerName])
 
   /**
    * 模型列表（GET /models，D-81）：以下两种形态需要它——

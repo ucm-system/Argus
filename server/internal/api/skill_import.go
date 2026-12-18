@@ -44,7 +44,7 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) || strings.Contains(strings.ToLower(err.Error()), "too large") {
 			fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
-				"请求体超过 11 MiB", map[string]any{"limit_bytes": skillRequestBodyMaxBytes}, false)
+				"请求体超过 20 MiB", map[string]any{"limit_bytes": skillRequestBodyMaxBytes}, false)
 			return
 		}
 		fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
@@ -71,7 +71,7 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(data) > skillRequestBodyMaxBytes {
 		fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
-			"请求体超过 11 MiB", map[string]any{"limit_bytes": skillRequestBodyMaxBytes}, false)
+			"请求体超过 20 MiB", map[string]any{"limit_bytes": skillRequestBodyMaxBytes}, false)
 		return
 	}
 	skillMd, fileInputs, issues := parseImportedSkillZip(data)

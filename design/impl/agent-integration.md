@@ -62,7 +62,7 @@ Argus 的定位是 **AI Agent 友好**：Agent 要在**不写代码**的前提�
 | `runners` | `argus_list_runners` | `GET /api/v1/runners` | `role` / `orphaned` 过滤 |
 | `queue` | `argus_queue_status` | `GET /api/v1/queue-status` | 三个视图**不可相加**（07 §5.3、D-49） |
 | `profiles` | `argus_list_profiles` | `GET /api/v1/profiles` | 返回 Profile + `mounts` |
-| `skills [--runner <name>] [--runner-version <x.y.z>] [--kind <k>] [--tag <t>] [--q <text>]` | `argus_list_skills` | `GET /api/v1/skills/published` | **只走已发布面**（草稿 / 已废弃 / 未发布候选不可见）；`--runner-version` 需同时给 `--runner` |
+| `skills [--runner <name>] [--kind <k>] [--tag <t>] [--q <text>]` | `argus_list_skills` | `GET /api/v1/skills/published` | **只走已发布面**（草稿 / 已废弃 / 未发布候选不可见）；已移除 `--runner-version` / `runner_version` 过滤（Runner 关系只看 `runners[]`） |
 | `skill <slug> [--file <path>] [--json]` | `argus_get_skill` / `argus_get_skill_file` | `GET /api/v1/skills/published/{slug}`、`.../files?path=` | 默认输出 SKILL.md 全文（frontmatter + Markdown），来源 / 版本 / owner / sha256 / 附加文件数标注到 stderr；`--file` 只输出一个附加文件原文（scripts/ / references/ / assets/ …）；`--json` 输出完整信封 |
 
 **不变的事实**（不随接入方式改变）：
@@ -107,7 +107,7 @@ Argus 的定位是 **AI Agent 友好**：Agent 要在**不写代码**的前提�
 | `runners [--role test\|pre_check] [--orphaned]` | Runner 目录 | `GET /runners` 原样 | `argus runners --role pre_check` |
 | `queue` | 槽位 / 等待原因 / Volcano | `GET /queue-status` 原样 | `argus queue --json` |
 | `profiles` | Execution Profile | `GET /profiles` 原样 | `argus profiles --json` |
-| `skills [--runner <name>] [--runner-version <x.y.z>] [--kind <k>] [--tag <t>] [--q <text>] [--ref-kind <k> --ref <v>]` | 已发布 Skill 目录（只读） | `GET /skills/published` 原样（`items[]`） | `argus skills --runner genet-deploy --json` |
+| `skills [--runner <name>] [--kind <k>] [--tag <t>] [--q <text>] [--ref-kind <k> --ref <v>]` | 已发布 Skill 目录（只读） | `GET /skills/published` 原样（`items[]`） | `argus skills --runner genet-deploy --json` |
 | `skill <slug> [--file <path>] [--json]` | 已发布 Skill 的 SKILL.md / 附加文件 | `GET /skills/published/{slug}` / `.../files?path=` 原样 | `argus skill genet-deploy`、`argus skill genet-deploy --file scripts/check-placeholders.sh` |
 | `mcp` | stdio 上启动 MCP server | 协议流（见 §5） | `argus mcp` |
 | `help` | 用法 | 帮助文本 | `argus help` |
@@ -275,9 +275,9 @@ argus logs "$task_id" --attempt 1 --runner-seq 3 --tail 200
 | `argus_get_file` | `GET /tasks/{id}/files?path=` | 返回**摘要**（path/size/sha256/前 2KB），不塞二进制 |
 | `argus_queue_status` | `GET /queue-status` | 三视图不可相加 |
 | `argus_list_profiles` | `GET /profiles` | 已实现；返回 Profile + `mounts` |
-| `argus_list_skills` | `GET /skills/published` | 只回已发布 Skill 元数据（草稿 / 已废弃不可见）；过滤 `runner` / `runner_version`（需同时给 `runner`）/ `kind` / `tag` / `q` / `ref_kind`+`ref`；工具层先校验互斥与枚举后透传 |
+| `argus_list_skills` | `GET /skills/published` | 只回已发布 Skill 元数据（草稿 / 已废弃不可见）；过滤 `runner` / `kind` / `tag` / `q` / `ref_kind`+`ref`（不再有 `runner_version`；`ref_kind` 不含 `runner`）；工具层先校验互斥与枚举后透传 |
 | `argus_get_skill` | `GET /skills/published/{slug}` | 返回 `version.content`（**SKILL.md 全文**：frontmatter + Markdown）、`version.files` 清单（path/size/sha256，不含正文）+ `skill` 元数据 + `source`（`skill:<slug>@<version>`）；草稿 / 已废弃 → `isError=true`（REST 404） |
-| `argus_get_skill_file` | `GET /skills/published/{slug}/files?path=` | 按需读取 published_version 的一个附加文本文件（scripts/ / references/ / assets/ …）；返回 `{skill_id,version,path,content,size_bytes,sha256}`；缺 path / SKILL.md → `-32602` / REST 400 |
+| `argus_get_skill_file` | `GET /skills/published/{slug}/files?path=` | 按需读取 published_version 的一个附加文件（scripts/ / references/ / assets/ …；文本返回 UTF-8 `content`，二进制返回 `encoding=base64` 与 base64 `content`）；返回补充 `encoding`；缺 path / SKILL.md → `-32602` / REST 400 |
 
 ### 5.4 `inputSchema`
 

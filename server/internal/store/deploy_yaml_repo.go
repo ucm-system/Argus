@@ -38,6 +38,9 @@ type DeployYamlEntry struct {
 	UCM           string
 	MachineType   string
 	LatestVersion int
+	// HasUnpublishedCandidate 为 true 表示最新版本尚未发布过（locked=false），即存在未发布候选；
+	// 不能简单用 latest_version > published_version 判断（回滚发布旧版本后，最新版本可能已锁定）。
+	HasUnpublishedCandidate bool
 	// D-92 发布态（与 Skill 库对齐）：published_version 指向对 Agent / 提交页生效的版本；
 	// 从未发布过 / 仅草稿为 nil。追加版本只推进 LatestVersion，不自动改这里。
 	PublishedVersion *int
@@ -69,6 +72,10 @@ const deployYamlEntryCols = `id, seq, model, framework, ucm, machine_type, lates
 	published_version, published_by, published_at,
 	created_by, created_at, updated_by, updated_at, archived_at`
 
+const deployYamlEntrySelectCols = deployYamlEntryCols + `,
+	COALESCE((SELECT NOT v.locked FROM deploy_yaml_versions v
+	           WHERE v.entry_id = deploy_yaml_entries.id AND v.version = deploy_yaml_entries.latest_version), false)`
+
 const deployYamlVersionMetaCols = `entry_id, version, note, sha256, octet_length(yaml), locked, created_by, created_at`
 
 const deployYamlVersionCols = `entry_id, version, yaml, note, sha256, octet_length(yaml), locked, created_by, created_at`
@@ -77,7 +84,7 @@ func scanDeployYamlEntry(row interface{ Scan(...any) error }) (*DeployYamlEntry,
 	var e DeployYamlEntry
 	if err := row.Scan(&e.ID, &e.Seq, &e.Model, &e.Framework, &e.UCM, &e.MachineType,
 		&e.LatestVersion, &e.PublishedVersion, &e.PublishedBy, &e.PublishedAt,
-		&e.CreatedBy, &e.CreatedAt, &e.UpdatedBy, &e.UpdatedAt, &e.ArchivedAt); err != nil {
+		&e.CreatedBy, &e.CreatedAt, &e.UpdatedBy, &e.UpdatedAt, &e.ArchivedAt, &e.HasUnpublishedCandidate); err != nil {
 		return nil, err
 	}
 	e.CreatedAt = e.CreatedAt.UTC()
@@ -121,7 +128,7 @@ func NewDeployYamlEntryID(now time.Time) string {
 // List 返回未归档的条目，按 seq 升序（列表页按序号展示）。
 func (r *DeployYamlRepo) List(ctx context.Context, tx pgx.Tx) ([]DeployYamlEntry, error) {
 	rows, err := r.s.db(tx).Query(ctx,
-		`SELECT `+deployYamlEntryCols+` FROM deploy_yaml_entries WHERE archived_at IS NULL ORDER BY seq`)
+		`SELECT `+deployYamlEntrySelectCols+` FROM deploy_yaml_entries WHERE archived_at IS NULL ORDER BY seq`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list deploy yaml entries: %w", err)
 	}
@@ -140,7 +147,7 @@ func (r *DeployYamlRepo) List(ctx context.Context, tx pgx.Tx) ([]DeployYamlEntry
 // Get 读一条未归档的条目；不存在或已归档返回包装 domain.ErrNotFound 的错误。
 func (r *DeployYamlRepo) Get(ctx context.Context, tx pgx.Tx, id string) (*DeployYamlEntry, error) {
 	row := r.s.db(tx).QueryRow(ctx,
-		`SELECT `+deployYamlEntryCols+` FROM deploy_yaml_entries WHERE id = $1 AND archived_at IS NULL`, id)
+		`SELECT `+deployYamlEntrySelectCols+` FROM deploy_yaml_entries WHERE id = $1 AND archived_at IS NULL`, id)
 	e, err := scanDeployYamlEntry(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("store: deploy yaml entry %s: %w", id, domain.ErrNotFound)
@@ -178,6 +185,7 @@ func (r *DeployYamlRepo) Create(ctx context.Context, tx pgx.Tx, e *DeployYamlEnt
 	}
 	e.CreatedAt, e.UpdatedAt = now, now
 	e.CreatedBy, e.UpdatedBy = actorOf(e.CreatedBy), actorOf(e.CreatedBy)
+	e.HasUnpublishedCandidate = true
 	return nil
 }
 
@@ -255,35 +263,36 @@ func (r *DeployYamlRepo) UpdateDraftVersion(ctx context.Context, tx pgx.Tx, v *D
 	sum := sha256.Sum256([]byte(v.Yaml))
 	v.SHA256 = hex.EncodeToString(sum[:])
 	v.SizeBytes = len(v.Yaml)
-	tag, err := r.s.db(tx).Exec(ctx, `
-		UPDATE deploy_yaml_versions v
-		   SET yaml = $3, note = $4, sha256 = $5
-		  FROM deploy_yaml_entries e
-		 WHERE v.entry_id = $1 AND v.version = $2 AND e.id = v.entry_id
-		   AND e.archived_at IS NULL
-		   AND v.version = e.latest_version AND v.locked = false`,
-		v.EntryID, v.Version, v.Yaml, v.Note, v.SHA256)
-	if err != nil {
-		return fmt.Errorf("store: update deploy yaml version %s@%d: %w", v.EntryID, v.Version, err)
+	// 锁顺序统一为父条目 → 版本行（与 DiscardDraftVersion / Publish 一致），避免并发 PUT 与发布/丢弃死锁；
+	// 在持有父行锁后重新校验 latest / locked，不能依据事务外读到的旧快照改写已发布或已非最新的版本。
+	var latest int
+	err := r.s.db(tx).QueryRow(ctx, `
+		SELECT latest_version FROM deploy_yaml_entries
+		 WHERE id = $1 AND archived_at IS NULL FOR UPDATE`, v.EntryID).Scan(&latest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("store: deploy yaml version %s@%d: %w", v.EntryID, v.Version, domain.ErrNotFound)
 	}
-	if tag.RowsAffected() == 0 {
-		var latest int
-		var locked bool
-		err := r.s.db(tx).QueryRow(ctx, `
-			SELECT e.latest_version, v.locked
-			  FROM deploy_yaml_entries e
-			  JOIN deploy_yaml_versions v ON v.entry_id = e.id AND v.version = $2
-			 WHERE e.id = $1 AND e.archived_at IS NULL`, v.EntryID, v.Version).Scan(&latest, &locked)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("store: deploy yaml version %s@%d: %w", v.EntryID, v.Version, domain.ErrNotFound)
-		}
-		if err != nil {
-			return fmt.Errorf("store: inspect deploy yaml version %s@%d: %w", v.EntryID, v.Version, err)
-		}
-		if locked || latest != v.Version {
-			return fmt.Errorf("store: deploy yaml version %s@%d is locked or not latest: %w", v.EntryID, v.Version, domain.ErrConflict)
-		}
-		return fmt.Errorf("store: deploy yaml version %s@%d not editable: %w", v.EntryID, v.Version, domain.ErrConflict)
+	if err != nil {
+		return fmt.Errorf("store: lock deploy yaml entry %s: %w", v.EntryID, err)
+	}
+	var locked bool
+	err = r.s.db(tx).QueryRow(ctx, `
+		SELECT locked FROM deploy_yaml_versions
+		 WHERE entry_id = $1 AND version = $2 FOR UPDATE`, v.EntryID, v.Version).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("store: deploy yaml version %s@%d: %w", v.EntryID, v.Version, domain.ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("store: lock deploy yaml version %s@%d: %w", v.EntryID, v.Version, err)
+	}
+	if locked || latest != v.Version {
+		return fmt.Errorf("store: deploy yaml version %s@%d is locked or not latest: %w", v.EntryID, v.Version, domain.ErrConflict)
+	}
+	if _, err := r.s.db(tx).Exec(ctx, `
+		UPDATE deploy_yaml_versions SET yaml = $3, note = $4, sha256 = $5
+		 WHERE entry_id = $1 AND version = $2`,
+		v.EntryID, v.Version, v.Yaml, v.Note, v.SHA256); err != nil {
+		return fmt.Errorf("store: update deploy yaml version %s@%d: %w", v.EntryID, v.Version, err)
 	}
 	if _, err := r.s.db(tx).Exec(ctx, `UPDATE deploy_yaml_entries SET updated_by = $2, updated_at = $3 WHERE id = $1`,
 		v.EntryID, actorOf(actor), now); err != nil {
@@ -318,7 +327,7 @@ func (r *DeployYamlRepo) DiscardDraftVersion(ctx context.Context, tx pgx.Tx, ent
 	}
 	var locked bool
 	err = r.s.db(tx).QueryRow(ctx, `
-		SELECT locked FROM deploy_yaml_versions WHERE entry_id = $1 AND version = $2`,
+		SELECT locked FROM deploy_yaml_versions WHERE entry_id = $1 AND version = $2 FOR UPDATE`,
 		entryID, version).Scan(&locked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("store: deploy yaml version %s@%d: %w", entryID, version, domain.ErrNotFound)

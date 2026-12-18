@@ -25,7 +25,9 @@ function testCrc32(data: Buffer): number {
 }
 
 /** 测试用 deflated ZIP（method 8，模拟 GitHub / SkillHub 下载的真实包）；浏览器侧用 DecompressionStream 解压。 */
-function makeDeflatedZip(entries: Array<{ path: string; content: string; encoding?: 'utf-8' | 'base64' }>): Buffer {
+function makeDeflatedZip(
+  entries: Array<{ path: string; content: string; encoding?: 'utf-8' | 'base64'; declaredSize?: number }>,
+): Buffer {
   const parts: Buffer[] = []
   const centrals: Buffer[] = []
   let offset = 0
@@ -35,6 +37,7 @@ function makeDeflatedZip(entries: Array<{ path: string; content: string; encodin
   for (const entry of entries) {
     const name = Buffer.from(entry.path, 'utf8')
     const data = Buffer.from(entry.content, entry.encoding === 'base64' ? 'base64' : 'utf8')
+    const declaredSize = entry.declaredSize ?? data.length
     const compressed = deflateRawSync(data)
     const crc = testCrc32(data)
     const local = Buffer.alloc(30)
@@ -46,7 +49,7 @@ function makeDeflatedZip(entries: Array<{ path: string; content: string; encodin
     local.writeUInt16LE(dosDate, 12)
     local.writeUInt32LE(crc, 14)
     local.writeUInt32LE(compressed.length, 18)
-    local.writeUInt32LE(data.length, 22)
+    local.writeUInt32LE(declaredSize, 22)
     local.writeUInt16LE(name.length, 26)
     local.writeUInt16LE(0, 28)
     parts.push(local, name, compressed)
@@ -61,7 +64,7 @@ function makeDeflatedZip(entries: Array<{ path: string; content: string; encodin
     central.writeUInt16LE(dosDate, 14)
     central.writeUInt32LE(crc, 16)
     central.writeUInt32LE(compressed.length, 20)
-    central.writeUInt32LE(data.length, 24)
+    central.writeUInt32LE(declaredSize, 24)
     central.writeUInt16LE(name.length, 28)
     central.writeUInt16LE(0, 30)
     central.writeUInt16LE(0, 32)
@@ -229,6 +232,15 @@ test('② 新建草稿 → 发布 → 编辑 → 追加版本（不自动上线�
   await expect(drawer).toContainText('已废弃')
   await expect(drawer).toContainText('由新版指南替代')
   await expect(row).toContainText('已废弃')
+
+  // 已废弃 Skill 仍可重新发布恢复：当前选中 v1，发布按钮必须可见，发布后恢复 published。
+  await expect(drawer.getByTestId('skill-publish')).toBeVisible()
+  await drawer.getByTestId('skill-publish').click()
+  await page.getByTestId('skill-publish-confirm').click()
+  await expect(page.getByTestId('skill-publish-confirm')).toHaveCount(0)
+  await expect(drawer).toContainText('已发布 v1')
+  await expect(drawer.getByTestId('skill-published-mark')).toBeVisible()
+  await expect(row).not.toContainText('已废弃')
 })
 
 test('③ viewer 只读：能看正文，写按钮全部置灰且不发请求', async ({ page }) => {
@@ -619,4 +631,27 @@ test('⑨ D-101：二进制附件 + 超过旧限制的包可导入（>50 文件 
   await drawer.getByTestId('skill-files').getByRole('button', { name: /assets\/logo\.png/ }).click()
   await expect(drawer.getByTestId('skill-file-preview')).toContainText('二进制文件')
   await expect(drawer.getByTestId('skill-file-preview')).not.toContainText(pngB64)
+})
+
+test('⑩ ZIP 炸弹：头部声明大小撒谎时流式解压仍在 10 MiB 处中止；超大 ZIP 文件先被大小拦截', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  const md = ['---', 'name: bomb-demo', 'description: "ZIP 炸弹防护"', '---', '', '# bomb', ''].join('\n')
+  // 头部声明 1000 字节，实际 deflate 解压后 11 MiB；不能先物化全部再校验。
+  const bomb = makeDeflatedZip([
+    { path: 'SKILL.md', content: md },
+    { path: 'assets/big.bin', content: 'A'.repeat(11 * 1024 * 1024), declaredSize: 1000 },
+  ])
+  const oversized = Buffer.alloc(12 * 1024 * 1024, 0)
+
+  await page.goto('/skills')
+  await expect(page.getByTestId('skill-row').first()).toBeVisible({ timeout: 20_000 })
+  await page.getByTestId('skill-create').click()
+  await expect(page.getByTestId('skill-editor-dropzone')).toBeVisible()
+
+  await page.getByTestId('skill-editor-zip-input').setInputFiles({ name: 'bomb.zip', mimeType: 'application/zip', buffer: bomb })
+  await expect(page.getByTestId('skill-editor-upload-error')).toContainText('10 MiB', { timeout: 20_000 })
+  await expect(page.getByTestId('skill-editor-upload-status')).toHaveCount(0)
+
+  await page.getByTestId('skill-editor-zip-input').setInputFiles({ name: 'huge.zip', mimeType: 'application/zip', buffer: oversized })
+  await expect(page.getByTestId('skill-editor-upload-error')).toContainText('11 MiB')
 })

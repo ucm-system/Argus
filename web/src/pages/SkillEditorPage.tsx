@@ -30,6 +30,7 @@ import {
 } from '@/pages/SkillLibraryPage'
 import { splitSkillMarkdown } from '@/lib/skills'
 import { importSkillFolderFiles, importSkillZip, type ImportedSkillPackage } from '@/lib/skill-zip'
+import { MAX_SKILL_ZIP_BYTES } from '@/lib/zip'
 
 /**
  * Skill 全页编辑器（D-100）：新建 / 从 ZIP 或文件夹导入 / 编辑 Skill。
@@ -187,6 +188,7 @@ export function SkillEditorPage() {
     setUploadError(null)
     setUploadStatus(null)
     try {
+      if (file.size > MAX_SKILL_ZIP_BYTES) throw new Error('ZIP 文件超过 11 MiB 上传上限')
       applyUploadedPackage(await importSkillZip(await file.arrayBuffer()))
     } catch (e) {
       setUploadStatus(null)

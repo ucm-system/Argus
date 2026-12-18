@@ -369,18 +369,39 @@ func (s *Server) middlewareRecover(next http.Handler) http.Handler {
 	})
 }
 
-// middlewareAPIBodyLimit 在 API 入口统一限制请求体为 1 MiB（07 §9）。
+// apiBodyLimit 返回本次请求允许的请求体上限：普通 API 为 1 MiB；
+// 携带 Skill 包（files / ZIP 导入）的 Skill 写请求放宽到 skillRequestBodyMaxBytes（20 MiB，D-101）。
+func (s *Server) apiBodyLimit(r *http.Request) int64 {
+	rel := strings.TrimPrefix(r.URL.Path, s.cfg.APIPrefix)
+	segs := strings.Split(strings.Trim(rel, "/"), "/")
+	if len(segs) > 0 && segs[0] == "skills" {
+		switch {
+		case r.Method == http.MethodPost && len(segs) == 1:
+			return skillRequestBodyMaxBytes
+		case r.Method == http.MethodPost && len(segs) == 2 && segs[1] == "import":
+			return skillRequestBodyMaxBytes
+		case r.Method == http.MethodPost && len(segs) == 3 && segs[2] == "versions":
+			return skillRequestBodyMaxBytes
+		case r.Method == http.MethodPut && len(segs) == 4 && segs[2] == "versions":
+			return skillRequestBodyMaxBytes
+		}
+	}
+	return maxBodyBytes
+}
+
+// middlewareAPIBodyLimit 在 API 入口统一限制请求体（默认 1 MiB，07 §9；Skill 包写请求按路径放通到 20 MiB）。
 // Content-Length 已超限时直接返回 JSON 413，避免先读入超大 body；未知长度（chunked）
 // 交给 MaxBytesReader 在读取时报 MaxBytesError，由各解码器映射为同一个 JSON 信封。
 func (s *Server) middlewareAPIBodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength > maxBodyBytes {
+		limit := s.apiBodyLimit(r)
+		if r.ContentLength > limit {
 			fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
-				"请求体超过 1 MiB", map[string]any{"limit_bytes": maxBodyBytes}, false)
+				fmt.Sprintf("请求体超过 %d MiB", limit>>20), map[string]any{"limit_bytes": limit}, false)
 			return
 		}
 		if r.Body != nil && r.Body != http.NoBody {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})

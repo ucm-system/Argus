@@ -221,6 +221,21 @@ test('⑦ D-92：新建 / 追加版本先成未发布候选，显式发布后才
   await expect(page.getByTestId('deploy-yaml-publish-confirm')).toHaveCount(0)
   await expect(drawer2.getByTestId('deploy-yaml-publish-state')).toHaveText('已发布 v2')
   await expect(drawer2.getByTestId('deploy-yaml-submit-task')).toBeEnabled()
+
+  // 回滚发布到 v1：v2 已锁定，不再算「未发布候选」；行不显示候选，v2 也不可编辑/丢弃。
+  await drawer2.getByTestId('deploy-yaml-version-picker').selectOption('1')
+  await drawer2.getByTestId('deploy-yaml-publish').click()
+  await page.getByTestId('deploy-yaml-publish-confirm').click()
+  await expect(page.getByTestId('deploy-yaml-publish-confirm')).toHaveCount(0)
+  await expect(drawer2.getByTestId('deploy-yaml-publish-state')).toHaveText('已发布 v1')
+  await drawer2.getByRole('button', { name: '关闭' }).click()
+  await expect(row).not.toContainText('有未发布候选')
+  await row.getByRole('button', { name: /查看 .* 的部署 yaml/ }).click()
+  const drawer3 = page.getByRole('dialog')
+  await drawer3.getByTestId('deploy-yaml-version-picker').selectOption('2')
+  await expect(drawer3.getByTestId('deploy-yaml-view')).toContainText('port: 8080')
+  await expect(drawer3.getByTestId('deploy-yaml-edit-version')).toHaveCount(0)
+  await expect(drawer3.getByTestId('deploy-yaml-discard-version')).toHaveCount(0)
 })
 
 test('⑧ D-99：草稿版本可原地编辑 / 丢弃（v1 丢弃=归档，候选 v2 丢弃回退）', async ({ page }) => {
@@ -285,4 +300,27 @@ test('⑧ D-99：草稿版本可原地编辑 / 丢弃（v1 丢弃=归档，候�
   await expect(seedDrawer.getByTestId('deploy-yaml-version-picker').locator('option')).toHaveCount(1)
   await expect(seedDrawer.getByTestId('deploy-yaml-view')).toContainText('port: 80')
   await expect(seedDrawer.getByTestId('deploy-yaml-published-mark')).toBeVisible()
+})
+
+test('⑨ D-92 回归：提交页深链只读取已发布 YAML，手改版本参数也不能预填草稿', async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'operator'))
+  await page.goto('/deploy-yamls')
+  await expect(page.getByTestId('deploy-yaml-row').first()).toBeVisible({ timeout: 20_000 })
+  const draftId = await page.evaluate(async () => {
+    const mod = (await import('/src/api/mock.ts')) as {
+      mockApi: { createDeployYaml: (body: Record<string, unknown>) => Promise<{ id: string }> }
+    }
+    const created = await mod.mockApi.createDeployYaml({
+      model: 'DeepLinkDraftModel',
+      framework: 'vllm-ascend',
+      ucm: 'v0.20.0',
+      machine_type: 'A2 单机 8 卡',
+      yaml: 'service:\n  role: engine\n  type: ClusterIP\n  port: 9999\n',
+      note: null,
+    })
+    return created.id
+  })
+  await page.goto(`/submit?deploy_yaml_entry=${encodeURIComponent(draftId)}&deploy_yaml_version=1`)
+  await expect(page.getByText('部署 YAML 预填失败')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByLabel('部署描述 YAML')).not.toContainText('port: 9999')
 })

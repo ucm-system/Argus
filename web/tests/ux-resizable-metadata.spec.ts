@@ -81,6 +81,13 @@ test('Skill 库：编辑元数据的摘要 / Runner / 标签 / 标题可长高�
   await expect.poll(async () => boxHeight(title)).toBeGreaterThan(titleBefore)
   await title.press('Enter')
   expect(await title.inputValue()).toBe(longTitle)
+  // 中文输入法确认候选词的 Enter（isComposing）不应被单行输入的 preventDefault 吞掉。
+  const composingPrevented = await title.evaluate((el) => {
+    const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true })
+    el.dispatchEvent(ev)
+    return ev.defaultPrevented
+  })
+  expect(composingPrevented).toBe(false)
   await page.getByRole('button', { name: '取消' }).click()
 
   // 新建 Skill：正文 / 关联对象是多行可拉大的输入，长 Markdown 自动长高。

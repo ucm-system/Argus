@@ -1259,10 +1259,15 @@ func TestSkills_BinaryAttachmentsAndNoArbitraryLimits(t *testing.T) {
 	for i := 0; i < 51; i++ {
 		files = append(files, map[string]any{"path": fmt.Sprintf("notes/f%02d.txt", i), "content": "ok"})
 	}
-	files = append(files, map[string]any{"path": "scripts/large.sh", "content": strings.Repeat("x", 300*1024)})
+	const largeSize = 1200 * 1024
+	files = append(files, map[string]any{"path": "scripts/large.sh", "content": strings.Repeat("x", largeSize)})
 	png := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
 	pngB64 := base64.StdEncoding.EncodeToString(png)
 	files = append(files, map[string]any{"path": "assets/logo.png", "content": pngB64, "encoding": "base64"})
+	// 7.5 MiB 二进制 → base64 约 10 MiB；连同 1.2 MiB 文本，JSON 请求体 > 11 MiB，验证中间件放通到 20 MiB。
+	blob := bytes.Repeat([]byte{0x00, 0x01, 0x02, 0x03, 0xff}, (7*1024*1024+512*1024)/5)
+	blobB64 := base64.StdEncoding.EncodeToString(blob)
+	files = append(files, map[string]any{"path": "assets/blob.bin", "content": blobB64, "encoding": "base64"})
 
 	rec := e.do(http.MethodPost, "/api/v1/skills", skillCreateBody(slug, map[string]any{"files": files}), "ops")
 	created := requireStatus(t, rec, http.StatusCreated)
@@ -1270,6 +1275,7 @@ func TestSkills_BinaryAttachmentsAndNoArbitraryLimits(t *testing.T) {
 	version := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1", "", "viewer"), http.StatusOK)
 	foundLogo := false
 	foundLarge := false
+	foundBlob := false
 	for _, raw := range version["files"].([]any) {
 		f := raw.(map[string]any)
 		switch f["path"] {
@@ -1280,13 +1286,18 @@ func TestSkills_BinaryAttachmentsAndNoArbitraryLimits(t *testing.T) {
 			}
 		case "scripts/large.sh":
 			foundLarge = true
-			if f["encoding"] != "utf-8" || len(f["content"].(string)) != 300*1024 {
+			if f["encoding"] != "utf-8" || len(f["content"].(string)) != largeSize {
 				t.Fatalf("超过 200 KiB 的文本附件应被接受: path=%v encoding=%v", f["path"], f["encoding"])
+			}
+		case "assets/blob.bin":
+			foundBlob = true
+			if f["encoding"] != "base64" || f["content"] != blobB64 || f["size_bytes"] != float64(len(blob)) {
+				t.Fatalf("大二进制附件元数据/内容不对: encoding=%v size=%v", f["encoding"], f["size_bytes"])
 			}
 		}
 	}
-	if !foundLogo || !foundLarge {
-		t.Fatalf("缺少 logo/large 文件: foundLogo=%v foundLarge=%v", foundLogo, foundLarge)
+	if !foundLogo || !foundLarge || !foundBlob {
+		t.Fatalf("缺少 logo/large/blob 文件: foundLogo=%v foundLarge=%v foundBlob=%v", foundLogo, foundLarge, foundBlob)
 	}
 	fileResp := requireStatus(t, e.do(http.MethodGet, "/api/v1/skills/"+id+"/versions/1/files?path=assets/logo.png", "", "viewer"), http.StatusOK)
 	if fileResp["encoding"] != "base64" || fileResp["content"] != pngB64 {
@@ -1301,7 +1312,7 @@ func TestSkills_BinaryAttachmentsAndNoArbitraryLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ZIP 无法解析: %v", err)
 	}
-	var gotLogo []byte
+	var gotLogo, gotBlob []byte
 	for _, f := range zr.File {
 		if f.Name == "assets/logo.png" {
 			rc, err := f.Open()
@@ -1310,10 +1321,20 @@ func TestSkills_BinaryAttachmentsAndNoArbitraryLimits(t *testing.T) {
 			}
 			gotLogo, _ = io.ReadAll(rc)
 			_ = rc.Close()
+		} else if f.Name == "assets/blob.bin" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("打开 blob: %v", err)
+			}
+			gotBlob, _ = io.ReadAll(rc)
+			_ = rc.Close()
 		}
 	}
 	if !bytes.Equal(gotLogo, png) {
 		t.Fatalf("ZIP 内二进制字节应保持原始 PNG，得到 %x", gotLogo)
+	}
+	if !bytes.Equal(gotBlob, blob) {
+		t.Fatalf("ZIP 内大二进制字节应保持原始字节，长度 got=%d want=%d", len(gotBlob), len(blob))
 	}
 
 	requireStatus(t, e.do(http.MethodPost, "/api/v1/skills/"+id+"/publish", `{"version":1}`, "ops"), http.StatusOK)
