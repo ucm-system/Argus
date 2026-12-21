@@ -1,5 +1,11 @@
 # CHANGELOG — swe-bench
 
+## 0.5.2
+
+- 关闭 litellm 的 provider 解析调试横幅：`litellm.suppress_debug_info = True`，Runner 日志不再反复打印 `Provider List: https://docs.litellm.ai/docs/providers`（不影响异常/重试/正常请求）。
+- 明确并发评测口径：官方 SWE-bench `run_instances(..., max_workers)` 用线程池并行实例；Runner 将 `max_parallel`（默认 4）传给 service，service 为每个实例创建独立 K8s Job，受 `swe-bench-service` 的 `SWEBENCH_MAX_PARALLEL_LIMIT` 与全局 `SWEBENCH_MAX_CONCURRENT_PODS`（Chart 默认 8）约束。新增 service 并行调度回归测试（`max_parallel=2` 同时起 2 个 Job、完成一个补位第三个）。
+- 说明：Rollout（模型解题）阶段仍按 Runner 内实例串行执行；评测阶段默认并行 4。可调 `max_parallel` 与 Chart `sweBenchService.maxConcurrentPods`。
+
 ## 0.5.1
 
 - 修复内嵌性能代理对 `AG_SERVED_URL` 末尾 `/v1` 的重复拼接：upstream base 统一规范化，`/v1` 与根地址都兼容（#416）。
