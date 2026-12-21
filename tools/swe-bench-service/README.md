@@ -68,12 +68,12 @@ PYTHONPATH=tools/swe-bench-service python -m unittest discover -s tools/swe-benc
 kubectl apply -f deploy/namespace.yaml -f deploy/rbac.yaml -f deploy/configmap.yaml
 kubectl -n argus-swe create secret generic swe-bench-service-secret --from-literal=token="$(openssl rand -hex 24)"
 # 2) 准备 state PVC（示例见 deploy/pvc.example.yaml）；dataset 已内置镜像，无需 dataset PVC
-# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.18.0）
-docker build -t swe-bench-service:0.18.0 tools/swe-bench-service
+# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.18.1）
+docker build -t swe-bench-service:0.18.1 tools/swe-bench-service
 kubectl -n argus-swe apply -f deploy/deployment.yaml -f deploy/service.yaml
 ```
 
-`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.18.0`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
+`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.18.1`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
 
 ### 3.1 作为 Argus chart 可选内置组件
 

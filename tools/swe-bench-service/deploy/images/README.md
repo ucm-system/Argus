@@ -65,9 +65,9 @@ python:3.11-slim-bookworm
 
 | 组件 | Dockerfile / 构建上下文 | 建议 Harbor 目标（按你的项目调整） |
 |---|---|---|
-| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.18.0` |
+| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.18.1` |
 | `swe-bench-agent` Runner（解题+评测） | `runners/swe-bench-agent/build/Dockerfile`，上下文 `runners/swe-bench-agent` | `harbor.internal/ucm-system/argus-runner-swe-bench-agent:0.2.0` |
-| `swe-bench-perf-proxy` | `tools/swe-bench-perf-proxy/Dockerfile`，上下文 `tools/swe-bench-perf-proxy` | `harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.0` |
+| `swe-bench-perf-proxy` | `tools/swe-bench-perf-proxy/Dockerfile`，上下文 `tools/swe-bench-perf-proxy` | `harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.1` |
 
 同步/部署时要同步修改：
 

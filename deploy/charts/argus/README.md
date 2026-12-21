@@ -113,7 +113,7 @@ sweBenchService:
   dataset: {existingClaim: "", fileName: swe-bench-verified.parquet}
   state: {existingClaim: swe-bench-state}
   serviceTokenSecret: {name: swe-bench-service-secret, key: token}
-  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.18.0"}
+  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.18.1"}
   imagePrefix: "registry.dev.huawei.com/"
   worker:
     nodeSelector: {}
