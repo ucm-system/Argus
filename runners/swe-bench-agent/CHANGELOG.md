@@ -1,5 +1,12 @@
 # CHANGELOG — swe-bench-agent
 
+## 0.3.0
+
+- **移除 rollout 对 Docker 的依赖**：`environment_class` 默认改为 `k8s`，不再支持 `docker`；Runner 通过 `swe-bench-service` 的 `/v1/rollout-sessions` API 创建每实例 K8s Pod，并通过服务 `pods/exec` 接口执行每条 mini-swe-agent bash 命令（`service_env.py`）。
+- Runner 仍不持有 K8s 凭据；服务新增 rollout-session 创建/状态/exec/删除接口及 RBAC `pods/exec`。
+- `environment_class=k8s` 时即使 `evaluate=false` 也必须配置 `AG_SWE_BENCH_SERVICE_URL` / `SWE_BENCH_SERVICE_TOKEN`；`local` 仍仅用于本地 mock/冒烟。
+- `runner.yaml.version` / 镜像 tag：`0.3.0`。
+
 ## 0.2.0
 
 - 合并原 `swe-bench-eval` 到本 Runner：默认 `evaluate=true`，在解题产出 `predictions.jsonl` 后自动调用 `swe-bench-service`（K8s 实例 Job）完成官方测试/判分，不再需要第二个 Runner 或跨 Runner 传递文件。
@@ -12,4 +19,3 @@
 ## 0.1.0
 
 - 首个 rollout Runner：mini-swe-agent 2.4.6 解题，经 swe-bench-perf-proxy 记录性能，产出 `predictions.jsonl`、`result.json`、`result.html`。
-

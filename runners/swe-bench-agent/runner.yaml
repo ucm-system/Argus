@@ -1,10 +1,10 @@
 name: swe-bench-agent
-version: 0.2.0
+version: 0.3.0
 display_name: SWE-bench Agent 解题、评测与 LLM 性能
 description: |
   一个 Runner 完成 SWE-bench 解题与质量评测：先用 mini-swe-agent 在实例上解题，模型请求经可选的 swe-bench-perf-proxy 记录 TTFT/TPOT/ITL/E2E 与 token 用量并产出 predictions.jsonl；随后同一 Runner 把 predictions.jsonl 交给 swe-bench-service，在 Kubernetes 中运行官方测试并判分，把 resolved_rate/completed_rate/infra_failure_rate 等质量指标与 llm_* 性能指标写入同一份 result.json。无需第二个 Runner 或跨 Runner 传递文件。
 
-  输入单行 JSONL：`dataset_path` 默认使用镜像内置 Verified parquet（也可指定 JSONL/parquet/目录）；可选 `split`、`instance_ids`、`limit`、`environment_class`（docker|local，local 仅供本地 mock/冒烟）、`working_dir`、`step_limit`、`request_timeout_seconds`、`max_tokens`、`temperature`、`include_usage`、`image_prefix`（默认 `registry.dev.huawei.com/`）。质量评测默认 `evaluate=true`，可选 `dataset`/`dataset_revision`/`max_parallel`/`eval_timeout_seconds`/`poll_interval_seconds`/`eval_request_timeout_seconds`/`download_logs`；`evaluate=false` 只解题不评测。模型入口/模型名由 `AG_SERVED_URL`/`AG_SERVED_MODEL_NAME` 提供，`AG_MODEL_PATH` 为可用 tokenizer；评测需 env `AG_SWE_BENCH_SERVICE_URL` 与 Task secret `SWE_BENCH_SERVICE_TOKEN`，模型鉴权可选 `ENDPOINT_API_KEY`，性能代理可选 `SWE_BENCH_PERF_PROXY_TOKEN`。
+  输入单行 JSONL：`dataset_path` 默认使用镜像内置 Verified parquet（也可指定 JSONL/parquet/目录）；可选 `split`、`instance_ids`、`limit`、`environment_class`（默认 k8s=通过 swe-bench-service 在每实例 K8s Pod 内执行，local 仅供本地 mock/冒烟）、`working_dir`、`step_limit`、`request_timeout_seconds`、`max_tokens`、`temperature`、`include_usage`、`image_prefix`（默认 `registry.dev.huawei.com/`）。质量评测默认 `evaluate=true`，可选 `dataset`/`dataset_revision`/`max_parallel`/`eval_timeout_seconds`/`poll_interval_seconds`/`eval_request_timeout_seconds`/`download_logs`；`evaluate=false` 只解题不评测。模型入口/模型名由 `AG_SERVED_URL`/`AG_SERVED_MODEL_NAME` 提供，`AG_MODEL_PATH` 为可用 tokenizer；k8s rollout/评测需 env `AG_SWE_BENCH_SERVICE_URL` 与 Task secret `SWE_BENCH_SERVICE_TOKEN`，模型鉴权可选 `ENDPOINT_API_KEY`，性能代理可选 `SWE_BENCH_PERF_PROXY_TOKEN`。
 
   产物：`result.json`（metrics 同时含 llm_ttft/llm_tpot/llm_e2e 等性能指标与 resolved_rate/completed_rate/infra_failure_rate/empty_patch_rate/instance_duration 等质量指标）、`result.html`（自包含报告：KPI、性能与评测指标、实例/逐请求明细、运行信息）、`predictions.jsonl`、`raw/agent/`、`raw/llm-summary.json`、`raw/llm-requests.jsonl`、`raw/results.json`、`raw/instances.jsonl`、`raw/logs/`、`logs/runner.log`。性能代理不可达时仍完成解题/评测，但 notes 标注无 llm_* 指标。
 
@@ -13,7 +13,7 @@ on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
 input_cardinality: single
-image: ghcr.io/ucm-system/argus-runner-swe-bench-agent:0.2.0
+image: ghcr.io/ucm-system/argus-runner-swe-bench-agent:0.3.0
 
 resources:
   cpu: "2"
@@ -38,7 +38,7 @@ parameters:
     type: string
     required: false
     default: "registry.dev.huawei.com/"
-    description: "docker 环境实例镜像仓库前缀（默认 registry.dev.huawei.com/）；设空字符串则不重写实例镜像。"
+    description: "传给 swe-bench-service rollout-session 的实例镜像仓库前缀（默认 registry.dev.huawei.com/）；设空字符串则使用服务默认。"
     example: "registry.dev.huawei.com/"
   - name: split
     type: string
@@ -60,9 +60,9 @@ parameters:
   - name: environment_class
     type: string
     required: false
-    default: docker
-    description: "mini-swe-agent 环境：docker 或 local。local 仅用于本地 mock/冒烟，会在 Runner 本机执行模型生成的 shell 命令，不要在不可信模型下使用。"
-    example: docker
+    default: k8s
+    description: "mini-swe-agent 执行环境：k8s（默认；由 swe-bench-service 创建每实例 Pod 并经服务 exec）或 local（仅本地 mock/冒烟，不使用 Docker）。"
+    example: k8s
   - name: working_dir
     type: string
     required: false
@@ -164,10 +164,10 @@ env:
   AG_SWE_BENCH_SERVICE_URL:
     required: false
     secret: false
-    description: "evaluate=true 时必填：swe-bench-service 基地址，如 http://swe-bench-service.argus-swe.svc:8080。"
+    description: "environment_class=k8s（rollout）或 evaluate=true 时必填：swe-bench-service 基地址，如 http://swe-bench-service.argus-swe.svc:8080。"
   SWE_BENCH_SERVICE_TOKEN:
     required: false
     secret: true
-    description: "evaluate=true 时必填：调用 swe-bench-service 的 Bearer token（Task secret 注入）。"
+    description: "environment_class=k8s 或 evaluate=true 时必填：调用 swe-bench-service 的 Bearer token（Task secret 注入）。"
 
-placeholder: '{"limit":1,"environment_class":"docker","step_limit":50,"image_prefix":"registry.dev.huawei.com/"}'
+placeholder: '{"limit":1,"environment_class":"k8s","step_limit":50,"image_prefix":"registry.dev.huawei.com/"}'

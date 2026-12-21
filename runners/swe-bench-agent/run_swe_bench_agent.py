@@ -172,9 +172,9 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(instance_ids, list) or any(not isinstance(x, str) or not x for x in instance_ids):
             raise ParamError("instance_ids 必须是非空字符串数组")
         instance_ids = list(dict.fromkeys(instance_ids))
-    environment_class = raw.get("environment_class", "docker")
-    if environment_class not in {"docker", "local"}:
-        raise ParamError("environment_class 只能是 docker 或 local")
+    environment_class = raw.get("environment_class", "k8s")
+    if environment_class not in {"k8s", "local"}:
+        raise ParamError("environment_class 只能是 k8s 或 local（k8s=通过 swe-bench-service 在实例 Pod 内执行，local 仅供本地 mock/冒烟）")
     working_dir = raw.get("working_dir", "")
     if not isinstance(working_dir, str):
         raise ParamError("working_dir 必须是字符串")
@@ -491,7 +491,7 @@ def run_instances(
         from minisweagent.agents.default import DefaultAgent
         from minisweagent.config import get_config_from_spec
         from minisweagent.models import get_model
-        from minisweagent.run.benchmarks.swebench import get_sb_environment, get_swebench_docker_image_name
+        from minisweagent.run.benchmarks.swebench import get_sb_environment
         import minisweagent
     except ImportError as exc:
         raise ExecutorUnavailable(f"mini-swe-agent 运行时不可用：{exc}") from exc
@@ -563,16 +563,35 @@ def run_instances(
         agent_cfg = dict(config.get("agent") or {})
         agent_cfg["step_limit"] = params["step_limit"]
         agent_cfg["cost_limit"] = 0.0
+        env = None
         try:
             model = get_model(config=model_cfg)
-            env_instance = instance
-            if params["environment_class"] == "docker" and params.get("image_prefix"):
-                base_image = instance.get("image") or instance.get("image_name") or get_swebench_docker_image_name(instance)
-                base_image = str(base_image).removeprefix("docker.io/").lstrip("/")
-                env_instance = {**instance, "image_name": params["image_prefix"] + base_image}
-            env = get_sb_environment(config, env_instance)
+            if params["environment_class"] == "k8s":
+                from service_env import K8sServiceEnvironment, make_rollout_id
+
+                rollout_id = make_rollout_id(context, iid)
+                env = K8sServiceEnvironment(
+                    service_url=env_cfg["swe_service_url"],
+                    token=env_cfg["swe_service_token"],
+                    rollout_id=rollout_id,
+                    instance_id=iid,
+                    image_prefix=params["image_prefix"],
+                    timeout=params["request_timeout_seconds"],
+                    request_timeout=params["eval_request_timeout_seconds"],
+                )
+            else:
+                env = get_sb_environment(config, instance)
             agent = DefaultAgent(model, env, **agent_cfg)
-            info = agent.run(instance["problem_statement"])
+            try:
+                info = agent.run(instance["problem_statement"])
+            finally:
+                close = getattr(env, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"清理 rollout 环境失败（不改变实例结果）：{iid}: {exc}", log_dir)
+                    env = None
             if not isinstance(info, dict):
                 info = {}
             exit_status = info.get("exit_status")
@@ -745,7 +764,7 @@ def main(argv: list[str] | None = None) -> int:
         raw_params = load_params(params_path)
         params = validate_params(raw_params)
         env_cfg = load_env_config()
-        if params["evaluate"]:
+        if params["environment_class"] == "k8s" or params["evaluate"]:
             try:
                 evaluation.validate_environment(env_cfg)
             except evaluation.EvalParamError as exc:

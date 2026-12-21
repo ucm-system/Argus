@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +19,7 @@ class State:
         self.args = args
         self.lock = threading.Lock()
         self.evaluations: dict[str, dict] = {}
+        self.rollouts: dict[str, dict] = {}
         self.counters = {
             "posts": 0,
             "gets": 0,
@@ -22,6 +27,9 @@ class State:
             "logs": 0,
             "auth_fail": 0,
             "canceled": 0,
+            "rollout_posts": 0,
+            "rollout_execs": 0,
+            "rollout_deletes": 0,
         }
 
     def check_auth(self, handler: BaseHTTPRequestHandler) -> bool:
@@ -169,6 +177,15 @@ def make_handler(state: State):
                 self._send(200, {"status": "ok"})
                 return
             parts = path.strip("/").split("/")
+            if len(parts) == 3 and parts[:2] == ["v1", "rollout-sessions"]:
+                with state.lock:
+                    ro = state.rollouts.get(unquote(parts[2]))
+                if ro is None:
+                    self._send(404, {"error": {"code": "ROLLOUT_NOT_FOUND", "message": "missing"}})
+                else:
+                    self._send(200, {"rollout_id": ro["rollout_id"], "instance_id": ro["instance_id"],
+                                     "pod_name": ro["pod_name"], "phase": "running", "reason": "", "message": ""})
+                return
             if len(parts) == 3 and parts[:2] == ["v1", "evaluations"]:
                 evaluation_id = unquote(parts[2])
                 if evaluation_id not in state.evaluations:
@@ -216,6 +233,59 @@ def make_handler(state: State):
 
         def do_POST(self):  # noqa: N802
             parsed = urlparse(self.path)
+            parts = parsed.path.strip("/").split("/")
+            if parsed.path == "/v1/rollout-sessions":
+                if not state.check_auth(self):
+                    self._send(401, {"error": {"code": "UNAUTHORIZED", "message": "bad token"}})
+                    return
+                try:
+                    payload = self._json_body()
+                except Exception as exc:  # noqa: BLE001
+                    self._send(400, {"error": {"code": "INVALID_REQUEST", "message": str(exc)}})
+                    return
+                rollout_id, instance_id = payload.get("rollout_id"), payload.get("instance_id")
+                if not isinstance(rollout_id, str) or not rollout_id or not isinstance(instance_id, str) or not instance_id:
+                    self._send(400, {"error": {"code": "INVALID_ROLLOUT", "message": "missing rollout_id/instance_id"}})
+                    return
+                with state.lock:
+                    state.counters["rollout_posts"] += 1
+                    ro = state.rollouts.get(rollout_id)
+                    if ro is None:
+                        ro = {
+                            "rollout_id": rollout_id,
+                            "instance_id": instance_id,
+                            "pod_name": "stub-rollout-" + rollout_id[:16],
+                            "dir": tempfile.mkdtemp(prefix="swe-stub-rollout-"),
+                        }
+                        state.rollouts[rollout_id] = ro
+                self._send(202, {"rollout_id": rollout_id, "instance_id": instance_id,
+                                 "pod_name": ro["pod_name"], "phase": "running", "reason": "", "message": ""})
+                return
+            if len(parts) == 4 and parts[:2] == ["v1", "rollout-sessions"] and parts[3] == "exec":
+                if not state.check_auth(self):
+                    self._send(401, {"error": {"code": "UNAUTHORIZED", "message": "bad token"}})
+                    return
+                rollout_id = unquote(parts[2])
+                with state.lock:
+                    ro = state.rollouts.get(rollout_id)
+                    state.counters["rollout_execs"] += 1
+                if ro is None:
+                    self._send(404, {"error": {"code": "ROLLOUT_NOT_FOUND", "message": "missing"}})
+                    return
+                try:
+                    payload = self._json_body()
+                    command = payload.get("command", "")
+                    timeout = int(payload.get("timeout_seconds", 30))
+                    proc = subprocess.run(command, shell=True, cwd=ro["dir"], capture_output=True, text=True,
+                                          encoding="utf-8", errors="replace", timeout=max(1, min(timeout, 60)))
+                    out, err, rc = proc.stdout, proc.stderr, proc.returncode
+                except subprocess.TimeoutExpired as exc:
+                    out, err, rc = "", f"timeout: {exc}", 124
+                except Exception as exc:  # noqa: BLE001
+                    out, err, rc = "", f"exec error: {exc}", -1
+                self._send(200, {"rollout_id": rollout_id, "output": out + ("\n" + err if err else ""),
+                                 "stdout": out, "stderr": err, "returncode": rc, "exception_info": ""})
+                return
             if parsed.path != "/v1/evaluations":
                 self._send(404, {"error": {"code": "NOT_FOUND", "message": parsed.path}})
                 return
@@ -252,6 +322,18 @@ def make_handler(state: State):
         def do_DELETE(self):  # noqa: N802
             parsed = urlparse(self.path)
             parts = parsed.path.strip("/").split("/")
+            if len(parts) == 3 and parts[:2] == ["v1", "rollout-sessions"]:
+                if not state.check_auth(self):
+                    self._send(401, {"error": {"code": "UNAUTHORIZED", "message": "bad token"}})
+                    return
+                rollout_id = unquote(parts[2])
+                with state.lock:
+                    ro = state.rollouts.pop(rollout_id, None)
+                    state.counters["rollout_deletes"] += 1
+                if ro is not None:
+                    shutil.rmtree(ro["dir"], ignore_errors=True)
+                self._send(200, {"rollout_id": rollout_id, "deleted": True})
+                return
             if not (len(parts) == 3 and parts[:2] == ["v1", "evaluations"]):
                 self._send(404, {"error": {"code": "NOT_FOUND", "message": parsed.path}})
                 return

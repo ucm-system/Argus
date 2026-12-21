@@ -1,13 +1,16 @@
-"""Kubernetes Job backend used by swe-bench-service.
+"""Kubernetes backend used by swe-bench-service.
 
-The service is the only component holding K8s API credentials. Each SWE-bench
-instance becomes one Job (and therefore one Pod) in a dedicated namespace.
-No ``pods/exec`` is used: entry.sh, eval.sh and patch.diff are mounted from a
-per-instance ConfigMap.
+The service is the only component holding K8s API credentials. Evaluation
+instances run as one Job/Pod each with entry.sh/eval.sh/patch.diff mounted from
+a per-instance ConfigMap. Rollout instances run as long-lived Pods in the same
+dedicated worker namespace; the Runner asks the service to execute each agent
+bash command in that Pod via the Kubernetes exec stream (no Docker in Runner).
 """
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -32,6 +35,24 @@ class JobStatus:
     reason: str = ""
     message: str = ""
     pod_name: str = ""
+
+
+@dataclass
+class RolloutPodSpec:
+    rollout_id: str
+    rollout_hash: str
+    instance_id: str
+    instance_hash: str
+    image: str
+    pod_name: str
+    timeout_seconds: int
+
+
+@dataclass
+class RolloutPodStatus:
+    state: str  # pending | running | failed | succeeded
+    reason: str = ""
+    message: str = ""
 
 
 @dataclass
@@ -168,6 +189,57 @@ def render_job_body(spec: InstanceJobSpec, settings: Settings) -> dict[str, Any]
                 "spec": pod_spec,
             },
         },
+    }
+
+
+def render_rollout_pod_body(spec: RolloutPodSpec, settings: Settings) -> dict[str, Any]:
+    """Render a long-lived per-instance rollout Pod (no SA token, no Docker)."""
+    labels = {
+        MANAGED_BY_LABEL: MANAGED_BY_VALUE,
+        "swebench.io/role": "rollout",
+        "swebench.io/rollout": spec.rollout_hash,
+        "swebench.io/instance-hash": spec.instance_hash,
+    }
+    requests, limits = settings.worker_resources()
+    container: dict[str, Any] = {
+        "name": "instance",
+        "image": spec.image,
+        "imagePullPolicy": settings.image_pull_policy,
+        # Keep the instance container alive; the Runner drives bash commands
+        # through the service's K8s exec endpoint.
+        "command": ["/bin/bash", "-lc", "sleep infinity"],
+        "workingDir": "/testbed",
+        "resources": {"requests": requests, "limits": limits},
+    }
+    pod_spec: dict[str, Any] = {
+        "restartPolicy": "Never",
+        "automountServiceAccountToken": False,
+        "enableServiceLinks": False,
+        "terminationGracePeriodSeconds": 10,
+        "containers": [container],
+        "securityContext": {"seccompProfile": {"type": settings.worker_seccomp_profile}},
+    }
+    if settings.image_pull_secrets:
+        pod_spec["imagePullSecrets"] = [{"name": n} for n in settings.image_pull_secrets]
+    if settings.worker_node_selector:
+        pod_spec["nodeSelector"] = dict(settings.worker_node_selector)
+    if settings.worker_runtime_class:
+        pod_spec["runtimeClassName"] = settings.worker_runtime_class
+    if settings.worker_tolerations_json:
+        pod_spec["tolerations"] = settings.tolerations()
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": spec.pod_name,
+            "namespace": settings.namespace,
+            "labels": labels,
+            "annotations": {
+                "swebench.io/rollout-id": spec.rollout_id,
+                "swebench.io/instance-id": spec.instance_id,
+            },
+        },
+        "spec": pod_spec,
     }
 
 
@@ -358,3 +430,127 @@ class KubernetesJobBackend:
         except Exception as exc:  # noqa: BLE001
             raise ExecutorError(f"列出托管 Job 失败：{exc}") from exc
         return [j.metadata.name for j in jobs if j.metadata and j.metadata.name]
+
+    # ----------------------------------------------------------- rollout Pods
+    def create_rollout_pod(self, spec: RolloutPodSpec) -> None:
+        core, _ = self._apis()
+        body = render_rollout_pod_body(spec, self.settings)
+        try:
+            core.create_namespaced_pod(self.settings.namespace, body)
+        except self._api_exception as exc:
+            if self._is_conflict(exc):
+                return  # deterministic pod name: idempotent create
+            raise ExecutorError(f"创建 rollout Pod 失败：{exc}") from exc
+
+    def get_rollout_pod_status(self, pod_name: str) -> RolloutPodStatus:
+        core, _ = self._apis()
+        try:
+            pod = core.read_namespaced_pod(pod_name, self.settings.namespace)
+        except self._api_exception as exc:
+            if self._is_not_found(exc):
+                raise JobNotFound(pod_name) from exc
+            raise ExecutorError(f"读取 rollout Pod 失败：{exc}") from exc
+        status = pod.status
+        if status is None:
+            return RolloutPodStatus("pending")
+        phase = status.phase or "Pending"
+        if phase == "Running":
+            return RolloutPodStatus("running")
+        if phase == "Succeeded":
+            return RolloutPodStatus("succeeded")
+        if phase == "Failed":
+            reason = status.reason or "PodFailed"
+            return RolloutPodStatus("failed", reason, status.message or "")
+        for cs in status.container_statuses or []:
+            state = cs.state
+            if state and state.waiting and state.waiting.reason:
+                waiting = state.waiting.reason
+                if waiting in {"ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull"}:
+                    return RolloutPodStatus("failed", "ImagePullFailed", state.waiting.message or "")
+                return RolloutPodStatus("pending", waiting, state.waiting.message or "")
+        return RolloutPodStatus("pending")
+
+    def exec_rollout_command(self, pod_name: str, command: str, cwd: str, timeout_seconds: int) -> dict[str, Any]:
+        core, _ = self._apis()
+        try:
+            from kubernetes.stream import stream
+        except Exception as exc:  # noqa: BLE001
+            raise ExecutorError(f"kubernetes exec stream 不可用：{exc}") from exc
+        script = (
+            f"cd {shlex.quote(cwd)} || exit 97\n"
+            f"{command}\n"
+            "__swe_rc=$?\n"
+            "printf '\\n__SWE_EXIT_CODE__:%s\\n' \"$__swe_rc\"\n"
+            "exit \"$__swe_rc\"\n"
+        )
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+        deadline = time.monotonic() + max(1, int(timeout_seconds))
+        resp = None
+        try:
+            resp = stream(
+                core.connect_get_namespaced_pod_exec,
+                pod_name,
+                self.settings.namespace,
+                command=["/bin/bash", "-lc", script],
+                stderr=True,
+                stdin=False,
+                stdout=True,
+                tty=False,
+                _preload_content=False,
+            )
+            timed_out = False
+            while resp.is_open():
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                resp.update(timeout=0.25)
+                if resp.peek_stdout():
+                    stdout_parts.append(resp.read_stdout())
+                if resp.peek_stderr():
+                    stderr_parts.append(resp.read_stderr())
+            if not timed_out:
+                if resp.peek_stdout():
+                    stdout_parts.append(resp.read_stdout())
+                if resp.peek_stderr():
+                    stderr_parts.append(resp.read_stderr())
+        except self._api_exception as exc:
+            raise ExecutorError(f"rollout Pod exec 失败：{exc}") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise ExecutorError(f"rollout Pod exec 失败：{exc}") from exc
+        finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        stdout = "".join(stdout_parts)
+        stderr = "".join(stderr_parts)
+        if timed_out:
+            return {
+                "output": stdout + ("\n" + stderr if stderr else ""),
+                "stdout": stdout,
+                "stderr": stderr,
+                "returncode": 124,
+                "exception_info": f"命令超时（>{timeout_seconds}s）",
+            }
+        marker = re.search(r"\n?__SWE_EXIT_CODE__:(-?\d+)\s*$", stdout)
+        returncode = int(marker.group(1)) if marker else -1
+        if marker:
+            stdout = stdout[: marker.start()]
+        output = stdout + ("\n" + stderr if stderr else "")
+        return {
+            "output": output,
+            "stdout": stdout,
+            "stderr": stderr,
+            "returncode": returncode,
+            "exception_info": "" if marker else "未取得命令退出码",
+        }
+
+    def delete_rollout_pod(self, pod_name: str) -> None:
+        core, _ = self._apis()
+        try:
+            core.delete_namespaced_pod(pod_name, self.settings.namespace, grace_period_seconds=0)
+        except self._api_exception as exc:
+            if not self._is_not_found(exc):
+                raise ExecutorError(f"删除 rollout Pod 失败：{exc}") from exc

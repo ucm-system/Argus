@@ -29,7 +29,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: service
-          image: ghcr.io/ucm-system/argus-swe-bench-service:0.18.1
+          image: ghcr.io/ucm-system/argus-swe-bench-service:0.18.2
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
