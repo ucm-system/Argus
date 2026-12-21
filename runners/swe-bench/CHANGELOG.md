@@ -1,5 +1,12 @@
 # CHANGELOG — swe-bench
 
+## 0.5.1
+
+- 修复内嵌性能代理对 `AG_SERVED_URL` 末尾 `/v1` 的重复拼接：upstream base 统一规范化，`/v1` 与根地址都兼容（#416）。
+- 修复流式请求已收到 `finish_reason`/`[DONE]` 后客户端正常关闭被记为 `client_disconnected` 的问题；`llm_errors`/`llm_error_rate` 只统计真实失败（#418）。
+- `AG_SWE_BENCH_SERVICE_URL`、`SWE_BENCH_SERVICE_TOKEN` 在 runner.yaml 声明为必填：缺失/未登记默认凭据在提交时返回 `ENV_MISSING`/`SECRET_REQUIRED`，并给出默认 Chart URL 与凭据登记方式提示（#415）。
+- 评测轮询遇到 `swe-bench-service` 临时不可用时继续重试而不是立即失败（默认最多 60~600s，随 eval_timeout_seconds 调整）；服务恢复后记录恢复日志（#419）。
+
 ## 0.5.0
 
 - 性能代理改为 **Runner 内嵌**（`embedded_proxy.py` + `perf_proxy` 包，仅监听 `127.0.0.1`）；`AG_SERVED_URL` 直接指向真实模型网关，不再单独部署 `swe-bench-perf-proxy`，移除 `SWE_BENCH_PERF_PROXY_TOKEN`/`SWE_BENCH_PERF_SUMMARY_URL`。

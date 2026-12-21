@@ -1104,6 +1104,56 @@ func TestAssembleRequiredSecretOfInjectedRows(t *testing.T) {
 	}
 }
 
+// #415: swe-bench's service URL/token must be rejected at submit time (not
+// after deploy/precheck succeed), and a registered default token works when
+// the URL is supplied in task env.
+func TestAssembleSweBenchRequiredEnvAtSubmit(t *testing.T) {
+	c := catalogWithBuiltin()
+	spec := testSpec("swe-bench", "0.5.0", "test")
+	spec.Env = map[string]domain.EnvVar{
+		"AG_SWE_BENCH_SERVICE_URL": {Required: true},
+		"SWE_BENCH_SERVICE_TOKEN":  {Required: true, Secret: true},
+	}
+	c.specs["swe-bench@0.5.0"] = spec
+	a := testAssembler(c)
+	a.RunnerNamespace = "argus"
+	m := baseManifest()
+	m.Task.Precheck = json.RawMessage(`"off"`)
+	m.Task.Runners = []RunnerInput{{
+		Name: "swe-bench", Runner: "swe-bench", Version: "0.5.0",
+		Execution: ExecutionSpec{Profile: "k8s-npu"}, Input: `{"limit":1,"step_limit":50}`,
+	}}
+	_, err := a.Assemble(context.Background(), m, "t-swe-required", "dev", "", nil)
+	var ve *domain.ValidationError
+	if !errAs(err, &ve) {
+		t.Fatalf("缺少 service URL/token 应返回 ValidationError，得到 %v", err)
+	}
+	joined := ""
+	for _, is := range ve.Issues {
+		joined += is.Code + ":" + is.Message + "\n"
+	}
+	if !strings.Contains(joined, domain.IssueCodeEnvMissing) || !strings.Contains(joined, "AG_SWE_BENCH_SERVICE_URL") ||
+		!strings.Contains(joined, domain.IssueCodeSecretRequired) || !strings.Contains(joined, "SWE_BENCH_SERVICE_TOKEN") {
+		t.Fatalf("应同时报 ENV_MISSING(URL) 与 SECRET_REQUIRED(token)：%s", joined)
+	}
+	// With task env URL + a registered same-name secret ref, submit validates
+	// and the platform auto-binds the token without asking the task author.
+	a.SecretRefLookup = refLookup(map[string]SecretRefLocation{
+		"SWE_BENCH_SERVICE_TOKEN": {Namespace: "argus", SecretName: "swe-bench-service-secret", Key: "token"},
+	})
+	m.Task.Env = map[string]string{"AG_SWE_BENCH_SERVICE_URL": "http://swe-bench-service.argus-swe.svc:8080"}
+	p, err := a.Assemble(context.Background(), m, "t-swe-required", "dev", "", nil)
+	if err != nil {
+		t.Fatalf("补齐 URL 与登记 token 后应通过提交校验：%v", err)
+	}
+	if len(p.DefaultSecrets) != 1 || p.DefaultSecrets[0] != "SWE_BENCH_SERVICE_TOKEN" {
+		t.Fatalf("DefaultSecrets = %v，应为 [SWE_BENCH_SERVICE_TOKEN]", p.DefaultSecrets)
+	}
+	if ref := secretEnvOf(t, p)["SWE_BENCH_SERVICE_TOKEN"]; ref["secret_ref"] != "swe-bench-service-secret/token" || ref["source"] != SecretSourcePlatform {
+		t.Fatalf("默认绑定应为 swe-bench-service-secret/token (platform)，得到 %v", ref)
+	}
+}
+
 // issue #246：runner 级 env 的校验与冻结。合法键落 runner_runs.env；
 // AG_ 前缀（平台保留）与非法键名在提交期拒绝。
 func TestAssembleRunnerEnv(t *testing.T) {

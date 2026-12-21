@@ -58,20 +58,22 @@ Argus Runner Job (swe-bench, 1 个 Runner)
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `AG_SERVED_URL` | 是 | **真实模型入口**（OpenAI 兼容，如 `https://model-gateway/v1`）；Runner 内置性能代理把请求转发到这里。不再需要单独的 perf-proxy 部署/地址 |
+| `AG_SERVED_URL` | 是 | **真实模型入口**（OpenAI 兼容，如 `https://model-gateway/v1` 或 `https://model-gateway`）；Runner 内置性能代理会去掉上游基址末尾的 `/v1` 再做转发，两种写法都兼容。不再需要单独的 perf-proxy 部署/地址 |
 | `AG_SERVED_MODEL_NAME` | 是 | 模型名，例如 `deepseek-v4-flash` |
 | `AG_MODEL_PATH` | 是 | 本地 tokenizer 或模型目录；Runner 内置代理在 `include_usage=false`/usage 缺失时用它做 token 计数（需要有 `tokenizer.json` 或指向该文件） |
 | `ENDPOINT_API_KEY` | 否 secret | 上游模型网关 Authorization；litellm 发给内置代理，代理原样转发到上游，不写日志/轨迹 |
-| `AG_SWE_BENCH_SERVICE_URL` | **是** | swe-bench-service 基地址，例如 `http://swe-bench-service.argus-swe.svc:8080`（rollout Pod 与评测都需要） |
-| `SWE_BENCH_SERVICE_TOKEN` | **是 secret** | 调用 swe-bench-service 的 Bearer token（rollout Pod、exec、评测） |
+| `AG_SWE_BENCH_SERVICE_URL` | **是** | swe-bench-service 基地址，例如默认 Chart 服务 `http://swe-bench-service.argus-swe.svc:8080`（rollout Pod 与评测都需要）；rollout/评测启动前在提交阶段校验必填 |
+| `SWE_BENCH_SERVICE_TOKEN` | **是 secret** | 调用 swe-bench-service 的 Bearer token（rollout Pod、exec、评测）。在 `task.secrets` 显式提供 `<Secret名>/<key>`，或管理员在 Runner namespace 登记 `POST /api/v1/admin/secrets`：`{"name":"SWE_BENCH_SERVICE_TOKEN","namespace":"<Runner namespace>","secret_name":"<Secret名>","key":"<key>"}`（平台不接收/不保存值）后由平台自动绑定；缺失时提交期返回 `SECRET_REQUIRED` |
 
 不再需要 `SWE_BENCH_PERF_PROXY_TOKEN` / `SWE_BENCH_PERF_SUMMARY_URL`（内置代理只监听回环、无独立鉴权；trace/汇总只在本 Runner 内读取）。模型请求带内部关联头 `X-Swe-Task-Id`/`X-Swe-Attempt-No`/`X-Swe-Runner-Seq`/`X-Swe-Instance-Id`/`X-Swe-Agent-Run-Id`，内置代理消费后不转发给上游。评测使用幂等 `evaluation_id = <task_id>:<attempt_no>:<runner_seq>`；rollout Pod 以 `rollout_id = <task_id>:<attempt_no>:<runner_seq>:<instance_id>` 创建。Runner 取消/失败/完成时会删除 rollout Pod 并取消未完成评测。
+
+若既没有在 Task 提供这两个值、也没有登记默认凭据，提交会直接返回校验错误（`ENV_MISSING` / `SECRET_REQUIRED`），不会再等 deploy/precheck 跑完后才在 Runner 内失败。
 
 ## 4. 产物与进度
 
 全部写入同一个 `AG_OUTPUT_DIR`：
 
-- `result.json`（Argus schema 2.0；`runner.name=swe-bench`，版本 `0.5.0`；`workload.perf_proxy=embedded`）
+- `result.json`（Argus schema 2.0；`runner.name=swe-bench`，版本 `0.5.1`；`workload.perf_proxy=embedded`）
   - `workload`：rollout 实例统计、`evaluation_id`、`total_instances`、`resolved_instances`、`completed_instances`、`infra_failure_instances`、`empty_patch_instances` 等
   - `metrics`：LLM 性能（`llm_ttft*`、`llm_tpot`、`llm_e2e`、`llm_decode`、`llm_output_tps`、`llm_inter_chunk_avg`、`llm_requests`、`llm_errors`、`llm_error_rate`、`llm_*_tokens`）与质量（`resolved_rate`、`completed_rate`、`infra_failure_rate`、`empty_patch_rate`、`instance_duration`、`queue_wait`）
 - `result.html`：自包含报告（无 JS/CDN/外部字体）：解题实例、SWE-bench 质量评测 KPI 与逐实例结果、LLM 性能分位表、逐请求明细、运行信息
@@ -126,10 +128,10 @@ Runner 镜像把共享的 `tools/swe-bench-perf-proxy/perf_proxy` 包打入 `/ru
 
 ```bash
 docker build -f runners/swe-bench/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-swe-bench:0.5.0 .
+  -t ghcr.io/ucm-system/argus-runner-swe-bench:0.5.1 .
 ```
 
-镜像内包含 `mini-swe-agent==2.4.6`、`fastapi`/`uvicorn`、`perf_proxy`、`embedded_proxy.py`、`streaming_model.py`、`evaluation.py`、`service_env.py`、`report.py` 与内置 `data/swe-bench-verified.parquet`。`runner.yaml.version`/镜像 tag 为 `0.5.0`。离线镜像清单见 [`tools/swe-bench-service/deploy/images/README.md`](../../tools/swe-bench-service/deploy/images/README.md)。
+镜像内包含 `mini-swe-agent==2.4.6`、`fastapi`/`uvicorn`、`perf_proxy`、`embedded_proxy.py`、`streaming_model.py`、`evaluation.py`、`service_env.py`、`report.py` 与内置 `data/swe-bench-verified.parquet`。`runner.yaml.version`/镜像 tag 为 `0.5.1`。离线镜像清单见 [`tools/swe-bench-service/deploy/images/README.md`](../../tools/swe-bench-service/deploy/images/README.md)。
 
 ## 8. 重要限制
 
@@ -137,4 +139,3 @@ docker build -f runners/swe-bench/build/Dockerfile \
 - 本次本地验证使用 stub 服务模拟 Pod exec 与评测，另在本地 kind 集群用真实 service + 真实模型跑过合成任务；未在真实内网 K8s/真实 SWE-bench Verified 500 题上验收；真实 500 个实例镜像（约 621 GiB 压缩体积）需单独同步到内网。
 - 500 个实例镜像不内置；默认 `image_prefix`/service 默认前缀为 `registry.dev.huawei.com/`。
 - rollout Pod 在 Runner 异常崩溃时可能遗留；正常完成/失败/取消会 DELETE 清理，服务目前无自动 GC。
-

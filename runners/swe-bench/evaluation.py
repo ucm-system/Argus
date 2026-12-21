@@ -486,6 +486,8 @@ def run_evaluation(
     try:
         last_phase = ""
         last_counts: Any = None
+        unavailable_since: float | None = None
+        outage_grace = max(60.0, min(600.0, float(cfg.get("eval_timeout_seconds") or 1800)))
         while True:
             if cancel_event.is_set():
                 log_fn("收到取消信号，通知服务取消并清理实例 Pod")
@@ -500,7 +502,25 @@ def run_evaluation(
                     "notes": "评测阶段收到取消信号；已请求服务清理实例 Pod。",
                     "metadata": base_metadata,
                 }
-            state = client.get_evaluation(evaluation_id)
+            try:
+                state = client.get_evaluation(evaluation_id)
+            except ServiceUnavailable as exc:
+                now_mono = time.monotonic()
+                if unavailable_since is None:
+                    unavailable_since = now_mono
+                elapsed = now_mono - unavailable_since
+                if elapsed >= outage_grace:
+                    raise
+                log_fn(
+                    f"swe-bench-service 暂不可用（已持续 {elapsed:.0f}s，最多等待 {outage_grace:.0f}s），"
+                    f"继续轮询评测：{exc}"
+                )
+                if cancel_event.wait(cfg["poll_interval_seconds"]):
+                    continue
+                continue
+            if unavailable_since is not None:
+                log_fn("swe-bench-service 已恢复，继续评测")
+                unavailable_since = None
             phase = state.get("phase")
             counts = state.get("counts")
             if phase != last_phase or counts != last_counts:

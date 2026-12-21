@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -442,6 +444,63 @@ class LogStreamTests(CoreTestBase):
         stale = list(self.core.stream_instance_logs("eval-live", "demo__repo-1", attempt=0, follow=True, poll_interval=0.01))
         self.assertEqual(stale[-1]["reason"], "attempt_changed")
         self.assertEqual(stale[-1]["current_attempt"], 1)
+
+
+class AsyncLogStreamTests(CoreTestBase):
+    def test_async_log_streams_do_not_block_event_loop(self) -> None:
+        # #419: slow K8s log reads from concurrent streams must run off the
+        # FastAPI event loop (dedicated executor), keeping /readyz responsive.
+        body = self.payload("eval-async", "demo__repo-1", "demo__repo-2")
+        async_ids = ["demo__repo-1", "demo__repo-2"]
+        self.core.submit(body)
+        self.core.tick()
+        orig_read = self.backend.read_logs
+
+        def slow_read(job_name: str) -> str:
+            time.sleep(0.06)
+            return orig_read(job_name)
+
+        self.backend.read_logs = slow_read  # type: ignore[method-assign]
+        for idx, iid in enumerate(async_ids, start=1):
+            job = self.store.get_instance("eval-async", iid)["job_name"]
+            self.backend.jobs[job]["logs"] = f"async-{idx}\n"
+
+        async def run() -> tuple[int, list[list[dict]]]:
+            stop = False
+            ticks = 0
+
+            async def heartbeat() -> None:
+                nonlocal ticks
+                while not stop:
+                    ticks += 1
+                    await asyncio.sleep(0.01)
+
+            ex = ThreadPoolExecutor(max_workers=2, thread_name_prefix="test-log-read")
+
+            async def consume(iid: str) -> list[dict]:
+                out: list[dict] = []
+                async for event in self.core.stream_instance_logs_async(
+                    "eval-async", iid, follow=False, poll_interval=0.01, executor=ex
+                ):
+                    out.append(event)
+                return out
+
+            hb = asyncio.create_task(heartbeat())
+            try:
+                results = await asyncio.gather(*(consume(iid) for iid in async_ids))
+            finally:
+                stop = True
+                await hb
+                ex.shutdown(wait=True)
+            return ticks, results
+
+        ticks, results = asyncio.run(run())
+        self.assertGreater(ticks, 3, "event loop should keep turning while log reads run in executor")
+        for idx, events in enumerate(results, start=1):
+            self.assertEqual(events[0]["type"], "meta")
+            log_text = "".join(e.get("text", "") for e in events if e["type"] == "log")
+            self.assertEqual(log_text, f"async-{idx}\n")
+            self.assertEqual(events[-1]["type"], "done")
 
 
 class BundleAndRenderTests(unittest.TestCase):
