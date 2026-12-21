@@ -112,7 +112,7 @@ sweBenchService:
   dataset: {existingClaim: "", fileName: swe-bench-verified.parquet}
   state: {existingClaim: swe-bench-state}
   serviceTokenSecret: {name: swe-bench-service-secret, key: token}
-  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.19.3"}
+  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.19.4"}
   imagePrefix: "registry.dev.huawei.com/"
   worker:
     nodeSelector: {}
@@ -128,7 +128,7 @@ sweBenchService:
   `POST /api/v1/admin/secrets`，body `{"name":"SWE_BENCH_SERVICE_TOKEN","namespace":"<Runner namespace>","secret_name":"<Secret名>","key":"<key>"}`（平台只保存引用，不接收/保存 Secret 值）。之后平台在提交 Task 时按同名凭据引用自动绑定 token，用户无需 `task.secrets`/env。
 - 若管理员漏登记 token 引用，提交阶段会报 `SECRET_REQUIRED`（属于管理员配置缺失，不应由普通用户补填）；Chart 不创建/复制 Runner 侧 Secret，也不接收 Secret 值。
 
-RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap；不给 `argusd` 的 Role 添加任何权限。Runner 无 K8s 凭据；其内嵌性能代理只监听 Runner 容器回环地址，不挂 ServiceAccount token，也不作为独立 Deployment/Service 暴露。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench` Runner（label `argus.io/runner=swe-bench`）访问服务及服务访问 DNS/K8s API；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
+RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap（ConfigMap verbs 含 `create/get/list/update/delete`；`list` 为真实 K8s 创建路径必需，见 #423）；不给 `argusd` 的 Role 添加任何权限。Runner 无 K8s 凭据；其内嵌性能代理只监听 Runner 容器回环地址，不挂 ServiceAccount token，也不作为独立 Deployment/Service 暴露。服务默认资源 requests `500m/512Mi`、limits `2 CPU/2Gi`（并发日志流与探针隔离，见 #419），可在 `sweBenchService.resources` 覆盖。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench` Runner（label `argus.io/runner=swe-bench`）访问服务及服务访问 DNS/K8s API；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
 
 ## 5. 升级 / 回滚
 

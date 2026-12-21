@@ -68,12 +68,12 @@ PYTHONPATH=tools/swe-bench-service python -m unittest discover -s tools/swe-benc
 kubectl apply -f deploy/namespace.yaml -f deploy/rbac.yaml -f deploy/configmap.yaml
 kubectl -n argus-swe create secret generic swe-bench-service-secret --from-literal=token="$(openssl rand -hex 24)"
 # 2) 准备 state PVC（示例见 deploy/pvc.example.yaml）；dataset 已内置镜像，无需 dataset PVC
-# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.19.3）
-docker build -t swe-bench-service:0.19.3 tools/swe-bench-service
+# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.19.4）
+docker build -t swe-bench-service:0.19.4 tools/swe-bench-service
 kubectl -n argus-swe apply -f deploy/deployment.yaml -f deploy/service.yaml
 ```
 
-`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.19.3`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
+`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.19.4`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
 
 ### 3.1 作为 Argus chart 可选内置组件
 
@@ -165,7 +165,7 @@ dataset 中的
 | `GET /v1/evaluations/{id}/instances` | 实例摘要：`outcome`、`failure_reason`、`attempts`、耗时、`has_log/has_report` |
 | `GET /v1/evaluations/{id}/report` | 终态成功后返回官方风格聚合报告；未完成 409 |
 | `GET /v1/evaluations/{id}/instances/{instance_id}/logs` | 实例日志文本；不存在 404 |
-| `GET /v1/evaluations/{id}/instances/{instance_id}/logs/stream?follow=true&attempt=N` | 实时日志 NDJSON 事件流：`meta`（attempt/state/pod）→ 增量 `log` → `heartbeat` → `done`（outcome/failure_reason/reason）。按 `(evaluation_id, instance_id, attempt)` 隔离，重试时旧 attempt 流以 `attempt_changed` 结束；需 Bearer。异步流使用独立 4 线程日志读取池与 `asyncio.sleep`，不占 FastAPI/AnyIO 请求线程池；`/readyz` 为异步路由，探针超时默认 5s，避免并发日志流下就绪超时（#419） |
+| `GET /v1/evaluations/{id}/instances/{instance_id}/logs/stream?follow=true&attempt=N` | 实时日志 NDJSON 事件流：`meta`（attempt/state/pod）→ 增量 `log` → `heartbeat` → `done`（outcome/failure_reason/reason）。按 `(evaluation_id, instance_id, attempt)` 隔离，重试时旧 attempt 流以 `attempt_changed` 结束；需 Bearer。异步流的状态查询、日志读取全部在独立 4 线程池中执行、等待用 `asyncio.sleep`；`/readyz` 走独立 2 线程探针池 + 3s 有界等待（SQLite busy_timeout 1s），`/healthz` 不依赖数据库。**SQLite WAL 只在 Store 初始化时设置一次**，不再每个连接执行 `PRAGMA journal_mode=WAL`（该 PRAGMA 会与 reconciler 写锁竞争并阻塞 event loop，导致真实 K8s 探针超时；#419）。Chart 探针超时 5s、failureThreshold 6 |
 | `DELETE /v1/evaluations/{id}` | 幂等取消，删除托管 Job/ConfigMap，保留报告/日志文件 |
 | `POST /v1/rollout-sessions` | 创建/幂等返回每实例 rollout Pod（`{rollout_id, instance_id, image_prefix?}`）；202，返回 pod_name/phase |
 | `GET /v1/rollout-sessions/{id}` | 查询 rollout Pod 状态（pending/running/failed/succeeded） |

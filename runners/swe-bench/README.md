@@ -73,7 +73,7 @@ Argus Runner Job (swe-bench, 1 个 Runner)
 
 全部写入同一个 `AG_OUTPUT_DIR`：
 
-- `result.json`（Argus schema 2.0；`runner.name=swe-bench`，版本 `0.5.3`；`workload.perf_proxy=embedded`）
+- `result.json`（Argus schema 2.0；`runner.name=swe-bench`，版本 `0.5.4`；`workload.perf_proxy=embedded`）
   - `workload`：rollout 实例统计、`evaluation_id`、`total_instances`、`resolved_instances`、`completed_instances`、`infra_failure_instances`、`empty_patch_instances` 等
   - `metrics`：LLM 性能（`llm_ttft*`、`llm_tpot`、`llm_e2e`、`llm_decode`、`llm_output_tps`、`llm_inter_chunk_avg`、`llm_requests`、`llm_errors`、`llm_error_rate`、`llm_*_tokens`）与质量（`resolved_rate`、`completed_rate`、`infra_failure_rate`、`empty_patch_rate`、`instance_duration`、`queue_wait`）
 - `result.html`：自包含报告（无 JS/CDN/外部字体）：解题实例、SWE-bench 质量评测 KPI 与逐实例结果、LLM 性能分位表、逐请求明细、运行信息
@@ -130,10 +130,10 @@ Runner 镜像把共享的 `tools/swe-bench-perf-proxy/perf_proxy` 包打入 `/ru
 
 ```bash
 docker build -f runners/swe-bench/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-swe-bench:0.5.3 .
+  -t ghcr.io/ucm-system/argus-runner-swe-bench:0.5.4 .
 ```
 
-镜像内包含 `mini-swe-agent==2.4.6`、`fastapi`/`uvicorn`、`perf_proxy`、`embedded_proxy.py`、`streaming_model.py`、`evaluation.py`、`service_env.py`、`report.py` 与内置 `data/swe-bench-verified.parquet`。`runner.yaml.version`/镜像 tag 为 `0.5.3`。离线镜像清单见 [`tools/swe-bench-service/deploy/images/README.md`](../../tools/swe-bench-service/deploy/images/README.md)。
+镜像内包含 `mini-swe-agent==2.4.6`、`fastapi`/`uvicorn`、`perf_proxy`、`embedded_proxy.py`、`streaming_model.py`、`evaluation.py`、`service_env.py`、`report.py` 与内置 `data/swe-bench-verified.parquet`。`runner.yaml.version`/镜像 tag 为 `0.5.4`。离线镜像清单见 [`tools/swe-bench-service/deploy/images/README.md`](../../tools/swe-bench-service/deploy/images/README.md)。
 
 ## 8. 重要限制
 

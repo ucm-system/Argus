@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import sys
 import tempfile
 import time
@@ -528,8 +529,41 @@ class AsyncLogStreamTests(CoreTestBase):
             self.assertEqual(log_text, f"async-{idx}\n")
             self.assertEqual(events[-1]["type"], "done")
 
+    def test_ready_read_succeeds_while_another_connection_holds_write_lock(self) -> None:
+        # #419: Store used to execute `PRAGMA journal_mode=WAL` on every
+        # connection. That can wait behind the reconciler's write transaction
+        # and stall /readyz's SQLite read. WAL is now set once at init; reads
+        # must stay fast while a writer holds BEGIN IMMEDIATE.
+        writer = sqlite3.connect(self.core.store.path, timeout=1.0)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            started = time.monotonic()
+            rows = self.core.store.list_evaluations(timeout=0.2)
+            elapsed = time.monotonic() - started
+        finally:
+            writer.rollback()
+            writer.close()
+        self.assertEqual(rows, [])
+        self.assertLess(elapsed, 0.5, "ready read must not wait on journal_mode lock")
+
 
 class BundleAndRenderTests(unittest.TestCase):
+    def test_swe_bench_service_role_grants_configmap_list(self) -> None:
+        # #423: real K8s rejected ConfigMap creation with "cannot list
+        # configmaps"; chart Role must include list in addition to CRUD.
+        root = Path(__file__).resolve().parents[3]
+        templates = [
+            root / "deploy" / "charts" / "argus" / "templates" / "swe-bench-service.yaml",
+            root / "tools" / "swe-bench-service" / "deploy" / "rbac.yaml",
+        ]
+        marker = 'resources: ["configmaps"]'
+        for template in templates:
+            text = template.read_text(encoding="utf-8")
+            idx = text.index(marker)
+            rule = text[idx:idx + 260]
+            for verb in ("create", "get", "list", "update", "delete"):
+                self.assertIn(f'"{verb}"', rule, f"{template.name} configmaps RBAC 缺少 {verb}: {rule}")
+
     def test_parse_sentinel_merges_fields_across_lines(self):
         fields = parse_entry_sentinel(
             "x\n__SWEBENCH_ENTRY__ patch_apply=ok\n__SWEBENCH_ENTRY__ eval_exit_code=0 timed_out=false\n"
@@ -673,6 +707,23 @@ class AppApiTests(CoreTestBase):
     def test_invalid_token(self):
         r = self.client.get("/v1/evaluations/foo", headers={"Authorization": "Bearer wrong"})
         self.assertEqual(r.status_code, 401)
+
+    def test_readyz_remains_responsive_under_database_writer_lock(self) -> None:
+        # #419 reopened: /readyz must answer within probe timeout instead of
+        # blocking uvicorn's event loop behind the reconciler's SQLite writer.
+        writer = sqlite3.connect(self.core.store.path, timeout=1.0)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            started = time.monotonic()
+            r = self.client.get("/readyz")
+            elapsed = time.monotonic() - started
+            h = self.client.get("/healthz")
+        finally:
+            writer.rollback()
+            writer.close()
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertLess(elapsed, 1.5, f"/readyz 被阻塞 {elapsed:.2f}s")
+        self.assertEqual(h.status_code, 200)
 
     def test_log_stream_api_terminal_events_and_errors(self):
         hdr = {"Authorization": "Bearer test-token"}
