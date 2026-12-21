@@ -104,6 +104,10 @@ type Config struct {
 	// GenetBaseURL 是 Genet OpenAPI 接入点（AG_GENET_BASE_URL），仅注入
 	// role=deploy/clean 的 runner Job（§9.1、§12.4）；平台自身不直连 Genet（D-70）。
 	GenetBaseURL string
+	// RunnerEnvDefaults 是管理员维护的 Runner 非敏感 env 兜底（AG_RUNNER_ENV_DEFAULTS_JSON，
+	// JSON string map）。对所有角色生效，优先级低于 Task/runner 级 env 与上游 exports，
+	// 高于 runner.yaml env default；平台不按 runner 名特判。典型用于 swe-bench-service URL。
+	RunnerEnvDefaults map[string]string
 	// RetentionDays 是产物保留期（AG_RETENTION_DAYS，默认 30；v2 cleanup.policy
 	// 取消，保留期只由本配置决定，D-70/D-33）。
 	RetentionDays int
@@ -505,6 +509,18 @@ func Load() (*Config, error) {
 	}
 	if c.SSEReplayWindow, err = envDurationHours("AG_SSE_REPLAY_HOURS", 24*time.Hour); err != nil {
 		return nil, err
+	}
+	if raw := strings.TrimSpace(os.Getenv("AG_RUNNER_ENV_DEFAULTS_JSON")); raw != "" {
+		var defaults map[string]string
+		if err := json.Unmarshal([]byte(raw), &defaults); err != nil {
+			return nil, errors.New("config: AG_RUNNER_ENV_DEFAULTS_JSON 必须是 JSON object，且值均为字符串")
+		}
+		for key := range defaults {
+			if strings.TrimSpace(key) == "" || strings.ContainsAny(key, " \t\r\n") {
+				return nil, fmt.Errorf("config: AG_RUNNER_ENV_DEFAULTS_JSON 包含非法 env 名 %q", key)
+			}
+		}
+		c.RunnerEnvDefaults = defaults
 	}
 
 	// 范围校验

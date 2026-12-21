@@ -365,16 +365,25 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 		}
 	}
 
-	// 7. Genet 接入点（§9.1、§12.4）：deploy/clean 解耦后的取值链（先到者胜）——
-	//    Task env > 上游 exports > runner.yaml env default（本 runnerDef.EnvDefaults，
-	//    如 mock-deploy 的 fake-genet 接入点）> 平台配置（AG_GENET_BASE_URL，兜底）。
+	// 7. 管理员维护的通用 env 兜底（AG_RUNNER_ENV_DEFAULTS_JSON，非敏感）：所有角色
+	//    生效，优先级低于 Task/runner env 与上游 exports，高于 runner.yaml env default。
+	//    常用于 swe-bench-service URL 等不随 Task 变化的配置（chart 根据
+	//    sweBenchService.namespace 生成），用户创建 Task 时不感知/不用填写。
+	for key, val := range s.cfg.RunnerEnvDefaults {
+		put(key, val)
+	}
+	// runner.yaml env default（所有角色）：Task env / 平台管理员默认已先 put，
+	// 这里只作为最低优先级的缺省值；例：swe-bench 的默认 service URL。
+	def := runnerDefOf(t, k.Seq)
+	for key, val := range def.EnvDefaults {
+		put(key, val)
+	}
+	// Genet 接入点（§9.1、§12.4）：deploy/clean 解耦后的取值链（先到者胜）——
+	//    Task env > 上游 exports > 管理员默认 > runner.yaml env default
+	//    （如 mock-deploy 的 fake-genet 接入点）> 平台配置（AG_GENET_BASE_URL，兜底）。
 	//    平台自身不直连 Genet（D-70），这里只是把接入点透传给 deploy/clean 角色；
 	//    平台不感知 "genet"/"mock" 名字——接哪个端点完全由 env 声明与 Task env 决定。
 	if rr.Role == domain.RoleDeploy || rr.Role == domain.RoleClean {
-		def := runnerDefOf(t, k.Seq)
-		for key, val := range def.EnvDefaults {
-			put(key, val)
-		}
 		if s.cfg.GenetBaseURL != "" {
 			put("AG_GENET_BASE_URL", s.cfg.GenetBaseURL)
 		}

@@ -1,5 +1,11 @@
 # CHANGELOG — swe-bench
 
+## 0.5.3
+
+- #415 管理员维护默认值：`AG_SWE_BENCH_SERVICE_URL` 不再要求 Task 填写；Chart 启用 `sweBenchService` 时通过控制面 `AG_RUNNER_ENV_DEFAULTS_JSON` 自动注入 `http://swe-bench-service.<sweBenchService.namespace>.svc:8080`（可用 `sweBenchService.runnerURL` 覆盖），runner.yaml 提供默认兜底。Task/runner 级 env 仍可覆盖（运维排障），但普通用户创建 Task 不用填。
+- `SWE_BENCH_SERVICE_TOKEN` 仍由管理员在 Runner namespace 准备 Secret 并登记 `name=SWE_BENCH_SERVICE_TOKEN` 的凭据引用；提交时平台自动绑定，用户不传 `task.secrets`/env。管理员未登记时提交阶段仍明确报 `SECRET_REQUIRED`。
+- 平台 `AG_RUNNER_ENV_DEFAULTS_JSON` 管理员默认配置对所有 Runner 角色生效，优先级：Task/runner env > 上游 exports > 管理员默认 > runner.yaml env default；新增 Go 回归测试。
+
 ## 0.5.2
 
 - 关闭 litellm 的 provider 解析调试横幅：`litellm.suppress_debug_info = True`，Runner 日志不再反复打印 `Provider List: https://docs.litellm.ai/docs/providers`（不影响异常/重试/正常请求）。
