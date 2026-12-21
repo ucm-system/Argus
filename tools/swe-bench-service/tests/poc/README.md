@@ -1,7 +1,7 @@
 # SWE-bench service PoC（合成 Verified-schema 实例）
 
 用途：在没有真实 SWE-bench 大镜像（或被镜像站限流）时，验证**完整链路**：
-`swe-bench-agent` Runner（内嵌评测阶段）→ `swe-bench-service` HTTP API → K8s API → 每实例 Job/Pod → ConfigMap bundle → 实例执行 → 服务调用上游 parser 判分 → 同一 Runner 合并产物。
+`swe-bench` Runner（内嵌评测阶段）→ `swe-bench-service` HTTP API → K8s API → 每实例 Job/Pod → ConfigMap bundle → 实例执行 → 服务调用上游 parser 判分 → 同一 Runner 合并产物。
 
 **不是** SWE-bench 真实得分复现；真实 Verified 对拍见根目录服务 README 的“已知限制”。
 
@@ -36,7 +36,7 @@ docker save harbor.local/poc/swebench/sweb.eval.x86_64.demo_1776_repo-1:latest -
 # SWEBENCH_WORKER_TOLERATIONS_JSON='[{"key":"genet.io/non-shared-pool","operator":"Equal","value":"true","effect":"NoSchedule"}]'
 # （worker toleration 按集群实际 taint 调整；host 运行时 PYTHONPATH 需包含上游 swebench 源码）
 
-# 3) 原独立 swe-bench-eval 客户端已在 0.2.0 合并进 swe-bench-agent 的 evaluate=true 阶段；
+# 3) 原独立 swe-bench-eval 客户端已在 0.2.0 合并进 swe-bench 的 evaluate=true 阶段；
 #    直接用同一 Runner 提交 predictions 即可，无需跨 Runner 传文件。
 ```
 

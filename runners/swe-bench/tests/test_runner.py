@@ -1,10 +1,10 @@
-"""Local end-to-end test for swe-bench-agent (mock LLM + real perf proxy).
+"""Local end-to-end test for swe-bench (mock LLM + real perf proxy + stub service).
 
 Requires local host packages from requirements.txt (mini-swe-agent/datasets)
 and a local tokenizer directory. Run with:
 
   SWE_BENCH_TEST_TOKENIZER=D:\\Models\\Qwen3-0.6B \
-    python runners/swe-bench-agent/tests/test_runner.py -v
+    python runners/swe-bench/tests/test_runner.py -v
 
 No cluster, Docker daemon, or real LLM is used. The mock model returns streaming
 tool calls; mini-swe-agent executes them in a temporary local directory and
@@ -221,8 +221,6 @@ class AgentRunnerE2ETests(unittest.TestCase):
                         "dataset_path": str(tasks),
                         "split": "test",
                         "limit": 1,
-                        "environment_class": "k8s",
-                        "working_dir": str(workdir),
                         "step_limit": 6,
                         "include_usage": False,
                         "evaluate": True,
@@ -269,7 +267,7 @@ class AgentRunnerE2ETests(unittest.TestCase):
                 self.assertEqual(result["schema_version"], "2.0")
                 self.assertTrue((out_dir / "result.html").is_file())
                 html_doc = (out_dir / "result.html").read_text(encoding="utf-8")
-                self.assertIn("SWE-bench Agent", html_doc)
+                self.assertIn("SWE-bench ·", html_doc)
                 self.assertIn("demo__task-1", html_doc)
                 self.assertIn("LLM API 性能", html_doc)
                 self.assertIn("result.html", {a["path"] for a in result["artifacts"]})

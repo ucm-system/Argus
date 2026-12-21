@@ -1,6 +1,6 @@
 # 离线镜像清单（SWE-bench 独立服务 + Runner）
 
-范围：在已有 Argus 部署之外，启用 `swe-bench-service` + 单一 `swe-bench-agent` Runner（内含评测）+ `swe-bench-perf-proxy` 需要的全部镜像。**不新增**数据库、Prometheus、Redis、Nginx 等基础镜像；较小的 SWE-bench Verified parquet（约 6.3 MB）已内置进 service 与 agent Runner 镜像，见第 4 节。
+范围：在已有 Argus 部署之外，启用 `swe-bench-service` + 单一 `swe-bench` Runner（内含评测）+ `swe-bench-perf-proxy` 需要的全部镜像。**不新增**数据库、Prometheus、Redis、Nginx 等基础镜像；较小的 SWE-bench Verified parquet（约 6.3 MB）已内置进 service 与 agent Runner 镜像，见第 4 节。
 
 ## 1. 清单文件
 
@@ -65,14 +65,14 @@ python:3.11-slim-bookworm
 
 | 组件 | Dockerfile / 构建上下文 | 建议 Harbor 目标（按你的项目调整） |
 |---|---|---|
-| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.18.2` |
-| `swe-bench-agent` Runner（K8s Pod 解题+评测） | `runners/swe-bench-agent/build/Dockerfile`，上下文 `runners/swe-bench-agent` | `harbor.internal/ucm-system/argus-runner-swe-bench-agent:0.3.0` |
-| `swe-bench-perf-proxy` | `tools/swe-bench-perf-proxy/Dockerfile`，上下文 `tools/swe-bench-perf-proxy` | `harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.2` |
+| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.18.3` |
+| `swe-bench` Runner（K8s Pod 解题+评测） | `runners/swe-bench/build/Dockerfile`，上下文 `runners/swe-bench` | `harbor.internal/ucm-system/argus-runner-swe-bench:0.4.0` |
+| `swe-bench-perf-proxy` | `tools/swe-bench-perf-proxy/Dockerfile`，上下文 `tools/swe-bench-perf-proxy` | `harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.3` |
 
 同步/部署时要同步修改：
 
 - `tools/swe-bench-service/deploy/deployment.yaml` 的 `image:` 指向 service 内网镜像（生产用 digest）；
-- Argus 的 runner 镜像覆盖配置（`runners.imageOverrides`）把 `ghcr.io/ucm-system/argus-runner-swe-bench-agent:0.3.0` 指到内网 Runner 镜像。
+- Argus 的 runner 镜像覆盖配置（`runners.imageOverrides`）把 `ghcr.io/ucm-system/argus-runner-swe-bench:0.4.0` 指到内网 Runner 镜像。
 
 ### D. 可选：仅合成 PoC 使用
 
@@ -103,7 +103,7 @@ done < tools/swe-bench-service/deploy/images/verified-images.source.txt
 
 | 文件 | 用途 | 校验 |
 |---|---|---|
-| `SWE-bench_Verified` parquet（新 schema） | **已内置**进 `swe-bench-service` 与 `swe-bench-agent` 镜像（`/data/` 与 `/runner/data/swe-bench-verified.parquet`）；仅在需要覆盖内置数据时另行挂载 | revision `78f471bf655a3137b2e8a75af1501690ec009ec3`；6,304,616 字节；sha256 `030cfd7f2a704c4c0226e7f104c725a3b41230b1d3517f9c915ad7ea5be3fa25` |
+| `SWE-bench_Verified` parquet（新 schema） | **已内置**进 `swe-bench-service` 与 `swe-bench` 镜像（`/data/` 与 `/runner/data/swe-bench-verified.parquet`）；仅在需要覆盖内置数据时另行挂载 | revision `78f471bf655a3137b2e8a75af1501690ec009ec3`；6,304,616 字节；sha256 `030cfd7f2a704c4c0226e7f104c725a3b41230b1d3517f9c915ad7ea5be3fa25` |
 | predictions JSONL | 每次评测的模型补丁 | 用户提供；按 Task 挂载 |
 | 服务配置 Secret | `SWEBENCH_SERVICE_TOKEN` | 部署方生成 |
 

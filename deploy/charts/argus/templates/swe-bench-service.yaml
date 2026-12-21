@@ -252,7 +252,7 @@ spec:
               kubernetes.io/metadata.name: {{ default .Release.Namespace $s.networkPolicy.runnerNamespace | quote }}
           podSelector:
             matchLabels:
-              argus.io/runner: swe-bench-agent
+              argus.io/runner: swe-bench
       ports:
         - protocol: TCP
           port: 8080

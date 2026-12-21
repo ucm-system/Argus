@@ -1,4 +1,4 @@
-"""K8s Pod-backed rollout sessions for the single swe-bench-agent Runner.
+"""K8s Pod-backed rollout sessions for the single swe-bench Runner.
 
 The Runner never runs Docker or holds K8s credentials. It asks this service to
 create one Pod with the instance's prebuilt SWE-bench image, then executes each
