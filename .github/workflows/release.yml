@@ -130,11 +130,7 @@ jobs:
             linux/amd64 amd64 ubuntu-latest "$ver" ""
           bentry swe-bench-service tools/swe-bench-service/Dockerfile tools/swe-bench-service \
             linux/arm64 arm64 ubuntu-24.04-arm "$ver" ""
-          bentry swe-bench-perf-proxy tools/swe-bench-perf-proxy/Dockerfile tools/swe-bench-perf-proxy \
-            linux/amd64 amd64 ubuntu-latest "$ver" ""
-          bentry swe-bench-perf-proxy tools/swe-bench-perf-proxy/Dockerfile tools/swe-bench-perf-proxy \
-            linux/arm64 arm64 ubuntu-24.04-arm "$ver" ""
-          mentry swe-bench-service "$ver" "" ; mentry swe-bench-perf-proxy "$ver" ""
+          mentry swe-bench-service "$ver" ""
           # ---- 全部 Runner：version 取各自 runner.yaml.version；冒烟验 entry[0]（§5.6）----
           for d in runners/*/; do
             d="${d%/}"
@@ -147,9 +143,13 @@ jobs:
               | sed -e 's/^[[:space:]]*//' -e 's/^\[//' -e 's/\].*$//' \
               | awk -F',' '{print $1}' | tr -d '"' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
             [ -n "$e0" ] || { echo "entry 必须是行内 exec 数组：runners/$name（§5.2 / 附录 C）"; exit 1; }
-            bentry "runner-$name" "runners/$name/build/Dockerfile" "runners/$name" \
+            # swe-bench embeds tools/swe-bench-perf-proxy/perf_proxy in its
+            # Runner image, so its Docker build context is the repository root.
+            rctx="runners/$name"
+            if [ "$name" = "swe-bench" ]; then rctx="."; fi
+            bentry "runner-$name" "runners/$name/build/Dockerfile" "$rctx" \
               linux/amd64 amd64 ubuntu-latest "$rv" "$e0"
-            bentry "runner-$name" "runners/$name/build/Dockerfile" "runners/$name" \
+            bentry "runner-$name" "runners/$name/build/Dockerfile" "$rctx" \
               linux/arm64 arm64 ubuntu-24.04-arm "$rv" "$e0"
             mentry "runner-$name" "$rv" "$e0"
           done
@@ -211,16 +211,6 @@ jobs:
           push: false
           cache-from: type=gha,scope=swe-bench-service
           cache-to: type=gha,mode=max,scope=swe-bench-service
-      - name: swe-bench-perf-proxy
-        uses: docker/build-push-action@v6
-        with:
-          context: tools/swe-bench-perf-proxy
-          file: tools/swe-bench-perf-proxy/Dockerfile
-          platforms: linux/amd64
-          push: false
-          cache-from: type=gha,scope=swe-bench-perf-proxy
-          cache-to: type=gha,mode=max,scope=swe-bench-perf-proxy
-
   # 每条腿：原生 runner 构建单个平台并按 digest 推送（不产生可变 tag，tag 由 merge 统一打）。
   # 平台过滤在 discover 的矩阵生成期做（job 级 if 不允许 matrix 上下文）。
   build:

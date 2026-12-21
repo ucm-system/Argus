@@ -251,18 +251,4 @@ fail at render time rather than creating a Pod that repeats restart errors.
 {{- fail "sweBenchService.serviceTokenSecret.name/key 必须配置（API Bearer token 只走 Secret）" }}
 {{- end }}
 {{- end }}
-{{- if .Values.sweBenchPerfProxy.enabled }}
-{{- if not .Values.sweBenchPerfProxy.upstreamURL }}
-{{- fail "sweBenchPerfProxy.upstreamURL 必须配置为模型网关/PD router 的基地址" }}
-{{- end }}
-{{- if and .Values.sweBenchPerfProxy.proxyAuthTokenSecret.name (not .Values.sweBenchPerfProxy.proxyAuthTokenSecret.key) }}
-{{- fail "sweBenchPerfProxy.proxyAuthTokenSecret.key 不能为空" }}
-{{- end }}
-{{- if and .Values.sweBenchPerfProxy.upstreamAuthorizationSecret.name (not .Values.sweBenchPerfProxy.upstreamAuthorizationSecret.key) }}
-{{- fail "sweBenchPerfProxy.upstreamAuthorizationSecret.key 不能为空" }}
-{{- end }}
-{{- if and .Values.sweBenchPerfProxy.tokenizerPath (not .Values.sweBenchPerfProxy.tokenizer.existingClaim) }}
-{{- fail "sweBenchPerfProxy.tokenizerPath 非空时还必须配置 tokenizer.existingClaim（挂载含 tokenizer.json 的本地模型目录）" }}
-{{- end }}
-{{- end }}
 {{- end }}

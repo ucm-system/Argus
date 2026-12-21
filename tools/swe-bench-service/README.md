@@ -4,7 +4,7 @@
 
 > 这是可跑通的 PoC，不是生产成品：状态用 SQLite（单副本），bundle 用每实例 ConfigMap（≤900000 字节），暂不支持结构化的多副本选主、对象存储 bundle、Harbor 凭据注入或自动镜像同步。设计背景见 [`docs/research/swe-bench-service-design.md`](../../docs/research/swe-bench-service-design.md)。
 >
-> **能力边界：** 当前服务只观测评测执行（Pod/作业/判分），不记录 LLM API 的 TTFT/TPOT。解题阶段（SWE agent 调用模型）的 LLM 请求性能观测需要额外的透明流式代理，设计与 EvalScope/ClawPerf 复用判断见 [`docs/research/swe-bench-llm-perf-proxy.md`](../../docs/research/swe-bench-llm-perf-proxy.md)。
+> **能力边界：** 服务负责 K8s 上的 rollout Pod exec 与评测 Job 调度/判分，不记录 LLM API 的 TTFT/TPOT。解题阶段的 LLM 请求性能观测由 `swe-bench` Runner **内嵌的性能代理**完成（仅监听 Runner 回环，不单独部署）；设计与 EvalScope/ClawPerf 复用判断见 [`docs/research/swe-bench-llm-perf-proxy.md`](../../docs/research/swe-bench-llm-perf-proxy.md)。
 
 ## 1. 运行前置
 
@@ -68,12 +68,12 @@ PYTHONPATH=tools/swe-bench-service python -m unittest discover -s tools/swe-benc
 kubectl apply -f deploy/namespace.yaml -f deploy/rbac.yaml -f deploy/configmap.yaml
 kubectl -n argus-swe create secret generic swe-bench-service-secret --from-literal=token="$(openssl rand -hex 24)"
 # 2) 准备 state PVC（示例见 deploy/pvc.example.yaml）；dataset 已内置镜像，无需 dataset PVC
-# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.18.4）
-docker build -t swe-bench-service:0.18.4 tools/swe-bench-service
+# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.19.0）
+docker build -t swe-bench-service:0.19.0 tools/swe-bench-service
 kubectl -n argus-swe apply -f deploy/deployment.yaml -f deploy/service.yaml
 ```
 
-`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.18.4`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
+`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.19.0`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
 
 ### 3.1 作为 Argus chart 可选内置组件
 
@@ -83,8 +83,8 @@ Argus chart 已支持 `sweBenchService.enabled`（默认 `false`）：模板 [`d
 
 - `sweBenchService.namespace` 必须独立于 Argus release namespace；chart 在 `createNamespace=true` 时创建 Namespace 并加 `helm.sh/resource-policy: keep`，已有 namespace 请设为 `false` 并预创建。
 - state PVC 与 API token Secret 由部署方预置；dataset 默认使用镜像内置 parquet，`sweBenchService.dataset.existingClaim` 非空时才挂载自定义数据集 PVC。chart 不创建 PVC、不写明文 token。
-- 实例 Pod 的镜像拉取由 kubelet 在 worker 节点执行，离线环境要先把 500 个实例镜像和 3 个交付镜像同步到内网 Harbor；worker 可用 `worker.nodeSelector` / `worker.tolerations` / `worker.runtimeClass` 与 `worker.ephemeralStorage*` 控制调度/资源。
-- 当前服务只记录评测执行；LLM API 的 TTFT/TPOT 需要可选的 [`swe-bench-perf-proxy`](../../tools/swe-bench-perf-proxy/README.md)（chart `sweBenchPerfProxy.enabled`）。
+- 实例 Pod 的镜像拉取由 kubelet 在 worker 节点执行，离线环境要先把 500 个实例镜像和 2 个交付镜像（service、Runner）同步到内网 Harbor；worker 可用 `worker.nodeSelector` / `worker.tolerations` / `worker.runtimeClass` 与 `worker.ephemeralStorage*` 控制调度/资源。
+- 当前服务只记录评测执行；LLM API 的 TTFT/TPOT 由 `swe-bench` Runner 内嵌的性能代理（[`perf_proxy` 源码](../../tools/swe-bench-perf-proxy/README.md)）记录，不单独部署；Runner 将 `AG_SERVED_URL` 指向真实模型网关。
 - 使用单一 Runner [`swe-bench`](../../runners/swe-bench/README.md)（mini-swe-agent + perf proxy + 内嵌评测）：在同一 Runner 内先解题产出 `predictions.jsonl`，随后自动调用 `swe-bench-service` 完成官方测试/判分，性能与质量指标写入同一份 `result.json`。
 
 ### 内网镜像前缀示例（默认）
@@ -165,6 +165,7 @@ dataset 中的
 | `GET /v1/evaluations/{id}/instances` | 实例摘要：`outcome`、`failure_reason`、`attempts`、耗时、`has_log/has_report` |
 | `GET /v1/evaluations/{id}/report` | 终态成功后返回官方风格聚合报告；未完成 409 |
 | `GET /v1/evaluations/{id}/instances/{instance_id}/logs` | 实例日志文本；不存在 404 |
+| `GET /v1/evaluations/{id}/instances/{instance_id}/logs/stream?follow=true&attempt=N` | 实时日志 NDJSON 事件流：`meta`（attempt/state/pod）→ 增量 `log` → `heartbeat` → `done`（outcome/failure_reason/reason）。按 `(evaluation_id, instance_id, attempt)` 隔离，重试时旧 attempt 流以 `attempt_changed` 结束；需 Bearer |
 | `DELETE /v1/evaluations/{id}` | 幂等取消，删除托管 Job/ConfigMap，保留报告/日志文件 |
 | `POST /v1/rollout-sessions` | 创建/幂等返回每实例 rollout Pod（`{rollout_id, instance_id, image_prefix?}`）；202，返回 pod_name/phase |
 | `GET /v1/rollout-sessions/{id}` | 查询 rollout Pod 状态（pending/running/failed/succeeded） |

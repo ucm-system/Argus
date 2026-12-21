@@ -1,17 +1,15 @@
 # Extra images for the SWE-bench feature (beyond the existing Argus deployment).
-# Scope: offline sync for swe-bench-service + swe-bench Runner + swe-bench-perf-proxy.
+# Scope: offline sync for swe-bench-service + swe-bench Runner (embedded perf proxy included).
 #
-# [A] Build base for the three new Dockerfiles (only needed if you build inside the offline network)
+# [A] Build base for the two new Dockerfiles (only needed if you build inside the offline network)
 python:3.11-slim-bookworm
 #
 # [B] Deliverable images built from this repository (not third-party pullable images).
 #     Build them in CI/online, then push to Harbor; replace harbor.internal with your Harbor host/project.
 #     tools/swe-bench-service/Dockerfile
-#       -> harbor.internal/ucm-system/argus-swe-bench-service:0.18.4
-#     runners/swe-bench/build/Dockerfile
-#       -> harbor.internal/ucm-system/argus-runner-swe-bench:0.4.0
-#     tools/swe-bench-perf-proxy/Dockerfile
-#       -> harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.4
+#       -> harbor.internal/ucm-system/argus-swe-bench-service:0.19.0
+#     runners/swe-bench/build/Dockerfile (context: repository root)
+#       -> harbor.internal/ucm-system/argus-runner-swe-bench:0.5.0
 #
 # [C] Optional only for the synthetic kind PoC (NOT needed in production):
 # quay.io/podman/stable:latest

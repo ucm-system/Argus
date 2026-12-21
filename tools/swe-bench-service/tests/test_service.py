@@ -408,6 +408,42 @@ class CoreFlowTests(CoreTestBase):
         self.assertEqual(ctx.exception.status_code, 404)
 
 
+class LogStreamTests(CoreTestBase):
+    def test_live_stream_is_per_instance_and_per_attempt(self) -> None:
+        body = self.payload("eval-live", "demo__repo-1", "demo__repo-2")
+        self.core.submit(body)
+        self.core.tick()
+        job1 = self.store.get_instance("eval-live", "demo__repo-1")["job_name"]
+        job2 = self.store.get_instance("eval-live", "demo__repo-2")["job_name"]
+        self.backend.jobs[job1]["logs"] = "alpha-1\n"
+        self.backend.jobs[job2]["logs"] = "bravo-1\n"
+        gen = self.core.stream_instance_logs(
+            "eval-live", "demo__repo-1", attempt=1, follow=True,
+            poll_interval=0.01, heartbeat_interval=0.05,
+        )
+        events = [next(gen), next(gen)]
+        self.assertEqual(events[0]["type"], "meta")
+        self.assertEqual(events[1]["type"], "log")
+        self.assertEqual(events[1]["text"], "alpha-1\n")
+        self.backend.jobs[job1]["logs"] = "alpha-1\nalpha-2\n"
+        events = [next(gen)]
+        self.assertEqual(events[0]["text"], "alpha-2\n")
+        # Finish instance 1 and let the reconciler persist its log; the live
+        # stream must terminate with a done event and never see bravo-1.
+        self.backend.finish(job1, "succeeded", "alpha-1\nalpha-2\n" + ok_log())
+        self.clock.advance(3)
+        self.core.tick()
+        tail = list(gen)
+        combined = "".join(e.get("text", "") for e in [*events, *tail])
+        self.assertNotIn("bravo-1", combined)
+        self.assertEqual(tail[-1]["type"], "done")
+        self.assertEqual(tail[-1]["attempt"], 1)
+        # A stale attempt is rejected instead of mixing old/new attempt logs.
+        stale = list(self.core.stream_instance_logs("eval-live", "demo__repo-1", attempt=0, follow=True, poll_interval=0.01))
+        self.assertEqual(stale[-1]["reason"], "attempt_changed")
+        self.assertEqual(stale[-1]["current_attempt"], 1)
+
+
 class BundleAndRenderTests(unittest.TestCase):
     def test_parse_sentinel_merges_fields_across_lines(self):
         fields = parse_entry_sentinel(
@@ -552,6 +588,37 @@ class AppApiTests(CoreTestBase):
     def test_invalid_token(self):
         r = self.client.get("/v1/evaluations/foo", headers={"Authorization": "Bearer wrong"})
         self.assertEqual(r.status_code, 401)
+
+    def test_log_stream_api_terminal_events_and_errors(self):
+        hdr = {"Authorization": "Bearer test-token"}
+        body = self.payload("eval-stream-api", "demo__repo-1", "demo__repo-2")
+        self.assertEqual(self.client.post("/v1/evaluations", json=body, headers=hdr).status_code, 202)
+        self.core.tick()
+        jobs = list(self.backend.jobs)
+        self.backend.finish(jobs[0], "succeeded", "alpha-output\n" + ok_log())
+        self.backend.finish(jobs[1], "succeeded", "bravo-output\n" + ok_log())
+        self.core.tick()
+        r = self.client.get(
+            "/v1/evaluations/eval-stream-api/instances/demo__repo-1/logs/stream",
+            headers=hdr,
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("application/x-ndjson", r.headers["content-type"])
+        events = [json.loads(line) for line in r.text.splitlines() if line.strip()]
+        self.assertEqual(events[0]["type"], "meta")
+        self.assertEqual(events[0]["attempt"], 1)
+        text = "".join(e["text"] for e in events if e["type"] == "log")
+        self.assertIn("alpha-output", text)
+        self.assertNotIn("bravo-output", text)
+        done = events[-1]
+        self.assertEqual(done["type"], "done")
+        self.assertEqual(done["outcome"], "resolved")
+        self.assertEqual(self.client.get(
+            "/v1/evaluations/eval-stream-api/instances/demo__repo-1/logs/stream"
+        ).status_code, 401)
+        self.assertEqual(self.client.get(
+            "/v1/evaluations/missing/instances/demo__repo-1/logs/stream", headers=hdr
+        ).status_code, 404)
 
     def test_rollout_session_api_and_pod_exec(self):
         hdr = {"Authorization": "Bearer test-token"}

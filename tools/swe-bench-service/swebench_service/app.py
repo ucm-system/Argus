@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import logging
 import threading
 import time
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from . import __version__
 from .config import Settings
@@ -167,6 +168,25 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
     @app.get("/v1/evaluations/{evaluation_id}/instances/{instance_id}/logs", response_class=PlainTextResponse)
     def get_logs(evaluation_id: str, instance_id: str, _: None = Depends(require_auth)) -> str:
         return core.get_logs(evaluation_id, instance_id)
+
+    @app.get("/v1/evaluations/{evaluation_id}/instances/{instance_id}/logs/stream")
+    def stream_logs(
+        evaluation_id: str,
+        instance_id: str,
+        follow: bool = True,
+        attempt: int | None = None,
+        _: None = Depends(require_auth),
+    ) -> StreamingResponse:
+        core.validate_log_stream_target(evaluation_id, instance_id)
+        def ndjson():
+            for event in core.stream_instance_logs(evaluation_id, instance_id, attempt=attempt, follow=follow):
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+
+        return StreamingResponse(
+            ndjson(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.delete("/v1/evaluations/{evaluation_id}")
     def cancel_evaluation(evaluation_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:

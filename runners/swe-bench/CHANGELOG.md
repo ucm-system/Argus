@@ -1,5 +1,13 @@
 # CHANGELOG — swe-bench
 
+## 0.5.0
+
+- 性能代理改为 **Runner 内嵌**（`embedded_proxy.py` + `perf_proxy` 包，仅监听 `127.0.0.1`）；`AG_SERVED_URL` 直接指向真实模型网关，不再单独部署 `swe-bench-perf-proxy`，移除 `SWE_BENCH_PERF_PROXY_TOKEN`/`SWE_BENCH_PERF_SUMMARY_URL`。
+- Runner 镜像构建上下文改为仓库根目录，以打入共享 `perf_proxy` 包；镜像 tag `0.5.0`；`result.json.runner.version=0.5.0`，`workload.perf_proxy=embedded`。
+- 评测进度可见：Runner 记录 `pending→running→terminal`、attempt、outcome、failure_reason 变化。
+- 测试日志实时收集：消费 service NDJSON 日志流，写入 `raw/logs-live/<instance>.try-<attempt>.log` 并在 Runner 日志转发（每实例前 200 行）。
+- 评测参数默认不变；`download_logs=false` 时不同步实时日志；最终日志仍下载到 `raw/logs/`。
+
 ## 0.4.0
 
 - Runner 更名为 `swe-bench`（原 `swe-bench`），镜像 `argus-runner-swe-bench:0.4.0`。
@@ -19,4 +27,3 @@
 ## 0.1.0
 
 - 首个 rollout Runner：mini-swe-agent 2.4.6 解题，经 perf proxy 记录性能，产出 predictions/result/result.html。
-
