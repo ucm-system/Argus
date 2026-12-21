@@ -17,6 +17,12 @@ import litellm  # noqa: E402
 from minisweagent.models.litellm_model import LitellmModel  # noqa: E402
 from minisweagent.models.utils.actions_toolcall import BASH_TOOL  # noqa: E402
 
+# litellm's provider-resolution fallback prints an ANSI "Provider List" banner
+# plus blank lines to stdout on every miss (observed once per model call in the
+# Runner). It is purely debug guidance; suppress it so Runner logs contain only
+# real Runner/agent output. Exceptions are still raised normally.
+litellm.suppress_debug_info = True
+
 
 class StreamingLitellmModel(LitellmModel):
     """LitellmModel variant that consumes SSE and returns a full response."""
@@ -48,4 +54,3 @@ class StreamingLitellmModel(LitellmModel):
         # Cost accounting is not meaningful for arbitrary internal endpoints
         # and must never trigger a network/model-cost-registry lookup here.
         return {"cost": 0.0}
-

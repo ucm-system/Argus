@@ -238,6 +238,32 @@ class CoreTestBase(unittest.TestCase):
 
 
 class CoreFlowTests(CoreTestBase):
+    def test_parallel_evaluation_jobs_and_queue_advance(self) -> None:
+        # SWE-bench harness supports parallel instances; the service runs one
+        # isolated K8s Job per instance up to min(max_parallel, global cap).
+        body = self.payload("eval-parallel", "demo__repo-1", "demo__repo-2", "demo__repo-3")
+        body["max_parallel"] = 2
+        self.core.submit(body)
+        self.core.tick()
+        self.assertEqual(len(self.backend.created), 2, "max_parallel=2 应同时创建 2 个实例 Job")
+        first_names = [spec.job_name for spec in self.backend.created]
+        self.assertEqual(len(set(first_names)), 2)
+        self.assertEqual(len(self.backend.jobs), 2)
+        # Finish one; next tick must clean it and start the third concurrently.
+        job = next(iter(self.backend.jobs))
+        self.backend.finish(job, "succeeded", ok_log())
+        self.clock.advance(3)
+        self.core.tick()
+        self.assertEqual(len(self.backend.created), 3, "一个实例完成后应补位启动下一个")
+        self.assertEqual(len({spec.job_name for spec in self.backend.created}), 3)
+        self.assertEqual(len(self.backend.jobs), 2, "同时运行的实例 Job 仍不超过 max_parallel=2")
+        for j in list(self.backend.jobs):
+            self.backend.finish(j, "succeeded", ok_log())
+        self.clock.advance(3)
+        self.core.tick()
+        self.assertEqual(self.core.get_evaluation_view("eval-parallel")["phase"], "succeeded")
+        self.assertEqual(self.core.get_report("eval-parallel")["resolved_instances"], 3)
+
     def test_idempotent_submit_empty_patch_and_resolved_flow(self):
         body = self.payload("eval-1", "demo__repo-1", "demo__repo-2", patches={"demo__repo-2": ""})
         view = self.core.submit(body, idempotency_key="eval-1")

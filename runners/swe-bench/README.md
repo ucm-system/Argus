@@ -46,7 +46,7 @@ Argus Runner Job (swe-bench, 1 个 Runner)
 | `evaluate` | `true` | 是否在同一 Runner 内调用 swe-bench-service 做官方测试/判分 |
 | `dataset` | `SWE-bench_Verified` | 提交给服务的 dataset 名 |
 | `dataset_revision` | `78f471bf655a3137b2e8a75af1501690ec009ec3` | 数据集快照 revision，需与服务端一致 |
-| `max_parallel` | `4` | 服务端并发评测实例 Pod 上限（1..128） |
+| `max_parallel` | `4` | 单个评测内并发实例 Job/Pod 上限（1..128，默认 4）；受 service 的 `SWEBENCH_MAX_PARALLEL_LIMIT`（默认 32）与全局 `SWEBENCH_MAX_CONCURRENT_PODS`（Chart 默认 8）约束。调大并发在输入 JSON 里显式加 `"max_parallel": 8` |
 | `eval_timeout_seconds` | `1800` | 单实例测试超时（1..86400） |
 | `poll_interval_seconds` | `5` | 轮询服务状态/实例进度间隔（1..60） |
 | `eval_request_timeout_seconds` | `30` | 单次调用 swe-bench-service 的 HTTP 超时（3..600） |
@@ -73,7 +73,7 @@ Argus Runner Job (swe-bench, 1 个 Runner)
 
 全部写入同一个 `AG_OUTPUT_DIR`：
 
-- `result.json`（Argus schema 2.0；`runner.name=swe-bench`，版本 `0.5.1`；`workload.perf_proxy=embedded`）
+- `result.json`（Argus schema 2.0；`runner.name=swe-bench`，版本 `0.5.2`；`workload.perf_proxy=embedded`）
   - `workload`：rollout 实例统计、`evaluation_id`、`total_instances`、`resolved_instances`、`completed_instances`、`infra_failure_instances`、`empty_patch_instances` 等
   - `metrics`：LLM 性能（`llm_ttft*`、`llm_tpot`、`llm_e2e`、`llm_decode`、`llm_output_tps`、`llm_inter_chunk_avg`、`llm_requests`、`llm_errors`、`llm_error_rate`、`llm_*_tokens`）与质量（`resolved_rate`、`completed_rate`、`infra_failure_rate`、`empty_patch_rate`、`instance_duration`、`queue_wait`）
 - `result.html`：自包含报告（无 JS/CDN/外部字体）：解题实例、SWE-bench 质量评测 KPI 与逐实例结果、LLM 性能分位表、逐请求明细、运行信息
@@ -83,6 +83,8 @@ Argus Runner Job (swe-bench, 1 个 Runner)
 - 进度：Runner stdout/`logs/runner.log` 会输出 `评测进度 <instance>: pending -> running -> terminal attempts=N outcome=...`；实时流中的测试输出去掉前缀后打印为 `评测日志 [<instance>] <line>`（每实例最多转发 200 行，完整日志在 `raw/logs-live/`）
 
 注：服务只导出实例测试日志与结构化报告；不会把测试容器内任意其他文件系统改动复制出来。评测容器仍是不可信负载，无 SA token。
+
+并发说明：官方 SWE-bench harness 本身支持多实例并行评测（`run_instances(..., max_workers)` 使用线程池，CLI `--max_workers` 默认 4）。本 Runner 的 **rollout（模型解题）是按实例串行的**，rollout 结束并产出 predictions 后，同一 Runner 调 service 做**评测**；service 按 `max_parallel` 并行创建互不相同的 K8s Job/Pod（每个实例独立 ConfigMap/Pod 名）。默认 4 并发；若多个 Task 同时评测，所有评测共享 service 的全局 `SWEBENCH_MAX_CONCURRENT_PODS`（默认 8），超出会排队等待。若看起来只有一个实例在跑，请先确认输入没有写 `"max_parallel":1`、任务只有 `limit:1`、或全局/节点资源已满——rollout 阶段本来就不会并行解题。
 
 ## 5. 日志流与并发隔离（swe-bench-service）
 
@@ -128,10 +130,10 @@ Runner 镜像把共享的 `tools/swe-bench-perf-proxy/perf_proxy` 包打入 `/ru
 
 ```bash
 docker build -f runners/swe-bench/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-swe-bench:0.5.1 .
+  -t ghcr.io/ucm-system/argus-runner-swe-bench:0.5.2 .
 ```
 
-镜像内包含 `mini-swe-agent==2.4.6`、`fastapi`/`uvicorn`、`perf_proxy`、`embedded_proxy.py`、`streaming_model.py`、`evaluation.py`、`service_env.py`、`report.py` 与内置 `data/swe-bench-verified.parquet`。`runner.yaml.version`/镜像 tag 为 `0.5.1`。离线镜像清单见 [`tools/swe-bench-service/deploy/images/README.md`](../../tools/swe-bench-service/deploy/images/README.md)。
+镜像内包含 `mini-swe-agent==2.4.6`、`fastapi`/`uvicorn`、`perf_proxy`、`embedded_proxy.py`、`streaming_model.py`、`evaluation.py`、`service_env.py`、`report.py` 与内置 `data/swe-bench-verified.parquet`。`runner.yaml.version`/镜像 tag 为 `0.5.2`。离线镜像清单见 [`tools/swe-bench-service/deploy/images/README.md`](../../tools/swe-bench-service/deploy/images/README.md)。
 
 ## 8. 重要限制
 
