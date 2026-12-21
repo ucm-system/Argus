@@ -29,6 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 RUNNER_DIR = Path(__file__).resolve().parents[1]
 PROXY_ROOT = ROOT / "tools" / "swe-bench-perf-proxy"
+STUB = Path(__file__).with_name("stub_service.py")
 for extra in (PROXY_ROOT, RUNNER_DIR):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
@@ -44,6 +45,41 @@ def free_port() -> int:
     port = sock.getsockname()[1]
     sock.close()
     return port
+
+
+class StubServiceProcess:
+    """Run tests/stub_service.py (in-memory swe-bench-service) for host E2E."""
+
+    def __init__(self, *args: str):
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="swe-eval-stub-"))
+        self.port_file = self.tmpdir / "port.txt"
+        self.proc = subprocess.Popen(
+            [sys.executable, str(STUB), "--port", "0", "--port-file", str(self.port_file), *args],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+        )
+        deadline = time.time() + 10
+        while time.time() < deadline and not self.port_file.is_file():
+            if self.proc.poll() is not None:
+                raise RuntimeError("stub service exited: " + (self.proc.stdout.read() if self.proc.stdout else ""))
+            time.sleep(0.05)
+        if not self.port_file.is_file():
+            raise RuntimeError("stub service port file not created")
+        self.base_url = f"http://127.0.0.1:{int(self.port_file.read_text(encoding='utf-8'))}"
+
+    def close(self) -> None:
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+        if self.proc.stdout is not None:
+            self.proc.stdout.close()
+        self.port_file.unlink(missing_ok=True)
+        try:
+            self.tmpdir.rmdir()
+        except OSError:
+            pass
 
 
 def _sse(obj: dict) -> bytes:
@@ -189,9 +225,17 @@ class AgentRunnerE2ETests(unittest.TestCase):
                         "working_dir": str(workdir),
                         "step_limit": 6,
                         "include_usage": False,
+                        "evaluate": True,
+                        "max_parallel": 2,
+                        "eval_timeout_seconds": 60,
+                        "poll_interval_seconds": 1,
+                        "eval_request_timeout_seconds": 10,
+                        "download_logs": True,
                     }) + "\n",
                     encoding="utf-8",
                 )
+                eval_token = "eval-test-secret"
+                stub_service = StubServiceProcess("--token", eval_token, "--steps", "1")
                 out_dir = tmp / "out"
                 env = os.environ.copy()
                 env.update({
@@ -204,6 +248,8 @@ class AgentRunnerE2ETests(unittest.TestCase):
                     "AG_RUNNER_SEQ": "1",
                     "AG_RUNNER_IMAGE": "local-test",
                     "SWE_BENCH_PERF_PROXY_TOKEN": proxy_token,
+                    "AG_SWE_BENCH_SERVICE_URL": stub_service.base_url,
+                    "SWE_BENCH_SERVICE_TOKEN": eval_token,
                     "PYTHONIOENCODING": "utf-8",
                     "MSWEA_SILENT_STARTUP": "1",
                     "LITELLM_LOCAL_MODEL_COST_MAP": "True",
@@ -229,6 +275,9 @@ class AgentRunnerE2ETests(unittest.TestCase):
                 self.assertIn("result.html", {a["path"] for a in result["artifacts"]})
                 self.assertEqual(result["workload"]["instances_completed"], 1)
                 self.assertEqual(result["workload"]["instances_submitted"], 1)
+                self.assertEqual(result["workload"]["resolved_instances"], 1)
+                self.assertEqual(result["workload"]["total_instances"], 1)
+                self.assertTrue(result["metadata"]["evaluation_id"])
                 self.assertTrue(result["metadata"]["perf_summary_available"])
                 self.assertEqual(result["metadata"]["perf_requests_count"], 2)
                 self.assertTrue((out_dir / "predictions.jsonl").is_file())
@@ -255,6 +304,14 @@ class AgentRunnerE2ETests(unittest.TestCase):
                 self.assertIn("llm_tpot", names)
                 self.assertIn("llm_e2e", names)
                 self.assertIn("llm_requests", names)
+                self.assertIn("resolved_rate", names)
+                self.assertIn("completed_rate", names)
+                self.assertIn("instance_duration", names)
+                self.assertTrue((out_dir / "raw" / "results.json").is_file())
+                self.assertTrue((out_dir / "raw" / "instances.jsonl").is_file())
+                self.assertTrue((out_dir / "raw" / "logs" / "demo__task-1.log").is_file())
+                self.assertIn("SWE-bench 质量评测", html_doc)
+                self.assertIn("resolve 率", html_doc)
                 self.assertIn("token_count_source=tokenizer:2", result["notes"])
                 # Proxy auth token is used for all upstream calls but must not
                 # survive in rollout artifacts/trajectories or result.json.
@@ -268,6 +325,8 @@ class AgentRunnerE2ETests(unittest.TestCase):
                 self.assertTrue(all(not any(k.startswith("x-swe-") for k in h) for h in state.headers))
                 self.assertTrue((out_dir / "raw" / "agent" / "demo__task-1.traj.json").is_file())
             finally:
+                if "stub_service" in locals():
+                    stub_service.close()
                 proxy_server.should_exit = True
                 proxy_thread.join(timeout=8)
                 mock.shutdown()

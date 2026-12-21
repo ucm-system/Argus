@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Argus Runner「swe-bench-agent」：mini-swe-agent SWE-bench rollout + LLM perf metrics."""
+"""Argus Runner「swe-bench-agent」：mini-swe-agent rollout + perf proxy + integrated SWE-bench evaluation."""
 from __future__ import annotations
 
 import copy
@@ -23,8 +23,10 @@ RUNNER_DIR = Path(__file__).resolve().parent
 if str(RUNNER_DIR) not in sys.path:
     sys.path.insert(0, str(RUNNER_DIR))
 
+import evaluation
+
 RUNNER_NAME = "swe-bench-agent"
-RUNNER_VERSION = "0.1.0"
+RUNNER_VERSION = "0.2.0"
 SCHEMA_VERSION = "2.0"
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -145,6 +147,8 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
     allowed = {
         "dataset_path", "split", "instance_ids", "limit", "environment_class", "working_dir",
         "step_limit", "request_timeout_seconds", "max_tokens", "temperature", "include_usage", "image_prefix",
+        "evaluate", "dataset", "dataset_revision", "max_parallel", "eval_timeout_seconds",
+        "poll_interval_seconds", "eval_request_timeout_seconds", "download_logs",
     }
     unknown = sorted(set(raw) - allowed)
     if unknown:
@@ -182,6 +186,18 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
     include_usage = raw.get("include_usage", True)
     if not isinstance(include_usage, bool):
         raise ParamError("include_usage 必须是布尔值")
+    evaluate = raw.get("evaluate", True)
+    if not isinstance(evaluate, bool):
+        raise ParamError("evaluate 必须是布尔值")
+    dataset = raw.get("dataset", evaluation.DEFAULT_DATASET)
+    if not isinstance(dataset, str) or not dataset.strip():
+        raise ParamError("dataset 必须是非空字符串")
+    dataset_revision = raw.get("dataset_revision", evaluation.DEFAULT_REVISION)
+    if not isinstance(dataset_revision, str) or not dataset_revision.strip():
+        raise ParamError("dataset_revision 必须是非空字符串")
+    download_logs = raw.get("download_logs", True)
+    if not isinstance(download_logs, bool):
+        raise ParamError("download_logs 必须是布尔值")
     return {
         "dataset_path": dataset_path.strip(),
         "split": split.strip(),
@@ -195,6 +211,14 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
         "temperature": float(temperature),
         "include_usage": include_usage,
         "image_prefix": image_prefix,
+        "evaluate": evaluate,
+        "dataset": dataset.strip(),
+        "dataset_revision": dataset_revision.strip(),
+        "max_parallel": _int_param(raw, "max_parallel", 4, 1, 128),
+        "eval_timeout_seconds": _int_param(raw, "eval_timeout_seconds", 1800, 1, 86400),
+        "poll_interval_seconds": _int_param(raw, "poll_interval_seconds", 5, 1, 60),
+        "eval_request_timeout_seconds": _int_param(raw, "eval_request_timeout_seconds", 30, 3, 600),
+        "download_logs": download_logs,
     }
 
 
@@ -240,6 +264,8 @@ def load_env_config() -> dict[str, str]:
         "api_key": os.environ.get("ENDPOINT_API_KEY", ""),
         "proxy_token": os.environ.get("SWE_BENCH_PERF_PROXY_TOKEN", ""),
         "summary_url": os.environ.get("SWE_BENCH_PERF_SUMMARY_URL", "").strip(),
+        "swe_service_url": os.environ.get("AG_SWE_BENCH_SERVICE_URL", "").strip(),
+        "swe_service_token": os.environ.get("SWE_BENCH_SERVICE_TOKEN", "").strip(),
     }
 
 
@@ -719,6 +745,11 @@ def main(argv: list[str] | None = None) -> int:
         raw_params = load_params(params_path)
         params = validate_params(raw_params)
         env_cfg = load_env_config()
+        if params["evaluate"]:
+            try:
+                evaluation.validate_environment(env_cfg)
+            except evaluation.EvalParamError as exc:
+                raise ParamError(str(exc)) from exc
         log(f"加载任务数据：{params['dataset_path']} split={params['split']}", log_dir)
         instances = select_instances(load_instances(params["dataset_path"], params["split"]), params)
         log(f"实例数={len(instances)} environment={params['environment_class']} model={env_cfg['model_name']} url={env_cfg['served_url']}", log_dir)
@@ -769,8 +800,77 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_FAILED
         if summary is not None and not metrics:
             notes_parts.append("性能代理汇总为空：没有任何被代理记录的模型请求")
+        if not params["evaluate"]:
+            notes_parts.append("evaluate=false：未执行 SWE-bench 质量评测")
+        else:
+            try:
+                predictions = evaluation.load_predictions(output_dir / "predictions.jsonl")
+                if params["instance_ids"]:
+                    wanted = set(params["instance_ids"])
+                    predictions = [p for p in predictions if p["instance_id"] in wanted]
+                    if not predictions:
+                        raise evaluation.EvalParamError("过滤 instance_ids 后 predictions 文件没有任何匹配记录")
+                service_url, service_token = evaluation.validate_environment(env_cfg)
+                eval_cfg = {
+                    "dataset": params["dataset"],
+                    "dataset_revision": params["dataset_revision"],
+                    "predictions": predictions,
+                    "instance_ids": params["instance_ids"] or [],
+                    "max_parallel": params["max_parallel"],
+                    "eval_timeout_seconds": params["eval_timeout_seconds"],
+                    "poll_interval_seconds": params["poll_interval_seconds"],
+                    "eval_request_timeout_seconds": params["eval_request_timeout_seconds"],
+                    "download_logs": params["download_logs"],
+                    "service_url": service_url,
+                    "token": service_token,
+                }
+                eval_result = evaluation.run_evaluation(
+                    eval_cfg,
+                    context,
+                    output_dir,
+                    cancel_event=CANCEL_EVENT,
+                    log_fn=lambda message: log(message, log_dir),
+                )
+            except evaluation.EvalParamError as exc:
+                notes_parts.append("SWE-bench 质量评测参数/输入错误")
+                finish_result(output_dir, context, status="failed", error=_error("VALIDATION_ERROR", str(exc)), metrics=metrics, workload=workload, notes="; ".join(notes_parts), metadata=metadata, started_monotonic=started_monotonic)
+                log(f"评测参数错误：{exc}", log_dir)
+                return EXIT_USAGE
+            except evaluation.ServiceHTTPError as exc:
+                if exc.status in {400, 401, 403, 422}:
+                    code_, exit_code = "VALIDATION_ERROR", EXIT_USAGE
+                else:
+                    code_, exit_code = "EXECUTOR_UNAVAILABLE", EXIT_FAILED
+                notes_parts.append("swe-bench-service 请求失败")
+                finish_result(output_dir, context, status="failed", error=_error(code_, f"服务返回 HTTP {exc.status} {exc.code}：{exc.message}"), metrics=metrics, workload=workload, notes="; ".join(notes_parts), metadata=metadata, started_monotonic=started_monotonic)
+                log(f"评测服务失败：HTTP {exc.status} {exc.code}：{exc.message}", log_dir)
+                return exit_code
+            except evaluation.ServiceUnavailable as exc:
+                notes_parts.append("swe-bench-service 不可用或重试耗尽")
+                finish_result(output_dir, context, status="failed", error=_error("EXECUTOR_UNAVAILABLE", str(exc), retryable=True), metrics=metrics, workload=workload, notes="; ".join(notes_parts), metadata=metadata, started_monotonic=started_monotonic)
+                log(f"评测服务不可用：{exc}", log_dir)
+                return EXIT_FAILED
+            except Exception as exc:  # noqa: BLE001
+                notes_parts.append("SWE-bench 评测阶段内部错误")
+                finish_result(output_dir, context, status="failed", error=_error("INTERNAL_ERROR", f"{type(exc).__name__}: {exc}"), metrics=metrics, workload=workload, notes="; ".join(notes_parts), metadata={**metadata, "traceback": traceback.format_exc()[-4000:]}, started_monotonic=started_monotonic)
+                log(f"评测内部错误：{type(exc).__name__}: {exc}", log_dir)
+                return EXIT_FAILED
+            if eval_result["status"] == "canceled":
+                notes_parts.append(eval_result.get("notes", ""))
+                finish_result(output_dir, context, status="failed", error=_error("CANCELED", "评测阶段收到取消信号；已请求服务清理实例 Pod。"), metrics=metrics, workload=workload, notes="; ".join(notes_parts), metadata=metadata, started_monotonic=started_monotonic)
+                return EXIT_CANCELED
+            if eval_result["status"] == "failed":
+                eval_error = eval_result.get("error") or _error("INTERNAL_ERROR", "SWE-bench 服务评测失败", retryable=False)
+                notes_parts.append(eval_result.get("notes", ""))
+                finish_result(output_dir, context, status="failed", error=eval_error, metrics=metrics, workload=workload, notes="; ".join(notes_parts), metadata=metadata, started_monotonic=started_monotonic)
+                return EXIT_CANCELED if eval_error.get("code") == "CANCELED" else EXIT_FAILED
+            metrics.extend(eval_result.get("metrics", []))
+            workload.update(eval_result.get("workload", {}))
+            metadata.update(eval_result.get("metadata", {}))
+            notes_parts.append(eval_result.get("notes", ""))
+            _redact_raw_tree(output_dir, env_cfg.get("proxy_token", ""))
         finish_result(output_dir, context, status="succeeded", error=None, metrics=metrics, workload=workload, notes="; ".join(notes_parts), metadata=metadata, started_monotonic=started_monotonic)
-        log(f"完成：status=succeeded instances={run['completed']}/{len(instances)} submitted={run['submitted']} llm_metrics={len(metrics)}", log_dir)
+        log(f"完成：status=succeeded instances={run['completed']}/{len(instances)} submitted={run['submitted']} metrics={len(metrics)} evaluate={params['evaluate']}", log_dir)
         return EXIT_OK
     except SystemExit as exc:
         return int(exc.code or 0)

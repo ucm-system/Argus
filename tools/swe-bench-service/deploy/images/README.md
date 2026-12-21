@@ -1,6 +1,6 @@
 # 离线镜像清单（SWE-bench 独立服务 + Runner）
 
-范围：在已有 Argus 部署之外，启用 `swe-bench-service` + `swe-bench-eval` + `swe-bench-agent` + `swe-bench-perf-proxy` 需要的全部镜像。**不新增**数据库、Prometheus、Redis、Nginx 等基础镜像；较小的 SWE-bench Verified parquet（约 6.3 MB）已内置进 service 与 agent Runner 镜像，见第 4 节。
+范围：在已有 Argus 部署之外，启用 `swe-bench-service` + 单一 `swe-bench-agent` Runner（内含评测）+ `swe-bench-perf-proxy` 需要的全部镜像。**不新增**数据库、Prometheus、Redis、Nginx 等基础镜像；较小的 SWE-bench Verified parquet（约 6.3 MB）已内置进 service 与 agent Runner 镜像，见第 4 节。
 
 ## 1. 清单文件
 
@@ -10,8 +10,8 @@
 | [`verified-images.target.txt`](verified-images.target.txt) | 同样 500 个镜像在内网镜像仓的**目标引用**（默认前缀 `registry.dev.huawei.com/`，替换为你的前缀） |
 | [`verified-images.csv`](verified-images.csv) | `instance_id, source_image, target_image` 映射，共 500 行 |
 | [`verified-images.json`](verified-images.json) | 结构化 manifest：数据集 revision、parquet sha256、500 条映射 |
-| [`extra-images.txt`](extra-images.txt) | 构建基础镜像、需要自建推送的 4 个交付镜像、PoC 可选镜像说明 |
-| [`delivery-images.txt`](delivery-images.txt) | 4 个需由本仓构建并推送的交付镜像目标（每行一个） |
+| [`extra-images.txt`](extra-images.txt) | 构建基础镜像、需要自建推送的 3 个交付镜像、PoC 可选镜像说明 |
+| [`delivery-images.txt`](delivery-images.txt) | 3 个需由本仓构建并推送的交付镜像目标（每行一个） |
 
 这 500 个引用来自固定的新版 Verified parquet（`SWE-bench/SWE-bench_Verified`，revision `78f471bf655a3137b2e8a75af1501690ec009ec3`，sha256 `030cfd7f2a704c4c0226e7f104c725a3b41230b1d3517f9c915ad7ea5be3fa25`），不是手工抄的列表。重新生成：
 
@@ -53,7 +53,7 @@ SWEBENCH_IMAGE_PREFIX: "registry.dev.huawei.com/"
 python:3.11-slim-bookworm
 ```
 
-四个 Dockerfile（service、eval Runner、agent Runner、perf-proxy）都使用它作为基础镜像。如果 CI 在外网/预构建环境完成构建，再把最终镜像推到 Harbor，则离线环境**不需要**此基础镜像。
+三个 Dockerfile（service、agent Runner、perf-proxy）都使用它作为基础镜像。如果 CI 在外网/预构建环境完成构建，再把最终镜像推到 Harbor，则离线环境**不需要**此基础镜像。
 
 离线重新构建还需要（不是镜像，但会影响构建）：
 
@@ -61,19 +61,18 @@ python:3.11-slim-bookworm
 - 构建阶段 `apt-get install ca-certificates curl` 需要 Debian 包镜像或预置镜像层。
 - 最省事的离线路径：**在可联网的构建机完成构建，只把下面四个最终镜像同步进 Harbor**。
 
-### C. 需要由本仓构建并推送到 Harbor 的交付镜像（4 个）
+### C. 需要由本仓构建并推送到 Harbor 的交付镜像（3 个）
 
 | 组件 | Dockerfile / 构建上下文 | 建议 Harbor 目标（按你的项目调整） |
 |---|---|---|
-| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.18.0` |
-| `swe-bench-eval` Runner | `runners/swe-bench-eval/build/Dockerfile`，上下文 `runners/swe-bench-eval` | `harbor.internal/ucm-system/argus-runner-swe-bench-eval:0.1.0` |
-| `swe-bench-agent` Runner | `runners/swe-bench-agent/build/Dockerfile`，上下文 `runners/swe-bench-agent` | `harbor.internal/ucm-system/argus-runner-swe-bench-agent:0.1.0` |
-| `swe-bench-perf-proxy` | `tools/swe-bench-perf-proxy/Dockerfile`，上下文 `tools/swe-bench-perf-proxy` | `harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.0` |
+| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.18.1` |
+| `swe-bench-agent` Runner（解题+评测） | `runners/swe-bench-agent/build/Dockerfile`，上下文 `runners/swe-bench-agent` | `harbor.internal/ucm-system/argus-runner-swe-bench-agent:0.2.0` |
+| `swe-bench-perf-proxy` | `tools/swe-bench-perf-proxy/Dockerfile`，上下文 `tools/swe-bench-perf-proxy` | `harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.1` |
 
 同步/部署时要同步修改：
 
 - `tools/swe-bench-service/deploy/deployment.yaml` 的 `image:` 指向 service 内网镜像（生产用 digest）；
-- Argus 的 runner 镜像覆盖配置（`runners.imageOverrides`）把 `ghcr.io/ucm-system/argus-runner-swe-bench-eval:0.1.0` 指到内网 Runner 镜像。
+- Argus 的 runner 镜像覆盖配置（`runners.imageOverrides`）把 `ghcr.io/ucm-system/argus-runner-swe-bench-agent:0.2.0` 指到内网 Runner 镜像。
 
 ### D. 可选：仅合成 PoC 使用
 
@@ -118,6 +117,6 @@ curl -fL --retry 5 \
 
 ## 5. 最少需要同步的数量
 
-- **运行必需**：500 个 Verified 实例镜像 + 4 个本仓构建的交付镜像 = **504 个运行时镜像**（另加已有 Argus 基础设施镜像，不在本清单内）。
+- **运行必需**：500 个 Verified 实例镜像 + 3 个本仓构建的交付镜像 = **503 个运行时镜像**（另加已有 Argus 基础设施镜像，不在本清单内）。
 - **若在离线环境重建**：再加 1 个 `python:3.11-slim-bookworm` 基础镜像，以及内部 pip/apt/GitHub 源码归档。
 - **可选 PoC**：`quay.io/podman/stable:latest`（仅合成测试）。
