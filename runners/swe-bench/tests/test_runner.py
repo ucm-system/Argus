@@ -1,4 +1,4 @@
-"""Local end-to-end test for swe-bench (mock LLM + real perf proxy + stub service).
+"""Local end-to-end test for swe-bench (mock LLM + embedded perf proxy + stub service).
 
 Requires local host packages from requirements.txt (mini-swe-agent/datasets)
 and a local tokenizer directory. Run with:
@@ -13,10 +13,8 @@ protocol.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
@@ -28,24 +26,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNNER_DIR = Path(__file__).resolve().parents[1]
-PROXY_ROOT = ROOT / "tools" / "swe-bench-perf-proxy"
 STUB = Path(__file__).with_name("stub_service.py")
-for extra in (PROXY_ROOT, RUNNER_DIR):
+for extra in (RUNNER_DIR,):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
-
-import uvicorn
-from perf_proxy.app import create_app
-from perf_proxy.config import ProxyConfig
-
-
-def free_port() -> int:
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    return port
-
 
 class StubServiceProcess:
     """Run tests/stub_service.py (in-memory swe-bench-service) for host E2E."""
@@ -183,26 +167,7 @@ class AgentRunnerE2ETests(unittest.TestCase):
             mock_thread.start()
             mock_port = mock.server_address[1]
 
-            proxy_token = "proxy-test-secret"
-            proxy_config = ProxyConfig(
-                upstream_url=f"http://127.0.0.1:{mock_port}/v1",
-                data_dir=str(tmp / "proxy-data"),
-                tokenizer_path=tokenizer,
-                proxy_auth_token=proxy_token,
-            )
-            proxy_app = create_app(proxy_config)
-            proxy_port = free_port()
-            proxy_server = uvicorn.Server(
-                uvicorn.Config(proxy_app, host="127.0.0.1", port=proxy_port, log_level="warning", access_log=False)
-            )
-            proxy_thread = threading.Thread(target=lambda: asyncio.run(proxy_server.serve()), daemon=True)
-            proxy_thread.start()
             try:
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and not proxy_server.started:
-                    time.sleep(0.03)
-                self.assertTrue(proxy_server.started, "perf proxy did not start")
-
                 tasks = tmp / "tasks.jsonl"
                 tasks.write_text(
                     json.dumps({
@@ -233,11 +198,11 @@ class AgentRunnerE2ETests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 eval_token = "eval-test-secret"
-                stub_service = StubServiceProcess("--token", eval_token, "--steps", "1")
+                stub_service = StubServiceProcess("--token", eval_token, "--steps", "2")
                 out_dir = tmp / "out"
                 env = os.environ.copy()
                 env.update({
-                    "AG_SERVED_URL": f"http://127.0.0.1:{proxy_port}/v1",
+                    "AG_SERVED_URL": f"http://127.0.0.1:{mock_port}/v1",
                     "AG_SERVED_MODEL_NAME": "mock-model",
                     "AG_MODEL_PATH": tokenizer,
                     "AG_OUTPUT_DIR": str(out_dir),
@@ -245,7 +210,6 @@ class AgentRunnerE2ETests(unittest.TestCase):
                     "AG_ATTEMPT": "1",
                     "AG_RUNNER_SEQ": "1",
                     "AG_RUNNER_IMAGE": "local-test",
-                    "SWE_BENCH_PERF_PROXY_TOKEN": proxy_token,
                     "AG_SWE_BENCH_SERVICE_URL": stub_service.base_url,
                     "SWE_BENCH_SERVICE_TOKEN": eval_token,
                     "PYTHONIOENCODING": "utf-8",
@@ -265,6 +229,8 @@ class AgentRunnerE2ETests(unittest.TestCase):
                 result = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
                 self.assertEqual(result["status"], "succeeded")
                 self.assertEqual(result["schema_version"], "2.0")
+                self.assertEqual(result["runner"]["name"], "swe-bench")
+                self.assertEqual(result["runner"]["version"], "0.5.0")
                 self.assertTrue((out_dir / "result.html").is_file())
                 html_doc = (out_dir / "result.html").read_text(encoding="utf-8")
                 self.assertIn("SWE-bench ·", html_doc)
@@ -308,15 +274,11 @@ class AgentRunnerE2ETests(unittest.TestCase):
                 self.assertTrue((out_dir / "raw" / "results.json").is_file())
                 self.assertTrue((out_dir / "raw" / "instances.jsonl").is_file())
                 self.assertTrue((out_dir / "raw" / "logs" / "demo__task-1.log").is_file())
+                self.assertTrue((out_dir / "raw" / "logs-live" / "demo__task-1.try-1.log").is_file())
+                self.assertTrue((out_dir / "raw" / "perf-proxy" / "requests.jsonl").is_file())
                 self.assertIn("SWE-bench 质量评测", html_doc)
                 self.assertIn("resolve 率", html_doc)
                 self.assertIn("token_count_source=tokenizer:2", result["notes"])
-                # Proxy auth token is used for all upstream calls but must not
-                # survive in rollout artifacts/trajectories or result.json.
-                for path in out_dir.rglob("*"):
-                    if path.is_file() and path.name not in {"llm-requests.jsonl"}:
-                        text = path.read_text(encoding="utf-8", errors="ignore")
-                        self.assertNotIn(proxy_token, text, f"secret leaked in {path}")
                 self.assertEqual(len(state.headers), 2)
                 # Internal identity/proxy headers must be consumed by the proxy
                 # and must not be forwarded to the upstream model.
@@ -325,8 +287,6 @@ class AgentRunnerE2ETests(unittest.TestCase):
             finally:
                 if "stub_service" in locals():
                     stub_service.close()
-                proxy_server.should_exit = True
-                proxy_thread.join(timeout=8)
                 mock.shutdown()
                 mock.server_close()
                 mock_thread.join(timeout=3)

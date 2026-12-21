@@ -88,7 +88,6 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 | `config.deployProvider` | `genet` | `mock` 只用于本地（进程内假 Genet，genet-deploy 的联调接入点；与 mock-deploy 无关） |
 | `mockLlm.enabled` | `true` | 内置 mock LLM 服务（D-85 起为 GPT-Zero：镜像 `argus-mock-llm` 发版期自上游钉 ref 构建，`mockLlm.port=8090` / `healthPath=/health`，调参走 `GPTZERO_*` env）：mock-deploy 的缺省接入点。D-80 起是**平台常驻组件**（默认开启）；关掉后 mock-deploy 需自填 `url` 或 Task env `AG_ENDPOINT_URL`。Service 名固定 `mock-llm`（release namespace 内，:18080） |
 | `sweBenchService.enabled` | `false` | 可选内置 SWE-bench 独立执行服务。开启需配置 `sweBenchService.namespace`（独立 worker namespace，不能等于 release namespace）、`state.existingClaim`、`serviceTokenSecret`；镜像走 `image.repository/tag/digest`。数据集默认使用镜像内置 Verified parquet（约 6.3 MB），`dataset.existingClaim` 仅在覆盖自定义数据集时设置；`imagePrefix` 默认 `registry.dev.huawei.com/`。Service 名固定 `swe-bench-service:8080`，服务/实例 Pod 在 worker namespace；详见下文 |
-| `sweBenchPerfProxy.enabled` | `false` | 可选内置 LLM API 性能代理（透明流式，记录 TTFT/TPOT/ITL/E2E + usage）。开启必须给 `sweBenchPerfProxy.upstreamURL`（已有模型网关/PD router 基地址）；Service 名 `swe-bench-perf-proxy:8080`；默认不记录正文。可配 `tokenizerPath`/`tokenizer.existingClaim` 启用本地 tokenizer usage 回退。详见 [`tools/swe-bench-perf-proxy/README.md`](../../../tools/swe-bench-perf-proxy/README.md) |
 | `config.deployTimeout` | `72h` | 部署总窗口，取值 `1h..7d`（`K-6`） |
 | `config.maxGlobalConcurrency` | `20` | 全局并发 Task 上限（超出排队，不拒绝） |
 | `persistence.existingClaim` | `""` | 生产建议给（NFS/CSI 的 RWX claim） |
@@ -102,7 +101,7 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 
 ### 4.1 可选内置 SWE-bench 组件
 
-两个组件都默认关闭，开启时由 chart 渲染；均为独立镜像，不编进 `argusd`。离线镜像清单（含 500 个 SWE-bench Verified 实例镜像）在 [`tools/swe-bench-service/deploy/images/README.md`](../../../tools/swe-bench-service/deploy/images/README.md)。
+`swe-bench-service` 默认关闭，开启时由 chart 渲染；它是独立镜像，不编进 `argusd`。LLM 性能代理不再单独部署：每个 `swe-bench` Runner 在自己的容器进程内启动仅监听回环的 `perf_proxy`，将请求转发到该 Task 的 `AG_SERVED_URL` 上游模型网关并只记录本 Runner 的 trace/metrics。Runner 0.5.0+ 镜像已包含 `perf_proxy`。离线镜像清单（含 500 个 SWE-bench Verified 实例镜像）在 [`tools/swe-bench-service/deploy/images/README.md`](../../../tools/swe-bench-service/deploy/images/README.md)。
 
 ```yaml
 # 1) swe-bench-service：需要预置 state PVC、API token Secret、worker namespace；dataset 已内置镜像。
@@ -113,27 +112,16 @@ sweBenchService:
   dataset: {existingClaim: "", fileName: swe-bench-verified.parquet}
   state: {existingClaim: swe-bench-state}
   serviceTokenSecret: {name: swe-bench-service-secret, key: token}
-  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.18.4"}
+  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.19.0"}
   imagePrefix: "registry.dev.huawei.com/"
   worker:
     nodeSelector: {}
     tolerations: []
   networkPolicy: {enabled: true}
 
-# 2) swe-bench-perf-proxy：放在模型网关/PD router 前面；SWE agent 把 base URL 指向它。
-sweBenchPerfProxy:
-  enabled: true
-  upstreamURL: http://model-gateway.argus.svc:8000
-  routes:
-    route-abc: {task_id: "t-123", attempt_no: "1", runner_seq: "1", instance_id: "astropy__astropy-12907"}
-  data: {existingClaim: perf-proxy-data}   # 空 = emptyDir
-  tokenizer:
-    existingClaim: models-pvc              # 可选：挂载本地 tokenizer/模型目录
-    mountPath: /models
-  tokenizerPath: /models/Qwen3-0.6B        # 可选：usage 缺失时本地 tokenizer 回退
 ```
 
-RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap；不给 `argusd` 的 Role 添加任何权限，也不给 `sweBenchPerfProxy` 挂 ServiceAccount token。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench` Runner（label `argus.io/runner=swe-bench`）访问服务及服务访问 DNS/K8s API；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
+RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap；不给 `argusd` 的 Role 添加任何权限。Runner 无 K8s 凭据；其内嵌性能代理只监听 Runner 容器回环地址，不挂 ServiceAccount token，也不作为独立 Deployment/Service 暴露。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench` Runner（label `argus.io/runner=swe-bench`）访问服务及服务访问 DNS/K8s API；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
 
 ## 5. 升级 / 回滚
 

@@ -8,7 +8,6 @@
 design
 docs
 scripts
-tools
 **/node_modules
 **/dist
 !.keep

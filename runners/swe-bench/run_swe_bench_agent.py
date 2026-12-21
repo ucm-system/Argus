@@ -26,7 +26,7 @@ if str(RUNNER_DIR) not in sys.path:
 import evaluation
 
 RUNNER_NAME = "swe-bench"
-RUNNER_VERSION = "0.4.0"
+RUNNER_VERSION = "0.5.0"
 SCHEMA_VERSION = "2.0"
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -239,7 +239,7 @@ def load_env_config() -> dict[str, str]:
     model_name = (os.environ.get("AG_SERVED_MODEL_NAME") or "").strip()
     model_path = (os.environ.get("AG_MODEL_PATH") or "").strip()
     if not served_url:
-        raise ParamError("缺少 AG_SERVED_URL（应指向 swe-bench-perf-proxy 或 OpenAI 兼容模型入口）")
+        raise ParamError("缺少 AG_SERVED_URL（真实模型 OpenAI 兼容入口；Runner 内置性能代理转发到它）")
     if not model_name:
         raise ParamError("缺少 AG_SERVED_MODEL_NAME")
     if not model_path:
@@ -254,8 +254,7 @@ def load_env_config() -> dict[str, str]:
         "model_name": model_name,
         "model_path": model_path,
         "api_key": os.environ.get("ENDPOINT_API_KEY", ""),
-        "proxy_token": os.environ.get("SWE_BENCH_PERF_PROXY_TOKEN", ""),
-        "summary_url": os.environ.get("SWE_BENCH_PERF_SUMMARY_URL", "").strip(),
+        "upstream_url": served_url.rstrip("/"),
         "swe_service_url": os.environ.get("AG_SWE_BENCH_SERVICE_URL", "").strip(),
         "swe_service_token": os.environ.get("SWE_BENCH_SERVICE_TOKEN", "").strip(),
     }
@@ -358,15 +357,11 @@ def select_instances(instances: list[dict[str, Any]], params: dict[str, Any]) ->
 
 
 def _perf_urls(cfg: dict[str, str]) -> tuple[str, str]:
-    explicit = cfg.get("summary_url", "")
-    parts = urllib.parse.urlsplit(cfg["served_url"])
-    origin = f"{parts.scheme}://{parts.netloc}"
-    summary = explicit or (origin + "/v1/summaries")
-    if explicit and explicit.endswith("/v1/summaries"):
-        requests = explicit[: -len("/summaries")] + "/requests"
-    else:
-        requests = origin + "/v1/requests"
-    return summary, requests
+    base = (cfg.get("perf_base_url") or "").rstrip("/")
+    if not base:
+        parts = urllib.parse.urlsplit(cfg.get("upstream_url") or cfg["served_url"])
+        base = f"{parts.scheme}://{parts.netloc}"
+    return base + "/v1/summaries", base + "/v1/requests"
 
 
 def _http_get_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
@@ -382,8 +377,6 @@ def _http_get_json(url: str, headers: dict[str, str], timeout: float) -> dict[st
 def _fetch_perf(cfg: dict[str, str], context: dict[str, Any], output_dir: Path, log_dir: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None]:
     summary_url, requests_url = _perf_urls(cfg)
     headers = {"Accept": "application/json"}
-    if cfg.get("proxy_token"):
-        headers["X-Swe-Proxy-Token"] = cfg["proxy_token"]
     filters = {
         "task_id": context["task_id"],
         "attempt_no": str(context["attempt_no"]),
@@ -397,9 +390,9 @@ def _fetch_perf(cfg: dict[str, str], context: dict[str, Any], output_dir: Path, 
         (output_dir / "raw" / "llm-summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-        log(f"已读取性能代理汇总 {summary_url}（{summary.get('total_requests', '?')} 个请求）", log_dir)
+        log(f"已读取 Runner 内置性能代理汇总（{summary.get('total_requests', '?')} 个请求）", log_dir)
     except Exception as exc:
-        log(f"性能代理汇总不可用（不影响解题，仅不写 LLM 性能指标）：{exc}", log_dir)
+        log(f"Runner 内置性能代理汇总不可用（不影响解题，仅不写 LLM 性能指标）：{exc}", log_dir)
         return None, None
     records: list[dict[str, Any]] | None = None
     try:
@@ -410,9 +403,9 @@ def _fetch_perf(cfg: dict[str, str], context: dict[str, Any], output_dir: Path, 
             with (output_dir / "raw" / "llm-requests.jsonl").open("w", encoding="utf-8") as fh:
                 for item in records:
                     fh.write(json.dumps(item, ensure_ascii=False, sort_keys=True) + "\n")
-            log(f"已读取性能代理请求明细：{len(records)} 条", log_dir)
+            log(f"已读取 Runner 内置性能代理请求明细：{len(records)} 条", log_dir)
     except Exception as exc:
-        log(f"性能代理请求明细不可用（不影响解题）：{exc}", log_dir)
+        log(f"Runner 内置性能代理请求明细不可用（不影响解题）：{exc}", log_dir)
     return summary, records
 
 
@@ -470,7 +463,7 @@ def build_llm_metrics(summary: dict[str, Any] | None, model_name: str) -> list[d
     return metrics
 
 
-def run_instances(
+def _run_instances(
     instances: list[dict[str, Any]],
     params: dict[str, Any],
     env_cfg: dict[str, str],
@@ -515,13 +508,11 @@ def run_instances(
             "X-Swe-Instance-Id": iid,
             "X-Swe-Agent-Run-Id": f"{run_id}:{iid}",
         }
-        if env_cfg.get("proxy_token"):
-            headers["X-Swe-Proxy-Token"] = env_cfg["proxy_token"]
         model_cfg = copy.deepcopy(base_config.get("model", {}))
         model_kwargs = dict(model_cfg.get("model_kwargs") or {})
         model_kwargs.update(
             {
-                "api_base": env_cfg["served_url"],
+                "api_base": f"{env_cfg['perf_base_url']}/v1",
                 "extra_headers": headers,
                 "timeout": params["request_timeout_seconds"],
                 "temperature": params["temperature"],
@@ -595,13 +586,48 @@ def run_instances(
     with pred_path.open("w", encoding="utf-8") as fh:
         for row in predictions:
             fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    summary, records = _fetch_perf(env_cfg, context, output_dir, log_dir)
     return {
         "completed": completed,
         "submitted": submitted,
         "failed": failed,
         "predictions": predictions,
         "agent_version": getattr(minisweagent, "__version__", "unknown"),
+        "perf_summary": summary,
+        "perf_records": records,
     }
+
+
+def run_instances(
+    instances: list[dict[str, Any]],
+    params: dict[str, Any],
+    env_cfg: dict[str, str],
+    context: dict[str, Any],
+    output_dir: Path,
+    log_dir: Path,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    """Run rollout with a loopback-only perf proxy owned by this Runner run."""
+    try:
+        from embedded_proxy import EmbeddedPerfProxy
+    except ImportError as exc:
+        raise ExecutorUnavailable(f"Runner 内置性能代理不可用：{exc}") from exc
+    try:
+        proxy = EmbeddedPerfProxy(
+            upstream_url=env_cfg["upstream_url"],
+            data_dir=output_dir / "raw" / "perf-proxy",
+            tokenizer_path=env_cfg["model_path"],
+            request_timeout_seconds=params["request_timeout_seconds"],
+        ).start()
+    except Exception as exc:  # noqa: BLE001
+        raise ExecutorUnavailable(f"Runner 内置性能代理启动失败：{exc}") from exc
+    proxy_env = dict(env_cfg)
+    proxy_env["perf_base_url"] = proxy.base_url
+    log(f"Runner 内置性能代理已启动：127.0.0.1:{proxy.port} -> {env_cfg['upstream_url']}", log_dir)
+    try:
+        return _run_instances(instances, params, proxy_env, context, output_dir, log_dir, cancel_event)
+    finally:
+        proxy.stop()
 
 
 def _redact_raw_tree(output_dir: Path, secret: str) -> None:
@@ -749,19 +775,21 @@ def main(argv: list[str] | None = None) -> int:
             raise ParamError(str(exc)) from exc
         log(f"加载任务数据：{params['dataset_path']} split={params['split']}", log_dir)
         instances = select_instances(load_instances(params["dataset_path"], params["split"]), params)
-        log(f"实例数={len(instances)} environment=k8s model={env_cfg['model_name']} url={env_cfg['served_url']}", log_dir)
+        log(f"实例数={len(instances)} environment=k8s model={env_cfg['model_name']} upstream={env_cfg['upstream_url']} perf_proxy=embedded", log_dir)
         run = run_instances(instances, params, env_cfg, context, output_dir, log_dir, CANCEL_EVENT)
         if CANCEL_EVENT.is_set():
-            _redact_raw_tree(output_dir, env_cfg.get("proxy_token", ""))
+            _redact_raw_tree(output_dir, env_cfg.get("api_key", ""))
             finish_result(output_dir, context, status="failed", error=_error("CANCELED", "收到取消信号"), metrics=[], workload={"dataset_path": params["dataset_path"], "instances_total": len(instances), "instances_completed": run["completed"]}, notes="实例被取消，已停止后续实例。", metadata={"agent_version": run["agent_version"]}, started_monotonic=started_monotonic)
             return EXIT_CANCELED
-        summary, records = _fetch_perf(env_cfg, context, output_dir, log_dir)
+        summary, records = run.get("perf_summary"), run.get("perf_records")
         metrics = build_llm_metrics(summary, env_cfg["model_name"])
         workload = {
             "dataset_path": params["dataset_path"],
             "split": params["split"],
             "model": env_cfg["model_name"],
-            "served_url": env_cfg["served_url"],
+            "served_url": env_cfg["upstream_url"],
+            "upstream_url": env_cfg["upstream_url"],
+            "perf_proxy": "embedded",
             "instances_total": len(instances),
             "instances_completed": run["completed"],
             "instances_submitted": run["submitted"],
@@ -783,14 +811,14 @@ def main(argv: list[str] | None = None) -> int:
         if run["failed"]:
             notes_parts.append(f"{len(run['failed'])} 个实例失败，详见 metadata.failed_instances")
         if summary is None:
-            notes_parts.append("性能代理汇总不可用：未写 llm_* 指标（需 AG_SERVED_URL 指向 swe-bench-perf-proxy）")
+            notes_parts.append("Runner 内置性能代理汇总不可用：未写 llm_* 指标")
         if records:
             sources: dict[str, int] = {}
             for rec in records:
                 source = str(rec.get("token_count_source") or "unknown")
                 sources[source] = sources.get(source, 0) + 1
             notes_parts.append("token_count_source=" + ",".join(f"{k}:{v}" for k, v in sorted(sources.items())))
-        _redact_raw_tree(output_dir, env_cfg.get("proxy_token", ""))
+        _redact_raw_tree(output_dir, env_cfg.get("api_key", ""))
         if run["completed"] == 0:
             finish_result(output_dir, context, status="failed", error=_error("AGENT_FAILED", "所有实例均未完成"), metrics=metrics, workload=workload, notes="; ".join(notes_parts), metadata=metadata, started_monotonic=started_monotonic)
             return EXIT_FAILED
@@ -864,7 +892,7 @@ def main(argv: list[str] | None = None) -> int:
             workload.update(eval_result.get("workload", {}))
             metadata.update(eval_result.get("metadata", {}))
             notes_parts.append(eval_result.get("notes", ""))
-            _redact_raw_tree(output_dir, env_cfg.get("proxy_token", ""))
+            _redact_raw_tree(output_dir, env_cfg.get("api_key", ""))
         finish_result(output_dir, context, status="succeeded", error=None, metrics=metrics, workload=workload, notes="; ".join(notes_parts), metadata=metadata, started_monotonic=started_monotonic)
         log(f"完成：status=succeeded instances={run['completed']}/{len(instances)} submitted={run['submitted']} metrics={len(metrics)} evaluate={params['evaluate']}", log_dir)
         return EXIT_OK
@@ -879,7 +907,7 @@ def main(argv: list[str] | None = None) -> int:
         log(f"执行器不可用：{exc}", log_dir)
         return EXIT_FAILED
     except Exception as exc:  # noqa: BLE001
-        _redact_raw_tree(output_dir, env_cfg.get("proxy_token", ""))
+        _redact_raw_tree(output_dir, env_cfg.get("api_key", ""))
         finish_result(output_dir, context, status="failed", error=_error("INTERNAL_ERROR", f"{type(exc).__name__}: {exc}"), metrics=[], workload={}, notes="Runner 内部错误。", metadata={"traceback": traceback.format_exc()[-4000:]}, started_monotonic=started_monotonic)
         log(f"内部错误：{type(exc).__name__}: {exc}", log_dir)
         return EXIT_FAILED

@@ -1,21 +1,24 @@
 # swe-bench
 
-单一 Argus Runner，在一次执行内完成 **SWE-bench 解题（rollout）+ 官方测试判分（evaluation）+ LLM 性能观测**。Runner 内没有 Docker，也不持有 K8s 凭据；rollout 与评测都通过 `swe-bench-service` 在每实例 K8s Pod/Job 中执行。产物：同一份 `result.json` / `result.html` 同时包含性能指标与质量指标。
+单一 Argus Runner，在一次执行内完成 **SWE-bench 解题（rollout）+ 官方测试判分（evaluation）+ LLM 性能观测**。Runner 内没有 Docker，也不持有 K8s 凭据；rollout 与评测都通过 `swe-bench-service` 在每实例 K8s Pod/Job 中执行。**LLM API 性能代理内置在 Runner 进程内（仅监听 `127.0.0.1`），不单独部署。**
 
 ## 1. 执行流程
 
 ```text
 Argus Runner Job (swe-bench, 1 个 Runner)
-  1) mini-swe-agent 2.4.6 解题
+  1) Runner 启动内置性能代理（127.0.0.1 随机端口，upstream=AG_SERVED_URL）
+  2) mini-swe-agent 2.4.6 解题
        └─ 调 swe-bench-service /v1/rollout-sessions 创建每实例 K8s Pod（实例镜像，/testbed）
        └─ 每条 bash 工具调用经 service POST /v1/rollout-sessions/{id}/exec（pods/exec）执行
-       └─ StreamingLitellmModel（stream=true）→ AG_SERVED_URL → swe-bench-perf-proxy → 模型
-       └─ 记录 llm_ttft/llm_tpot/llm_e2e/tokens 等性能指标
-  2) 写出 AG_OUTPUT_DIR/predictions.jsonl
-  3) 同一 Runner 自动调用 swe-bench-service 评测
+       └─ StreamingLitellmModel（stream=true）→ Runner 内置代理 → AG_SERVED_URL 上游模型网关
+       └─ 内置代理记录 llm_ttft/llm_tpot/llm_e2e/tokens 并写 raw/perf-proxy/requests.jsonl
+  3) 写出 predictions.jsonl；从内置代理读取汇总，写入 raw/llm-summary.json、raw/llm-requests.jsonl，停止内置代理
+  4) 同一 Runner 自动调用 swe-bench-service 评测
        └─ 服务为每实例创建 K8s Job/Pod 运行官方 SWE-bench 测试并判分
-       └─ resolved_rate/completed_rate/infra_failure_rate/empty_patch_rate 等质量结果
-  4) 输出统一 result.json、result.html、raw/ 后退出
+       └─ Runner 轮询进度（pending→running→terminal），并按实例/attempt 消费日志流
+       └─ 测试日志实时写入 raw/logs-live/<instance>.try-<attempt>.log 并在 Runner 日志打印（默认转发前 200 行）
+       └─ 完成后下载最终 raw/results.json、raw/instances.jsonl、raw/logs/<instance>.log
+  5) 输出统一 result.json、result.html、raw/ 后退出
 ```
 
 `evaluate` 默认 `true`；设 `false` 时只解题/看性能指标（仍然通过 service 创建 rollout Pod）。`swe-bench-service` 是 rollout 与评测的必需依赖：需配置 `AG_SWE_BENCH_SERVICE_URL`、`SWE_BENCH_SERVICE_TOKEN`。Runner 不直接访问 K8s API。
@@ -45,9 +48,9 @@ Argus Runner Job (swe-bench, 1 个 Runner)
 | `dataset_revision` | `78f471bf655a3137b2e8a75af1501690ec009ec3` | 数据集快照 revision，需与服务端一致 |
 | `max_parallel` | `4` | 服务端并发评测实例 Pod 上限（1..128） |
 | `eval_timeout_seconds` | `1800` | 单实例测试超时（1..86400） |
-| `poll_interval_seconds` | `5` | 轮询服务状态间隔（1..60） |
+| `poll_interval_seconds` | `5` | 轮询服务状态/实例进度间隔（1..60） |
 | `eval_request_timeout_seconds` | `30` | 单次调用 swe-bench-service 的 HTTP 超时（3..600） |
-| `download_logs` | `true` | 是否下载逐实例测试日志到 `raw/logs/` |
+| `download_logs` | `true` | 是否实时/最终收集逐实例测试日志到 `raw/logs-live/` 与 `raw/logs/` |
 
 已移除 `environment_class` / `working_dir`：始终使用 `swe-bench-service` 的 K8s Pod；不再支持 `docker` 或 `local` 执行环境。K8s rollout Pod 使用实例镜像和 `/testbed` 工作目录。
 
@@ -55,51 +58,54 @@ Argus Runner Job (swe-bench, 1 个 Runner)
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `AG_SERVED_URL` | 是 | OpenAI 兼容模型入口；要采集 LLM 性能时指向 `swe-bench-perf-proxy`，如 `http://swe-bench-perf-proxy.argus.svc:8080/v1` |
-| `AG_SERVED_MODEL_NAME` | 是 | 模型名，例如 `Qwen3-32B` |
-| `AG_MODEL_PATH` | 是 | Runner 校验/记录的 tokenizer 或模型目录；代理自身仍需 `PERF_PROXY_TOKENIZER_PATH` 才算 tokenizer 回退 |
-| `ENDPOINT_API_KEY` | 否 secret | 模型/代理 Authorization；只从环境读取 |
-| `SWE_BENCH_PERF_PROXY_TOKEN` | 否 secret | 性能代理 `X-Swe-Proxy-Token`（模型请求、`/v1/summaries`、`/v1/requests`） |
-| `SWE_BENCH_PERF_SUMMARY_URL` | 否 | 覆盖代理汇总 URL；默认从 `AG_SERVED_URL` origin 推导 `/v1/summaries` |
+| `AG_SERVED_URL` | 是 | **真实模型入口**（OpenAI 兼容，如 `https://model-gateway/v1`）；Runner 内置性能代理把请求转发到这里。不再需要单独的 perf-proxy 部署/地址 |
+| `AG_SERVED_MODEL_NAME` | 是 | 模型名，例如 `deepseek-v4-flash` |
+| `AG_MODEL_PATH` | 是 | 本地 tokenizer 或模型目录；Runner 内置代理在 `include_usage=false`/usage 缺失时用它做 token 计数（需要有 `tokenizer.json` 或指向该文件） |
+| `ENDPOINT_API_KEY` | 否 secret | 上游模型网关 Authorization；litellm 发给内置代理，代理原样转发到上游，不写日志/轨迹 |
 | `AG_SWE_BENCH_SERVICE_URL` | **是** | swe-bench-service 基地址，例如 `http://swe-bench-service.argus-swe.svc:8080`（rollout Pod 与评测都需要） |
 | `SWE_BENCH_SERVICE_TOKEN` | **是 secret** | 调用 swe-bench-service 的 Bearer token（rollout Pod、exec、评测） |
 
-模型请求带内部关联头（代理消费后不转发给上游）：`X-Swe-Task-Id`、`X-Swe-Attempt-No`、`X-Swe-Runner-Seq`、`X-Swe-Instance-Id`、`X-Swe-Agent-Run-Id`，可选 `X-Swe-Proxy-Token`。评测使用幂等 `evaluation_id = <task_id>:<attempt_no>:<runner_seq>`；rollout Pod 以 `rollout_id = <task_id>:<attempt_no>:<runner_seq>:<instance_id>` 创建。Runner 取消/失败/完成时会删除 rollout Pod 并取消未完成评测。
+不再需要 `SWE_BENCH_PERF_PROXY_TOKEN` / `SWE_BENCH_PERF_SUMMARY_URL`（内置代理只监听回环、无独立鉴权；trace/汇总只在本 Runner 内读取）。模型请求带内部关联头 `X-Swe-Task-Id`/`X-Swe-Attempt-No`/`X-Swe-Runner-Seq`/`X-Swe-Instance-Id`/`X-Swe-Agent-Run-Id`，内置代理消费后不转发给上游。评测使用幂等 `evaluation_id = <task_id>:<attempt_no>:<runner_seq>`；rollout Pod 以 `rollout_id = <task_id>:<attempt_no>:<runner_seq>:<instance_id>` 创建。Runner 取消/失败/完成时会删除 rollout Pod 并取消未完成评测。
 
-## 4. 产物与指标
+## 4. 产物与进度
 
 全部写入同一个 `AG_OUTPUT_DIR`：
 
-- `result.json`（Argus schema 2.0；`runner.name=swe-bench`，版本 `0.4.0`）：
+- `result.json`（Argus schema 2.0；`runner.name=swe-bench`，版本 `0.5.0`；`workload.perf_proxy=embedded`）
   - `workload`：rollout 实例统计、`evaluation_id`、`total_instances`、`resolved_instances`、`completed_instances`、`infra_failure_instances`、`empty_patch_instances` 等
   - `metrics`：LLM 性能（`llm_ttft*`、`llm_tpot`、`llm_e2e`、`llm_decode`、`llm_output_tps`、`llm_inter_chunk_avg`、`llm_requests`、`llm_errors`、`llm_error_rate`、`llm_*_tokens`）与质量（`resolved_rate`、`completed_rate`、`infra_failure_rate`、`empty_patch_rate`、`instance_duration`、`queue_wait`）
-- `result.html`：自包含报告（无 JS/CDN/外部字体）：解题实例、SWE-bench 质量评测 KPI 与逐实例结果、LLM 性能分位表、逐请求明细、运行信息；生成失败不影响 `result.json`
-- `predictions.jsonl`、`raw/agent/*.traj.json`、`raw/llm-summary.json`、`raw/llm-requests.jsonl`
-- `raw/results.json`、`raw/instances.jsonl`、`raw/logs/<instance>.log`、`logs/runner.log`
+- `result.html`：自包含报告（无 JS/CDN/外部字体）：解题实例、SWE-bench 质量评测 KPI 与逐实例结果、LLM 性能分位表、逐请求明细、运行信息
+- `predictions.jsonl`、`raw/agent/*.traj.json`
+- `raw/perf-proxy/requests.jsonl`（内置代理逐请求原始 trace）、`raw/llm-summary.json`、`raw/llm-requests.jsonl`
+- 评测产物：`raw/results.json`（官方风格聚合报告）、`raw/instances.jsonl`（逐实例状态/结果/attempts/耗时）、`raw/logs/<instance>.log`（最终测试日志）、`raw/logs-live/<instance>.try-<attempt>.log`（实时流日志，按实例与 attempt 隔离）、`logs/runner.log`
+- 进度：Runner stdout/`logs/runner.log` 会输出 `评测进度 <instance>: pending -> running -> terminal attempts=N outcome=...`；实时流中的测试输出去掉前缀后打印为 `评测日志 [<instance>] <line>`（每实例最多转发 200 行，完整日志在 `raw/logs-live/`）
 
-状态语义：解题/评测流程成功完成即 `status=succeeded`；unresolved / infra_failure 是质量结果，不是 Runner 执行失败；参数/服务 4xx → `VALIDATION_ERROR` exit 2；服务不可用 → `EXECUTOR_UNAVAILABLE` exit 1；取消 → `CANCELED` exit 143。
+注：服务只导出实例测试日志与结构化报告；不会把测试容器内任意其他文件系统改动复制出来。评测容器仍是不可信负载，无 SA token。
 
-## 5. 本地验证
+## 5. 日志流与并发隔离（swe-bench-service）
 
-### 5.1 宿主端到端（K8s 远程环境 + 评测 stub）
+- `GET /v1/evaluations/{evaluation_id}/instances/{instance_id}/logs/stream?follow=true&attempt=N`（Bearer 鉴权）返回 `application/x-ndjson` 事件流：`{"type":"meta",...}` → 增量 `{"type":"log","text":...}` → `{"type":"heartbeat"}` → `{"type":"done","outcome":...}`。
+- 每个流只读取 `(evaluation_id, instance_id)` 对应的当前/指定 attempt 的 K8s Job Pod 日志（或该 attempt 的最终持久化日志）；每个流有独立的 offset/缓冲，不共享全局日志缓冲。
+- 多个实例并行或同一实例重试时不会串流：事件带 `attempt`；指定 `attempt` 的旧流在新 attempt 开始后以 `reason=attempt_changed` 结束；Runner 为每个 attempt 写独立 `try-<attempt>.log` 文件。
+- 多个 evaluation 同时运行时也隔离：状态键为 `(evaluation_id, instance_id)`，Job/Pod 名称与标签都含 evaluation/instance/attempt 哈希；流只按路径中的 evaluation_id + instance_id + attempt 定位。
+- 最终 `raw/logs/<instance>.log` 仍由 `GET /v1/evaluations/{id}/instances/{iid}/logs` 在终态下载；旧客户端/报告不受影响。
 
-需要宿主 Python 有 `mini-swe-agent==2.4.6`、`datasets`、`uvicorn`，并准备本地 tokenizer：
+## 6. 本地验证
+
+### 6.1 宿主端到端（内嵌代理 + 评测 stub）
+
+需要宿主 Python 有 `mini-swe-agent==2.4.6`、`fastapi`、`uvicorn`、`httpx`、`tokenizers`、`datasets`，并准备本地 tokenizer：
 
 ```bash
 SWE_BENCH_TEST_TOKENIZER=/path/to/tokenizer_or_model_dir \
   python runners/swe-bench/tests/test_runner.py -v
 ```
 
-同时启动：
+启动 mock OpenAI SSE 模型（无 usage）+ `tests/stub_service.py`（内存 service：rollout-session 创建/exec/删除、评测进度和 NDJSON 日志流）；Runner 子进程使用真实内置性能代理（真实 tokenizer 回退）和远端环境；断言 rollout/评测/实时日志/proxy trace/result.html 齐全。
 
-- stdlib mock OpenAI SSE 模型（2 个流式 tool-call 请求，不返回 usage）；
-- 真实 `tools/swe-bench-perf-proxy` 源码（挂载本地 tokenizer，验证 usage 缺失回退）；
-- `tests/stub_service.py`（内存 swe-bench-service）：提供 rollout-session 创建/exec/删除（在本地临时目录执行命令，模拟每实例 Pod）与评测；stub 将 mock patch 判为 resolved；
-- Runner 子进程：不传 `environment_class`，默认调用 service；断言无 Docker 情况下 rollout 经 service exec、模型经 perf proxy、同一份 `result.json` 同时含 `llm_*` 与 `resolved_rate` 等质量指标，并产出 `raw/results.json`、`raw/instances.jsonl`、`raw/logs/` 与含质量评测段的 `result.html`。
+### 6.2 容器化端到端
 
-### 5.2 容器化端到端
-
-`tests/container_e2e.py` 启动 mock LLM 容器、真实 perf-proxy 容器、stub swe-bench-service 容器和真实 `swe-bench:local` 容器；Runner 通过 stub service 创建/exec rollout Pod 并在最后评测，全程无 Docker-in-Runner、无真实 K8s。
+`tests/container_e2e.py` 启动 mock LLM 容器、stub swe-bench-service 容器和真实 `swe-bench:local` 容器（内置性能代理）；Runner 通过 stub service 创建/exec rollout Pod 并在最后评测，全程无单独 perf-proxy 容器、无 Docker-in-Runner：
 
 ```bash
 SWE_BENCH_TEST_TOKENIZER=/path/to/tokenizer_or_model_dir \
@@ -108,22 +114,27 @@ SWE_BENCH_TEST_TOKENIZER=/path/to/tokenizer_or_model_dir \
   --output-dir output/swe-bench-container-e2e
 ```
 
-若镜像未构建，加 `--build`，可配合 `--base-image`/`--pip-index-url` 使用本地缓存基础镜像/内网 PyPI。容器内 `datasets` 加载内置 parquet 验证过 500 rows、6,304,616 字节。
+若镜像未构建，加 `--build`，可配合 `--base-image`/`--pip-index-url` 使用本地缓存基础镜像/内网 PyPI。
 
-## 6. 构建镜像
+### 6.3 真实 K8s + 真实模型验证
+
+在本地 kind 集群部署真实 `swe-bench-service`（worker namespace + RBAC pods/exec），Runner 容器以 `AG_SERVED_URL=<真实模型网关>/v1` 运行、内置代理直连上游；用真实模型（如 `deepseek-v4-flash`）跑合成 SWE-bench-schema 任务验证：真实 Pod/exec、真实 service 评测、实时进度/日志流、内嵌代理 `llm_*` 指标。合成任务仅验证链路，不代表真实 Verified 500 题分数。
+
+## 7. 构建镜像
+
+Runner 镜像把共享的 `tools/swe-bench-perf-proxy/perf_proxy` 包打入 `/runner/perf_proxy`，因此**构建上下文是仓库根目录**（不是 `runners/swe-bench`）：
 
 ```bash
 docker build -f runners/swe-bench/build/Dockerfile \
-  -t ghcr.io/ucm-system/argus-runner-swe-bench:0.4.0 runners/swe-bench
+  -t ghcr.io/ucm-system/argus-runner-swe-bench:0.5.0 .
 ```
 
-镜像内包含 `mini-swe-agent==2.4.6`、`streaming_model.py`、`evaluation.py`、`service_env.py`、`report.py` 与内置 `data/swe-bench-verified.parquet`。`runner.yaml.version`/镜像 tag 为 `0.4.0`。离线镜像清单见 [`tools/swe-bench-service/deploy/images/README.md`](../../tools/swe-bench-service/deploy/images/README.md)。
+镜像内包含 `mini-swe-agent==2.4.6`、`fastapi`/`uvicorn`、`perf_proxy`、`embedded_proxy.py`、`streaming_model.py`、`evaluation.py`、`service_env.py`、`report.py` 与内置 `data/swe-bench-verified.parquet`。`runner.yaml.version`/镜像 tag 为 `0.5.0`。离线镜像清单见 [`tools/swe-bench-service/deploy/images/README.md`](../../tools/swe-bench-service/deploy/images/README.md)。
 
-## 7. 重要限制
+## 8. 重要限制
 
 - K8s rollout 与评测都依赖 `swe-bench-service` 和 Kubernetes worker：服务需具备 worker namespace 内 `pods` create/get/list/delete 与 `pods/exec` create/get 权限（chart 0.18.2+ 已包含）；Runner 无 K8s 凭据、无 Docker。
-- 本次本地验证使用 stub service 模拟 Pod exec 与评测，未在真实 K8s 集群执行真实 `pods/exec`、真实模型/真实 SWE-bench 官方判分；`pods/exec` 与真实 rollout Pod 生命周期需在目标集群做一次端到端验收。
-- 500 个实例镜像（约 621 GiB 压缩体积）不内置；默认 `image_prefix`/service 默认前缀为 `registry.dev.huawei.com/`，需同步到内网。
-- 性能代理 tokenizer 回退使用 `PERF_PROXY_TOKENIZER_PATH` 配置在 perf proxy；`AG_MODEL_PATH` 仅在 Runner 侧校验/记录。
+- 本次本地验证使用 stub 服务模拟 Pod exec 与评测，另在本地 kind 集群用真实 service + 真实模型跑过合成任务；未在真实内网 K8s/真实 SWE-bench Verified 500 题上验收；真实 500 个实例镜像（约 621 GiB 压缩体积）需单独同步到内网。
+- 500 个实例镜像不内置；默认 `image_prefix`/service 默认前缀为 `registry.dev.huawei.com/`。
 - rollout Pod 在 Runner 异常崩溃时可能遗留；正常完成/失败/取消会 DELETE 清理，服务目前无自动 GC。
 

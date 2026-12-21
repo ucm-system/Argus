@@ -80,28 +80,36 @@ class State:
 
     def make_instances(self, evaluation_id: str) -> list[dict]:
         report = self.make_report(evaluation_id)
+        phase = self.evaluations[evaluation_id]["phase"]
         instances = []
         for i, iid in enumerate(report["submitted_ids"]):
-            if iid in report["resolved_ids"]:
-                outcome = "resolved"
-            elif iid in report["unresolved_ids"]:
-                outcome = "unresolved"
+            if phase == "succeeded":
+                if iid in report["resolved_ids"]:
+                    outcome = "resolved"
+                elif iid in report["unresolved_ids"]:
+                    outcome = "unresolved"
+                else:
+                    outcome = "empty_patch"
+                state = "terminal"
+                attempts = 1
             else:
-                outcome = "empty_patch"
+                outcome = None
+                state = "running" if i == 0 else "pending"
+                attempts = 1 if i == 0 else 0
             instances.append(
                 {
                     "instance_id": iid,
-                    "state": "terminal",
+                    "state": state,
                     "outcome": outcome,
                     "failure_reason": report["failure_reasons"].get(iid),
                     "infra_failure": False,
-                    "attempts": 1,
-                    "duration_ms": 1000 + i * 100,
-                    "queue_wait_ms": 50 + i * 10,
-                    "started_at": "2026-12-21T00:00:00Z",
-                    "finished_at": "2026-12-21T00:00:01Z",
-                    "has_log": True,
-                    "has_report": outcome in {"resolved", "unresolved"},
+                    "attempts": attempts,
+                    "duration_ms": (1000 + i * 100) if state == "terminal" else None,
+                    "queue_wait_ms": (50 + i * 10) if state == "terminal" else None,
+                    "started_at": "2026-12-21T00:00:00Z" if state in {"terminal", "running"} else None,
+                    "finished_at": "2026-12-21T00:00:01Z" if state == "terminal" else None,
+                    "has_log": state == "terminal",
+                    "has_report": state == "terminal" and outcome in {"resolved", "unresolved"},
                 }
             )
         return instances
@@ -228,6 +236,44 @@ def make_handler(state: State):
                 with state.lock:
                     state.counters["logs"] += 1
                 self._send(200, f"stub log for {iid}\nPASSED test_a\n", "text/plain; charset=utf-8")
+                return
+            if len(parts) == 7 and parts[:2] == ["v1", "evaluations"] and parts[3] == "instances" and parts[5:] == ["logs", "stream"]:
+                evaluation_id, iid = unquote(parts[2]), unquote(parts[4])
+                if evaluation_id not in state.evaluations:
+                    self._send(404, {"error": {"code": "EVALUATION_NOT_FOUND", "message": "missing"}})
+                    return
+                with state.lock:
+                    instances = state.make_instances(evaluation_id)
+                    inst = next((x for x in instances if x["instance_id"] == iid), None)
+                    state.counters["logs"] += 1
+                    phase = state.evaluations[evaluation_id]["phase"]
+                if inst is None:
+                    self._send(404, {"error": {"code": "INSTANCE_NOT_FOUND", "message": "missing"}})
+                    return
+                from urllib.parse import parse_qs
+                q = parse_qs(parsed.query)
+                requested_attempt = q.get("attempt", [None])[0]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.end_headers()
+                def emit(obj):
+                    self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                    self.wfile.flush()
+                current_attempt = int(inst.get("attempts") or 0)
+                if requested_attempt is not None and int(requested_attempt) != current_attempt:
+                    emit({"type": "done", "evaluation_id": evaluation_id, "instance_id": iid,
+                          "attempt": int(requested_attempt), "current_attempt": current_attempt,
+                          "state": inst["state"], "reason": "attempt_changed"})
+                    return
+                emit({"type": "meta", "evaluation_id": evaluation_id, "instance_id": iid,
+                      "attempt": current_attempt, "state": inst["state"], "pod_name": f"stub-{iid}",
+                      "evaluation_phase": phase})
+                emit({"type": "log", "evaluation_id": evaluation_id, "instance_id": iid,
+                      "attempt": current_attempt, "text": f"stub log for {iid}\nPASSED test_a\n",
+                      "reset": False})
+                emit({"type": "done", "evaluation_id": evaluation_id, "instance_id": iid,
+                      "attempt": current_attempt, "state": inst["state"],
+                      "outcome": inst.get("outcome"), "reason": "terminal" if inst["state"] == "terminal" else "snapshot"})
                 return
             self._send(404, {"error": {"code": "NOT_FOUND", "message": path}})
 
@@ -360,6 +406,7 @@ def make_handler(state: State):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--token", default="test-token")
     parser.add_argument("--steps", type=int, default=2, help="GET evaluations calls before succeeded")
     parser.add_argument("--port-file", default="")
@@ -367,7 +414,7 @@ def main() -> None:
     parser.add_argument("--fail-post-code", default="INTERNAL_ERROR")
     args = parser.parse_args()
     state = State(args)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(state))
     port = server.server_address[1]
     if args.port_file:
         with open(args.port_file, "w", encoding="utf-8") as fh:
