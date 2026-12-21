@@ -452,7 +452,7 @@ mockLlm:
 # 默认关闭。开启前准备：dataset/state 两个 PVC、API Bearer token Secret，并把服务镜像
 # 放入内网 Harbor（离线镜像清单见 tools/swe-bench-service/deploy/images/README.md）。
 # 服务需要创建 Job/Pod，因此使用独立 worker namespace 内的专用 ServiceAccount/Role；
-# 绝不复用 argusd 的 ServiceAccount。Runner swe-bench-eval 通过 Service 地址调用它。
+# 绝不复用 argusd 的 ServiceAccount。Runner swe-bench-agent 通过 Service 地址调用它。
 sweBenchService:
   enabled: false
   # 是否由 chart 创建独立 worker namespace；集群若已预建 namespace，请保持 false。
@@ -512,7 +512,7 @@ sweBenchService:
     runtimeClass: ""
     nodeSelector: {}
     tolerations: []
-  # 可选：默认拒绝 worker namespace 进出站，只放行 swe-bench-eval Runner -> 服务
+  # 可选：默认拒绝 worker namespace 进出站，只放行 swe-bench-agent Runner -> 服务
   # 以及服务到 DNS/Kubernetes API。需 CNI 支持 NetworkPolicy（kind 默认不支持）。
   networkPolicy:
     enabled: false

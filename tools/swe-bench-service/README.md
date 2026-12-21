@@ -1,6 +1,6 @@
 # swe-bench-service（PoC）
 
-独立 SWE-bench 评测执行服务。它持有 Kubernetes API 凭据，按实例创建 Job/Pod、把补丁与测试脚本放进实例 Pod、读取日志并用上游 SWE-bench parser 判分。Argus 侧只通过内置薄 Runner `swe-bench-eval` 调用它的 HTTP API；Runner 与实例 Pod 都不持有 K8s 凭据。
+独立 SWE-bench 评测执行服务。它持有 Kubernetes API 凭据，按实例创建 Job/Pod、把补丁与测试脚本放进实例 Pod、读取日志并用上游 SWE-bench parser 判分。Argus 侧只通过单一 `swe-bench-agent` Runner（内嵌评测阶段）调用它的 HTTP API；Runner 与实例 Pod 都不持有 K8s 凭据。
 
 > 这是可跑通的 PoC，不是生产成品：状态用 SQLite（单副本），bundle 用每实例 ConfigMap（≤900000 字节），暂不支持结构化的多副本选主、对象存储 bundle、Harbor 凭据注入或自动镜像同步。设计背景见 [`docs/research/swe-bench-service-design.md`](../../docs/research/swe-bench-service-design.md)。
 >
@@ -85,7 +85,7 @@ Argus chart 已支持 `sweBenchService.enabled`（默认 `false`）：模板 [`d
 - state PVC 与 API token Secret 由部署方预置；dataset 默认使用镜像内置 parquet，`sweBenchService.dataset.existingClaim` 非空时才挂载自定义数据集 PVC。chart 不创建 PVC、不写明文 token。
 - 实例 Pod 的镜像拉取由 kubelet 在 worker 节点执行，离线环境要先把 500 个实例镜像和 3 个交付镜像同步到内网 Harbor；worker 可用 `worker.nodeSelector` / `worker.tolerations` / `worker.runtimeClass` 与 `worker.ephemeralStorage*` 控制调度/资源。
 - 当前服务只记录评测执行；LLM API 的 TTFT/TPOT 需要可选的 [`swe-bench-perf-proxy`](../../tools/swe-bench-perf-proxy/README.md)（chart `sweBenchPerfProxy.enabled`）。
-- 解题/rollout 阶段使用独立 Runner [`swe-bench-agent`](../../runners/swe-bench-agent/README.md)（mini-swe-agent + perf proxy），产出 `predictions.jsonl` 后再交给 `swe-bench-eval` 评测。
+- 使用单一 Runner [`swe-bench-agent`](../../runners/swe-bench-agent/README.md)（mini-swe-agent + perf proxy + 内嵌评测）：在同一 Runner 内先解题产出 `predictions.jsonl`，随后自动调用 `swe-bench-service` 完成官方测试/判分，性能与质量指标写入同一份 `result.json`。
 
 ### 内网镜像前缀示例（默认）
 

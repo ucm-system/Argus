@@ -1,19 +1,19 @@
 name: swe-bench-agent
-version: 0.1.0
-display_name: SWE-bench Agent 解题与 LLM 性能
+version: 0.2.0
+display_name: SWE-bench Agent 解题、评测与 LLM 性能
 description: |
-  用 mini-swe-agent 在 SWE-bench 实例上解题，并把所有模型 API 请求经可选连接的 swe-bench-perf-proxy 发出；记录每个请求的 TTFT/TPOT/ITL/E2E 与 token 用量，产出可直接交给 swe-bench-eval 的 predictions.jsonl。本 Runner 是解题/rollout 阶段；swe-bench-eval 只负责后续补丁评测，不调用 LLM。
+  一个 Runner 完成 SWE-bench 解题与质量评测：先用 mini-swe-agent 在实例上解题，模型请求经可选的 swe-bench-perf-proxy 记录 TTFT/TPOT/ITL/E2E 与 token 用量并产出 predictions.jsonl；随后同一 Runner 把 predictions.jsonl 交给 swe-bench-service，在 Kubernetes 中运行官方测试并判分，把 resolved_rate/completed_rate/infra_failure_rate 等质量指标与 llm_* 性能指标写入同一份 result.json。无需第二个 Runner 或跨 Runner 传递文件。
 
-  输入单行 JSONL：`dataset_path` 可选（默认使用镜像内置的 Verified parquet；也可指定本地 JSONL/parquet/目录，字段含 instance_id/problem_statement）；可选 `split`（默认 test）、`instance_ids`、`limit`、`environment_class`（docker|local，默认 docker；local 仅供本地 mock/冒烟，会在 Runner 本机执行模型生成的 shell 命令）、`working_dir`、`step_limit`、`request_timeout_seconds`、`max_tokens`、`temperature`、`include_usage`、`image_prefix`（默认 `registry.dev.huawei.com/`，改写 docker 环境实例镜像源；空字符串不改写）。模型地址/模型名由平台注入的 `AG_SERVED_URL`/`AG_SERVED_MODEL_NAME` 提供；若地址指向 swe-bench-perf-proxy，结束时读取 `/v1/summaries` 与 `/v1/requests` 并把 llm_* 指标写入 result.json。`AG_MODEL_PATH` 必须指向可用 tokenizer（用于校验/记录；性能代理自身使用 PERF_PROXY_TOKENIZER_PATH 做 usage 缺失回退）。鉴权用 Task secrets 的 `ENDPOINT_API_KEY`，可选 `SWE_BENCH_PERF_PROXY_TOKEN`。
+  输入单行 JSONL：`dataset_path` 默认使用镜像内置 Verified parquet（也可指定 JSONL/parquet/目录）；可选 `split`、`instance_ids`、`limit`、`environment_class`（docker|local，local 仅供本地 mock/冒烟）、`working_dir`、`step_limit`、`request_timeout_seconds`、`max_tokens`、`temperature`、`include_usage`、`image_prefix`（默认 `registry.dev.huawei.com/`）。质量评测默认 `evaluate=true`，可选 `dataset`/`dataset_revision`/`max_parallel`/`eval_timeout_seconds`/`poll_interval_seconds`/`eval_request_timeout_seconds`/`download_logs`；`evaluate=false` 只解题不评测。模型入口/模型名由 `AG_SERVED_URL`/`AG_SERVED_MODEL_NAME` 提供，`AG_MODEL_PATH` 为可用 tokenizer；评测需 env `AG_SWE_BENCH_SERVICE_URL` 与 Task secret `SWE_BENCH_SERVICE_TOKEN`，模型鉴权可选 `ENDPOINT_API_KEY`，性能代理可选 `SWE_BENCH_PERF_PROXY_TOKEN`。
 
-  产物：`result.json`（metrics 含 llm_ttft/llm_tpot/llm_e2e 分位数、请求/错误/token 汇总）、`result.html`（自包含人看报告：KPI、指标分位表、实例/逐请求明细、运行信息）、`predictions.jsonl`（可给 swe-bench-eval）、`raw/agent/<instance>.traj.json`、`raw/llm-summary.json`、`raw/llm-requests.jsonl`、`logs/runner.log`。代理不可达/不是 perf proxy 时仍完成解题，但 notes 标注性能汇总不可用。
+  产物：`result.json`（metrics 同时含 llm_ttft/llm_tpot/llm_e2e 等性能指标与 resolved_rate/completed_rate/infra_failure_rate/empty_patch_rate/instance_duration 等质量指标）、`result.html`（自包含报告：KPI、性能与评测指标、实例/逐请求明细、运行信息）、`predictions.jsonl`、`raw/agent/`、`raw/llm-summary.json`、`raw/llm-requests.jsonl`、`raw/results.json`、`raw/instances.jsonl`、`raw/logs/`、`logs/runner.log`。性能代理不可达时仍完成解题/评测，但 notes 标注无 llm_* 指标。
 
 role: test
 on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
 input_cardinality: single
-image: ghcr.io/ucm-system/argus-runner-swe-bench-agent:0.1.0
+image: ghcr.io/ucm-system/argus-runner-swe-bench-agent:0.2.0
 
 resources:
   cpu: "2"
@@ -99,6 +99,54 @@ parameters:
     default: true
     description: "OpenAI 请求是否带 stream_options.include_usage=true；false 时由性能代理本地 tokenizer 回退计数（若已配置）。"
     example: true
+  - name: evaluate
+    type: boolean
+    required: false
+    default: true
+    description: "解题后是否在同一 Runner 内调用 swe-bench-service 做官方测试/判分；false 仅解题。"
+    example: true
+  - name: dataset
+    type: string
+    required: false
+    default: SWE-bench_Verified
+    description: "提交给 swe-bench-service 的数据集名称。"
+    example: SWE-bench_Verified
+  - name: dataset_revision
+    type: string
+    required: false
+    default: 78f471bf655a3137b2e8a75af1501690ec009ec3
+    description: "数据集快照 revision，必须与服务端一致。"
+    example: 78f471bf655a3137b2e8a75af1501690ec009ec3
+  - name: max_parallel
+    type: integer
+    required: false
+    default: 4
+    description: "服务端同时运行的评测实例 Pod 数上限（1..128）。"
+    example: 4
+  - name: eval_timeout_seconds
+    type: integer
+    required: false
+    default: 1800
+    description: "单实例测试超时时间（秒，1..86400）。"
+    example: 1800
+  - name: poll_interval_seconds
+    type: integer
+    required: false
+    default: 5
+    description: "轮询 swe-bench-service 评测状态的间隔（秒，1..60）。"
+    example: 5
+  - name: eval_request_timeout_seconds
+    type: integer
+    required: false
+    default: 30
+    description: "单次调用 swe-bench-service 的 HTTP 超时（秒，3..600）。"
+    example: 30
+  - name: download_logs
+    type: boolean
+    required: false
+    default: true
+    description: "评测完成后是否下载逐实例原始测试日志到 raw/logs/。"
+    example: true
 
 env:
   ENDPOINT_API_KEY:
@@ -113,5 +161,13 @@ env:
     required: false
     secret: false
     description: "可选：性能代理汇总 URL 覆盖；默认从 AG_SERVED_URL 的 origin 推导 /v1/summaries。"
+  AG_SWE_BENCH_SERVICE_URL:
+    required: false
+    secret: false
+    description: "evaluate=true 时必填：swe-bench-service 基地址，如 http://swe-bench-service.argus-swe.svc:8080。"
+  SWE_BENCH_SERVICE_TOKEN:
+    required: false
+    secret: true
+    description: "evaluate=true 时必填：调用 swe-bench-service 的 Bearer token（Task secret 注入）。"
 
 placeholder: '{"limit":1,"environment_class":"docker","step_limit":50,"image_prefix":"registry.dev.huawei.com/"}'

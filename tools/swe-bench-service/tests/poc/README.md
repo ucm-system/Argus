@@ -1,7 +1,7 @@
 # SWE-bench service PoC（合成 Verified-schema 实例）
 
 用途：在没有真实 SWE-bench 大镜像（或被镜像站限流）时，验证**完整链路**：
-`swe-bench-eval` Runner → `swe-bench-service` HTTP API → K8s API → 每实例 Job/Pod → ConfigMap bundle → 实例执行 → 服务调用上游 parser 判分 → Runner 产物。
+`swe-bench-agent` Runner（内嵌评测阶段）→ `swe-bench-service` HTTP API → K8s API → 每实例 Job/Pod → ConfigMap bundle → 实例执行 → 服务调用上游 parser 判分 → 同一 Runner 合并产物。
 
 **不是** SWE-bench 真实得分复现；真实 Verified 对拍见根目录服务 README 的“已知限制”。
 
@@ -36,13 +36,8 @@ docker save harbor.local/poc/swebench/sweb.eval.x86_64.demo_1776_repo-1:latest -
 # SWEBENCH_WORKER_TOLERATIONS_JSON='[{"key":"genet.io/non-shared-pool","operator":"Equal","value":"true","effect":"NoSchedule"}]'
 # （worker toleration 按集群实际 taint 调整；host 运行时 PYTHONPATH 需包含上游 swebench 源码）
 
-# 3) 运行 Runner（见 runners/swe-bench-eval/README.md）
-cat > "$TMP/params.jsonl" <<EOF
-{"predictions_path":"$TMP/predictions.jsonl","dataset":"SWE-bench_Verified","dataset_revision":"poc-synthetic-1","max_parallel":2,"timeout_seconds":90,"poll_interval_seconds":1}
-EOF
-AG_OUTPUT_DIR="$TMP/out" AG_TASK_ID=t-poc AG_ATTEMPT=1 AG_RUNNER_SEQ=1 \
-AG_SWE_BENCH_SERVICE_URL=http://127.0.0.1:18080 SWE_BENCH_SERVICE_TOKEN=<token> \
-python runners/swe-bench-eval/run_swe_bench_eval.py --params-file "$TMP/params.jsonl"
+# 3) 原独立 swe-bench-eval 客户端已在 0.2.0 合并进 swe-bench-agent 的 evaluate=true 阶段；
+#    直接用同一 Runner 提交 predictions 即可，无需跨 Runner 传文件。
 ```
 
 预期：
@@ -53,4 +48,3 @@ python runners/swe-bench-eval/run_swe_bench_eval.py --params-file "$TMP/params.j
 - 评测终态后 `kubectl -n argus-swe get jobs,pods` 为空。
 
 本次实际执行得到上述结果（2026-12-21）；真实 SWE-bench 镜像 gold 对拍因匿名镜像站限流未完成。
-

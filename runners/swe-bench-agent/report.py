@@ -328,6 +328,8 @@ def write_result_html(
         summary = _read_json(output_dir / "raw" / "llm-summary.json")
     if records is None:
         records = _read_records(output_dir / "raw" / "llm-requests.jsonl")
+    eval_summary = _read_json(output_dir / "raw" / "results.json")
+    eval_instances = _read_records(output_dir / "raw" / "instances.jsonl")
     status = str(result.get("status") or "unknown")
     status_cls = "ok" if status == "succeeded" else "bad"
     metrics = summary.get("metrics") if isinstance(summary.get("metrics"), dict) else {}
@@ -354,6 +356,19 @@ def write_result_html(
         ("输出 tokens", _fmt(tokens.get("output_tokens"), 0), f"input {_fmt(tokens.get('input_tokens'), 0)}"),
         ("Runner 耗时", _fmt(result.get("duration_ms"), 0) + " ms", str(result.get("finished_at") or "")),
     ]
+    if eval_summary:
+        eval_total = eval_summary.get("total_instances")
+
+        def pct(key: str) -> str:
+            num = eval_summary.get(key)
+            if isinstance(num, (int, float)) and not isinstance(num, bool) and isinstance(eval_total, (int, float)) and eval_total > 0:
+                return f"{num / eval_total * 100:g}%"
+            return "—"
+
+        tiles.insert(1, ("SWE-bench resolved", pct("resolved_instances"),
+                         f"resolved {_fmt(eval_summary.get('resolved_instances'), 0)} / {_fmt(eval_total, 0)}"))
+        tiles.insert(2, ("完成率 / 空补丁", f"{pct('completed_instances')} / {pct('empty_patch_instances')}",
+                         f"infra {pct('infra_failure_instances')} · error {_fmt(eval_summary.get('error_instances'), 0)}"))
     kpis = "".join(
         f'<div class="kpi"><span class="kpi-label">{html.escape(label)}</span>'
         f'<span class="kpi-value">{html.escape(value)}</span>'
@@ -361,6 +376,50 @@ def write_result_html(
         for label, value, hint in tiles
     )
     instance_table, _ = _instance_rows(output_dir, records, result)
+    eval_section = ""
+    if eval_summary:
+        eval_rows = []
+        for item in eval_instances:
+            outcome = str(item.get("outcome") or item.get("state") or "—")
+            failure = item.get("failure_reason") or ""
+            eval_rows.append(
+                "<tr>"
+                f'<td class="left"><code>{html.escape(str(item.get("instance_id") or "—"))}</code></td>'
+                f'<td class="left">{html.escape(outcome)}</td>'
+                f'<td class="left">{html.escape(str(failure) or "—")}</td>'
+                f'<td>{_fmt(item.get("infra_failure"))}</td>'
+                f'<td class="n">{_fmt(item.get("duration_ms"))}</td>'
+                f'<td class="n">{_fmt(item.get("queue_wait_ms"))}</td>'
+                f'<td class="n">{_fmt(item.get("attempts"), 0)}</td>'
+                "</tr>"
+            )
+        eval_table = (
+            '<div class="tablewrap tall"><table><thead><tr>'
+            '<th class="left">Instance</th><th class="left">评测结果</th><th class="left">failure_reason</th>'
+            '<th>infra_failure</th><th>测试耗时 ms</th><th>排队 ms</th><th>attempts</th>'
+            "</tr></thead><tbody>" + "".join(eval_rows) + "</tbody></table></div>"
+            if eval_rows else '<p class="table-note">评测没有逐实例记录。</p>'
+        )
+        eval_metrics_rows = []
+        for label, key in (
+            ("resolve 率", "resolved_rate"),
+            ("完成率", "completed_rate"),
+            ("infra failure 率", "infra_failure_rate"),
+            ("空补丁率", "empty_patch_rate"),
+        ):
+            value = next((m.get("value") for m in result.get("metrics", [])
+                          if isinstance(m, dict) and m.get("name") == key), None)
+            eval_metrics_rows.append(
+                f'<tr><th class="rowhead">{label}</th><td class="n">{_fmt(float(value) * 100, 2) + "%" if isinstance(value, (int, float)) else "—"}</td></tr>'
+            )
+        eval_section = (
+            "<h2>SWE-bench 质量评测（swe-bench-service）</h2>"
+            '<p class="table-note">同一 Runner 在 rollout 后自动提交 predictions.jsonl 给 swe-bench-service，'
+            '由服务在 K8s 实例 Pod 中运行官方测试。未通过测试是质量结果，不是 Runner 失败。</p>'
+            '<div class="grid2"><div class="tablewrap tight" style="border:0"><table><tbody>'
+            + "".join(eval_metrics_rows)
+            + "</tbody></table></div></div>" + eval_table
+        )
     notes = [x.strip() for x in str(result.get("notes") or "").split(";") if x.strip()]
     error = result.get("error") if isinstance(result.get("error"), dict) else None
     notes_html = ""
@@ -390,10 +449,10 @@ def write_result_html(
         [
             '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
-            "<title>SWE-bench Agent · 解题与 LLM API 性能报告</title><style>",
+            "<title>SWE-bench Agent · 解题、评测与 LLM API 性能报告</title><style>",
             _STYLE,
             "</style></head><body><main>",
-            "<h1>SWE-bench Agent · 解题与 LLM API 性能报告</h1>",
+            "<h1>SWE-bench Agent · 解题、评测与 LLM API 性能报告</h1>",
             f'<p><span class="badge {status_cls}">{html.escape(status)}</span> '
             f'<span class="muted">task={html.escape(str(result.get("task_id") or "local"))} · '
             f'attempt={html.escape(str(result.get("attempt_no") or "?"))} · '
@@ -404,6 +463,7 @@ def write_result_html(
             f'<div class="kpis">{kpis}</div>',
             "<h2>实例</h2>",
             instance_table,
+            eval_section,
             "<h2>LLM API 性能（全部被代理观测的请求）</h2>",
             '<p class="table-note">TTFT = 首个 token-bearing 事件（content、reasoning 或 tool_calls）；'
             'TPOT 只在流式且 output_tokens &gt; 1 时可计算。— 表示缺失，不造 0。单位：ms（吞吐除外）。</p>',
@@ -417,12 +477,11 @@ def write_result_html(
             '<div class="grid2">' + _workload_rows(result) + "</div>",
             notes_section,
             '<footer>自包含报告：数据来自 result.json、raw/llm-summary.json、raw/llm-requests.jsonl、'
-            'predictions.jsonl 与 raw/agent；无 CDN/JS/外部字体依赖。LLM 质量（SWE-bench resolved）'
-            '由后续 swe-bench-eval 报告，不在本报告内。</footer>',
+            'raw/results.json、raw/instances.jsonl、predictions.jsonl 与 raw/agent；无 CDN/JS/外部字体依赖。'
+            '质量评测与 LLM 性能指标由同一个 swe-bench-agent Runner 产出。</footer>',
             "</main></body></html>",
         ]
     )
     path = output_dir / "result.html"
     path.write_text(html_doc, encoding="utf-8")
     return path
-
