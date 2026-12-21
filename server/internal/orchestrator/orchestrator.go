@@ -79,6 +79,10 @@ type Config struct {
 	// deploy/clean 解耦后它只是**兜底**：接入点优先由 runner.yaml env 声明（default）
 	// 与 Task env 决定（见 job.go renderRunnerEnv 的取值链），平台不按 runner 名特判。
 	GenetBaseURL string
+	// RunnerEnvDefaults 是管理员维护的非敏感 Runner env 兜底
+	// （AG_RUNNER_ENV_DEFAULTS_JSON）：所有角色可用，Task/runner 级 env 与
+	// 上游 exports 优先；用于 swe-bench-service URL 等不随 Task 变化的配置。
+	RunnerEnvDefaults map[string]string
 	// StoragePVC 是产物 RWX PVC 名（Job 渲染挂 /workspace/output）。
 	StoragePVC string
 	// ServiceAccount 为空则不渲染（runner 不调 K8s API）。

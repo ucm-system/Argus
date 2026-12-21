@@ -35,6 +35,51 @@ func TestRenderRunnerEnvRunnerEnvPrecedence(t *testing.T) {
 	}
 }
 
+// #415: administrator-managed defaults are injected for test runners too;
+// task/runner env wins over admin defaults, admin defaults win over runner.yaml
+// defaults, and runner.yaml default is the last fallback. Task authors never
+// need to write AG_SWE_BENCH_SERVICE_URL.
+func TestRenderRunnerEnvAdminAndRunnerDefaultsForTestRole(t *testing.T) {
+	resolved, _ := json.Marshal(map[string]any{
+		"runners": []map[string]any{{
+			"seq":          1,
+			"env_defaults": map[string]string{"AG_SWE_BENCH_SERVICE_URL": "http://runner-default:8080"},
+		}},
+	})
+	tk := &store.Task{Resolved: resolved}
+	rr := &store.RunnerRun{Seq: 1, Role: "test"}
+
+	s := &Scheduler{cfg: Config{RunnerEnvDefaults: map[string]string{
+		"AG_SWE_BENCH_SERVICE_URL": "http://swe-bench-service.argus-swe.svc:8080",
+	}}}
+	env, _, err := s.renderRunnerEnv(context.Background(), tk, rr, "")
+	if err != nil {
+		t.Fatalf("renderRunnerEnv: %v", err)
+	}
+	if env["AG_SWE_BENCH_SERVICE_URL"] != "http://swe-bench-service.argus-swe.svc:8080" {
+		t.Fatalf("管理员默认应覆盖 runner.yaml 默认并注入 test 角色：%v", env)
+	}
+
+	// runner.yaml env_defaults 是更低优先级 fallback（平台未配置管理员默认时）。
+	env, _, err = (&Scheduler{}).renderRunnerEnv(context.Background(), tk, rr, "")
+	if err != nil {
+		t.Fatalf("renderRunnerEnv: %v", err)
+	}
+	if env["AG_SWE_BENCH_SERVICE_URL"] != "http://runner-default:8080" {
+		t.Fatalf("runner.yaml 默认应作为 fallback 注入 test 角色：%v", env)
+	}
+
+	// Task env 显式覆盖（运维排障）仍高于管理员默认。
+	taskEnv, _ := json.Marshal(map[string]string{"AG_SWE_BENCH_SERVICE_URL": "http://task-override:8080"})
+	env, _, err = s.renderRunnerEnv(context.Background(), &store.Task{Resolved: resolved, Env: taskEnv}, rr, "")
+	if err != nil {
+		t.Fatalf("renderRunnerEnv: %v", err)
+	}
+	if env["AG_SWE_BENCH_SERVICE_URL"] != "http://task-override:8080" {
+		t.Fatalf("Task env 显式值应优先：%v", env)
+	}
+}
+
 // issue #310 审计：任务身份 env 恒注入——提交者原文 + 脱敏 label value（K8s label value
 // 不含 ':'，脱敏是打标签的前置条件）。空 SubmittedBy 脱敏回落 unknown，不炸注入。
 func TestRenderRunnerEnvTaskIdentity(t *testing.T) {

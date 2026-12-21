@@ -1104,14 +1104,15 @@ func TestAssembleRequiredSecretOfInjectedRows(t *testing.T) {
 	}
 }
 
-// #415: swe-bench's service URL/token must be rejected at submit time (not
-// after deploy/precheck succeed), and a registered default token works when
-// the URL is supplied in task env.
+// #415 (admin-managed defaults): task authors must not supply the swe-bench
+// service URL or token. URL comes from admin defaults/runner default at Job
+// render time; token comes from an admin-registered secret ref and is
+// auto-bound at submit. Missing admin token config still fails loudly.
 func TestAssembleSweBenchRequiredEnvAtSubmit(t *testing.T) {
 	c := catalogWithBuiltin()
 	spec := testSpec("swe-bench", "0.5.0", "test")
 	spec.Env = map[string]domain.EnvVar{
-		"AG_SWE_BENCH_SERVICE_URL": {Required: true},
+		"AG_SWE_BENCH_SERVICE_URL": {Required: false, Default: "http://swe-bench-service.argus-swe.svc:8080"},
 		"SWE_BENCH_SERVICE_TOKEN":  {Required: true, Secret: true},
 	}
 	c.specs["swe-bench@0.5.0"] = spec
@@ -1126,25 +1127,26 @@ func TestAssembleSweBenchRequiredEnvAtSubmit(t *testing.T) {
 	_, err := a.Assemble(context.Background(), m, "t-swe-required", "dev", "", nil)
 	var ve *domain.ValidationError
 	if !errAs(err, &ve) {
-		t.Fatalf("缺少 service URL/token 应返回 ValidationError，得到 %v", err)
+		t.Fatalf("缺少管理员登记的 token 默认凭据应返回 ValidationError，得到 %v", err)
 	}
 	joined := ""
 	for _, is := range ve.Issues {
 		joined += is.Code + ":" + is.Message + "\n"
 	}
-	if !strings.Contains(joined, domain.IssueCodeEnvMissing) || !strings.Contains(joined, "AG_SWE_BENCH_SERVICE_URL") ||
-		!strings.Contains(joined, domain.IssueCodeSecretRequired) || !strings.Contains(joined, "SWE_BENCH_SERVICE_TOKEN") {
-		t.Fatalf("应同时报 ENV_MISSING(URL) 与 SECRET_REQUIRED(token)：%s", joined)
+	if strings.Contains(joined, "AG_SWE_BENCH_SERVICE_URL") || strings.Contains(joined, domain.IssueCodeEnvMissing) {
+		t.Fatalf("URL 是管理员维护的默认值，不应要求 Task 提交：%s", joined)
 	}
-	// With task env URL + a registered same-name secret ref, submit validates
-	// and the platform auto-binds the token without asking the task author.
+	if !strings.Contains(joined, domain.IssueCodeSecretRequired) || !strings.Contains(joined, "SWE_BENCH_SERVICE_TOKEN") {
+		t.Fatalf("管理员未登记 token 默认凭据时应报 SECRET_REQUIRED：%s", joined)
+	}
+	// With a registered same-name secret ref in the Runner namespace, submit
+	// validates with NO task env / secrets at all; the platform auto-binds it.
 	a.SecretRefLookup = refLookup(map[string]SecretRefLocation{
 		"SWE_BENCH_SERVICE_TOKEN": {Namespace: "argus", SecretName: "swe-bench-service-secret", Key: "token"},
 	})
-	m.Task.Env = map[string]string{"AG_SWE_BENCH_SERVICE_URL": "http://swe-bench-service.argus-swe.svc:8080"}
 	p, err := a.Assemble(context.Background(), m, "t-swe-required", "dev", "", nil)
 	if err != nil {
-		t.Fatalf("补齐 URL 与登记 token 后应通过提交校验：%v", err)
+		t.Fatalf("登记 token 默认凭据后，无 Task env/secrets 也应通过提交校验：%v", err)
 	}
 	if len(p.DefaultSecrets) != 1 || p.DefaultSecrets[0] != "SWE_BENCH_SERVICE_TOKEN" {
 		t.Fatalf("DefaultSecrets = %v，应为 [SWE_BENCH_SERVICE_TOKEN]", p.DefaultSecrets)
