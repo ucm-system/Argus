@@ -210,6 +210,10 @@ type Scheduler struct {
 	wg      sync.WaitGroup
 	// logWG 跟踪后台日志落盘，供关闭/测试等待（不阻塞状态推进）。
 	logWG sync.WaitGroup
+	// runnerLogs tracks per-Job runtime log followers (#417): live stdout is
+	// written to logs/stdout.log from Job start, not only at JobFinished.
+	logMu      sync.Mutex
+	runnerLogs map[string]*runnerLogFollower
 }
 
 // New 构造 Scheduler。Store / Machines / Executor 必填。
@@ -243,15 +247,16 @@ func New(opts Options) (*Scheduler, error) {
 		})
 	}
 	return &Scheduler{
-		st:        opts.Store,
-		mach:      opts.Machines,
-		exec:      opts.Executor,
-		validator: opts.Validator,
-		collector: collector,
-		cfg:       cfg,
-		logf:      logf,
-		clock:     clock,
-		watches:   make(map[string]context.CancelFunc),
+		st:         opts.Store,
+		mach:       opts.Machines,
+		exec:       opts.Executor,
+		validator:  opts.Validator,
+		collector:  collector,
+		cfg:        cfg,
+		logf:       logf,
+		clock:      clock,
+		watches:    make(map[string]context.CancelFunc),
+		runnerLogs: make(map[string]*runnerLogFollower),
 	}, nil
 }
 
@@ -291,6 +296,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			s.stopWatches()
+			s.stopRunnerLogFollowers()
 			s.wg.Wait()
 			if s.collector != nil {
 				s.collector.StopAll("argusd shutting down")
@@ -535,6 +541,7 @@ func (s *Scheduler) launchClaimed(ctx context.Context, k domain.RunnerKey, rr *s
 		}
 	}
 	s.startWatch(ctx, k, handle)
+	s.startRunnerLogFollower(ctx, k, handle, artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name))
 	// deploy runner 启动即补采早期状态（queued 窗口只有一次轮询周期，5s 采样可能错过）：
 	// 启动后 1.5s / 3.5s 各归档一次（文件未写出时为 no-op）。
 	if rr.Role == domain.RoleDeploy {

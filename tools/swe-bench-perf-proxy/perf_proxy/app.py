@@ -279,6 +279,7 @@ def create_app(config: ProxyConfig, *, http_client: httpx.AsyncClient | None = N
             chunk_count = 0
             collected = bytearray()
             response_headers = _response_headers(upstream_response, request_id)
+            stream_done_seen = False
 
             def finish(error_type: str | None = None) -> None:
                 nonlocal finished
@@ -295,9 +296,18 @@ def create_app(config: ProxyConfig, *, http_client: httpx.AsyncClient | None = N
                 )
 
             def handle_event(event: str, data: str, at: float) -> None:
+                nonlocal stream_done_seen
+                if data.strip() == "[DONE]":
+                    stream_done_seen = True
                 obj = parse_sse_json(event, data)
                 if obj is not None:
                     state.handle_object(event, obj, at)
+
+            def client_closed_after_upstream_completion() -> bool:
+                # litellm closes its HTTP stream as soon as it has consumed the
+                # chunk carrying finish_reason (sometimes before reading
+                # [DONE]). That is a successful request, not a proxy error.
+                return stream_done_seen or state.finish_reason is not None
 
             async def stream_body():
                 nonlocal response_bytes, chunk_count
@@ -329,10 +339,10 @@ def create_app(config: ProxyConfig, *, http_client: httpx.AsyncClient | None = N
                             state.handle_object("", obj, None)
                     finish()
                 except asyncio.CancelledError:
-                    finish("client_disconnected")
+                    finish(None if client_closed_after_upstream_completion() else "client_disconnected")
                     raise
                 except GeneratorExit:
-                    finish("client_disconnected")
+                    finish(None if client_closed_after_upstream_completion() else "client_disconnected")
                     raise
                 except httpx.TimeoutException:
                     finish("timeout")

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/executor"
@@ -23,6 +24,20 @@ type logCaptureExecutor struct {
 	err   error
 	calls int
 	mu    sync.Mutex
+}
+
+type liveLogCaptureExecutor struct {
+	logCaptureExecutor
+	pr        *io.PipeReader
+	liveCalls int
+	liveMu    sync.Mutex
+}
+
+func (e *liveLogCaptureExecutor) FollowLogs(context.Context, ports.JobHandle) (io.ReadCloser, error) {
+	e.liveMu.Lock()
+	e.liveCalls++
+	e.liveMu.Unlock()
+	return e.pr, nil
 }
 
 func (e *logCaptureExecutor) Submit(context.Context, ports.JobSpec) (ports.JobHandle, error) {
@@ -161,5 +176,57 @@ func TestRunnerLogCaptureAllowedSkipsLateCanceledPaths(t *testing.T) {
 		if got := runnerLogCaptureAllowed(tc.rr); got != tc.want {
 			t.Errorf("%s: runnerLogCaptureAllowed = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// #417: the runtime follower must make stdout.log readable while the runner
+// is still running, and terminal capture must not open a second stream or
+// truncate the already-written live log.
+func TestRuntimeRunnerLogFollowerWritesLiveLogAndTerminalCaptureSkipsDuplicate(t *testing.T) {
+	root := t.TempDir()
+	k := domain.RunnerKey{TaskID: "t-20261221-LIVE", AttemptNo: 1, Seq: 1}
+	pr, pw := io.Pipe()
+	ex := &liveLogCaptureExecutor{pr: pr}
+	s := &Scheduler{
+		exec:       ex,
+		cfg:        Config{Namespace: "argus", StorageRoot: root},
+		logf:       func(string, ...any) {},
+		runnerLogs: make(map[string]*runnerLogFollower),
+	}
+	h := ports.JobHandle{JobName: "job-live"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.startRunnerLogFollower(ctx, k, h)
+	path := filepath.Join(captureTestLogsDir(t, root, k), AttemptLogFileName)
+
+	_, _ = pw.Write([]byte("live-line-1\n"))
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(path); err == nil && strings.Contains(string(raw), "live-line-1") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), "live-line-1") {
+		t.Fatalf("运行中 stdout.log 应已包含实时日志: err=%v content=%q", err, raw)
+	}
+	_, _ = pw.Write([]byte("live-line-2\n"))
+	_ = pw.Close()
+
+	s.captureRunnerLogs(k, ports.JobOutcome{Handle: h})
+	s.WaitLogCapture()
+	raw, err = os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), "live-line-1") || !strings.Contains(string(raw), "live-line-2") {
+		t.Fatalf("终态后日志应完整: err=%v content=%q", err, raw)
+	}
+	if ex.calls != 0 {
+		t.Fatalf("实时 follower 已成功时不应再调用终态 Logs(): calls=%d", ex.calls)
+	}
+	ex.liveMu.Lock()
+	liveCalls := ex.liveCalls
+	ex.liveMu.Unlock()
+	if liveCalls != 1 {
+		t.Fatalf("FollowLogs calls = %d, want 1", liveCalls)
 	}
 }

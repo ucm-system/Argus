@@ -604,6 +604,81 @@ class RealStreamingTests(unittest.TestCase):
                 thread.join(timeout=8)
                 self.assertFalse(thread.is_alive(), "uvicorn test servers did not stop")
 
+    def test_client_close_after_finish_reason_is_not_error(self):
+        """litellm-like early close after finish_reason must stay a success (#418)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            def free_port() -> int:
+                sock = socket.socket()
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+                sock.close()
+                return port
+
+            upstream_app = FastAPI()
+
+            @upstream_app.post("/v1/chat/completions")
+            async def upstream_chat():
+                async def gen():
+                    first = {"model": "m", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]}, "finish_reason": None}]}
+                    yield ("data: " + json.dumps(first) + "\n\n").encode()
+                    done = {"model": "m", "choices": [{"delta": {}, "finish_reason": "tool_calls"}]}
+                    yield ("data: " + json.dumps(done) + "\n\n").encode()
+                    await asyncio.sleep(0.6)
+                    yield b"data: [DONE]\n\n"
+
+                return StreamingResponse(gen(), media_type="text/event-stream")
+
+            upstream_port, proxy_port = free_port(), free_port()
+            proxy_app = create_app(
+                ProxyConfig(upstream_url=f"http://127.0.0.1:{upstream_port}", data_dir=tmp)
+            )
+            upstream_server = uvicorn.Server(
+                uvicorn.Config(upstream_app, host="127.0.0.1", port=upstream_port, log_level="warning", access_log=False)
+            )
+            proxy_server = uvicorn.Server(
+                uvicorn.Config(proxy_app, host="127.0.0.1", port=proxy_port, log_level="warning", access_log=False)
+            )
+
+            async def serve():
+                await asyncio.gather(upstream_server.serve(), proxy_server.serve())
+
+            thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+            thread.start()
+            try:
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline and not (upstream_server.started and proxy_server.started):
+                    time.sleep(0.03)
+                self.assertTrue(upstream_server.started and proxy_server.started, "uvicorn servers did not start")
+                with httpx.Client(timeout=10, trust_env=False) as client:
+                    with client.stream(
+                        "POST",
+                        f"http://127.0.0.1:{proxy_port}/v1/chat/completions",
+                        json={"model": "m", "stream": True, "messages": []},
+                    ) as response:
+                        self.assertEqual(response.status_code, 200)
+                        seen = bytearray()
+                        for chunk in response.iter_raw():
+                            seen.extend(chunk)
+                            if b"finish_reason" in seen and b"tool_calls" in seen:
+                                break  # litellm-style close before [DONE]/EOF
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not proxy_app.state.store.records():
+                    time.sleep(0.03)
+                records = proxy_app.state.store.records()
+                self.assertEqual(len(records), 1)
+                rec = records[0]
+                self.assertEqual(rec["status"], 200)
+                self.assertEqual(rec["finish_reason"], "tool_calls")
+                self.assertIsNone(rec["error_type"], f"正常完成的流不应标错误: {rec}")
+                summary = proxy_app.state.store.summarize()
+                self.assertEqual(summary["error_requests"], 0)
+                self.assertEqual(summary["error_rate"], 0)
+            finally:
+                upstream_server.should_exit = True
+                proxy_server.should_exit = True
+                thread.join(timeout=8)
+                self.assertFalse(thread.is_alive(), "uvicorn test servers did not stop")
+
 
 if __name__ == "__main__":
     unittest.main()

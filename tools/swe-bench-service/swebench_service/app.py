@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,10 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
     request_counts: Counter[tuple[str, str, int]] = Counter()
     request_seconds: defaultdict[tuple[str, str], float] = defaultdict(float)
     request_duration_count: Counter[tuple[str, str]] = Counter()
+    # K8s log reads for live streams run in their own small pool (#419):
+    # a slow/failed log stream can never starve FastAPI's request worker pool
+    # or block the event loop that serves /readyz.
+    log_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="swebench-log")
 
     def worker_loop(stop: threading.Event) -> None:
         interval = max(0.05, float(settings.reconcile_interval_seconds))
@@ -63,6 +68,7 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
             stop.set()
             if thread is not None:
                 thread.join(timeout=5)
+            log_executor.shutdown(wait=False, cancel_futures=True)
 
     app = FastAPI(
         title="swe-bench-service",
@@ -101,13 +107,14 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
             raise HTTPException(status_code=401, detail="invalid bearer token")
 
     @app.get("/healthz")
-    def healthz() -> dict[str, Any]:
+    async def healthz() -> dict[str, Any]:
         return {"status": "ok", "service": "swe-bench-service", "version": __version__}
 
     @app.get("/readyz")
-    def readyz() -> JSONResponse:
+    async def readyz() -> JSONResponse:
         try:
-            # touch the state store; dataset was loaded at startup
+            # Async route: execute the tiny SQLite check on the event loop
+            # instead of waiting behind stream/route workers (#419).
             core.store.list_evaluations()
             return JSONResponse(
                 {
@@ -170,16 +177,18 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
         return core.get_logs(evaluation_id, instance_id)
 
     @app.get("/v1/evaluations/{evaluation_id}/instances/{instance_id}/logs/stream")
-    def stream_logs(
+    async def stream_logs(
         evaluation_id: str,
         instance_id: str,
         follow: bool = True,
         attempt: int | None = None,
         _: None = Depends(require_auth),
-    ) -> StreamingResponse:
+        ) -> StreamingResponse:
         core.validate_log_stream_target(evaluation_id, instance_id)
-        def ndjson():
-            for event in core.stream_instance_logs(evaluation_id, instance_id, attempt=attempt, follow=follow):
+        async def ndjson():
+            async for event in core.stream_instance_logs_async(
+                evaluation_id, instance_id, attempt=attempt, follow=follow, executor=log_executor
+            ):
                 yield json.dumps(event, ensure_ascii=False) + "\n"
 
         return StreamingResponse(
