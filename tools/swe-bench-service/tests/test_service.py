@@ -6,6 +6,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(SERVICE_ROOT) not in sys.path:
@@ -18,6 +20,7 @@ from swebench_service.bundle import build_bundle, parse_entry_sentinel  # noqa: 
 from swebench_service.config import Settings  # noqa: E402
 from swebench_service.core import SweBenchCore  # noqa: E402
 from swebench_service.errors import ServiceError  # noqa: E402
+from swebench_service.k8s_executor import KubernetesJobBackend  # noqa: E402
 from swebench_service.k8s_executor import (  # noqa: E402
     InstanceJobSpec,
     JobNotFound,
@@ -595,6 +598,30 @@ class AppApiTests(CoreTestBase):
         self.assertEqual(r.status_code, 200)
         self.assertIn(pod_name, self.backend.rollout_deleted)
         self.assertEqual(self.client.get(f"/v1/rollout-sessions/{body['rollout_id']}", headers=hdr).status_code, 404)
+
+
+class JobStatusReadTests(unittest.TestCase):
+    def test_get_job_status_reads_main_job_resource(self) -> None:
+        """Real clusters may deny jobs/status while allowing get on jobs."""
+        backend = KubernetesJobBackend.__new__(KubernetesJobBackend)
+        backend.settings = SimpleNamespace(namespace="argus-swe", job_not_found_grace_seconds=60)
+        core = MagicMock()
+        core.list_namespaced_pod.return_value = SimpleNamespace(items=[])
+        batch = MagicMock()
+        batch.read_namespaced_job.return_value = SimpleNamespace(
+            status=SimpleNamespace(
+                conditions=[SimpleNamespace(type="Complete", status="True", message="done")],
+                active=None,
+                start_time=None,
+            )
+        )
+        backend._apis = lambda: (core, batch)
+        backend._api_exception = Exception
+        backend._is_not_found = lambda exc: False
+        status = backend.get_job_status("sweb-test")
+        self.assertEqual(status.state, "succeeded")
+        batch.read_namespaced_job.assert_called_once_with("sweb-test", "argus-swe")
+        batch.read_namespaced_job_status.assert_not_called()
 
 
 class ConfigTests(unittest.TestCase):
