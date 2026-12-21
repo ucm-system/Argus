@@ -65,14 +65,14 @@ python:3.11-slim-bookworm
 
 | 组件 | Dockerfile / 构建上下文 | 建议 Harbor 目标（按你的项目调整） |
 |---|---|---|
-| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.18.1` |
-| `swe-bench-agent` Runner（解题+评测） | `runners/swe-bench-agent/build/Dockerfile`，上下文 `runners/swe-bench-agent` | `harbor.internal/ucm-system/argus-runner-swe-bench-agent:0.2.0` |
-| `swe-bench-perf-proxy` | `tools/swe-bench-perf-proxy/Dockerfile`，上下文 `tools/swe-bench-perf-proxy` | `harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.1` |
+| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.18.2` |
+| `swe-bench-agent` Runner（K8s Pod 解题+评测） | `runners/swe-bench-agent/build/Dockerfile`，上下文 `runners/swe-bench-agent` | `harbor.internal/ucm-system/argus-runner-swe-bench-agent:0.3.0` |
+| `swe-bench-perf-proxy` | `tools/swe-bench-perf-proxy/Dockerfile`，上下文 `tools/swe-bench-perf-proxy` | `harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.2` |
 
 同步/部署时要同步修改：
 
 - `tools/swe-bench-service/deploy/deployment.yaml` 的 `image:` 指向 service 内网镜像（生产用 digest）；
-- Argus 的 runner 镜像覆盖配置（`runners.imageOverrides`）把 `ghcr.io/ucm-system/argus-runner-swe-bench-agent:0.2.0` 指到内网 Runner 镜像。
+- Argus 的 runner 镜像覆盖配置（`runners.imageOverrides`）把 `ghcr.io/ucm-system/argus-runner-swe-bench-agent:0.3.0` 指到内网 Runner 镜像。
 
 ### D. 可选：仅合成 PoC 使用
 

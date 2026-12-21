@@ -7,11 +7,11 @@ python:3.11-slim-bookworm
 # [B] Deliverable images built from this repository (not third-party pullable images).
 #     Build them in CI/online, then push to Harbor; replace harbor.internal with your Harbor host/project.
 #     tools/swe-bench-service/Dockerfile
-#       -> harbor.internal/ucm-system/argus-swe-bench-service:0.18.1
+#       -> harbor.internal/ucm-system/argus-swe-bench-service:0.18.2
 #     runners/swe-bench-agent/build/Dockerfile
-#       -> harbor.internal/ucm-system/argus-runner-swe-bench-agent:0.2.0
+#       -> harbor.internal/ucm-system/argus-runner-swe-bench-agent:0.3.0
 #     tools/swe-bench-perf-proxy/Dockerfile
-#       -> harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.1
+#       -> harbor.internal/ucm-system/argus-swe-bench-perf-proxy:0.18.2
 #
 # [C] Optional only for the synthetic kind PoC (NOT needed in production):
 # quay.io/podman/stable:latest

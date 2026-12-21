@@ -22,8 +22,11 @@ from swebench_service.k8s_executor import (  # noqa: E402
     InstanceJobSpec,
     JobNotFound,
     JobStatus,
+    RolloutPodSpec,
+    RolloutPodStatus,
     render_configmap_body,
     render_job_body,
+    render_rollout_pod_body,
     rewrite_image_ref,
 )
 from swebench_service.store import Store  # noqa: E402
@@ -102,6 +105,10 @@ class FakeBackend:
         self.cleaned: list[tuple[str | None, str | None]] = []
         self.created: list[InstanceJobSpec] = []
         self.orphans: set[str] = set()
+        self.rollout_pods: dict[str, dict] = {}
+        self.rollout_created: list[RolloutPodSpec] = []
+        self.rollout_execs: list[dict] = []
+        self.rollout_deleted: list[str] = []
 
     def create_instance_job(self, spec: InstanceJobSpec) -> None:
         self.created.append(spec)
@@ -131,6 +138,25 @@ class FakeBackend:
 
     def list_managed_job_names(self):
         return list(self.jobs.keys()) + sorted(self.orphans)
+
+    def create_rollout_pod(self, spec: RolloutPodSpec) -> None:
+        self.rollout_created.append(spec)
+        self.rollout_pods.setdefault(spec.pod_name, {"status": RolloutPodStatus("running"), "spec": spec})
+
+    def get_rollout_pod_status(self, pod_name: str) -> RolloutPodStatus:
+        if pod_name not in self.rollout_pods:
+            raise JobNotFound(pod_name)
+        return self.rollout_pods[pod_name]["status"]
+
+    def exec_rollout_command(self, pod_name: str, command: str, cwd: str, timeout_seconds: int) -> dict:
+        if pod_name not in self.rollout_pods:
+            raise JobNotFound(pod_name)
+        self.rollout_execs.append({"pod": pod_name, "command": command, "cwd": cwd, "timeout": timeout_seconds})
+        return {"output": f"ran:{command}", "stdout": f"ran:{command}", "stderr": "", "returncode": 0, "exception_info": ""}
+
+    def delete_rollout_pod(self, pod_name: str) -> None:
+        self.rollout_deleted.append(pod_name)
+        self.rollout_pods.pop(pod_name, None)
 
 
 def ok_log(extra: str = "GRADER_PASS") -> str:
@@ -523,6 +549,52 @@ class AppApiTests(CoreTestBase):
     def test_invalid_token(self):
         r = self.client.get("/v1/evaluations/foo", headers={"Authorization": "Bearer wrong"})
         self.assertEqual(r.status_code, 401)
+
+    def test_rollout_session_api_and_pod_exec(self):
+        hdr = {"Authorization": "Bearer test-token"}
+        body = {"rollout_id": "task:1:1:demo__repo-1", "instance_id": "demo__repo-1"}
+        r = self.client.post("/v1/rollout-sessions", json=body)
+        self.assertEqual(r.status_code, 401)
+        r = self.client.post("/v1/rollout-sessions", json=body, headers=hdr)
+        self.assertEqual(r.status_code, 202, r.text)
+        view = r.json()
+        self.assertEqual(view["phase"], "running")
+        pod_name = view["pod_name"]
+        self.assertEqual(len(self.backend.rollout_created), 1)
+        spec = self.backend.rollout_created[0]
+        self.assertEqual(spec.image, "registry.dev.huawei.com/swebench/sweb.eval.x86_64.demo_1776_repo-1:latest")
+        self.assertEqual(spec.pod_name, pod_name)
+        # idempotent create reuses the deterministic pod
+        self.assertEqual(self.client.post("/v1/rollout-sessions", json=body, headers=hdr).status_code, 202)
+        self.assertEqual(len(self.backend.rollout_created), 2)
+        self.assertEqual(len(self.backend.rollout_pods), 1)
+        r = self.client.post(
+            f"/v1/rollout-sessions/{body['rollout_id']}/exec",
+            json={"command": "git status --short", "cwd": "/testbed", "timeout_seconds": 30},
+            headers=hdr,
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["returncode"], 0)
+        self.assertEqual(self.backend.rollout_execs[-1]["command"], "git status --short")
+        self.assertEqual(self.backend.rollout_execs[-1]["cwd"], "/testbed")
+        # invalid cwd/unknown session are rejected
+        self.assertEqual(
+            self.client.post(
+                f"/v1/rollout-sessions/{body['rollout_id']}/exec",
+                json={"command": "id", "cwd": "/etc"},
+                headers=hdr,
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post("/v1/rollout-sessions/missing/exec", json={"command": "id"}, headers=hdr).status_code,
+            404,
+        )
+        self.assertEqual(self.client.get(f"/v1/rollout-sessions/{body['rollout_id']}", headers=hdr).status_code, 200)
+        r = self.client.delete(f"/v1/rollout-sessions/{body['rollout_id']}", headers=hdr)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(pod_name, self.backend.rollout_deleted)
+        self.assertEqual(self.client.get(f"/v1/rollout-sessions/{body['rollout_id']}", headers=hdr).status_code, 404)
 
 
 class ConfigTests(unittest.TestCase):
