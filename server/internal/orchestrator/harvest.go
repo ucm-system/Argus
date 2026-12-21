@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -301,6 +302,31 @@ func (s *Scheduler) captureRunnerLogs(k domain.RunnerKey, o ports.JobOutcome, ar
 		ctx, cancel := context.WithTimeout(context.Background(), attemptLogTimeout)
 		defer cancel()
 		h := ports.JobHandle{Namespace: s.cfg.Namespace, JobName: o.Handle.JobName}
+		// #417: if a runtime follower has been writing stdout.log since Job
+		// start, wait for it to finish draining after terminal. If it wrote
+		// a complete valid stream, do not open a second Logs() stream or
+		// rename another file over stdout.log (keeps byte offsets stable for
+		// running readers). Fall back to terminal Logs() on any failure.
+		if follower := s.getRunnerLogFollower(o.Handle.JobName); follower != nil {
+			follower.signalTerminal()
+			wait := time.NewTimer(10 * time.Second)
+			select {
+			case <-follower.done:
+			case <-ctx.Done():
+			case <-wait.C:
+				follower.cancel()
+				select {
+				case <-follower.done:
+				case <-time.After(time.Second):
+				}
+			}
+			wait.Stop()
+			s.removeRunnerLogFollower(o.Handle.JobName)
+			if wrote, ferr := follower.state(); wrote && ferr == nil {
+				s.backfillRunnerLogRef(ctx, k, artifactName...)
+				return
+			}
+		}
 		rc, err := s.exec.Logs(ctx, h)
 		if err != nil {
 			s.logRunnerLogsFailed(k, h.JobName, err)
@@ -321,13 +347,20 @@ func (s *Scheduler) captureRunnerLogs(k domain.RunnerKey, o ports.JobOutcome, ar
 		if !written {
 			return
 		}
-		// log_ref 回填（终态已落库，引用事后补；空值不覆盖）。
-		if err := s.st.RunnerRuns.SetPhysicalFacts(ctx, nil, k, store.PhysicalFacts{
-			LogRef: ptr(relRunnerDir(k.AttemptNo, k.Seq, artifactName...) + "/logs/" + AttemptLogFileName),
-		}); err != nil {
-			s.logf("orchestrator: WARN log_ref_backfill %s: %v", k.ID(), err)
-		}
+		s.backfillRunnerLogRef(ctx, k, artifactName...)
 	}()
+}
+
+func (s *Scheduler) backfillRunnerLogRef(ctx context.Context, k domain.RunnerKey, artifactName ...string) {
+	if s.st == nil || s.st.RunnerRuns == nil {
+		return
+	}
+	// log_ref 回填（终态已落库，引用事后补；空值不覆盖）。
+	if err := s.st.RunnerRuns.SetPhysicalFacts(ctx, nil, k, store.PhysicalFacts{
+		LogRef: ptr(relRunnerDir(k.AttemptNo, k.Seq, artifactName...) + "/logs/" + AttemptLogFileName),
+	}); err != nil {
+		s.logf("orchestrator: WARN log_ref_backfill %s: %v", k.ID(), err)
+	}
 }
 
 // WaitLogCapture 等所有后台日志落盘结束（测试与优雅关闭用）。

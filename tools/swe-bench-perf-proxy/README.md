@@ -11,7 +11,8 @@ Runner 镜像构建上下文是仓库根目录，Dockerfile 把本目录的 `per
 - 支持 OpenAI `/chat/completions`、`/completions`、`/responses`、Anthropic `/messages` 等路径；其他路径透明转发并记录基础 HTTP 耗时/状态；
 - 用 `X-Swe-Task-Id`/`X-Swe-Attempt-No`/`X-Swe-Runner-Seq`/`X-Swe-Instance-Id`/`X-Swe-Agent-Run-Id` 关联请求；这些内部头只被代理消费，不转发上游；不记录 API key/prompt 正文/响应正文；
 - `token_count_source`：模型返回 usage 时用 usage；缺失时若 Runner 的 `AG_MODEL_PATH` 提供 tokenizer 则回退 tokenizer 计数（`tokenizers` 库）；否则 `output_tokens=null`、`missing`，不造数；
-- `client_disconnected` 表示客户端收到工具调用后提前关闭流，HTTP 可能仍是 200；使用方不要把它当作模型请求失败。
+- `client_disconnected` 只表示响应尚未出现 `finish_reason`/`[DONE]` 时客户端提前断开（真实未完成）。若已收到上游 `finish_reason` 或 `[DONE]` 后 litellm 正常关闭连接，记录按正常完成处理（`error_type=null`，不计入 `error_requests`/`llm_error_rate`，#418）。
+- Runner 内嵌代理会把 upstream base URL 末尾的 `/v1` 规范化掉（#416），因此 `AG_SERVED_URL` 填 `http://model:port/v1` 或 `http://model:port` 都会正确转发到上游 `/v1/chat/completions`，不会出现 `/v1/v1/...`。
 
 ## 配置入口
 

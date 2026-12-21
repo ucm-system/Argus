@@ -1,6 +1,7 @@
 """Core state machine for standalone SWE-bench evaluation service."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -487,6 +488,16 @@ class SweBenchCore:
             return ""
         return path.read_text(encoding="utf-8", errors="replace")
 
+    def _read_stream_log_text(self, instance: dict[str, Any]) -> str:
+        if instance["state"] == "running" and instance.get("job_name"):
+            try:
+                return self.backend.read_logs(instance["job_name"])
+            except Exception:  # noqa: BLE001
+                return ""
+        if instance["state"] == "terminal" or instance.get("log_path"):
+            return self._read_log_file(instance)
+        return ""
+
     def stream_instance_logs(
         self,
         evaluation_id: str,
@@ -538,14 +549,7 @@ class SweBenchCore:
                     "pod_name": inst.get("pod_name") or "",
                     "evaluation_phase": evaluation["phase"],
                 }
-            text = ""
-            if inst["state"] == "running" and inst.get("job_name"):
-                try:
-                    text = self.backend.read_logs(inst["job_name"])
-                except Exception:  # noqa: BLE001
-                    text = ""
-            elif inst["state"] == "terminal" or inst.get("log_path"):
-                text = self._read_log_file(inst)
+            text = self._read_stream_log_text(inst)
             if text != previous_text:
                 reset = not text.startswith(previous_text)
                 delta = text if reset else text[len(previous_text):]
@@ -594,6 +598,115 @@ class SweBenchCore:
                 }
                 last_sent = time.monotonic()
             time.sleep(poll_interval)
+
+    async def stream_instance_logs_async(
+        self,
+        evaluation_id: str,
+        instance_id: str,
+        *,
+        attempt: int | None = None,
+        follow: bool = True,
+        poll_interval: float = 0.5,
+        heartbeat_interval: float = 5.0,
+        executor: Any = None,
+    ):
+        """Async twin of stream_instance_logs for FastAPI (#419).
+
+        K8s log reads run in the supplied (dedicated) executor; waiting between
+        polls uses asyncio.sleep, so a stream never occupies a FastAPI/AnyIO
+        worker thread. The event loop stays free for /readyz.
+        """
+        poll_interval = max(0.01, float(poll_interval))
+        heartbeat_interval = max(0.05, float(heartbeat_interval))
+        loop = asyncio.get_running_loop()
+        previous_attempt: int | None = None
+        previous_text = ""
+        last_sent = time.monotonic()
+        while True:
+            evaluation = self.store.get_evaluation(evaluation_id)
+            inst = self.store.get_instance(evaluation_id, instance_id)
+            if evaluation is None or inst is None:
+                yield {"type": "done", "evaluation_id": evaluation_id, "instance_id": instance_id, "reason": "not_found"}
+                return
+            current_attempt = int(inst.get("attempts") or 0)
+            if attempt is not None and current_attempt != int(attempt):
+                yield {
+                    "type": "done",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": int(attempt),
+                    "current_attempt": current_attempt,
+                    "state": inst["state"],
+                    "reason": "attempt_changed",
+                }
+                return
+            if previous_attempt != current_attempt:
+                previous_attempt = current_attempt
+                previous_text = ""
+                yield {
+                    "type": "meta",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": current_attempt,
+                    "state": inst["state"],
+                    "pod_name": inst.get("pod_name") or "",
+                    "evaluation_phase": evaluation["phase"],
+                }
+            if inst["state"] == "running" and inst.get("job_name"):
+                if executor is not None:
+                    text = await loop.run_in_executor(executor, self._read_stream_log_text, inst)
+                else:
+                    text = await asyncio.to_thread(self._read_stream_log_text, inst)
+            else:
+                text = self._read_stream_log_text(inst)
+            if text != previous_text:
+                reset = not text.startswith(previous_text)
+                delta = text if reset else text[len(previous_text):]
+                previous_text = text
+                if delta:
+                    yield {
+                        "type": "log",
+                        "evaluation_id": evaluation_id,
+                        "instance_id": instance_id,
+                        "attempt": current_attempt,
+                        "text": delta,
+                        "reset": reset,
+                    }
+                last_sent = time.monotonic()
+            if inst["state"] == "terminal":
+                yield {
+                    "type": "done",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": current_attempt,
+                    "state": "terminal",
+                    "outcome": inst.get("outcome"),
+                    "failure_reason": inst.get("failure_reason"),
+                    "reason": "terminal",
+                }
+                return
+            if not follow:
+                yield {
+                    "type": "done",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": current_attempt,
+                    "state": inst["state"],
+                    "outcome": inst.get("outcome"),
+                    "reason": "not_following",
+                }
+                return
+            if time.monotonic() - last_sent >= heartbeat_interval:
+                yield {
+                    "type": "heartbeat",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": current_attempt,
+                    "state": inst["state"],
+                    "pod_name": inst.get("pod_name") or "",
+                }
+                last_sent = time.monotonic()
+            await asyncio.sleep(poll_interval)
 
     # --------------------------------------------------------------- cancellation
     def cancel_evaluation(self, evaluation_id: str) -> dict[str, Any]:

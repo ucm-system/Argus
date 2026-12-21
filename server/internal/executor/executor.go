@@ -338,6 +338,17 @@ func (e *Executor) forceDeletePods(ctx context.Context, ns string, h ports.JobHa
 
 // Logs 返回 runner 的 stdout/stderr 流（明文、不脱敏，K-5）。
 func (e *Executor) Logs(ctx context.Context, h ports.JobHandle) (io.ReadCloser, error) {
+	return e.logsStream(ctx, h, true)
+}
+
+// FollowLogs returns the live runner stdout stream without waiting for EOF to
+// release the first bytes. It is used by the orchestrator's runtime runner
+// log follower (#417); the terminal Logs path keeps full-response sniffing.
+func (e *Executor) FollowLogs(ctx context.Context, h ports.JobHandle) (io.ReadCloser, error) {
+	return e.logsStream(ctx, h, false)
+}
+
+func (e *Executor) logsStream(ctx context.Context, h ports.JobHandle, full bool) (io.ReadCloser, error) {
 	ns := e.namespaceOf(h)
 	pod := h.PodName
 	if pod == "" {
@@ -356,7 +367,7 @@ func (e *Executor) Logs(ctx context.Context, h ports.JobHandle) (io.ReadCloser, 
 	}
 	// #363：kubelet/containerd 可能把 "unable to retrieve container logs …" 当响应体
 	// 返回（HTTP 200）；嗅探后整段都是错误文本就返回 *K8sLogError，不交给落盘方。
-	return guardLogStream(stream, true), nil
+	return guardLogStream(stream, full), nil
 }
 
 // errNilObserver 由 Watch 在参数非法时返回。

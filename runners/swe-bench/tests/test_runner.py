@@ -230,7 +230,7 @@ class AgentRunnerE2ETests(unittest.TestCase):
                 self.assertEqual(result["status"], "succeeded")
                 self.assertEqual(result["schema_version"], "2.0")
                 self.assertEqual(result["runner"]["name"], "swe-bench")
-                self.assertEqual(result["runner"]["version"], "0.5.0")
+                self.assertEqual(result["runner"]["version"], "0.5.1")
                 self.assertTrue((out_dir / "result.html").is_file())
                 html_doc = (out_dir / "result.html").read_text(encoding="utf-8")
                 self.assertIn("SWE-bench ·", html_doc)

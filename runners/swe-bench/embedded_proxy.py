@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 RUNNER_DIR = Path(__file__).resolve().parent
 if str(RUNNER_DIR) not in sys.path:
@@ -33,6 +34,21 @@ class EmbeddedProxyError(RuntimeError):
     pass
 
 
+def normalize_upstream_url(url: str) -> str:
+    """Accept both ``http://host[:port]`` and ``.../v1`` model base URLs.
+
+    The proxy forwards the incoming ``/v1/...`` path verbatim, so an upstream
+    base ending in ``/v1`` would otherwise produce ``/v1/v1/...`` (issue #416).
+    Deploy runners commonly export ``AG_SERVED_URL`` with the ``/v1`` suffix.
+    """
+    text = str(url or "").strip()
+    parsed = urlsplit(text)
+    path = parsed.path.rstrip("/")
+    if path.endswith("/v1"):
+        path = path[:-3]
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+
+
 class EmbeddedPerfProxy:
     """Run the transparent streaming proxy on a loopback port in this process."""
 
@@ -45,7 +61,7 @@ class EmbeddedPerfProxy:
         request_timeout_seconds: int = 1800,
         max_connections: int = 200,
     ) -> None:
-        self.upstream_url = upstream_url
+        self.upstream_url = normalize_upstream_url(upstream_url)
         self.data_dir = Path(data_dir)
         self.tokenizer_path = tokenizer_path
         self.request_timeout_seconds = max(1, int(request_timeout_seconds))
@@ -132,4 +148,3 @@ class EmbeddedPerfProxy:
 
     def __exit__(self, exc_type, exc, tb) -> None:  # noqa: ANN001
         self.stop()
-

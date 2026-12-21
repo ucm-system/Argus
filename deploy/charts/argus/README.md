@@ -101,7 +101,7 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 
 ### 4.1 可选内置 SWE-bench 组件
 
-`swe-bench-service` 默认关闭，开启时由 chart 渲染；它是独立镜像，不编进 `argusd`。LLM 性能代理不再单独部署：每个 `swe-bench` Runner 在自己的容器进程内启动仅监听回环的 `perf_proxy`，将请求转发到该 Task 的 `AG_SERVED_URL` 上游模型网关并只记录本 Runner 的 trace/metrics。Runner 0.5.0+ 镜像已包含 `perf_proxy`。离线镜像清单（含 500 个 SWE-bench Verified 实例镜像）在 [`tools/swe-bench-service/deploy/images/README.md`](../../../tools/swe-bench-service/deploy/images/README.md)。
+`swe-bench-service` 默认关闭，开启时由 chart 渲染；它是独立镜像，不编进 `argusd`。LLM 性能代理不再单独部署：每个 `swe-bench` Runner 在自己的容器进程内启动仅监听回环的 `perf_proxy`，将请求转发到该 Task 的 `AG_SERVED_URL` 上游模型网关并只记录本 Runner 的 trace/metrics。Runner 0.5.0+ 镜像已包含 `perf_proxy`（建议 0.5.1+，含 upstream `/v1` 与错误统计修复）。离线镜像清单（含 500 个 SWE-bench Verified 实例镜像）在 [`tools/swe-bench-service/deploy/images/README.md`](../../../tools/swe-bench-service/deploy/images/README.md)。
 
 ```yaml
 # 1) swe-bench-service：需要预置 state PVC、API token Secret、worker namespace；dataset 已内置镜像。
@@ -112,7 +112,7 @@ sweBenchService:
   dataset: {existingClaim: "", fileName: swe-bench-verified.parquet}
   state: {existingClaim: swe-bench-state}
   serviceTokenSecret: {name: swe-bench-service-secret, key: token}
-  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.19.0"}
+  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.19.1"}
   imagePrefix: "registry.dev.huawei.com/"
   worker:
     nodeSelector: {}
@@ -120,6 +120,8 @@ sweBenchService:
   networkPolicy: {enabled: true}
 
 ```
+
+`swe-bench` Runner 的 `AG_SWE_BENCH_SERVICE_URL` 与 `SWE_BENCH_SERVICE_TOKEN` 是**提交期必填**：URL 如 `http://swe-bench-service.argus-swe.svc:8080`（上例 namespace）填在 Task env；token 填在 `task.secrets`（`<secret_name>/<key>`，须位于 Runner namespace），或由管理员先登记同名凭据引用（`POST /api/v1/admin/secrets`，`name=SWE_BENCH_SERVICE_TOKEN`，`namespace=<Runner namespace>`、`secret_name`/`key` 指向已有 Secret）后由平台自动绑定。未提供会在 deploy/precheck 之前返回 `ENV_MISSING`/`SECRET_REQUIRED`。Chart 不创建 Runner 侧 Secret，也不接收 Secret 值。
 
 RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap；不给 `argusd` 的 Role 添加任何权限。Runner 无 K8s 凭据；其内嵌性能代理只监听 Runner 容器回环地址，不挂 ServiceAccount token，也不作为独立 Deployment/Service 暴露。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench` Runner（label `argus.io/runner=swe-bench`）访问服务及服务访问 DNS/K8s API；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
 
