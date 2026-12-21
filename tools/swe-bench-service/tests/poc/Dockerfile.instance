@@ -1,0 +1,13 @@
+# Synthetic SWE-bench-compatible instance image for the K8s PoC.
+# Uses a cached full image that already contains bash, git, python3 and timeout.
+FROM quay.io/podman/stable:latest
+
+COPY app.py /testbed/app.py
+RUN cd /testbed \
+    && git init -q \
+    && git config user.email "poc@example.invalid" \
+    && git config user.name "swe-bench-poc" \
+    && git add app.py \
+    && git commit -qm "initial synthetic app"
+WORKDIR /testbed
+

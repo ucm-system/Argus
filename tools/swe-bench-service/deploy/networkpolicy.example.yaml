@@ -1,0 +1,42 @@
+# 示例策略，按目标集群 CNI/API Server 网络调通后再启用；默认不包含在 kustomization 中。
+# 目标：实例 Pod 无入站/出站；API 只允许 swe-bench-eval Runner -> 服务，以及服务/DNS/API Server。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: swe-bench-default-deny
+  namespace: argus-swe
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: swe-bench-service-api
+  namespace: argus-swe
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: swe-bench-service
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: argus }
+          podSelector:
+            matchLabels: { argus.io/runner: swe-bench-eval }
+      ports:
+        - { protocol: TCP, port: 8080 }
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock: { cidr: 0.0.0.0/0 }
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 6443 }
+---
+# 若要让 Prometheus（所在 namespace 带 kubernetes.io/metadata.name=monitoring）抓 /metrics，追加对应 ingress。

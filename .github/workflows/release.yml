@@ -125,6 +125,16 @@ jobs:
           bentry mock-llm Dockerfile "$mock_ctx" linux/amd64 amd64 ubuntu-latest "$ver" ""
           bentry mock-llm Dockerfile "$mock_ctx" linux/arm64 arm64 ubuntu-24.04-arm "$ver" ""
           mentry server "$ver" "" ; mentry web "$ver" "" ; mentry mock-llm "$ver" ""
+          # SWE-bench 内置服务与性能代理：随平台版本发布（chart 默认引用同 tag）。
+          bentry swe-bench-service tools/swe-bench-service/Dockerfile tools/swe-bench-service \
+            linux/amd64 amd64 ubuntu-latest "$ver" ""
+          bentry swe-bench-service tools/swe-bench-service/Dockerfile tools/swe-bench-service \
+            linux/arm64 arm64 ubuntu-24.04-arm "$ver" ""
+          bentry swe-bench-perf-proxy tools/swe-bench-perf-proxy/Dockerfile tools/swe-bench-perf-proxy \
+            linux/amd64 amd64 ubuntu-latest "$ver" ""
+          bentry swe-bench-perf-proxy tools/swe-bench-perf-proxy/Dockerfile tools/swe-bench-perf-proxy \
+            linux/arm64 arm64 ubuntu-24.04-arm "$ver" ""
+          mentry swe-bench-service "$ver" "" ; mentry swe-bench-perf-proxy "$ver" ""
           # ---- 全部 Runner：version 取各自 runner.yaml.version；冒烟验 entry[0]（§5.6）----
           for d in runners/*/; do
             d="${d%/}"
@@ -192,6 +202,24 @@ jobs:
             --cache-from type=gha,scope=mock-llm-pr \
             --cache-to type=gha,mode=max,scope=mock-llm-pr \
             "https://github.com/Potterluo/GPT-Zero.git#${upstream_ref}"
+      - name: swe-bench-service
+        uses: docker/build-push-action@v6
+        with:
+          context: tools/swe-bench-service
+          file: tools/swe-bench-service/Dockerfile
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=swe-bench-service
+          cache-to: type=gha,mode=max,scope=swe-bench-service
+      - name: swe-bench-perf-proxy
+        uses: docker/build-push-action@v6
+        with:
+          context: tools/swe-bench-perf-proxy
+          file: tools/swe-bench-perf-proxy/Dockerfile
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=swe-bench-perf-proxy
+          cache-to: type=gha,mode=max,scope=swe-bench-perf-proxy
 
   # 每条腿：原生 runner 构建单个平台并按 digest 推送（不产生可变 tag，tag 由 merge 统一打）。
   # 平台过滤在 discover 的矩阵生成期做（job 级 if 不允许 matrix 上下文）。

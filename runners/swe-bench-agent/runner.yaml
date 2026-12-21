@@ -1,0 +1,117 @@
+name: swe-bench-agent
+version: 0.1.0
+display_name: SWE-bench Agent 解题与 LLM 性能
+description: |
+  用 mini-swe-agent 在 SWE-bench 实例上解题，并把所有模型 API 请求经可选连接的 swe-bench-perf-proxy 发出；记录每个请求的 TTFT/TPOT/ITL/E2E 与 token 用量，产出可直接交给 swe-bench-eval 的 predictions.jsonl。本 Runner 是解题/rollout 阶段；swe-bench-eval 只负责后续补丁评测，不调用 LLM。
+
+  输入单行 JSONL：`dataset_path` 可选（默认使用镜像内置的 Verified parquet；也可指定本地 JSONL/parquet/目录，字段含 instance_id/problem_statement）；可选 `split`（默认 test）、`instance_ids`、`limit`、`environment_class`（docker|local，默认 docker；local 仅供本地 mock/冒烟，会在 Runner 本机执行模型生成的 shell 命令）、`working_dir`、`step_limit`、`request_timeout_seconds`、`max_tokens`、`temperature`、`include_usage`、`image_prefix`（默认 `registry.dev.huawei.com/`，改写 docker 环境实例镜像源；空字符串不改写）。模型地址/模型名由平台注入的 `AG_SERVED_URL`/`AG_SERVED_MODEL_NAME` 提供；若地址指向 swe-bench-perf-proxy，结束时读取 `/v1/summaries` 与 `/v1/requests` 并把 llm_* 指标写入 result.json。`AG_MODEL_PATH` 必须指向可用 tokenizer（用于校验/记录；性能代理自身使用 PERF_PROXY_TOKENIZER_PATH 做 usage 缺失回退）。鉴权用 Task secrets 的 `ENDPOINT_API_KEY`，可选 `SWE_BENCH_PERF_PROXY_TOKEN`。
+
+  产物：`result.json`（metrics 含 llm_ttft/llm_tpot/llm_e2e 分位数、请求/错误/token 汇总）、`result.html`（自包含人看报告：KPI、指标分位表、实例/逐请求明细、运行信息）、`predictions.jsonl`（可给 swe-bench-eval）、`raw/agent/<instance>.traj.json`、`raw/llm-summary.json`、`raw/llm-requests.jsonl`、`logs/runner.log`。代理不可达/不是 perf proxy 时仍完成解题，但 notes 标注性能汇总不可用。
+
+role: test
+on_failure: continue
+entry: ["/runner/run.sh"]
+input_format: jsonl
+input_cardinality: single
+image: ghcr.io/ucm-system/argus-runner-swe-bench-agent:0.1.0
+
+resources:
+  cpu: "2"
+  memory: "8Gi"
+  gpu: { resource: nvidia.com/gpu, count: 0 }
+
+concurrency:
+  endpoint_exclusive: false
+
+mounts: []
+exports: []
+consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME, AG_MODEL_PATH]
+
+parameters:
+  - name: dataset_path
+    type: string
+    required: false
+    default: /runner/data/swe-bench-verified.parquet
+    description: "SWE-bench 任务数据路径：JSONL/JSON 文件（含 instance_id/problem_statement），或 parquet 文件/目录。默认使用镜像内置的 Verified parquet。"
+    example: /runner/data/swe-bench-verified.parquet
+  - name: image_prefix
+    type: string
+    required: false
+    default: "registry.dev.huawei.com/"
+    description: "docker 环境实例镜像仓库前缀（默认 registry.dev.huawei.com/）；设空字符串则不重写实例镜像。"
+    example: "registry.dev.huawei.com/"
+  - name: split
+    type: string
+    required: false
+    default: test
+    description: "目录/数据集格式的 split；JSONL/单文件忽略该值。"
+    example: test
+  - name: instance_ids
+    type: array
+    required: false
+    description: "只运行这些 instance_id；必须都在任务数据中存在。"
+    example: ["astropy__astropy-12907"]
+  - name: limit
+    type: integer
+    required: false
+    default: 0
+    description: "最多运行前 N 个实例（0=全部）。"
+    example: 1
+  - name: environment_class
+    type: string
+    required: false
+    default: docker
+    description: "mini-swe-agent 环境：docker 或 local。local 仅用于本地 mock/冒烟，会在 Runner 本机执行模型生成的 shell 命令，不要在不可信模型下使用。"
+    example: docker
+  - name: working_dir
+    type: string
+    required: false
+    default: ""
+    description: "environment_class=local 时的工作目录；空则使用 AG_OUTPUT_DIR/local-workdir。"
+    example: /workspace/output/local-workdir
+  - name: step_limit
+    type: integer
+    required: false
+    default: 50
+    description: "单个实例 mini-swe-agent 最大模型调用步数（1..1000）。"
+    example: 50
+  - name: request_timeout_seconds
+    type: integer
+    required: false
+    default: 600
+    description: "单次模型 HTTP 请求超时（秒）。"
+    example: 600
+  - name: max_tokens
+    type: integer
+    required: false
+    default: 0
+    description: "传给模型的 max_tokens；0 不传。"
+    example: 4096
+  - name: temperature
+    type: number
+    required: false
+    default: 0.0
+    description: "传给模型的 temperature（0..2）。"
+    example: 0.0
+  - name: include_usage
+    type: boolean
+    required: false
+    default: true
+    description: "OpenAI 请求是否带 stream_options.include_usage=true；false 时由性能代理本地 tokenizer 回退计数（若已配置）。"
+    example: true
+
+env:
+  ENDPOINT_API_KEY:
+    required: false
+    secret: true
+    description: "模型/代理的 Authorization Bearer key；只从环境变量读取，不写入 Runner 参数/日志/轨迹。"
+  SWE_BENCH_PERF_PROXY_TOKEN:
+    required: false
+    secret: true
+    description: "性能代理可选鉴权（X-Swe-Proxy-Token）；同时用于代理的 summaries/requests 查询。"
+  SWE_BENCH_PERF_SUMMARY_URL:
+    required: false
+    secret: false
+    description: "可选：性能代理汇总 URL 覆盖；默认从 AG_SERVED_URL 的 origin 推导 /v1/summaries。"
+
+placeholder: '{"limit":1,"environment_class":"docker","step_limit":50,"image_prefix":"registry.dev.huawei.com/"}'

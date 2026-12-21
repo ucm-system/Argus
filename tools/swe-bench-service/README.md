@@ -1,0 +1,184 @@
+# swe-bench-service（PoC）
+
+独立 SWE-bench 评测执行服务。它持有 Kubernetes API 凭据，按实例创建 Job/Pod、把补丁与测试脚本放进实例 Pod、读取日志并用上游 SWE-bench parser 判分。Argus 侧只通过内置薄 Runner `swe-bench-eval` 调用它的 HTTP API；Runner 与实例 Pod 都不持有 K8s 凭据。
+
+> 这是可跑通的 PoC，不是生产成品：状态用 SQLite（单副本），bundle 用每实例 ConfigMap（≤900000 字节），暂不支持结构化的多副本选主、对象存储 bundle、Harbor 凭据注入或自动镜像同步。设计背景见 [`docs/research/swe-bench-service-design.md`](../../docs/research/swe-bench-service-design.md)。
+>
+> **能力边界：** 当前服务只观测评测执行（Pod/作业/判分），不记录 LLM API 的 TTFT/TPOT。解题阶段（SWE agent 调用模型）的 LLM 请求性能观测需要额外的透明流式代理，设计与 EvalScope/ClawPerf 复用判断见 [`docs/research/swe-bench-llm-perf-proxy.md`](../../docs/research/swe-bench-llm-perf-proxy.md)。
+
+## 1. 运行前置
+
+1. 服务与 Agent Runner 镜像默认已内置固定版本的新版 SWE-bench Verified parquet（500 例、约 6.3 MB；需要含 `image`、`eval_script`、`log_parser`、`eval_type`）。仅当需要覆盖时才自行准备同 schema 的 parquet：
+
+   ```bash
+   export HF_ENDPOINT=https://hf-mirror.com
+   huggingface-cli download SWE-bench/SWE-bench_Verified \
+     --repo-type dataset --revision 78f471bf655a3137b2e8a75af1501690ec009ec3 \
+     --include 'data/test-00000-of-00001.parquet' --local-dir ./swe-dataset
+   # 或直接下载 https://hf-mirror.com/datasets/SWE-bench/SWE-bench_Verified/resolve/<revision>/data/test-00000-of-00001.parquet
+   ```
+
+   2026-12-21 验证的大小/指纹：6,304,616 字节，sha256 `030cfd7f2a704c4c0226e7f104c725a3b41230b1d3517f9c915ad7ea5be3fa25`。旧 `princeton-nlp/SWE-bench_Verified` 快照没有 `image`/`eval_script` 字段，本服务会拒绝它。
+
+   **纯离线环境需要的完整镜像清单**（500 个 Verified 实例 + 服务/Runner 交付镜像 + 可选构建基础镜像）见 [`deploy/images/README.md`](deploy/images/README.md)：可直接用 [`verified-images.source.txt`](deploy/images/verified-images.source.txt) / [`verified-images.target.txt`](deploy/images/verified-images.target.txt) 批量同步到内网 Harbor。
+
+2. 把实例镜像放进可达的仓（推荐内网 Harbor），并让服务可访问它：
+   - 默认内网镜像前缀是 `registry.dev.huawei.com/`：dataset 的 `swebench/<name>:latest` 会变成 `registry.dev.huawei.com/swebench/<name>:latest`。也可改用其他 proxy/镜像仓前缀（`SWEBENCH_IMAGE_PREFIX`）。
+   - 方案 B：用 `skopeo copy --all docker://docker.1ms.run/swebench/<name>:latest docker://harbor.example.com/swe-bench/swebench/<name>:latest` 或 `crane copy` 导入内网仓（工具/凭据由部署方管理）。
+   - 当前只做前缀替换，不解析/改写 dataset 中的 tag；生产如需固定镜像，请在镜像仓侧或 dataset 中钉 digest。
+
+3. 服务需要能创建 Job、Pod、ConfigMap，并读取 Pod 日志（见 [`deploy/rbac.yaml`](deploy/rbac.yaml)）；Worker 镜像的拉取凭据通过 namespace 的 imagePullSecrets 或节点级 mirror 配置提供，**不**注入实例 Pod 环境。
+
+## 2. 本地运行（host 上调用 kind/集群 API）
+
+```bash
+export PYTHONPATH="$PWD/tools/swe-bench-service:/path/to/pinned/swe-bench-src"
+export SWEBENCH_DATASET_PATH=/path/to/test-00000-of-00001.parquet
+export SWEBENCH_SERVICE_TOKEN=dev-token
+export SWEBENCH_DATA_DIR=$PWD/.local/swebench-service
+export SWEBENCH_NAMESPACE=argus-swe
+python -m uvicorn swebench_service.app:create_app_from_env --factory \
+  --host 127.0.0.1 --port 18080
+```
+
+服务默认读取 `~/.kube/config`（或 `SWEBENCH_KUBECONFIG`）。`swebench` 源码需要固定上游 commit `02e7a74ffd0b707aab73d203fe87bdc7c76afc8e`；容器镜像的 [`Dockerfile`](Dockerfile) 已负责安装/解压该固定源到 `/opt/swebench`。
+
+```bash
+curl -s http://127.0.0.1:18080/healthz
+curl -s http://127.0.0.1:18080/readyz
+curl -s -X POST http://127.0.0.1:18080/v1/evaluations \
+  -H "Authorization: Bearer $SWEBENCH_SERVICE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-1' \
+  -d '{"evaluation_id":"demo-1","dataset":{"name":"SWE-bench_Verified","revision":"78f471bf655a3137b2e8a75af1501690ec009ec3","split":"test"},"predictions":[{"instance_id":"astropy__astropy-12907","model_name_or_path":"demo","model_patch":"..."}],"max_parallel":4,"timeout_seconds":1800}'
+```
+
+运行单测（不访问 Kubernetes，不需要真实 SWE 镜像）：
+
+```bash
+PYTHONPATH=tools/swe-bench-service python -m unittest discover -s tools/swe-bench-service/tests -p 'test_*.py' -v
+```
+
+真实/合成数据集集成测试需安装上游 `swebench`（开发机设置 `PYTHONPATH=<SWE-bench clone>`）。
+
+## 3. 在集群中部署
+
+```bash
+# 1) 准备命名空间/权限/默认配置
+kubectl apply -f deploy/namespace.yaml -f deploy/rbac.yaml -f deploy/configmap.yaml
+kubectl -n argus-swe create secret generic swe-bench-service-secret --from-literal=token="$(openssl rand -hex 24)"
+# 2) 准备 state PVC（示例见 deploy/pvc.example.yaml）；dataset 已内置镜像，无需 dataset PVC
+# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.18.0）
+docker build -t swe-bench-service:0.18.0 tools/swe-bench-service
+kubectl -n argus-swe apply -f deploy/deployment.yaml -f deploy/service.yaml
+```
+
+`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.18.0`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
+
+### 3.1 作为 Argus chart 可选内置组件
+
+Argus chart 已支持 `sweBenchService.enabled`（默认 `false`）：模板 [`deploy/charts/argus/templates/swe-bench-service.yaml`](../../deploy/charts/argus/templates/swe-bench-service.yaml) 渲染专用 worker namespace（可选 `createNamespace`）、ServiceAccount、namespace 级 Role/RoleBinding、ConfigMap、Deployment、Service，以及可选的默认拒绝 NetworkPolicy。它和上述独立 manifests 功能对应，但由 chart 统一配置镜像、数据集/state PVC、token Secret、`SWEBENCH_*` 参数、worker 资源配置/节点池/RuntimeClass；**不是** `argusd` 进程的一部分，也不复用 `argusd` 的 ServiceAccount。示例与必填项见 [`deploy/charts/argus/README.md`](../../deploy/charts/argus/README.md) §4.1。
+
+注意：
+
+- `sweBenchService.namespace` 必须独立于 Argus release namespace；chart 在 `createNamespace=true` 时创建 Namespace 并加 `helm.sh/resource-policy: keep`，已有 namespace 请设为 `false` 并预创建。
+- state PVC 与 API token Secret 由部署方预置；dataset 默认使用镜像内置 parquet，`sweBenchService.dataset.existingClaim` 非空时才挂载自定义数据集 PVC。chart 不创建 PVC、不写明文 token。
+- 实例 Pod 的镜像拉取由 kubelet 在 worker 节点执行，离线环境要先把 500 个实例镜像和 3 个交付镜像同步到内网 Harbor；worker 可用 `worker.nodeSelector` / `worker.tolerations` / `worker.runtimeClass` 与 `worker.ephemeralStorage*` 控制调度/资源。
+- 当前服务只记录评测执行；LLM API 的 TTFT/TPOT 需要可选的 [`swe-bench-perf-proxy`](../../tools/swe-bench-perf-proxy/README.md)（chart `sweBenchPerfProxy.enabled`）。
+- 解题/rollout 阶段使用独立 Runner [`swe-bench-agent`](../../runners/swe-bench-agent/README.md)（mini-swe-agent + perf proxy），产出 `predictions.jsonl` 后再交给 `swe-bench-eval` 评测。
+
+### 内网镜像前缀示例（默认）
+
+```yaml
+# configmap.yaml 中
+SWEBENCH_IMAGE_PREFIX: "registry.dev.huawei.com/"
+```
+
+dataset 中的
+`swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest`
+会被渲染为
+`registry.dev.huawei.com/swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest`。
+
+这是**字面前缀**：Harbor 侧需要保持 `<prefix>/swebench/<原镜像名>:<tag>` 的仓库路径（proxy cache 或导入时如此建仓）。如果内网仓路径不同，请在同步镜像时重命名到该路径，或直接改 dataset 的 `image` 字段。tag/digest 原样保留，服务不会发起 Docker Hub API 调用。
+
+## 4. 可调参数
+
+### 4.1 环境变量（服务）
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `SWEBENCH_DATASET_PATH` | `/data/swe-bench-verified.parquet` | dataset parquet 路径（镜像内置；也可挂载自定义数据集覆盖） |
+| `SWEBENCH_DATASET_NAME` | `SWE-bench_Verified` | API 必须请求同名数据集 |
+| `SWEBENCH_DATASET_REVISION` | `78f471bf…` | API 必须请求同 revision |
+| `SWEBENCH_SERVICE_TOKEN` | 无（必填） | Bearer token；空值启动失败 |
+| `SWEBENCH_NAMESPACE` | `argus-swe` | 服务与实例 Job/Pod 所在 namespace |
+| `SWEBENCH_KUBECONFIG` | 空 | host 运行时的 kubeconfig 路径；集群内留空使用 in-cluster |
+| `SWEBENCH_DATA_DIR` | `/var/lib/swebench-service` | SQLite、日志、报告写入目录（需可写） |
+
+### 4.2 镜像与实例 Pod
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `SWEBENCH_IMAGE_PREFIX` | `registry.dev.huawei.com/` | 字面追加到 dataset `image` 前；空字符串=不改写 |
+| `SWEBENCH_IMAGE_PULL_POLICY` | `IfNotPresent` | `Always` / `IfNotPresent` / `Never` |
+| `SWEBENCH_IMAGE_PULL_SECRETS` | 空 | 逗号分隔 imagePullSecrets 名称 |
+| `SWEBENCH_WORKER_CPU_REQUEST` / `SWEBENCH_WORKER_CPU_LIMIT` | `500m` / `2` | 实例容器 CPU requests/limits |
+| `SWEBENCH_WORKER_MEMORY_REQUEST` / `SWEBENCH_WORKER_MEMORY_LIMIT` | `1Gi` / `4Gi` | 实例容器内存 requests/limits |
+| `SWEBENCH_WORKER_EPHEMERAL_STORAGE_REQUEST` / `SWEBENCH_WORKER_EPHEMERAL_STORAGE_LIMIT` | `5Gi` / `20Gi` | 实例容器可写层临时存储配额 |
+| `SWEBENCH_WORKER_NODE_SELECTOR` | `{}` | JSON 对象，如 `{"kubernetes.io/hostname":"node-a"}` |
+| `SWEBENCH_WORKER_TOLERATIONS_JSON` | 空 | JSON 数组，实例 Pod tolerations |
+| `SWEBENCH_WORKER_RUNTIME_CLASS` | 空 | 如 `gvisor`/`kata`；需集群已安装 RuntimeClass |
+| `SWEBENCH_WORKER_SECCOMP_PROFILE` | `RuntimeDefault` | `RuntimeDefault` / `Unconfined` / `Localhost` |
+
+### 4.3 并发、超时、重试与 GC
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `SWEBENCH_MAX_CONCURRENT_PODS` | `8` | 服务全局同时运行的实例 Pod 上限 |
+| `SWEBENCH_DEFAULT_MAX_PARALLEL` | `4` | 请求未给 `max_parallel` 时的值 |
+| `SWEBENCH_MAX_PARALLEL_LIMIT` | `32` | 请求 `max_parallel` 的硬上限 |
+| `SWEBENCH_DEFAULT_TIMEOUT_SECONDS` | `1800` | 请求未给 `timeout_seconds` 时的单实例测试超时 |
+| `SWEBENCH_MAX_TIMEOUT_SECONDS` | `7200` | 请求 timeout 硬上限 |
+| `SWEBENCH_TIMEOUT_GRACE_SECONDS` | `120` | Job activeDeadline 相对测试超时的收尾缓冲；Pod 内部用 GNU `timeout` 执行测试超时 |
+| `SWEBENCH_MAX_INSTANCE_RETRIES` | `1` | 仅对基础设施失败（OOM/Evicted/镜像拉取/调度/Worker 丢失/Job 创建失败）自动重试的次数；补丁应用失败、测试失败不重试 |
+| `SWEBENCH_JOB_NOT_FOUND_GRACE_SECONDS` | `30` | running 记录对应 Job 找不到时，等待多久再判为 pod_missing |
+| `SWEBENCH_RECONCILE_INTERVAL_SECONDS` | `2` | 后台对账/调度周期 |
+| `SWEBENCH_GC_INTERVAL_SECONDS` | `60` | 清理 DB 不再跟踪的托管 Job 的周期 |
+
+### 4.4 限制与开发
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `SWEBENCH_BUNDLE_MAX_BYTES` | `900000` | entry.sh+eval.sh+patch.diff 合计 UTF-8 字节上限（ConfigMap 1MiB 上限内） |
+| `SWEBENCH_MAX_PATCH_BYTES` | `8388608` | 单条 `model_patch` 上限；超过时请求 400/`PATCH_TOO_LARGE` |
+| `SWEBENCH_BACKGROUND_WORKER` | `true` | 是否启动后台对账线程；测试/仅调 API 时可关闭 |
+| `SWEBENCH_HARNESS_PATH` | 空 | 开发用：把上游 SWE-bench 源码目录加入 `sys.path`；镜像已安装则无需设置 |
+
+## 5. HTTP API（`/v1`；除 health/metrics 外都要 Bearer token）
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /healthz`、`GET /readyz` | 存活/就绪（就绪检查状态库可达） |
+| `GET /metrics` | Prometheus 文本：`swebench_evaluations_total`、`swebench_instances_total`、`swebench_instances_in_flight`、`swebench_jobs_created_total`、`swebench_jobs_cleaned_total`、`swebench_reconcile_errors_total`、`swebench_service_requests_total` 等 |
+| `POST /v1/evaluations` | 创建/幂等返回评测。`Idempotency-Key` 若给出必须等于 body `evaluation_id`。返回 202 及当前视图 |
+| `GET /v1/evaluations/{id}` | 阶段、计数、时间戳；`phase ∈ queued/running/succeeded/failed/canceled` |
+| `GET /v1/evaluations/{id}/instances` | 实例摘要：`outcome`、`failure_reason`、`attempts`、耗时、`has_log/has_report` |
+| `GET /v1/evaluations/{id}/report` | 终态成功后返回官方风格聚合报告；未完成 409 |
+| `GET /v1/evaluations/{id}/instances/{instance_id}/logs` | 实例日志文本；不存在 404 |
+| `DELETE /v1/evaluations/{id}` | 幂等取消，删除托管 Job/ConfigMap，保留报告/日志文件 |
+
+请求体只接受 `evaluation_id`、`dataset`、`predictions`、`instance_ids`、`max_parallel`、`timeout_seconds`；**不接受用户传入 PodSpec、镜像、command、挂载或 serviceAccount**。服务在创建 Job 前把 ConfigMap（`entry.sh`/`eval.sh`/`patch.diff`）挂到实例 Pod `/swe`，主容器 `/bin/bash /swe/entry.sh` 自己应用补丁并执行 `eval.sh`，不调用 `pods/exec`；受信任服务侧再调用上游 `get_eval_report`/`classify_logs` 判分。
+
+## 6. 已验证的 PoC 结果（2026-12-21）
+
+- 用合成但同 schema 的 Verified dataset + 本地合成镜像在 kind 上走通完整链路：Runner -> HTTP 服务 -> K8s API -> 每实例 Job/Pod（重写成 `harbor.local/poc/swebench/...` 前缀）-> ConfigMap bundle -> 实例执行 -> 服务用**真实上游 parser**判分 -> Runner 产出。
+- 3 个实例结果：gold 补丁 `resolved`、错误补丁 `unresolved`、空补丁 `empty_patch`；实例日志含 `K8S_SA_TOKEN_PRESENT=no`；取消一个 running 评测后 `jobs/pods` 为空。
+- RBAC 检查：服务 SA 对 `argus-swe` 的 `jobs/pods/pods/log/configmaps` 有权限；对 `secrets`、`pods/exec` 以及其它 namespace 的 Job 创建均为 `no`。
+- 真实 SWE-bench 镜像未在本次 kind PoC 中跑完：公网镜像站匿名拉取仍会被限流；需要内网 Harbor/认证代理后替换 `SWEBENCH_IMAGE_PREFIX` 再做真实 gold 对拍。
+
+## 7. 已知限制
+
+- ConfigMap 单实例 bundle ≤ 900KB；真实大补丁/多模资产应改为服务与实例共享 RWX 卷（或对象存储），不要把这版当生产终态。
+- SQLite 单写者、单副本；生产应迁移到外部 PostgreSQL/高可用部署，并增加租约或单活约束。
+- 仅支持已验证的文本 SWE-bench 实例（`image_assets` 非空的 Multimodal 实例会明确报错）；
+- 评测容器保持 SWE-bench 官方需要的 root/可写根语义，需部署在专用 namespace/节点池并配 NetworkPolicy/RuntimeClass；不要放进 `argus` 控制面 namespace。
