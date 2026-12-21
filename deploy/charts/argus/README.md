@@ -112,7 +112,7 @@ sweBenchService:
   dataset: {existingClaim: "", fileName: swe-bench-verified.parquet}
   state: {existingClaim: swe-bench-state}
   serviceTokenSecret: {name: swe-bench-service-secret, key: token}
-  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.19.2"}
+  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.19.3"}
   imagePrefix: "registry.dev.huawei.com/"
   worker:
     nodeSelector: {}
@@ -121,7 +121,12 @@ sweBenchService:
 
 ```
 
-`swe-bench` Runner 的 `AG_SWE_BENCH_SERVICE_URL` 与 `SWE_BENCH_SERVICE_TOKEN` 是**提交期必填**：URL 如 `http://swe-bench-service.argus-swe.svc:8080`（上例 namespace）填在 Task env；token 填在 `task.secrets`（`<secret_name>/<key>`，须位于 Runner namespace），或由管理员先登记同名凭据引用（`POST /api/v1/admin/secrets`，`name=SWE_BENCH_SERVICE_TOKEN`，`namespace=<Runner namespace>`、`secret_name`/`key` 指向已有 Secret）后由平台自动绑定。未提供会在 deploy/precheck 之前返回 `ENV_MISSING`/`SECRET_REQUIRED`。Chart 不创建 Runner 侧 Secret，也不接收 Secret 值。
+**swe-bench 的 service 地址与 token 由管理员一次性维护，普通用户创建 Task 时不感知、不填写：**
+
+- Chart 启用 `sweBenchService` 时，控制面自动获得 `AG_RUNNER_ENV_DEFAULTS_JSON`，默认注入 `AG_SWE_BENCH_SERVICE_URL=http://swe-bench-service.<sweBenchService.namespace>.svc:8080`；管理员可用 `sweBenchService.runnerURL` 覆盖。平台对所有 Runner 角色应用该管理员默认值（Task/runner env 仍可显式覆盖）。
+- 管理员在 Runner 所在 namespace（release namespace）创建与 worker namespace 服务 token 同值的 K8s Secret（`sweBenchService.serviceTokenSecret` 是 service 侧 Secret；Runner 侧需同值副本），再一次性登记凭据引用：
+  `POST /api/v1/admin/secrets`，body `{"name":"SWE_BENCH_SERVICE_TOKEN","namespace":"<Runner namespace>","secret_name":"<Secret名>","key":"<key>"}`（平台只保存引用，不接收/保存 Secret 值）。之后平台在提交 Task 时按同名凭据引用自动绑定 token，用户无需 `task.secrets`/env。
+- 若管理员漏登记 token 引用，提交阶段会报 `SECRET_REQUIRED`（属于管理员配置缺失，不应由普通用户补填）；Chart 不创建/复制 Runner 侧 Secret，也不接收 Secret 值。
 
 RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap；不给 `argusd` 的 Role 添加任何权限。Runner 无 K8s 凭据；其内嵌性能代理只监听 Runner 容器回环地址，不挂 ServiceAccount token，也不作为独立 Deployment/Service 暴露。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench` Runner（label `argus.io/runner=swe-bench`）访问服务及服务访问 DNS/K8s API；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
 

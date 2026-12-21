@@ -1,5 +1,5 @@
 name: swe-bench
-version: 0.5.2
+version: 0.5.3
 display_name: SWE-bench 解题、评测与 LLM 性能
 description: |
   一个 Runner 完成 SWE-bench 解题与质量评测：Runner 内置性能代理（仅监听本机回环）记录每条模型请求的 TTFT/TPOT/ITL/E2E 与 token 用量，mini-swe-agent 在实例 Pod 中解题并产出 predictions.jsonl；随后同一 Runner 把 predictions.jsonl 交给 swe-bench-service，在 Kubernetes 中逐实例运行官方测试并判分，实时显示评测进度并收集各实例日志/报告，把 resolved_rate/completed_rate/infra_failure_rate 等质量指标与 llm_* 性能指标写入同一份 result.json。无需单独部署性能代理或第二个 Runner。
@@ -13,7 +13,7 @@ on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
 input_cardinality: single
-image: ghcr.io/ucm-system/argus-runner-swe-bench:0.5.2
+image: ghcr.io/ucm-system/argus-runner-swe-bench:0.5.3
 
 resources:
   cpu: "2"
@@ -142,9 +142,10 @@ env:
     secret: true
     description: "模型/代理的 Authorization Bearer key；只从环境变量读取，不写入 Runner 参数/日志/轨迹。"
   AG_SWE_BENCH_SERVICE_URL:
-    required: true
+    required: false
     secret: false
-    description: "必填：swe-bench-service 基地址（rollout Pod 与评测都需要），默认 Chart 内置服务示例 http://swe-bench-service.argus-swe.svc:8080；服务在其它 namespace 时用对应 DNS。提交前平台校验必填。"
+    default: "http://swe-bench-service.argus-swe.svc:8080"
+    description: "管理员维护的 swe-bench-service 基地址（不随 Task 变化，用户不用填写）。默认 Chart 启用 sweBenchService 时由平台自动注入 http://swe-bench-service.<sweBenchService.namespace>.svc:8080；可经平台配置 AG_RUNNER_ENV_DEFAULTS_JSON 覆盖。"
   SWE_BENCH_SERVICE_TOKEN:
     required: true
     secret: true
