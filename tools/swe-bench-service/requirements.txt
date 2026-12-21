@@ -1,0 +1,14 @@
+fastapi==0.136.3
+uvicorn==0.48.0
+kubernetes==29.0.0
+docker==7.2.0
+ghapi<2
+modal<1
+rich<15
+tenacity<10
+unidiff<1
+pandas==3.0.3
+pyarrow==24.0.0
+datasets==3.6.0
+python-dotenv==1.2.2
+tqdm==4.67.3

@@ -1,0 +1,279 @@
+"""Local end-to-end test for swe-bench-agent (mock LLM + real perf proxy).
+
+Requires local host packages from requirements.txt (mini-swe-agent/datasets)
+and a local tokenizer directory. Run with:
+
+  SWE_BENCH_TEST_TOKENIZER=D:\\Models\\Qwen3-0.6B \
+    python runners/swe-bench-agent/tests/test_runner.py -v
+
+No cluster, Docker daemon, or real LLM is used. The mock model returns streaming
+tool calls; mini-swe-agent executes them in a temporary local directory and
+submits a mock patch through its normal COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+protocol.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+RUNNER_DIR = Path(__file__).resolve().parents[1]
+PROXY_ROOT = ROOT / "tools" / "swe-bench-perf-proxy"
+for extra in (PROXY_ROOT, RUNNER_DIR):
+    if str(extra) not in sys.path:
+        sys.path.insert(0, str(extra))
+
+import uvicorn
+from perf_proxy.app import create_app
+from perf_proxy.config import ProxyConfig
+
+
+def free_port() -> int:
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+def _sse(obj: dict) -> bytes:
+    return ("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode("utf-8")
+
+
+class MockModelState:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.calls = 0
+        self.requests: list[dict] = []
+        self.headers: list[dict] = []
+
+
+def make_mock_handler(state: MockModelState):
+    patch = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n"
+    command_create = "python -c \"open('patch.txt','w').write(" + repr(patch) + ")\""
+    command_submit = (
+        "python -c \"print('COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'); "
+        "print(open('patch.txt').read(), end='')\""
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("content-length", "0"))
+            raw = self.rfile.read(length)
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                body = {}
+            with state.lock:
+                state.calls += 1
+                n = state.calls
+                state.requests.append(body)
+                state.headers.append({k.lower(): v for k, v in self.headers.items()})
+            command = command_create if n % 2 == 1 else command_submit
+            tool_call = {
+                "index": 0,
+                "id": f"call_{n}",
+                "type": "function",
+                "function": {"name": "bash", "arguments": json.dumps({"command": command})},
+            }
+            if not body.get("stream", False):
+                # Kept as a diagnostic fallback; the streaming adapter always sends stream=true.
+                payload = {
+                    "id": f"chatcmpl-{n}",
+                    "object": "chat.completion",
+                    "created": int(time.time()),
+                    "model": "mock-model",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [tool_call]}, "finish_reason": "tool_calls"}],
+                }
+                data = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            call_chunk = {
+                "id": f"chatcmpl-{n}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": "mock-model",
+                "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [tool_call]}, "finish_reason": None}],
+            }
+            # Deliberately split the arguments JSON across chunks; no usage is
+            # sent, so the real perf proxy must use its local tokenizer fallback.
+            args = call_chunk["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+            call_chunk["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] = ""
+            chunks = [
+                _sse(call_chunk),
+                _sse({"id": f"chatcmpl-{n}", "object": "chat.completion.chunk", "model": "mock-model", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": args[: len(args) // 2]}}]}, "finish_reason": None}]}),
+                _sse({"id": f"chatcmpl-{n}", "object": "chat.completion.chunk", "model": "mock-model", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": args[len(args) // 2 :]}}]}, "finish_reason": None}]}),
+                _sse({"id": f"chatcmpl-{n}", "object": "chat.completion.chunk", "model": "mock-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+                b"data: [DONE]\n\n",
+            ]
+            for chunk in chunks:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                time.sleep(0.015)
+
+    return Handler
+
+
+class AgentRunnerE2ETests(unittest.TestCase):
+    def test_mock_llm_through_real_proxy_with_local_tokenizer(self):
+        tokenizer = os.environ.get("SWE_BENCH_TEST_TOKENIZER", "").strip()
+        if not tokenizer or not Path(tokenizer).exists():
+            raise unittest.SkipTest("set SWE_BENCH_TEST_TOKENIZER to a local tokenizer/model directory")
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            state = MockModelState()
+            mock = ThreadingHTTPServer(("127.0.0.1", 0), make_mock_handler(state))
+            mock_thread = threading.Thread(target=mock.serve_forever, daemon=True)
+            mock_thread.start()
+            mock_port = mock.server_address[1]
+
+            proxy_token = "proxy-test-secret"
+            proxy_config = ProxyConfig(
+                upstream_url=f"http://127.0.0.1:{mock_port}/v1",
+                data_dir=str(tmp / "proxy-data"),
+                tokenizer_path=tokenizer,
+                proxy_auth_token=proxy_token,
+            )
+            proxy_app = create_app(proxy_config)
+            proxy_port = free_port()
+            proxy_server = uvicorn.Server(
+                uvicorn.Config(proxy_app, host="127.0.0.1", port=proxy_port, log_level="warning", access_log=False)
+            )
+            proxy_thread = threading.Thread(target=lambda: asyncio.run(proxy_server.serve()), daemon=True)
+            proxy_thread.start()
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not proxy_server.started:
+                    time.sleep(0.03)
+                self.assertTrue(proxy_server.started, "perf proxy did not start")
+
+                tasks = tmp / "tasks.jsonl"
+                tasks.write_text(
+                    json.dumps({
+                        "instance_id": "demo__task-1",
+                        "problem_statement": "Fix the mock issue. Create a patch and submit it.",
+                        "repo": "demo/repo",
+                        "base_commit": "abc123",
+                    }, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                workdir = tmp / "agent-workdir"
+                workdir.mkdir()
+                params_file = tmp / "params.jsonl"
+                params_file.write_text(
+                    json.dumps({
+                        "dataset_path": str(tasks),
+                        "split": "test",
+                        "limit": 1,
+                        "environment_class": "local",
+                        "working_dir": str(workdir),
+                        "step_limit": 6,
+                        "include_usage": False,
+                    }) + "\n",
+                    encoding="utf-8",
+                )
+                out_dir = tmp / "out"
+                env = os.environ.copy()
+                env.update({
+                    "AG_SERVED_URL": f"http://127.0.0.1:{proxy_port}/v1",
+                    "AG_SERVED_MODEL_NAME": "mock-model",
+                    "AG_MODEL_PATH": tokenizer,
+                    "AG_OUTPUT_DIR": str(out_dir),
+                    "AG_TASK_ID": "t-agent-local",
+                    "AG_ATTEMPT": "1",
+                    "AG_RUNNER_SEQ": "1",
+                    "AG_RUNNER_IMAGE": "local-test",
+                    "SWE_BENCH_PERF_PROXY_TOKEN": proxy_token,
+                    "PYTHONIOENCODING": "utf-8",
+                    "MSWEA_SILENT_STARTUP": "1",
+                    "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+                })
+                proc = subprocess.run(
+                    [sys.executable, str(RUNNER_DIR / "run_swe_bench_agent.py"), "--params-file", str(params_file)],
+                    cwd=str(ROOT),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=180,
+                )
+                self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+                result = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+                self.assertEqual(result["status"], "succeeded")
+                self.assertEqual(result["schema_version"], "2.0")
+                self.assertTrue((out_dir / "result.html").is_file())
+                html_doc = (out_dir / "result.html").read_text(encoding="utf-8")
+                self.assertIn("SWE-bench Agent", html_doc)
+                self.assertIn("demo__task-1", html_doc)
+                self.assertIn("LLM API 性能", html_doc)
+                self.assertIn("result.html", {a["path"] for a in result["artifacts"]})
+                self.assertEqual(result["workload"]["instances_completed"], 1)
+                self.assertEqual(result["workload"]["instances_submitted"], 1)
+                self.assertTrue(result["metadata"]["perf_summary_available"])
+                self.assertEqual(result["metadata"]["perf_requests_count"], 2)
+                self.assertTrue((out_dir / "predictions.jsonl").is_file())
+                pred = json.loads((out_dir / "predictions.jsonl").read_text(encoding="utf-8").splitlines()[0])
+                self.assertEqual(pred["instance_id"], "demo__task-1")
+                self.assertIn("diff --git a/app.py", pred["model_patch"])
+                self.assertTrue((out_dir / "raw" / "llm-requests.jsonl").is_file())
+                records = [
+                    json.loads(line)
+                    for line in (out_dir / "raw" / "llm-requests.jsonl").read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                self.assertEqual(len(records), 2)
+                self.assertTrue(all(r["task_id"] == "t-agent-local" for r in records))
+                self.assertTrue(all(r["instance_id"] == "demo__task-1" for r in records))
+                self.assertTrue(all(r["runner_seq"] == "1" and r["attempt_no"] == "1" for r in records))
+                self.assertTrue(all(r["stream"] is True for r in records))
+                self.assertTrue(all(r["token_count_source"] == "tokenizer" for r in records))
+                self.assertTrue(all(isinstance(r["output_tokens"], int) and r["output_tokens"] > 1 for r in records))
+                self.assertTrue(all(r["tpot_ms"] is not None for r in records))
+                self.assertTrue(all(r["ttft_ms"] is not None for r in records))
+                names = {m["name"] for m in result["metrics"]}
+                self.assertIn("llm_ttft", names)
+                self.assertIn("llm_tpot", names)
+                self.assertIn("llm_e2e", names)
+                self.assertIn("llm_requests", names)
+                self.assertIn("token_count_source=tokenizer:2", result["notes"])
+                # Proxy auth token is used for all upstream calls but must not
+                # survive in rollout artifacts/trajectories or result.json.
+                for path in out_dir.rglob("*"):
+                    if path.is_file() and path.name not in {"llm-requests.jsonl"}:
+                        text = path.read_text(encoding="utf-8", errors="ignore")
+                        self.assertNotIn(proxy_token, text, f"secret leaked in {path}")
+                self.assertEqual(len(state.headers), 2)
+                # Internal identity/proxy headers must be consumed by the proxy
+                # and must not be forwarded to the upstream model.
+                self.assertTrue(all(not any(k.startswith("x-swe-") for k in h) for h in state.headers))
+                self.assertTrue((out_dir / "raw" / "agent" / "demo__task-1.traj.json").is_file())
+            finally:
+                proxy_server.should_exit = True
+                proxy_thread.join(timeout=8)
+                mock.shutdown()
+                mock.server_close()
+                mock_thread.join(timeout=3)
+
+
+if __name__ == "__main__":
+    unittest.main()

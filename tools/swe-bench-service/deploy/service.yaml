@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: swe-bench-service
+  namespace: argus-swe
+  labels:
+    app.kubernetes.io/name: swe-bench-service
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: swe-bench-service
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+

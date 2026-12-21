@@ -1,0 +1,555 @@
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SERVICE_ROOT))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from swebench_service.app import create_app  # noqa: E402
+from swebench_service.bundle import build_bundle, parse_entry_sentinel  # noqa: E402
+from swebench_service.config import Settings  # noqa: E402
+from swebench_service.core import SweBenchCore  # noqa: E402
+from swebench_service.errors import ServiceError  # noqa: E402
+from swebench_service.k8s_executor import (  # noqa: E402
+    InstanceJobSpec,
+    JobNotFound,
+    JobStatus,
+    render_configmap_body,
+    render_job_body,
+    rewrite_image_ref,
+)
+from swebench_service.store import Store  # noqa: E402
+
+
+def make_instance(iid: str) -> dict:
+    return {
+        "instance_id": iid,
+        "repo": "demo/repo",
+        "version": "1.0",
+        "image": f"swebench/sweb.eval.x86_64.{iid.replace('__', '_1776_')}:latest",
+        "eval_script": "#!/bin/bash\nset -uxo pipefail\necho '>>>>> Start Test Output'\necho TEST\necho '>>>>> End Test Output'\n",
+        "log_parser": "parse_log_pytest",
+        "eval_type": "pass_and_fail",
+        "FAIL_TO_PASS": ["test_a"],
+        "PASS_TO_PASS": ["test_b"],
+        "patch": "",
+        "test_patch": "",
+    }
+
+
+class FakeDataset:
+    split = "test"
+
+    def __init__(self, ids: list[str]):
+        self._items = {iid: make_instance(iid) for iid in ids}
+        self._order = list(ids)
+
+    def __len__(self):
+        return len(self._items)
+
+    @property
+    def ids(self):
+        return list(self._order)
+
+    def get(self, iid):
+        item = self._items.get(iid)
+        return dict(item) if item else None
+
+    def ordered_ids(self, subset=None):
+        if subset is None:
+            return list(self._order)
+        wanted = set(subset)
+        return [iid for iid in self._order if iid in wanted]
+
+
+class FakeGrader:
+    tier_environment = "environment"
+
+    def eval_script(self, instance):
+        return instance["eval_script"]
+
+    def grade(self, instance, prediction, log_path):
+        text = Path(log_path).read_text(encoding="utf-8")
+        resolved = "GRADER_PASS" in text
+        return {
+            "patch_is_None": False,
+            "patch_exists": True,
+            "patch_successfully_applied": True,
+            "resolved": resolved,
+            "infra_failure": False,
+        }
+
+    def classify(self, log_path):
+        text = Path(log_path).read_text(encoding="utf-8")
+        if "INFRA_ENV" in text:
+            return ("environment_error", "environment")
+        if "AMBIG_FAIL" in text:
+            return ("ambiguous_error", "ambiguous")
+        return None
+
+
+class FakeBackend:
+    def __init__(self):
+        self.jobs: dict[str, dict] = {}
+        self.cleaned: list[tuple[str | None, str | None]] = []
+        self.created: list[InstanceJobSpec] = []
+        self.orphans: set[str] = set()
+
+    def create_instance_job(self, spec: InstanceJobSpec) -> None:
+        self.created.append(spec)
+        self.jobs[spec.job_name] = {
+            "status": JobStatus("pending"),
+            "logs": "",
+            "configmap_name": spec.configmap_name,
+        }
+
+    def get_job_status(self, job_name: str) -> JobStatus:
+        if job_name not in self.jobs:
+            raise JobNotFound(job_name)
+        return self.jobs[job_name]["status"]
+
+    def finish(self, job_name: str, state: str, logs: str, reason: str = "", message: str = "") -> None:
+        self.jobs[job_name]["logs"] = logs
+        self.jobs[job_name]["status"] = JobStatus(state, reason, message, "pod-" + job_name)
+
+    def read_logs(self, job_name: str) -> str:
+        return self.jobs.get(job_name, {}).get("logs", "")
+
+    def cleanup_instance(self, job_name, configmap_name) -> None:
+        self.cleaned.append((job_name, configmap_name))
+        if job_name:
+            self.jobs.pop(job_name, None)
+        self.orphans.discard(job_name)
+
+    def list_managed_job_names(self):
+        return list(self.jobs.keys()) + sorted(self.orphans)
+
+
+def ok_log(extra: str = "GRADER_PASS") -> str:
+    return (
+        "some eval output\n"
+        f"{extra}\n"
+        "__SWEBENCH_ENTRY__ patch_apply=ok\n"
+        "__SWEBENCH_ENTRY__ eval_exit_code=0 timed_out=false\n"
+    )
+
+
+class Clock:
+    def __init__(self, value: float = 1000.0):
+        self.value = value
+
+    def __call__(self) -> float:
+        return self.value
+
+    def advance(self, seconds: float) -> None:
+        self.value += seconds
+
+
+class CoreTestBase(unittest.TestCase):
+    ids = ["demo__repo-1", "demo__repo-2", "demo__repo-3"]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.settings = Settings(
+            service_token="test-token",
+            data_dir=str(Path(self.tmp.name) / "data"),
+            background_worker=False,
+            default_max_parallel=2,
+            max_parallel_limit=4,
+            max_concurrent_pods=2,
+            max_instance_retries=1,
+            max_timeout_seconds=7200,
+            gc_interval_seconds=999999,
+            job_not_found_grace_seconds=0,
+        )
+        self.settings.ensure_dirs()
+        self.dataset = FakeDataset(self.ids)
+        self.store = Store(Path(self.settings.data_dir) / "state.sqlite3")
+        self.backend = FakeBackend()
+        self.grader = FakeGrader()
+        self.clock = Clock()
+        self.core = SweBenchCore(
+            self.settings, self.dataset, self.store, self.backend, self.grader, clock=self.clock
+        )
+
+    def payload(self, evaluation_id="eval-1", *ids, patches=None, **extra):
+        patches = patches or {}
+        predictions = [
+            {
+                "instance_id": iid,
+                "model_name_or_path": "demo-model",
+                "model_patch": patches.get(iid, f"diff --git a/x b/x\n+{iid}\n"),
+            }
+            for iid in ids
+        ]
+        body = {
+            "evaluation_id": evaluation_id,
+            "dataset": {
+                "name": "SWE-bench_Verified",
+                "revision": self.settings.dataset_revision,
+                "split": "test",
+            },
+            "predictions": predictions,
+            "max_parallel": 2,
+            "timeout_seconds": 1800,
+        }
+        body.update(extra)
+        return body
+
+
+class CoreFlowTests(CoreTestBase):
+    def test_idempotent_submit_empty_patch_and_resolved_flow(self):
+        body = self.payload("eval-1", "demo__repo-1", "demo__repo-2", patches={"demo__repo-2": ""})
+        view = self.core.submit(body, idempotency_key="eval-1")
+        self.assertEqual(view["phase"], "queued")
+        self.assertEqual(view["counts"]["total"], 2)
+        self.assertEqual(view["counts"]["pending"], 1)
+        self.assertEqual(view["counts"]["empty_patch"], 1)
+        # same request -> same evaluation, no duplicate
+        self.assertEqual(self.core.submit(body, idempotency_key="eval-1")["evaluation_id"], "eval-1")
+        with self.assertRaises(ServiceError) as ctx:
+            self.core.submit({**body, "timeout_seconds": 99})
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.code, "IDEMPOTENCY_CONFLICT")
+        self.core.tick()
+        jobs = list(self.backend.jobs)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(self.backend.created[0].image, "swebench/sweb.eval.x86_64.demo_1776_repo-1:latest")
+        self.assertEqual(set(self.backend.created[0].bundle), {"entry.sh", "eval.sh", "patch.diff"})
+        view = self.core.get_evaluation_view("eval-1")
+        self.assertEqual(view["counts"]["running"], 1)
+        self.assertEqual(view["phase"], "running")
+        self.backend.finish(jobs[0], "succeeded", ok_log())
+        self.clock.advance(3)
+        self.core.tick()
+        self.assertIsNone(self.core.get_evaluation_view("eval-1").get("error"))
+        view = self.core.get_evaluation_view("eval-1")
+        self.assertEqual(view["phase"], "succeeded")
+        self.assertEqual(view["counts"]["resolved"], 1)
+        self.assertEqual(view["counts"]["empty_patch"], 1)
+        self.assertEqual(view["counts"]["error"], 0)
+        report = self.core.get_report("eval-1")
+        self.assertEqual(report["schema_version"], 2)
+        self.assertEqual(report["total_instances"], 2)
+        self.assertEqual(report["submitted_instances"], 2)
+        self.assertEqual(report["resolved_instances"], 1)
+        self.assertEqual(report["empty_patch_instances"], 1)
+        self.assertEqual(report["resolved_ids"], ["demo__repo-1"])
+        self.assertEqual(report["empty_patch_ids"], ["demo__repo-2"])
+        self.assertEqual(len(self.backend.jobs), 0)
+        self.assertIn(jobs[0], [c[0] for c in self.backend.cleaned])
+        instances = self.core.list_instances_view("eval-1")["instances"]
+        by_id = {i["instance_id"]: i for i in instances}
+        self.assertEqual(by_id["demo__repo-1"]["outcome"], "resolved")
+        self.assertEqual(by_id["demo__repo-2"]["outcome"], "empty_patch")
+        self.assertEqual(by_id["demo__repo-1"]["attempts"], 1)
+        self.assertIn("GRADER_PASS", self.core.get_logs("eval-1", "demo__repo-1"))
+
+    def test_validation_errors(self):
+        good = self.payload("eval-v", "demo__repo-1")
+        cases = [
+            ({**good, "unknown": 1}, "UNKNOWN_FIELDS"),
+            ({**good, "evaluation_id": "../bad"}, "INVALID_EVALUATION_ID"),
+            ({**good, "dataset": {"name": "x", "revision": self.settings.dataset_revision}}, "DATASET_NOT_AVAILABLE"),
+            ({**good, "dataset": {"name": self.settings.dataset_name, "revision": "bad"}}, "DATASET_REVISION_MISMATCH"),
+            ({**good, "predictions": [{"instance_id": "missing", "model_patch": "x"}]}, "INSTANCE_NOT_FOUND"),
+            ({**good, "predictions": [good["predictions"][0], good["predictions"][0]]}, "DUPLICATE_PREDICTION"),
+            ({**good, "predictions": [{"instance_id": "demo__repo-1", "model_patch": 3}]}, "INVALID_PREDICTION"),
+            ({**good, "max_parallel": 0}, "INVALID_MAX_PARALLEL"),
+            ({**good, "timeout_seconds": 0}, "INVALID_TIMEOUT"),
+            ({**good, "instance_ids": ["missing"]}, "INSTANCE_NOT_FOUND"),
+        ]
+        for body, code in cases:
+            with self.subTest(code=code):
+                with self.assertRaises(ServiceError) as ctx:
+                    self.core.submit(body)
+                self.assertEqual(ctx.exception.code, code)
+
+    def test_unresolved_error_timeout_and_infra_classification(self):
+        body = self.payload(
+            "eval-2",
+            "demo__repo-1",
+            "demo__repo-2",
+            "demo__repo-3",
+            max_parallel=3,
+        )
+        # max_parallel=3 is allowed (<=limit=4), global caps at 2 so third starts later.
+        self.core.submit(body)
+        self.core.tick()
+        self.assertEqual(len(self.backend.jobs), 2)
+        first, second = list(self.backend.jobs)
+        self.backend.finish(first, "succeeded", ok_log("NO_PASS INFRA_ENV"))
+        self.backend.finish(second, "succeeded", ok_log("NO_PASS AMBIG_FAIL"))
+        self.core.tick()  # third starts, first/second finalize
+        self.assertEqual(len(self.backend.jobs), 1)
+        third = next(iter(self.backend.jobs))
+        self.backend.finish(third, "succeeded", ok_log("NO_PASS"))
+        self.core.tick()
+        report = self.core.get_report("eval-2")
+        self.assertEqual(report["resolved_instances"], 0)
+        self.assertEqual(report["unresolved_instances"], 3)
+        self.assertEqual(report["error_instances"], 0)
+        self.assertEqual(report["infra_failure_instances"], 1)
+        self.assertEqual(report["ambiguous_failure_instances"], 1)
+        self.assertEqual(report["failure_reasons"]["demo__repo-1"], "environment_error")
+        self.assertEqual(report["failure_reasons"]["demo__repo-2"], "ambiguous_error")
+        self.assertEqual(self.core.get_evaluation_view("eval-2")["counts"]["infra_failure"], 1)
+
+    def test_retry_on_infra_then_succeed_and_terminal_patch_apply_error(self):
+        self.core.submit(self.payload("eval-3", "demo__repo-1"))
+        self.core.tick()
+        job1 = next(iter(self.backend.jobs))
+        self.backend.finish(job1, "failed", "", reason="OOMKilled", message="out of memory")
+        self.core.tick()
+        inst = self.core.list_instances_view("eval-3")["instances"][0]
+        # retry is scheduled immediately in the same tick
+        self.assertEqual(inst["state"], "running")
+        self.assertEqual(inst["attempts"], 2)
+        self.assertEqual(len(self.backend.jobs), 1)
+        job2 = next(iter(self.backend.jobs))
+        self.assertTrue(job2.endswith("-2"))
+        self.backend.finish(job2, "succeeded", ok_log())
+        self.core.tick()
+        self.assertEqual(self.core.get_report("eval-3")["resolved_instances"], 1)
+
+        # patch apply failure is a terminal error, not retried
+        self.core.submit(self.payload("eval-4", "demo__repo-2"))
+        self.core.tick()
+        job3 = next(iter(self.backend.jobs))
+        self.backend.finish(job3, "succeeded", "__SWEBENCH_ENTRY__ patch_apply=failed\n")
+        self.core.tick()
+        report = self.core.get_report("eval-4")
+        self.assertEqual(report["error_instances"], 1)
+        self.assertEqual(report["failure_reasons"]["demo__repo-2"], "patch_apply_failed")
+
+        # eval timeout sentinel -> timeout count and error_ids, no retry
+        self.core.submit(self.payload("eval-5", "demo__repo-3"))
+        self.core.tick()
+        job4 = next(iter(self.backend.jobs))
+        self.backend.finish(
+            job4, "succeeded", "__SWEBENCH_ENTRY__ patch_apply=ok\n__SWEBENCH_ENTRY__ eval_exit_code=124 timed_out=true\n"
+        )
+        self.core.tick()
+        report = self.core.get_report("eval-5")
+        self.assertEqual(report["error_instances"], 1)
+        self.assertEqual(report["failure_reasons"]["demo__repo-3"], "test_timeout")
+        self.assertEqual(self.core.get_evaluation_view("eval-5")["counts"]["timeout"], 1)
+
+    def test_cancel_cleans_running_pods_and_is_idempotent(self):
+        self.core.submit(self.payload("eval-6", "demo__repo-1", "demo__repo-2", max_parallel=1))
+        self.core.tick()
+        self.assertEqual(len(self.backend.jobs), 1)
+        view = self.core.cancel_evaluation("eval-6")
+        self.assertEqual(view["phase"], "canceled")
+        self.assertEqual(view["counts"]["pending"], 0)
+        self.assertEqual(view["counts"]["running"], 0)
+        self.assertEqual(len(self.backend.jobs), 0)
+        self.assertEqual(self.core.cancel_evaluation("eval-6")["phase"], "canceled")
+        self.core.tick()
+        self.assertEqual(len(self.backend.jobs), 0)
+
+    def test_orphan_gc_only_deletes_unowned_jobs(self):
+        self.core.submit(self.payload("eval-7", "demo__repo-1"))
+        self.core.tick()
+        active = next(iter(self.backend.jobs))
+        self.backend.orphans.add("sweb-orphan-job")
+        self.core._gc_orphans()
+        self.assertIn(active, self.backend.jobs)
+        self.assertNotIn("sweb-orphan-job", self.backend.orphans)
+
+    def test_report_unavailable_before_finish_and_missing_logs(self):
+        self.core.submit(self.payload("eval-8", "demo__repo-1"))
+        with self.assertRaises(ServiceError) as ctx:
+            self.core.get_report("eval-8")
+        self.assertEqual(ctx.exception.status_code, 409)
+        with self.assertRaises(ServiceError) as ctx:
+            self.core.get_logs("eval-8", "demo__repo-1")
+        self.assertEqual(ctx.exception.code, "LOG_NOT_FOUND")
+        with self.assertRaises(ServiceError) as ctx:
+            self.core.get_evaluation_view("missing")
+        self.assertEqual(ctx.exception.status_code, 404)
+
+
+class BundleAndRenderTests(unittest.TestCase):
+    def test_parse_sentinel_merges_fields_across_lines(self):
+        fields = parse_entry_sentinel(
+            "x\n__SWEBENCH_ENTRY__ patch_apply=ok\n__SWEBENCH_ENTRY__ eval_exit_code=0 timed_out=false\n"
+        )
+        self.assertEqual(fields, {"patch_apply": "ok", "eval_exit_code": "0", "timed_out": "false"})
+
+    def test_rewrite_image_prefix(self):
+        self.assertEqual(
+            rewrite_image_ref(
+                "swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest",
+                "harbor.example.com/dockerhub-proxy/",
+            ),
+            "harbor.example.com/dockerhub-proxy/swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest",
+        )
+        self.assertEqual(rewrite_image_ref("x/y:1", ""), "x/y:1")
+        self.assertEqual(rewrite_image_ref("harbor.example.com/p/x/y:1", "harbor.example.com/p"), "harbor.example.com/p/x/y:1")
+
+    def test_job_and_configmap_render(self):
+        settings = Settings(
+            service_token="t",
+            namespace="argus-swe",
+            image_prefix="harbor.local/swebench/",
+            worker_cpu_request="750m",
+            worker_cpu_limit="3",
+            worker_memory_request="2Gi",
+            worker_memory_limit="8Gi",
+            worker_ephemeral_request="3Gi",
+            worker_ephemeral_limit="30Gi",
+            worker_node_selector={"kubernetes.io/hostname": "node-a"},
+            worker_runtime_class="kata",
+            image_pull_secrets=("regcred",),
+            timeout_grace_seconds=120,
+        )
+        spec = InstanceJobSpec(
+            evaluation_id="eval-1",
+            instance_id="demo__repo-1",
+            instance_hash="abcdef0123",
+            evaluation_hash="1234567890",
+            attempt=2,
+            image="swebench/sweb.eval.x86_64.demo_1776_repo-1:latest",
+            job_name="sweb-1234567890-abcdef0123-2",
+            configmap_name="sweb-b-1234567890-abcdef0123-2",
+            timeout_seconds=1800,
+            bundle={"entry.sh": "e", "eval.sh": "s", "patch.diff": "p"},
+        )
+        body = render_job_body(spec, settings)
+        self.assertEqual(body["metadata"]["namespace"], "argus-swe")
+        self.assertEqual(body["spec"]["backoffLimit"], 0)
+        self.assertEqual(body["spec"]["activeDeadlineSeconds"], 1920)
+        pod = body["spec"]["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertFalse(pod["enableServiceLinks"])
+        self.assertEqual(pod["runtimeClassName"], "kata")
+        self.assertEqual(pod["imagePullSecrets"], [{"name": "regcred"}])
+        self.assertEqual(pod["nodeSelector"], {"kubernetes.io/hostname": "node-a"})
+        c = pod["containers"][0]
+        self.assertEqual(c["image"], "harbor.local/swebench/swebench/sweb.eval.x86_64.demo_1776_repo-1:latest")
+        self.assertEqual(c["resources"]["requests"]["cpu"], "750m")
+        self.assertEqual(c["resources"]["limits"]["memory"], "8Gi")
+        self.assertEqual(c["command"], ["/bin/bash", "/swe/entry.sh"])
+        self.assertEqual(c["volumeMounts"][0]["mountPath"], "/swe")
+        self.assertTrue(c["volumeMounts"][0]["readOnly"])
+        self.assertEqual(pod["volumes"][0]["configMap"]["name"], spec.configmap_name)
+        self.assertEqual(parse_entry_sentinel("__SWEBENCH_ENTRY__ patch_apply=ok")["patch_apply"], "ok")
+
+    def test_bundle_size_and_missing_patch(self):
+        class Grader:
+            def eval_script(self, instance):
+                return "#!/bin/bash\necho hi\n"
+        with self.assertRaises(Exception):
+            build_bundle(
+                {"image_assets": {"test_patch": [{"path": "a.png"}]}},
+                {"model_patch": "x"},
+                Grader(),
+                999999,
+            )
+        from swebench_service.bundle import BundleError
+        with self.assertRaises(BundleError):
+            build_bundle({}, {"model_patch": ""}, Grader(), 999999)
+        with self.assertRaises(BundleError):
+            build_bundle({}, {"model_patch": "x"}, Grader(), 10)
+        data = build_bundle({}, {"model_patch": "diff"}, Grader(), 999999)
+        self.assertIn("__SWEBENCH_ENTRY__", data["entry.sh"])
+        self.assertIn("SWE_TEST_TIMEOUT", data["entry.sh"])
+
+
+class AppApiTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.app = create_app(self.core, self.settings, start_worker=False)
+        self.client = TestClient(self.app)
+
+    def test_auth_and_api_lifecycle(self):
+        r = self.client.get("/healthz")
+        self.assertEqual(r.status_code, 200)
+        body = self.payload("eval-api", "demo__repo-1")
+        self.assertEqual(self.client.post("/v1/evaluations", json=body).status_code, 401)
+        hdr = {"Authorization": "Bearer test-token"}
+        r = self.client.post("/v1/evaluations", json=body, headers={**hdr, "Idempotency-Key": "eval-api"})
+        self.assertEqual(r.status_code, 202, r.text)
+        r = self.client.get("/v1/evaluations/eval-api", headers=hdr)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["phase"], "queued")
+        r = self.client.get("/v1/evaluations/eval-api/report", headers=hdr)
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.json()["error"]["code"], "EVALUATION_NOT_FINISHED")
+        self.core.tick()
+        job = next(iter(self.backend.jobs))
+        self.backend.finish(job, "succeeded", ok_log())
+        self.core.tick()
+        self.assertEqual(self.client.get("/v1/evaluations/eval-api/report", headers=hdr).status_code, 200)
+        logs = self.client.get("/v1/evaluations/eval-api/instances/demo__repo-1/logs", headers=hdr)
+        self.assertEqual(logs.status_code, 200)
+        self.assertIn("GRADER_PASS", logs.text)
+        instances = self.client.get("/v1/evaluations/eval-api/instances", headers=hdr).json()
+        self.assertEqual(instances["instances"][0]["outcome"], "resolved")
+        metrics = self.client.get("/metrics").text
+        self.assertIn("swebench_service_requests_total", metrics)
+        self.assertIn('path="/v1/evaluations"', metrics)
+        self.assertIn("swebench_instances_total", metrics)
+        self.assertEqual(self.client.get("/metrics").status_code, 200)
+        # docs endpoints no token don't leak; token never appears in response/logs
+        self.assertNotIn("test-token", r.text)
+        self.assertEqual(self.client.delete("/v1/evaluations/eval-api", headers=hdr).status_code, 200)
+        self.assertEqual(self.client.get("/readyz").status_code, 200)
+
+    def test_error_response_shape_and_cancel(self):
+        hdr = {"Authorization": "Bearer test-token"}
+        bad = self.payload("eval-bad", "demo__repo-1")
+        bad["max_parallel"] = 0
+        r = self.client.post("/v1/evaluations", json=bad, headers=hdr)
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()["error"]["code"], "INVALID_MAX_PARALLEL")
+        body = self.payload("eval-api-cancel", "demo__repo-1", "demo__repo-2")
+        self.assertEqual(self.client.post("/v1/evaluations", json=body, headers=hdr).status_code, 202)
+        self.core.tick()
+        r = self.client.delete("/v1/evaluations/eval-api-cancel", headers=hdr)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["phase"], "canceled")
+
+    def test_invalid_token(self):
+        r = self.client.get("/v1/evaluations/foo", headers={"Authorization": "Bearer wrong"})
+        self.assertEqual(r.status_code, 401)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_settings_from_env_and_validate(self):
+        import os
+        old = dict(os.environ)
+        try:
+            os.environ.update(
+                {
+                    "SWEBENCH_SERVICE_TOKEN": "tok",
+                    "SWEBENCH_IMAGE_PREFIX": "harbor.example.com/proxy/",
+                    "SWEBENCH_MAX_CONCURRENT_PODS": "3",
+                    "SWEBENCH_WORKER_NODE_SELECTOR": '{"kubernetes.io/hostname":"n1"}',
+                }
+            )
+            s = Settings.from_env()
+            self.assertEqual(s.image_prefix, "harbor.example.com/proxy/")
+            self.assertEqual(s.max_concurrent_pods, 3)
+            self.assertEqual(s.worker_node_selector, {"kubernetes.io/hostname": "n1"})
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        with self.assertRaises(Exception):
+            Settings(service_token="").validate()
+        with self.assertRaises(Exception):
+            Settings(service_token="x", default_max_parallel=99, max_parallel_limit=10).validate()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

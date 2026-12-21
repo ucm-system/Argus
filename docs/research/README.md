@@ -14,6 +14,9 @@
 | [genet-deploy-plan.md](genet-deploy-plan.md) | 在本机 kind 里部署 Genet 的可行性：内网镜像、cert-manager 硬依赖、固定 chart、最小 values | `deploy/genet-local/README.md` |
 | [aisbench-real-run.md](aisbench-real-run.md) | 真 ais_bench 的兼容性与 tokenizer 注入：镜像内部事实、对被测算服务的硬要求、`mounts` 的实际语义、`precheck: auto` 缺镜像、真实日志体积 | wayfinder #55、`testers/aisbench-sla/`、#52（日志口径） |
 | [nfs-shared-mount.md](nfs-shared-mount.md) | NFS 挂进 Tester Pod：三种形态（内联 `nfs` / PV+PVC / CSI）对比、`restricted:latest` 下的实际准入结果、`root_squash` 与 uid 10001 的真实关系、`fsGroup` 为何对普通 NFS 无效、kind 上起 NFS server 的前提、`MOUNT_UNAVAILABLE` 的唯一产出点 | wayfinder #69、地图 #66、`impl/execution.md §3.4`、D-60 |
+| [swe-bench-runner-feasibility.md](swe-bench-runner-feasibility.md) | 初版可行性调研：上游 harness 的每实例镜像与 Docker/root/SYS_ADMIN 约束、Argus Runner/Executor 冲突、本地 restricted/rootless Podman 探针与性能监控分层；其中推荐的 batch executor 方案已被独立服务设计取代 | 后续 `swe-bench-eval` 内置 Runner 设计；尚无 D 编号 |
+| [swe-bench-service-design.md](swe-bench-service-design.md) | 独立 `swe-bench-service` 持有 K8s API 权限并管理每实例 Pod，内置薄 Runner `swe-bench-eval` 调用服务；含 API/RBAC/安全/镜像站实测/监控与分期；**§9 记录已跑通的 PoC 实现与验证** | 实现位置 `tools/swe-bench-service/`、`runners/swe-bench-eval/`；尚无 D 编号 |
+| [swe-bench-llm-perf-proxy.md](swe-bench-llm-perf-proxy.md) | 追加设计：`swe-bench-service` 作为 Argus chart 可选内置组件；SWE agent 解题阶段 LLM API 的透明流式性能代理（TTFT/TPOT/ITL/E2E），评估复用 EvalScope/ClawPerf/PD router 的边界；**chart 模板、`tools/swe-bench-perf-proxy/` 与 `runners/swe-bench-agent/` 已落地，并完成容器化 mock E2E 与 result.html** | 实现：`deploy/charts/argus/templates/swe-bench-*.yaml`、`tools/swe-bench-perf-proxy/`、`runners/swe-bench-agent/`；真实 SWE Docker 环境/真实模型服务未验证；尚无 D 编号 |
 
 ## 引用约定
 

@@ -1,0 +1,12 @@
+# 示例：生产请换成集群实际 StorageClass；默认数据集已内置镜像，这里只保留 state PVC。
+# 若要用自定义数据集覆盖内置 parquet，可额外创建 dataset PVC 并通过 chart values 挂载。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: swe-bench-state
+  namespace: argus-swe
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
