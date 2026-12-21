@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -239,6 +240,29 @@ class CoreTestBase(unittest.TestCase):
 
 
 class CoreFlowTests(CoreTestBase):
+    def test_default_max_parallel_omitted_starts_four_concurrent_jobs(self) -> None:
+        # Default max_parallel is 4 and must really launch 4 isolated Jobs in
+        # one reconcile tick when the payload omits max_parallel.
+        settings = replace(
+            self.settings,
+            default_max_parallel=4,
+            max_parallel_limit=500,
+            max_concurrent_pods=500,
+        )
+        ids = ["demo__repo-1", "demo__repo-2", "demo__repo-3", "demo__repo-4"]
+        self.dataset = FakeDataset(ids)
+        core = SweBenchCore(
+            settings, self.dataset, self.store, self.backend, self.grader, clock=self.clock
+        )
+        body = self.payload("eval-default-four", *ids)
+        body.pop("max_parallel")
+        view = core.submit(body)
+        self.assertEqual(view["max_parallel"], 4)
+        core.tick()
+        self.assertEqual(len(self.backend.created), 4, "默认 max_parallel=4 应同时创建 4 个实例 Job")
+        self.assertEqual(len({spec.job_name for spec in self.backend.created}), 4)
+        self.assertEqual(len(self.backend.jobs), 4)
+
     def test_parallel_evaluation_jobs_and_queue_advance(self) -> None:
         # SWE-bench harness supports parallel instances; the service runs one
         # isolated K8s Job per instance up to min(max_parallel, global cap).

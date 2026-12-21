@@ -81,9 +81,9 @@ class Settings:
     image_pull_secrets: tuple[str, ...] = ()
     data_dir: str = "/var/lib/swebench-service"
 
-    max_concurrent_pods: int = 8
+    max_concurrent_pods: int = 500
     default_max_parallel: int = 4
-    max_parallel_limit: int = 32
+    max_parallel_limit: int = 500
     default_timeout_seconds: int = 1800
     max_timeout_seconds: int = 7200
     timeout_grace_seconds: int = 120

@@ -206,7 +206,7 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
         "evaluate": evaluate,
         "dataset": dataset.strip(),
         "dataset_revision": dataset_revision.strip(),
-        "max_parallel": _int_param(raw, "max_parallel", 4, 1, 128),
+        "max_parallel": _int_param(raw, "max_parallel", 4, 1, 500),
         "eval_timeout_seconds": _int_param(raw, "eval_timeout_seconds", 1800, 1, 86400),
         "poll_interval_seconds": _int_param(raw, "poll_interval_seconds", 5, 1, 60),
         "eval_request_timeout_seconds": _int_param(raw, "eval_request_timeout_seconds", 30, 3, 600),

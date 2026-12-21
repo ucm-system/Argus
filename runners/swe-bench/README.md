@@ -46,7 +46,7 @@ Argus Runner Job (swe-bench, 1 个 Runner)
 | `evaluate` | `true` | 是否在同一 Runner 内调用 swe-bench-service 做官方测试/判分 |
 | `dataset` | `SWE-bench_Verified` | 提交给服务的 dataset 名 |
 | `dataset_revision` | `78f471bf655a3137b2e8a75af1501690ec009ec3` | 数据集快照 revision，需与服务端一致 |
-| `max_parallel` | `4` | 单个评测内并发实例 Job/Pod 上限（1..128，默认 4）；受 service 的 `SWEBENCH_MAX_PARALLEL_LIMIT`（默认 32）与全局 `SWEBENCH_MAX_CONCURRENT_PODS`（Chart 默认 8）约束。调大并发在输入 JSON 里显式加 `"max_parallel": 8` |
+| `max_parallel` | `4` | 单个评测内并发实例 Job/Pod 上限（1..500，默认 4）；受 service 的 `SWEBENCH_MAX_PARALLEL_LIMIT`（默认 500）与全局 `SWEBENCH_MAX_CONCURRENT_PODS`（Chart 默认 500）约束。调大并发在输入 JSON 里显式加 `"max_parallel": 16`；默认 4 会真实同时创建 4 个实例 Job（服务端回归测试覆盖） |
 | `eval_timeout_seconds` | `1800` | 单实例测试超时（1..86400） |
 | `poll_interval_seconds` | `5` | 轮询服务状态/实例进度间隔（1..60） |
 | `eval_request_timeout_seconds` | `30` | 单次调用 swe-bench-service 的 HTTP 超时（3..600） |
@@ -84,7 +84,7 @@ Argus Runner Job (swe-bench, 1 个 Runner)
 
 注：服务只导出实例测试日志与结构化报告；不会把测试容器内任意其他文件系统改动复制出来。评测容器仍是不可信负载，无 SA token。
 
-并发说明：官方 SWE-bench harness 本身支持多实例并行评测（`run_instances(..., max_workers)` 使用线程池，CLI `--max_workers` 默认 4）。本 Runner 的 **rollout（模型解题）是按实例串行的**，rollout 结束并产出 predictions 后，同一 Runner 调 service 做**评测**；service 按 `max_parallel` 并行创建互不相同的 K8s Job/Pod（每个实例独立 ConfigMap/Pod 名）。默认 4 并发；若多个 Task 同时评测，所有评测共享 service 的全局 `SWEBENCH_MAX_CONCURRENT_PODS`（默认 8），超出会排队等待。若看起来只有一个实例在跑，请先确认输入没有写 `"max_parallel":1`、任务只有 `limit:1`、或全局/节点资源已满——rollout 阶段本来就不会并行解题。
+并发说明：官方 SWE-bench harness 本身支持多实例并行评测（`run_instances(..., max_workers)` 使用线程池，CLI `--max_workers` 默认 4）。本 Runner 的 **rollout（模型解题）是按实例串行的**，rollout 结束并产出 predictions 后，同一 Runner 调 service 做**评测**；service 按 `max_parallel` 一次 tick 内并行创建互不相同的 K8s Job/Pod（每个实例独立 ConfigMap/Pod 名），默认 4 即同时运行 4 个实例 Job。若多个 Task 同时评测，所有评测共享 service 的全局 `SWEBENCH_MAX_CONCURRENT_PODS`（Chart 默认 500），超出会排队等待。若看起来只有一个实例在跑，请先确认输入没有写 `"max_parallel":1`、任务只有 `limit:1`、`rollout` 阶段本身是按实例串行解题（不是评测并发）、或集群节点可调度资源不足导致实例 Pod 处于 Pending——真实 K8s 下请同时查看实例 Pod 的调度事件与 service 的 `reconcile`/日志。高并发性能测试可设 `"max_parallel": 64` 等，上限 500。
 
 ## 5. 日志流与并发隔离（swe-bench-service）
 

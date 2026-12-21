@@ -25,10 +25,16 @@
   - 既有 `AsyncLogStreamTests.test_async_log_streams_do_not_block_event_loop`：慢日志读取并发时事件循环 heartbeat 持续运行。
 - Runner 在服务临时不可用时的宽限重试（#419，0.19.1 已加）保持不变；本次不再依赖 Runner 重试掩盖服务自身探针超时。
 
+### 高并发默认值调整（用户要求）
+- 默认 **Runner `max_parallel=4` 保持不变**；service 每 tick 按 `running < max_parallel` 循环创建独立实例 Job，默认会真实同时创建 4 个 Job（不是串行）。新增 `test_default_max_parallel_omitted_starts_four_concurrent_jobs`：payload 不传 `max_parallel` 时使用默认 4，一次 tick 同时创建 4 个不同 job_name 的实例 Job。
+- `SWEBENCH_MAX_PARALLEL_LIMIT` / Chart `sweBenchService.maxParallelLimit`：32 → **500**（service config.py 默认值、Chart values、standalone configmap 同步）；Runner 参数校验 `max_parallel` 上限 128 → **500**，并新增 `test_parallel_defaults.py` 验证默认 4、最大 500、501/0 拒绝。
+- 全局 `SWEBENCH_MAX_CONCURRENT_PODS` / Chart `sweBenchService.maxConcurrentPods`：8 → **500**；所有并发评测共享该上限，默认足够 500 个实例 Pod 同时运行（受集群节点/CPU/内存/存储配额约束）。
+- 诊断提示：若真实 K8s 中仍只看到一个实例在跑，先区分阶段——**Rollout（模型解题）在单 Runner 内按实例串行**，评测阶段才并行；评测阶段默认 4 会同时创建 4 个 Job，请检查输入是否显式 `"max_parallel":1`、`limit:1`、service 全局 Pod 配额是否被旧任务占用、以及实例 Pod 是否因 worker requests（500m/1Gi，临时存储 5Gi）处于 Pending。0.19.3 之前全局上限 8/32 会限制多任务并发，0.19.4 已放开到 500。
+
 ## 验证
 
 - 服务单测：26 tests OK（2 个真实数据集测试 skipped；新增 RBAC、Store writer lock、readyz 锁内响应 3 个回归）。
-- Runner host E2E / streaming_model / embedded proxy / evaluation retry 通过；runnerlint 13；image tag 0.5.4；Helm lint/render（含启用 sweBenchService 验证 Role verbs 与 resources）；`git diff --check`；CI 全量。
+- 服务单测：27 tests OK（2 skipped，新增默认 4 并发 Job 回归/并行队列测试/RBAC/readyz/Store 锁）；Runner `test_parallel_defaults.py` 2 tests OK；Runner host E2E / streaming_model / embedded proxy / evaluation retry 通过；runnerlint 13；image tag 0.5.4；Helm lint/render（含启用 sweBenchService 验证 Role verbs、resources 与 `SWEBENCH_MAX_CONCURRENT_PODS=500`/`SWEBENCH_MAX_PARALLEL_LIMIT=500`/`SWEBENCH_DEFAULT_MAX_PARALLEL=4`）；`git diff --check`；CI 全量。
 - 无数据库 schema 迁移；SQLite WAL 模式不变，只是改成初始化时设置一次。
 
 ## 升级注意
@@ -37,4 +43,3 @@
 - 若此前对 Role 做过手工 hotfix（kubectl 添加 list），Helm 升级会以 chart 模板为准恢复为包含 `create/get/list/update/delete` 的规则（幂等）。
 - 管理员默认 env/token 配置（v0.19.3 起的 `AG_RUNNER_ENV_DEFAULTS_JSON` + `SWE_BENCH_SERVICE_TOKEN` 默认凭据登记）保持一致；用户创建 Task 仍无需填写 service URL/token。
 - 真实内网上线后建议用单任务（仅 runner input）与多并发任务各验证一次：`/readyz`、`/healthz` 无 timeout；评测 ConfigMap 创建成功、无 `job_create_failed` 403；若仍有异常请采集 service Pod events/日志与任务 ID。
-

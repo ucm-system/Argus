@@ -134,9 +134,9 @@ dataset 中的
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `SWEBENCH_MAX_CONCURRENT_PODS` | `8` | 服务全局同时运行的实例 Pod 上限 |
+| `SWEBENCH_MAX_CONCURRENT_PODS` | `500` | 服务全局同时运行的实例 Pod 上限（1..512；高性能集群默认 500，按节点容量/配额调整） |
 | `SWEBENCH_DEFAULT_MAX_PARALLEL` | `4` | 请求未给 `max_parallel` 时的值 |
-| `SWEBENCH_MAX_PARALLEL_LIMIT` | `32` | 请求 `max_parallel` 的硬上限 |
+| `SWEBENCH_MAX_PARALLEL_LIMIT` | `500` | 请求 `max_parallel` 的硬上限（1..1024；与全局上限默认都为 500） |
 | `SWEBENCH_DEFAULT_TIMEOUT_SECONDS` | `1800` | 请求未给 `timeout_seconds` 时的单实例测试超时 |
 | `SWEBENCH_MAX_TIMEOUT_SECONDS` | `7200` | 请求 timeout 硬上限 |
 | `SWEBENCH_TIMEOUT_GRACE_SECONDS` | `120` | Job activeDeadline 相对测试超时的收尾缓冲；Pod 内部用 GNU `timeout` 执行测试超时 |

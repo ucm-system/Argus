@@ -489,9 +489,9 @@ sweBenchService:
   imagePrefix: "registry.dev.huawei.com/"
   imagePullPolicy: IfNotPresent
   imagePullSecrets: ""        # 逗号分隔的 worker imagePullSecrets 名称
-  maxConcurrentPods: 8
+  maxConcurrentPods: 500
   defaultMaxParallel: 4
-  maxParallelLimit: 32
+  maxParallelLimit: 500
   defaultTimeoutSeconds: 1800
   maxTimeoutSeconds: 7200
   timeoutGraceSeconds: 120

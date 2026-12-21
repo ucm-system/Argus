@@ -2,7 +2,7 @@
 
 ## 0.5.4
 
-- 配套平台 v0.19.4：Runner 代码无行为变化；Runner 版本/镜像 tag 随补丁发布同步（含此前 Provider List 抑制与管理员默认 URL/token）。service 侧修复 #423 ConfigMap RBAC `list` 与 #419 探针/SQLite 锁（详见平台 release-0.19.4 runbook）。
+- 配套平台 v0.19.4：Runner 版本/镜像 tag 同步；`max_parallel` 校验上限从 128 提升到 **500**，默认仍为 **4**；高并发评测请显式设置 `max_parallel`。service 侧修复 #423 ConfigMap RBAC `list`、#419 探针/SQLite 锁，并将全局 Pod 上限/并发请求上限默认值提升到 500（见平台 release-0.19.4 runbook）。
 - 管理员默认配置 `AG_RUNNER_ENV_DEFAULTS_JSON` 与 token 默认凭据绑定保持不变；用户创建 Task 仍无需填写 service URL/token。
 
 ## 0.5.3
