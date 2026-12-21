@@ -196,6 +196,47 @@ class ServiceClient:
         )
         return raw.decode("utf-8", "replace")
 
+    def stream_logs(self, evaluation_id: str, instance_id: str, attempt: int | None = None):
+        params: dict[str, str] = {"follow": "true"}
+        if attempt is not None:
+            params["attempt"] = str(attempt)
+        url = (
+            f"{self.base_url}/v1/evaluations/{urllib.parse.quote(evaluation_id, safe='')}/instances/"
+            f"{urllib.parse.quote(instance_id, safe='')}/logs/stream?{urllib.parse.urlencode(params)}"
+        )
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Bearer {self.token}", "Accept": "application/x-ndjson"},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=max(15, self.request_timeout)) as resp:
+                for raw in resp:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(event, dict):
+                        yield event
+        except urllib.error.HTTPError as exc:
+            raw = b""
+            try:
+                raw = exc.read()
+                payload = json.loads(raw.decode("utf-8", "replace"))
+            except Exception:  # noqa: BLE001
+                payload = {}
+            error = payload.get("error") if isinstance(payload, dict) else None
+            code = str(error.get("code") or "HTTP_ERROR") if isinstance(error, dict) else "HTTP_ERROR"
+            message = str(error.get("message") or exc.reason or "") if isinstance(error, dict) else str(exc.reason or "")
+            if exc.code == 429 or 500 <= exc.code < 600:
+                raise ServiceUnavailable(f"服务返回 HTTP {exc.code}：{message[:300]}") from exc
+            raise ServiceHTTPError(exc.code, code, message[:1000]) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise ServiceUnavailable(f"日志流失败：{exc}") from exc
+
     def cancel(self, evaluation_id: str) -> None:
         try:
             self._raw_request("DELETE", f"/v1/evaluations/{urllib.parse.quote(evaluation_id, safe='')}")
@@ -315,6 +356,47 @@ def fetch_and_write_results(
     return report, instances
 
 
+MAX_FORWARDED_LIVE_LINES = 200
+
+
+def _follow_live_logs(
+    client: ServiceClient,
+    evaluation_id: str,
+    instance_id: str,
+    attempt: int,
+    output_dir: Path,
+    log_fn: Callable[[str], None],
+) -> None:
+    """Collect one instance/attempt's live test log without mixing streams."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", instance_id)[:120]
+    directory = output_dir / "raw" / "logs-live"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{safe}.try-{attempt}.log"
+    forwarded = 0
+    try:
+        with path.open("a", encoding="utf-8") as fh:
+            for event in client.stream_logs(evaluation_id, instance_id, attempt):
+                event_type = event.get("type")
+                if event_type == "log":
+                    text = str(event.get("text") or "")
+                    if not text:
+                        continue
+                    fh.write(text)
+                    fh.flush()
+                    if forwarded < MAX_FORWARDED_LIVE_LINES:
+                        for line in text.splitlines():
+                            if not line.strip():
+                                continue
+                            log_fn(f"评测日志 [{instance_id}] {line[:500]}")
+                            forwarded += 1
+                            if forwarded >= MAX_FORWARDED_LIVE_LINES:
+                                break
+                elif event_type == "done":
+                    break
+    except Exception as exc:  # noqa: BLE001
+        log_fn(f"读取 {instance_id} 实时评测日志中断（最终日志仍会收集）：{exc}")
+
+
 def run_evaluation(
     cfg: dict[str, Any],
     context: dict[str, Any],
@@ -363,6 +445,44 @@ def run_evaluation(
         "predictions_for_eval": len(cfg["predictions"]),
     }
     base_metadata = {"evaluation_id": evaluation_id, "dataset_revision": cfg["dataset_revision"], "service_url": cfg["service_url"]}
+    live_threads: dict[tuple[str, int], threading.Thread] = {}
+    last_instance_states: dict[str, tuple[Any, ...]] = {}
+
+    def report_instance_progress(instances_now: list[dict[str, Any]]) -> None:
+        for item in instances_now:
+            iid = str(item.get("instance_id") or "")
+            if not iid:
+                continue
+            state_name = str(item.get("state") or "unknown")
+            outcome = item.get("outcome")
+            reason = item.get("failure_reason")
+            attempts = int(item.get("attempts") or 0)
+            signature = (state_name, outcome, reason, attempts)
+            previous = last_instance_states.get(iid)
+            if previous != signature:
+                if previous is None:
+                    line = f"评测进度 {iid}: state={state_name} attempts={attempts}"
+                else:
+                    line = f"评测进度 {iid}: {previous[0]} -> {state_name} attempts={attempts}"
+                if outcome:
+                    line += f" outcome={outcome}"
+                if reason:
+                    line += f" failure_reason={reason}"
+                log_fn(line)
+                last_instance_states[iid] = signature
+            if state_name == "running" and attempts > 0 and cfg.get("download_logs", True):
+                key = (iid, attempts)
+                existing = live_threads.get(key)
+                if existing is None or not existing.is_alive():
+                    thread = threading.Thread(
+                        target=_follow_live_logs,
+                        args=(client, evaluation_id, iid, attempts, output_dir, log_fn),
+                        name=f"eval-live-log-{iid[:30]}-{attempts}",
+                        daemon=True,
+                    )
+                    live_threads[key] = thread
+                    thread.start()
+
     try:
         last_phase = ""
         last_counts: Any = None
@@ -386,6 +506,10 @@ def run_evaluation(
             if phase != last_phase or counts != last_counts:
                 log_fn(f"评测状态 phase={phase} counts={json.dumps(counts, ensure_ascii=False)}")
                 last_phase, last_counts = phase, counts
+            try:
+                report_instance_progress(client.get_instances(evaluation_id))
+            except (ServiceHTTPError, ServiceUnavailable) as exc:
+                log_fn(f"读取评测实例进度失败（继续轮询）：{exc}")
             if phase == "succeeded":
                 break
             if phase in {"failed", "canceled"}:
@@ -409,6 +533,10 @@ def run_evaluation(
         raise
     except ServiceUnavailable:
         raise
+    finally:
+        for thread in live_threads.values():
+            if thread.is_alive():
+                thread.join(timeout=2.0)
     metrics = build_metrics(report, instances, cfg)
     notes = (
         f"SWE-bench 评测完成：总 {report.get('total_instances', 0)}，"

@@ -119,13 +119,17 @@ jobs:
               | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' || true)"
             [ -n "$entry" ] || { echo "❌ runners/$d/runner.yaml 的 entry 必须是行内 exec 数组（§5.2 / 附录 C）"; exit 1; }
             image="runner-$d"
+            # swe-bench embeds tools/swe-bench-perf-proxy/perf_proxy in its
+            # Runner image, so its Docker build context is the repository root.
+            ctx="runners/$d"
+            if [ "$d" = "swe-bench" ]; then ctx="."; fi
             if want_platform linux/amd64; then
               printf '{"name":"%s","image":"%s","dockerfile":"%s","context":"%s","platform":"linux/amd64","arch":"amd64","runner":"ubuntu-latest","version":"%s","entry":"%s"},' \
-                "$d" "$image" "runners/$d/build/Dockerfile" "runners/$d" "$ver" "$entry" >> /tmp/build-items.txt
+                "$d" "$image" "runners/$d/build/Dockerfile" "$ctx" "$ver" "$entry" >> /tmp/build-items.txt
             fi
             if want_platform linux/arm64; then
               printf '{"name":"%s","image":"%s","dockerfile":"%s","context":"%s","platform":"linux/arm64","arch":"arm64","runner":"ubuntu-24.04-arm","version":"%s","entry":"%s"},' \
-                "$d" "$image" "runners/$d/build/Dockerfile" "runners/$d" "$ver" "$entry" >> /tmp/build-items.txt
+                "$d" "$image" "runners/$d/build/Dockerfile" "$ctx" "$ver" "$entry" >> /tmp/build-items.txt
             fi
             printf '{"name":"%s","image":"%s","version":"%s","entry":"%s"},' \
               "$d" "$image" "$ver" "$entry" >> /tmp/merge-items.txt

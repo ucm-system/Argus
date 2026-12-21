@@ -9,7 +9,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .bundle import BundleError, build_bundle, parse_entry_sentinel, safe_instance_key
 from .errors import ServiceError, bad_request, conflict, not_found
@@ -464,6 +464,136 @@ class SweBenchCore:
         if not path.is_file():
             raise not_found("日志文件已不存在", "LOG_NOT_FOUND")
         return path.read_text(encoding="utf-8", errors="replace")
+
+    def validate_log_stream_target(self, evaluation_id: str, instance_id: str) -> None:
+        evaluation = self.store.get_evaluation(evaluation_id)
+        if evaluation is None:
+            raise not_found(f"evaluation 不存在：{evaluation_id}", "EVALUATION_NOT_FOUND")
+        if self.store.get_instance(evaluation_id, instance_id) is None:
+            raise not_found(f"实例不存在：{instance_id}", "INSTANCE_NOT_FOUND")
+
+    def _read_log_file(self, instance: dict[str, Any]) -> str:
+        log_path = instance.get("log_path")
+        if not log_path:
+            return ""
+        path = Path(log_path)
+        base = Path(self.settings.data_dir).resolve()
+        try:
+            path = path.resolve()
+            path.relative_to(base)
+        except ValueError:
+            return ""
+        if not path.is_file():
+            return ""
+        return path.read_text(encoding="utf-8", errors="replace")
+
+    def stream_instance_logs(
+        self,
+        evaluation_id: str,
+        instance_id: str,
+        *,
+        attempt: int | None = None,
+        follow: bool = True,
+        poll_interval: float = 0.5,
+        heartbeat_interval: float = 5.0,
+    ) -> Iterator[dict[str, Any]]:
+        """Yield NDJSON-ready events for exactly one evaluation/instance/attempt.
+
+        Each stream has its own offset and only reads the pod belonging to that
+        evaluation's instance row (or that attempt's stored log), so concurrent
+        instances/evaluations can never share or splice log text.
+        """
+        poll_interval = max(0.01, float(poll_interval))
+        heartbeat_interval = max(0.05, float(heartbeat_interval))
+        previous_attempt: int | None = None
+        previous_text = ""
+        last_sent = time.monotonic()
+        while True:
+            evaluation = self.store.get_evaluation(evaluation_id)
+            inst = self.store.get_instance(evaluation_id, instance_id)
+            if evaluation is None or inst is None:
+                yield {"type": "done", "evaluation_id": evaluation_id, "instance_id": instance_id, "reason": "not_found"}
+                return
+            current_attempt = int(inst.get("attempts") or 0)
+            if attempt is not None and current_attempt != int(attempt):
+                yield {
+                    "type": "done",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": int(attempt),
+                    "current_attempt": current_attempt,
+                    "state": inst["state"],
+                    "reason": "attempt_changed",
+                }
+                return
+            if previous_attempt != current_attempt:
+                previous_attempt = current_attempt
+                previous_text = ""
+                yield {
+                    "type": "meta",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": current_attempt,
+                    "state": inst["state"],
+                    "pod_name": inst.get("pod_name") or "",
+                    "evaluation_phase": evaluation["phase"],
+                }
+            text = ""
+            if inst["state"] == "running" and inst.get("job_name"):
+                try:
+                    text = self.backend.read_logs(inst["job_name"])
+                except Exception:  # noqa: BLE001
+                    text = ""
+            elif inst["state"] == "terminal" or inst.get("log_path"):
+                text = self._read_log_file(inst)
+            if text != previous_text:
+                reset = not text.startswith(previous_text)
+                delta = text if reset else text[len(previous_text):]
+                previous_text = text
+                if delta:
+                    yield {
+                        "type": "log",
+                        "evaluation_id": evaluation_id,
+                        "instance_id": instance_id,
+                        "attempt": current_attempt,
+                        "text": delta,
+                        "reset": reset,
+                    }
+                last_sent = time.monotonic()
+            if inst["state"] == "terminal":
+                yield {
+                    "type": "done",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": current_attempt,
+                    "state": "terminal",
+                    "outcome": inst.get("outcome"),
+                    "failure_reason": inst.get("failure_reason"),
+                    "reason": "terminal",
+                }
+                return
+            if not follow:
+                yield {
+                    "type": "done",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": current_attempt,
+                    "state": inst["state"],
+                    "outcome": inst.get("outcome"),
+                    "reason": "not_following",
+                }
+                return
+            if time.monotonic() - last_sent >= heartbeat_interval:
+                yield {
+                    "type": "heartbeat",
+                    "evaluation_id": evaluation_id,
+                    "instance_id": instance_id,
+                    "attempt": current_attempt,
+                    "state": inst["state"],
+                    "pod_name": inst.get("pod_name") or "",
+                }
+                last_sent = time.monotonic()
+            time.sleep(poll_interval)
 
     # --------------------------------------------------------------- cancellation
     def cancel_evaluation(self, evaluation_id: str) -> dict[str, Any]:

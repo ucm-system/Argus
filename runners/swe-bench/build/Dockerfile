@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-# Argus Runner: swe-bench-agent — mini-swe-agent SWE-bench rollout + perf proxy client.
+# Argus Runner: swe-bench — mini-swe-agent SWE-bench rollout + embedded perf proxy.
+# Build context is the repository root (not runners/swe-bench) so the Runner
+# image can include the shared perf_proxy package without vendoring.
 ARG BASE_IMAGE=python:3.11-slim-bookworm
 FROM ${BASE_IMAGE}
 USER root
@@ -29,18 +31,19 @@ RUN set -eux; \
     mkdir -p /runner /workspace/input /workspace/output; \
     chown -R "${RUNNER_UID}:${RUNNER_GID}" /runner /workspace
 
-COPY requirements.txt /tmp/requirements.txt
+COPY runners/swe-bench/requirements.txt /tmp/requirements.txt
 RUN set -eux; \
     python -m pip install --upgrade pip setuptools wheel --index-url "${PIP_INDEX_URL}"; \
     python -m pip install --index-url "${PIP_INDEX_URL}" -r /tmp/requirements.txt; \
     rm -f /tmp/requirements.txt
 
-COPY run.sh run_swe_bench_agent.py streaming_model.py report.py evaluation.py service_env.py /runner/
-COPY data /runner/data
+COPY runners/swe-bench/run.sh runners/swe-bench/run_swe_bench_agent.py runners/swe-bench/streaming_model.py runners/swe-bench/report.py runners/swe-bench/evaluation.py runners/swe-bench/service_env.py runners/swe-bench/embedded_proxy.py /runner/
+COPY runners/swe-bench/data /runner/data
+COPY tools/swe-bench-perf-proxy/perf_proxy /runner/perf_proxy
 RUN set -eux; \
     sed -i 's/\r$//' /runner/run.sh /runner/run_swe_bench_agent.py /runner/streaming_model.py /runner/report.py; \
     chmod +x /runner/run.sh /runner/run_swe_bench_agent.py; \
-    python -c "import ast; [ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_swe_bench_agent.py', '/runner/streaming_model.py', '/runner/report.py', '/runner/evaluation.py', '/runner/service_env.py')]"; \
+    python -c "import ast; [ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_swe_bench_agent.py', '/runner/streaming_model.py', '/runner/report.py', '/runner/evaluation.py', '/runner/service_env.py', '/runner/embedded_proxy.py')]"; \
     test -x /runner/run.sh; \
     chown -R "${RUNNER_UID}:${RUNNER_GID}" /runner
 
