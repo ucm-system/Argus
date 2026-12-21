@@ -27,7 +27,7 @@
    - 方案 B：用 `skopeo copy --all docker://docker.1ms.run/swebench/<name>:latest docker://harbor.example.com/swe-bench/swebench/<name>:latest` 或 `crane copy` 导入内网仓（工具/凭据由部署方管理）。
    - 当前只做前缀替换，不解析/改写 dataset 中的 tag；生产如需固定镜像，请在镜像仓侧或 dataset 中钉 digest。
 
-3. 服务需要能创建 Job、Pod、ConfigMap，并读取 Pod 日志（见 [`deploy/rbac.yaml`](deploy/rbac.yaml)）；Worker 镜像的拉取凭据通过 namespace 的 imagePullSecrets 或节点级 mirror 配置提供，**不**注入实例 Pod 环境。
+3. 服务需要能创建 Job、Pod、ConfigMap、读取 Pod 日志，并通过 `pods/exec` 在 rollout 实例 Pod 内执行命令（见 [`deploy/rbac.yaml`](deploy/rbac.yaml)）；这些权限均限定在 worker namespace，Runner 本身不持有 K8s 凭据。Worker 镜像的拉取凭据通过 namespace 的 imagePullSecrets 或节点级 mirror 配置提供，**不**注入实例 Pod 环境。
 
 ## 2. 本地运行（host 上调用 kind/集群 API）
 
@@ -68,12 +68,12 @@ PYTHONPATH=tools/swe-bench-service python -m unittest discover -s tools/swe-benc
 kubectl apply -f deploy/namespace.yaml -f deploy/rbac.yaml -f deploy/configmap.yaml
 kubectl -n argus-swe create secret generic swe-bench-service-secret --from-literal=token="$(openssl rand -hex 24)"
 # 2) 准备 state PVC（示例见 deploy/pvc.example.yaml）；dataset 已内置镜像，无需 dataset PVC
-# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.18.1）
-docker build -t swe-bench-service:0.18.1 tools/swe-bench-service
+# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.18.2）
+docker build -t swe-bench-service:0.18.2 tools/swe-bench-service
 kubectl -n argus-swe apply -f deploy/deployment.yaml -f deploy/service.yaml
 ```
 
-`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.18.1`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
+`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.18.2`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
 
 ### 3.1 作为 Argus chart 可选内置组件
 
@@ -166,6 +166,10 @@ dataset 中的
 | `GET /v1/evaluations/{id}/report` | 终态成功后返回官方风格聚合报告；未完成 409 |
 | `GET /v1/evaluations/{id}/instances/{instance_id}/logs` | 实例日志文本；不存在 404 |
 | `DELETE /v1/evaluations/{id}` | 幂等取消，删除托管 Job/ConfigMap，保留报告/日志文件 |
+| `POST /v1/rollout-sessions` | 创建/幂等返回每实例 rollout Pod（`{rollout_id, instance_id, image_prefix?}`）；202，返回 pod_name/phase |
+| `GET /v1/rollout-sessions/{id}` | 查询 rollout Pod 状态（pending/running/failed/succeeded） |
+| `POST /v1/rollout-sessions/{id}/exec` | 通过 K8s `pods/exec` 在 rollout Pod `/testbed` 执行一条命令（`{command, cwd?, timeout_seconds?}`），返回 stdout/stderr/returncode |
+| `DELETE /v1/rollout-sessions/{id}` | 删除 rollout Pod（Runner 在实例完成/失败/取消时调用） |
 
 请求体只接受 `evaluation_id`、`dataset`、`predictions`、`instance_ids`、`max_parallel`、`timeout_seconds`；**不接受用户传入 PodSpec、镜像、command、挂载或 serviceAccount**。服务在创建 Job 前把 ConfigMap（`entry.sh`/`eval.sh`/`patch.diff`）挂到实例 Pod `/swe`，主容器 `/bin/bash /swe/entry.sh` 自己应用补丁并执行 `eval.sh`，不调用 `pods/exec`；受信任服务侧再调用上游 `get_eval_report`/`classify_logs` 判分。
 
@@ -173,7 +177,7 @@ dataset 中的
 
 - 用合成但同 schema 的 Verified dataset + 本地合成镜像在 kind 上走通完整链路：Runner -> HTTP 服务 -> K8s API -> 每实例 Job/Pod（重写成 `harbor.local/poc/swebench/...` 前缀）-> ConfigMap bundle -> 实例执行 -> 服务用**真实上游 parser**判分 -> Runner 产出。
 - 3 个实例结果：gold 补丁 `resolved`、错误补丁 `unresolved`、空补丁 `empty_patch`；实例日志含 `K8S_SA_TOKEN_PRESENT=no`；取消一个 running 评测后 `jobs/pods` 为空。
-- RBAC 检查：服务 SA 对 `argus-swe` 的 `jobs/pods/pods/log/configmaps` 有权限；对 `secrets`、`pods/exec` 以及其它 namespace 的 Job 创建均为 `no`。
+- RBAC 检查：服务 SA 对 `argus-swe` 的 `jobs/pods/pods/log/configmaps` 以及 `pods/exec` 有权限；对 `secrets` 以及其它 namespace 的 Job/Pod 创建均为 `no`。`pods/exec` 只用于 rollout Pod 的工具命令执行，Runner 不直接访问 K8s API。
 - 真实 SWE-bench 镜像未在本次 kind PoC 中跑完：公网镜像站匿名拉取仍会被限流；需要内网 Harbor/认证代理后替换 `SWEBENCH_IMAGE_PREFIX` 再做真实 gold 对拍。
 
 ## 7. 已知限制

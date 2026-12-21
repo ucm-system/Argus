@@ -20,6 +20,7 @@ from .dataset import DatasetRegistry
 from .errors import ServiceError
 from .grader import Grader
 from .k8s_executor import KubernetesJobBackend
+from .rollout import RolloutManager
 from .store import Store
 
 logger = logging.getLogger("swebench_service")
@@ -71,6 +72,8 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
     )
     app.state.core = core
     app.state.settings = settings
+    rollouts = RolloutManager(settings, core.dataset, core.backend)
+    app.state.rollouts = rollouts
 
     @app.middleware("http")
     async def observe_requests(request: Request, call_next):
@@ -169,6 +172,26 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
     def cancel_evaluation(evaluation_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:
         return core.cancel_evaluation(evaluation_id)
 
+    @app.post("/v1/rollout-sessions")
+    def create_rollout_session(
+        payload: dict[str, Any] = Body(...), _: None = Depends(require_auth)
+    ) -> JSONResponse:
+        return JSONResponse(status_code=202, content=rollouts.create(payload))
+
+    @app.get("/v1/rollout-sessions/{rollout_id}")
+    def get_rollout_session(rollout_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:
+        return rollouts.get(rollout_id)
+
+    @app.post("/v1/rollout-sessions/{rollout_id}/exec")
+    def exec_rollout_session(
+        rollout_id: str, payload: dict[str, Any] = Body(...), _: None = Depends(require_auth)
+    ) -> dict[str, Any]:
+        return rollouts.exec(rollout_id, payload)
+
+    @app.delete("/v1/rollout-sessions/{rollout_id}")
+    def delete_rollout_session(rollout_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:
+        return rollouts.delete(rollout_id)
+
     return app
 
 
@@ -184,4 +207,3 @@ def create_app_from_env() -> FastAPI:
     grader = Grader()
     core = SweBenchCore(settings, dataset, store, backend, grader)
     return create_app(core, settings)
-

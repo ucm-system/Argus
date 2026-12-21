@@ -221,7 +221,7 @@ class AgentRunnerE2ETests(unittest.TestCase):
                         "dataset_path": str(tasks),
                         "split": "test",
                         "limit": 1,
-                        "environment_class": "local",
+                        "environment_class": "k8s",
                         "working_dir": str(workdir),
                         "step_limit": 6,
                         "include_usage": False,

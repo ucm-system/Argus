@@ -15,10 +15,13 @@ rules:
     verbs: ["create", "get", "list", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "delete"]
+    verbs: ["create", "get", "list", "delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["create", "get", "update", "delete"]
@@ -36,4 +39,3 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: swe-bench-workload-manager
-

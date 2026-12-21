@@ -44,13 +44,13 @@ class ServiceHTTPError(Exception):
 def validate_environment(env_cfg: dict[str, Any]) -> tuple[str, str]:
     url = str(env_cfg.get("swe_service_url") or "").strip().rstrip("/")
     if not url:
-        raise EvalParamError("evaluate=true 时缺少环境变量 AG_SWE_BENCH_SERVICE_URL")
+        raise EvalParamError("environment_class=k8s 或 evaluate=true 时缺少环境变量 AG_SWE_BENCH_SERVICE_URL")
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise EvalParamError("AG_SWE_BENCH_SERVICE_URL 必须是 http(s)://host[:port] 形式的基地址")
     token = str(env_cfg.get("swe_service_token") or "").strip()
     if not token:
-        raise EvalParamError("evaluate=true 时缺少环境变量 SWE_BENCH_SERVICE_TOKEN（通过 Task secret 注入）")
+        raise EvalParamError("environment_class=k8s 或 evaluate=true 时缺少环境变量 SWE_BENCH_SERVICE_TOKEN（通过 Task secret 注入）")
     return url, token
 
 
@@ -202,6 +202,19 @@ class ServiceClient:
         except ServiceHTTPError as exc:
             if exc.status not in {404, 409}:
                 raise
+
+    # ------------------------------------------------- rollout session API
+    def create_rollout(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._json("POST", "/v1/rollout-sessions", payload)
+
+    def get_rollout(self, rollout_id: str) -> dict[str, Any]:
+        return self._json("GET", f"/v1/rollout-sessions/{urllib.parse.quote(rollout_id, safe='')}")
+
+    def exec_rollout(self, rollout_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._json("POST", f"/v1/rollout-sessions/{urllib.parse.quote(rollout_id, safe='')}/exec", payload)
+
+    def delete_rollout(self, rollout_id: str) -> dict[str, Any]:
+        return self._json("DELETE", f"/v1/rollout-sessions/{urllib.parse.quote(rollout_id, safe='')}")
 
 
 def _percentile(values: list[float], q: float) -> float | None:
@@ -426,4 +439,3 @@ def run_evaluation(
         "notes": notes,
         "metadata": base_metadata,
     }
-
