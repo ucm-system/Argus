@@ -113,7 +113,7 @@ sweBenchService:
   dataset: {existingClaim: "", fileName: swe-bench-verified.parquet}
   state: {existingClaim: swe-bench-state}
   serviceTokenSecret: {name: swe-bench-service-secret, key: token}
-  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.18.2"}
+  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.18.3"}
   imagePrefix: "registry.dev.huawei.com/"
   worker:
     nodeSelector: {}
@@ -133,7 +133,7 @@ sweBenchPerfProxy:
   tokenizerPath: /models/Qwen3-0.6B        # 可选：usage 缺失时本地 tokenizer 回退
 ```
 
-RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap；不给 `argusd` 的 Role 添加任何权限，也不给 `sweBenchPerfProxy` 挂 ServiceAccount token。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench-agent` Runner（label `argus.io/runner=swe-bench-agent`）访问服务及服务访问 DNS/K8s API；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
+RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap；不给 `argusd` 的 Role 添加任何权限，也不给 `sweBenchPerfProxy` 挂 ServiceAccount token。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench` Runner（label `argus.io/runner=swe-bench`）访问服务及服务访问 DNS/K8s API；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
 
 ## 5. 升级 / 回滚
 

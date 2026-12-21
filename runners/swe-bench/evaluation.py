@@ -1,4 +1,4 @@
-"""SWE-bench service evaluation client used by the single swe-bench-agent Runner.
+"""SWE-bench service evaluation client used by the single swe-bench Runner.
 
 After rollout produces ``predictions.jsonl`` in AG_OUTPUT_DIR, the same Runner
 submits it to swe-bench-service, waits for per-instance K8s evaluation Jobs,
@@ -44,13 +44,13 @@ class ServiceHTTPError(Exception):
 def validate_environment(env_cfg: dict[str, Any]) -> tuple[str, str]:
     url = str(env_cfg.get("swe_service_url") or "").strip().rstrip("/")
     if not url:
-        raise EvalParamError("environment_class=k8s 或 evaluate=true 时缺少环境变量 AG_SWE_BENCH_SERVICE_URL")
+        raise EvalParamError("缺少环境变量 AG_SWE_BENCH_SERVICE_URL（rollout Pod 与评测都需要）")
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise EvalParamError("AG_SWE_BENCH_SERVICE_URL 必须是 http(s)://host[:port] 形式的基地址")
     token = str(env_cfg.get("swe_service_token") or "").strip()
     if not token:
-        raise EvalParamError("environment_class=k8s 或 evaluate=true 时缺少环境变量 SWE_BENCH_SERVICE_TOKEN（通过 Task secret 注入）")
+        raise EvalParamError("缺少环境变量 SWE_BENCH_SERVICE_TOKEN（通过 Task secret 注入；rollout Pod 与评测都需要）")
     return url, token
 
 

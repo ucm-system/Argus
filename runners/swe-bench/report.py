@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-contained human-facing result.html for swe-bench-agent.
+"""Self-contained human-facing result.html for swe-bench.
 
 No CDN, external CSS/fonts, or JavaScript: the Argus report iframe may run
 with a strict sandbox. The report is derived from result.json plus the raw
@@ -297,7 +297,7 @@ def _workload_rows(result: dict[str, Any]) -> str:
         ("模型入口", workload.get("served_url")),
         ("数据集", workload.get("dataset_path")),
         ("Split", workload.get("split")),
-        ("环境", workload.get("environment_class")),
+        ("环境", workload.get("environment_class") or "k8s (swe-bench-service)"),
         ("实例 total / completed / submitted / failed", f'{_fmt(workload.get("instances_total"), 0)} / {_fmt(workload.get("instances_completed"), 0)} / {_fmt(workload.get("instances_submitted"), 0)} / {_fmt(workload.get("instances_failed"), 0)}'),
         ("Step limit", workload.get("step_limit")),
         ("Include usage", workload.get("include_usage")),
@@ -449,10 +449,10 @@ def write_result_html(
         [
             '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
-            "<title>SWE-bench Agent · 解题、评测与 LLM API 性能报告</title><style>",
+            "<title>SWE-bench · 解题、评测与 LLM API 性能报告</title><style>",
             _STYLE,
             "</style></head><body><main>",
-            "<h1>SWE-bench Agent · 解题、评测与 LLM API 性能报告</h1>",
+            "<h1>SWE-bench · 解题、评测与 LLM API 性能报告</h1>",
             f'<p><span class="badge {status_cls}">{html.escape(status)}</span> '
             f'<span class="muted">task={html.escape(str(result.get("task_id") or "local"))} · '
             f'attempt={html.escape(str(result.get("attempt_no") or "?"))} · '
@@ -478,7 +478,7 @@ def write_result_html(
             notes_section,
             '<footer>自包含报告：数据来自 result.json、raw/llm-summary.json、raw/llm-requests.jsonl、'
             'raw/results.json、raw/instances.jsonl、predictions.jsonl 与 raw/agent；无 CDN/JS/外部字体依赖。'
-            '质量评测与 LLM 性能指标由同一个 swe-bench-agent Runner 产出。</footer>',
+            '质量评测与 LLM 性能指标由同一个 swe-bench Runner 产出。</footer>',
             "</main></body></html>",
         ]
     )

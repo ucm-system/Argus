@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Argus Runner「swe-bench-agent」：mini-swe-agent rollout + perf proxy + integrated SWE-bench evaluation."""
+"""Argus Runner「swe-bench」：mini-swe-agent K8s Pod rollout + perf proxy + integrated SWE-bench evaluation."""
 from __future__ import annotations
 
 import copy
@@ -25,8 +25,8 @@ if str(RUNNER_DIR) not in sys.path:
 
 import evaluation
 
-RUNNER_NAME = "swe-bench-agent"
-RUNNER_VERSION = "0.2.0"
+RUNNER_NAME = "swe-bench"
+RUNNER_VERSION = "0.4.0"
 SCHEMA_VERSION = "2.0"
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -145,7 +145,7 @@ def load_params(path: Path | None) -> dict[str, Any]:
 
 def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
     allowed = {
-        "dataset_path", "split", "instance_ids", "limit", "environment_class", "working_dir",
+        "dataset_path", "split", "instance_ids", "limit",
         "step_limit", "request_timeout_seconds", "max_tokens", "temperature", "include_usage", "image_prefix",
         "evaluate", "dataset", "dataset_revision", "max_parallel", "eval_timeout_seconds",
         "poll_interval_seconds", "eval_request_timeout_seconds", "download_logs",
@@ -172,12 +172,6 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(instance_ids, list) or any(not isinstance(x, str) or not x for x in instance_ids):
             raise ParamError("instance_ids 必须是非空字符串数组")
         instance_ids = list(dict.fromkeys(instance_ids))
-    environment_class = raw.get("environment_class", "k8s")
-    if environment_class not in {"k8s", "local"}:
-        raise ParamError("environment_class 只能是 k8s 或 local（k8s=通过 swe-bench-service 在实例 Pod 内执行，local 仅供本地 mock/冒烟）")
-    working_dir = raw.get("working_dir", "")
-    if not isinstance(working_dir, str):
-        raise ParamError("working_dir 必须是字符串")
     temperature = raw.get("temperature", 0.0)
     if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not math.isfinite(temperature):
         raise ParamError("temperature 必须是数字")
@@ -203,8 +197,6 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
         "split": split.strip(),
         "instance_ids": instance_ids,
         "limit": _int_param(raw, "limit", 0, 0, 100000),
-        "environment_class": environment_class,
-        "working_dir": working_dir.strip(),
         "step_limit": _int_param(raw, "step_limit", DEFAULT_STEP_LIMIT, 1, 1000),
         "request_timeout_seconds": _int_param(raw, "request_timeout_seconds", 600, 1, 7200),
         "max_tokens": _int_param(raw, "max_tokens", 0, 0, 200000),
@@ -491,15 +483,11 @@ def run_instances(
         from minisweagent.agents.default import DefaultAgent
         from minisweagent.config import get_config_from_spec
         from minisweagent.models import get_model
-        from minisweagent.run.benchmarks.swebench import get_sb_environment
         import minisweagent
     except ImportError as exc:
         raise ExecutorUnavailable(f"mini-swe-agent 运行时不可用：{exc}") from exc
 
     base_config = get_config_from_spec("swebench.yaml")
-    workdir = Path(params["working_dir"]).expanduser() if params["working_dir"] else (output_dir / "local-workdir")
-    if params["environment_class"] == "local":
-        workdir.mkdir(parents=True, exist_ok=True)
     raw_agent = output_dir / "raw" / "agent"
     raw_agent.mkdir(parents=True, exist_ok=True)
     predictions: list[dict[str, Any]] = []
@@ -555,32 +543,24 @@ def run_instances(
             }
         )
         config = copy.deepcopy(base_config)
-        environment = dict(config.get("environment") or {})
-        environment["environment_class"] = params["environment_class"]
-        if params["environment_class"] == "local":
-            environment["cwd"] = str(workdir)
-        config["environment"] = environment
         agent_cfg = dict(config.get("agent") or {})
         agent_cfg["step_limit"] = params["step_limit"]
         agent_cfg["cost_limit"] = 0.0
         env = None
         try:
             model = get_model(config=model_cfg)
-            if params["environment_class"] == "k8s":
-                from service_env import K8sServiceEnvironment, make_rollout_id
+            from service_env import K8sServiceEnvironment, make_rollout_id
 
-                rollout_id = make_rollout_id(context, iid)
-                env = K8sServiceEnvironment(
-                    service_url=env_cfg["swe_service_url"],
-                    token=env_cfg["swe_service_token"],
-                    rollout_id=rollout_id,
-                    instance_id=iid,
-                    image_prefix=params["image_prefix"],
-                    timeout=params["request_timeout_seconds"],
-                    request_timeout=params["eval_request_timeout_seconds"],
-                )
-            else:
-                env = get_sb_environment(config, instance)
+            rollout_id = make_rollout_id(context, iid)
+            env = K8sServiceEnvironment(
+                service_url=env_cfg["swe_service_url"],
+                token=env_cfg["swe_service_token"],
+                rollout_id=rollout_id,
+                instance_id=iid,
+                image_prefix=params["image_prefix"],
+                timeout=params["request_timeout_seconds"],
+                request_timeout=params["eval_request_timeout_seconds"],
+            )
             agent = DefaultAgent(model, env, **agent_cfg)
             try:
                 info = agent.run(instance["problem_statement"])
@@ -621,7 +601,6 @@ def run_instances(
         "failed": failed,
         "predictions": predictions,
         "agent_version": getattr(minisweagent, "__version__", "unknown"),
-        "workdir": str(workdir) if params["environment_class"] == "local" else "",
     }
 
 
@@ -764,14 +743,13 @@ def main(argv: list[str] | None = None) -> int:
         raw_params = load_params(params_path)
         params = validate_params(raw_params)
         env_cfg = load_env_config()
-        if params["environment_class"] == "k8s" or params["evaluate"]:
-            try:
-                evaluation.validate_environment(env_cfg)
-            except evaluation.EvalParamError as exc:
-                raise ParamError(str(exc)) from exc
+        try:
+            evaluation.validate_environment(env_cfg)
+        except evaluation.EvalParamError as exc:
+            raise ParamError(str(exc)) from exc
         log(f"加载任务数据：{params['dataset_path']} split={params['split']}", log_dir)
         instances = select_instances(load_instances(params["dataset_path"], params["split"]), params)
-        log(f"实例数={len(instances)} environment={params['environment_class']} model={env_cfg['model_name']} url={env_cfg['served_url']}", log_dir)
+        log(f"实例数={len(instances)} environment=k8s model={env_cfg['model_name']} url={env_cfg['served_url']}", log_dir)
         run = run_instances(instances, params, env_cfg, context, output_dir, log_dir, CANCEL_EVENT)
         if CANCEL_EVENT.is_set():
             _redact_raw_tree(output_dir, env_cfg.get("proxy_token", ""))
@@ -784,7 +762,6 @@ def main(argv: list[str] | None = None) -> int:
             "split": params["split"],
             "model": env_cfg["model_name"],
             "served_url": env_cfg["served_url"],
-            "environment_class": params["environment_class"],
             "instances_total": len(instances),
             "instances_completed": run["completed"],
             "instances_submitted": run["submitted"],
@@ -898,7 +875,7 @@ def main(argv: list[str] | None = None) -> int:
         log(f"参数错误：{exc}", log_dir)
         return EXIT_USAGE
     except ExecutorUnavailable as exc:
-        finish_result(output_dir, context, status="failed", error=_error("EXECUTOR_UNAVAILABLE", str(exc), retryable=True), metrics=[], workload={}, notes="SWE-bench agent 执行依赖不可用。", metadata={}, started_monotonic=started_monotonic)
+        finish_result(output_dir, context, status="failed", error=_error("EXECUTOR_UNAVAILABLE", str(exc), retryable=True), metrics=[], workload={}, notes="SWE-bench 执行依赖不可用。", metadata={}, started_monotonic=started_monotonic)
         log(f"执行器不可用：{exc}", log_dir)
         return EXIT_FAILED
     except Exception as exc:  # noqa: BLE001
