@@ -1,0 +1,187 @@
+"""HTTP API for swe-bench-service (FastAPI/uvicorn)."""
+from __future__ import annotations
+
+import hmac
+import logging
+import threading
+import time
+from collections import Counter, defaultdict
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+from . import __version__
+from .config import Settings
+from .core import SweBenchCore
+from .dataset import DatasetRegistry
+from .errors import ServiceError
+from .grader import Grader
+from .k8s_executor import KubernetesJobBackend
+from .store import Store
+
+logger = logging.getLogger("swebench_service")
+
+
+def _error_response(exc: ServiceError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": {"code": exc.code, "message": exc.message, "detail": exc.detail}},
+    )
+
+
+def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_worker: bool | None = None) -> FastAPI:
+    settings = settings or core.settings
+    if start_worker is None:
+        start_worker = bool(settings.background_worker)
+    request_counts: Counter[tuple[str, str, int]] = Counter()
+    request_seconds: defaultdict[tuple[str, str], float] = defaultdict(float)
+    request_duration_count: Counter[tuple[str, str]] = Counter()
+
+    def worker_loop(stop: threading.Event) -> None:
+        interval = max(0.05, float(settings.reconcile_interval_seconds))
+        while not stop.wait(interval):
+            try:
+                core.tick()
+            except Exception:  # noqa: BLE001
+                logger.exception("reconcile worker failed")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        stop = threading.Event()
+        thread: threading.Thread | None = None
+        if start_worker:
+            thread = threading.Thread(target=worker_loop, args=(stop,), name="swebench-reconciler", daemon=True)
+            thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            if thread is not None:
+                thread.join(timeout=5)
+
+    app = FastAPI(
+        title="swe-bench-service",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url="/docs",
+        openapi_url="/openapi.json",
+    )
+    app.state.core = core
+    app.state.settings = settings
+
+    @app.middleware("http")
+    async def observe_requests(request: Request, call_next):
+        started = time.perf_counter()
+        response = await call_next(request)
+        elapsed = time.perf_counter() - started
+        route = request.scope.get("route")
+        path = getattr(route, "path", request.url.path)
+        key = (request.method, str(path))
+        request_counts[(request.method, str(path), response.status_code)] += 1
+        request_seconds[key] += elapsed
+        request_duration_count[key] += 1
+        return response
+
+    @app.exception_handler(ServiceError)
+    async def handle_service_error(_request: Request, exc: ServiceError):
+        return _error_response(exc)
+
+    def require_auth(authorization: str | None = Header(default=None)) -> None:
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="missing bearer token")
+        token = authorization[len("Bearer ") :].strip()
+        if not token or not hmac.compare_digest(token, settings.service_token):
+            raise HTTPException(status_code=401, detail="invalid bearer token")
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, Any]:
+        return {"status": "ok", "service": "swe-bench-service", "version": __version__}
+
+    @app.get("/readyz")
+    def readyz() -> JSONResponse:
+        try:
+            # touch the state store; dataset was loaded at startup
+            core.store.list_evaluations()
+            return JSONResponse(
+                {
+                    "status": "ready",
+                    "version": __version__,
+                    "dataset": settings.dataset_name,
+                    "dataset_revision": settings.dataset_revision,
+                    "instances": len(core.dataset),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(status_code=503, content={"status": "not_ready", "error": str(exc)})
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    def metrics() -> str:
+        lines = [core.metrics_text().rstrip()]
+        lines.append("# HELP swebench_service_requests_total HTTP API requests.")
+        lines.append("# TYPE swebench_service_requests_total counter")
+        for (method, path, code), count in sorted(request_counts.items()):
+            lines.append(
+                f'swebench_service_requests_total{{method="{method}",path="{path}",code="{code}"}} {count}'
+            )
+        lines.append("# HELP swebench_service_request_duration_seconds_sum HTTP API request duration sum.")
+        lines.append("# TYPE swebench_service_request_duration_seconds_sum counter")
+        for (method, path), value in sorted(request_seconds.items()):
+            lines.append(
+                f'swebench_service_request_duration_seconds_sum{{method="{method}",path="{path}"}} {value:.6f}'
+            )
+        lines.append("# HELP swebench_service_request_duration_seconds_count HTTP API request duration count.")
+        lines.append("# TYPE swebench_service_request_duration_seconds_count counter")
+        for (method, path), count in sorted(request_duration_count.items()):
+            lines.append(
+                f'swebench_service_request_duration_seconds_count{{method="{method}",path="{path}"}} {count}'
+            )
+        return "\n".join(lines) + "\n"
+
+    @app.post("/v1/evaluations")
+    def create_evaluation(
+        payload: dict[str, Any] = Body(...),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        _: None = Depends(require_auth),
+    ) -> JSONResponse:
+        view = core.submit(payload, idempotency_key=idempotency_key)
+        return JSONResponse(status_code=202, content=view)
+
+    @app.get("/v1/evaluations/{evaluation_id}")
+    def get_evaluation(evaluation_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:
+        return core.get_evaluation_view(evaluation_id)
+
+    @app.get("/v1/evaluations/{evaluation_id}/instances")
+    def list_instances(evaluation_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:
+        return core.list_instances_view(evaluation_id)
+
+    @app.get("/v1/evaluations/{evaluation_id}/report")
+    def get_report(evaluation_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:
+        return core.get_report(evaluation_id)
+
+    @app.get("/v1/evaluations/{evaluation_id}/instances/{instance_id}/logs", response_class=PlainTextResponse)
+    def get_logs(evaluation_id: str, instance_id: str, _: None = Depends(require_auth)) -> str:
+        return core.get_logs(evaluation_id, instance_id)
+
+    @app.delete("/v1/evaluations/{evaluation_id}")
+    def cancel_evaluation(evaluation_id: str, _: None = Depends(require_auth)) -> dict[str, Any]:
+        return core.cancel_evaluation(evaluation_id)
+
+    return app
+
+
+def create_app_from_env() -> FastAPI:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    settings = Settings.from_env()
+    settings.ensure_dirs()
+    dataset = DatasetRegistry(
+        settings.dataset_path, settings.dataset_name, settings.dataset_revision
+    )
+    store = Store(Path(settings.data_dir) / "state.sqlite3")
+    backend = KubernetesJobBackend(settings)
+    grader = Grader()
+    core = SweBenchCore(settings, dataset, store, backend, grader)
+    return create_app(core, settings)
+

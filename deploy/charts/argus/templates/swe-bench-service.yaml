@@ -1,0 +1,273 @@
+{{- if .Values.sweBenchService.enabled }}
+{{- include "argus.validateSweBench" . -}}
+{{- $s := .Values.sweBenchService -}}
+{{- $ns := $s.namespace -}}
+{{- $labels := dict "app.kubernetes.io/name" "swe-bench-service" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "swe-bench-service" "app.kubernetes.io/part-of" "argus" -}}
+{{- if $s.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: argus
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+  annotations:
+    helm.sh/resource-policy: keep
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: swe-bench-service
+  namespace: {{ $ns }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: swe-bench-workload-manager
+  namespace: {{ $ns }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "get", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: swe-bench-workload-manager
+  namespace: {{ $ns }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: swe-bench-service
+    namespace: {{ $ns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: swe-bench-workload-manager
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: swe-bench-service-config
+  namespace: {{ $ns }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+data:
+  SWEBENCH_DATASET_PATH: {{ printf "%s/%s" $s.dataset.mountPath $s.dataset.fileName | quote }}
+  SWEBENCH_DATASET_NAME: {{ $s.datasetName | quote }}
+  SWEBENCH_DATASET_REVISION: {{ $s.datasetRevision | quote }}
+  SWEBENCH_NAMESPACE: {{ $ns | quote }}
+  SWEBENCH_DATA_DIR: {{ $s.state.dataDir | quote }}
+  SWEBENCH_IMAGE_PREFIX: {{ $s.imagePrefix | quote }}
+  SWEBENCH_IMAGE_PULL_POLICY: {{ $s.imagePullPolicy | quote }}
+  SWEBENCH_IMAGE_PULL_SECRETS: {{ $s.imagePullSecrets | quote }}
+  SWEBENCH_MAX_CONCURRENT_PODS: {{ $s.maxConcurrentPods | toString | quote }}
+  SWEBENCH_DEFAULT_MAX_PARALLEL: {{ $s.defaultMaxParallel | toString | quote }}
+  SWEBENCH_MAX_PARALLEL_LIMIT: {{ $s.maxParallelLimit | toString | quote }}
+  SWEBENCH_DEFAULT_TIMEOUT_SECONDS: {{ $s.defaultTimeoutSeconds | toString | quote }}
+  SWEBENCH_MAX_TIMEOUT_SECONDS: {{ $s.maxTimeoutSeconds | toString | quote }}
+  SWEBENCH_TIMEOUT_GRACE_SECONDS: {{ $s.timeoutGraceSeconds | toString | quote }}
+  SWEBENCH_MAX_INSTANCE_RETRIES: {{ $s.maxInstanceRetries | toString | quote }}
+  SWEBENCH_JOB_NOT_FOUND_GRACE_SECONDS: {{ $s.jobNotFoundGraceSeconds | toString | quote }}
+  SWEBENCH_RECONCILE_INTERVAL_SECONDS: {{ $s.reconcileIntervalSeconds | toString | quote }}
+  SWEBENCH_GC_INTERVAL_SECONDS: {{ $s.gcIntervalSeconds | toString | quote }}
+  SWEBENCH_WORKER_CPU_REQUEST: {{ $s.worker.cpuRequest | quote }}
+  SWEBENCH_WORKER_CPU_LIMIT: {{ $s.worker.cpuLimit | quote }}
+  SWEBENCH_WORKER_MEMORY_REQUEST: {{ $s.worker.memoryRequest | quote }}
+  SWEBENCH_WORKER_MEMORY_LIMIT: {{ $s.worker.memoryLimit | quote }}
+  SWEBENCH_WORKER_EPHEMERAL_STORAGE_REQUEST: {{ $s.worker.ephemeralStorageRequest | quote }}
+  SWEBENCH_WORKER_EPHEMERAL_STORAGE_LIMIT: {{ $s.worker.ephemeralStorageLimit | quote }}
+  SWEBENCH_WORKER_SECCOMP_PROFILE: {{ $s.worker.seccompProfile | quote }}
+  SWEBENCH_WORKER_RUNTIME_CLASS: {{ $s.worker.runtimeClass | quote }}
+  SWEBENCH_WORKER_NODE_SELECTOR: {{ $s.worker.nodeSelector | toJson | quote }}
+  SWEBENCH_WORKER_TOLERATIONS_JSON: {{ $s.worker.tolerations | toJson | quote }}
+  SWEBENCH_BUNDLE_MAX_BYTES: {{ int64 $s.bundleMaxBytes | toString | quote }}
+  SWEBENCH_MAX_PATCH_BYTES: {{ int64 $s.maxPatchBytes | toString | quote }}
+  SWEBENCH_BACKGROUND_WORKER: {{ ternary "true" "false" $s.backgroundWorker | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: swe-bench-service
+  namespace: {{ $ns }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: swe-bench-service
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- toYaml $labels | nindent 8 }}
+    spec:
+      serviceAccountName: swe-bench-service
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: service
+          {{- if $s.image.digest }}
+          image: "{{ $s.image.repository }}@{{ $s.image.digest }}"
+          {{- else }}
+          image: "{{ $s.image.repository }}:{{ $s.image.tag }}"
+          {{- end }}
+          imagePullPolicy: {{ $s.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: swe-bench-service-config
+          env:
+            - name: SWEBENCH_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.serviceTokenSecret.name }}
+                  key: {{ $s.serviceTokenSecret.key }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            {{- if $s.dataset.existingClaim }}
+            - name: dataset
+              mountPath: {{ $s.dataset.mountPath }}
+              readOnly: true
+            {{- end }}
+            - name: state
+              mountPath: {{ $s.state.dataDir }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        {{- if $s.dataset.existingClaim }}
+        - name: dataset
+          persistentVolumeClaim:
+            claimName: {{ $s.dataset.existingClaim }}
+            readOnly: true
+        {{- end }}
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ $s.state.existingClaim }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ $s.tmpSizeLimit }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: swe-bench-service
+  namespace: {{ $ns }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: swe-bench-service
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- if $s.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: swe-bench-default-deny
+  namespace: {{ $ns }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: swe-bench-service-api
+  namespace: {{ $ns }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: swe-bench-service
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ default .Release.Namespace $s.networkPolicy.runnerNamespace | quote }}
+          podSelector:
+            matchLabels:
+              argus.io/runner: swe-bench-eval
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+{{- end }}
+{{- end }}

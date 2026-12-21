@@ -22,7 +22,7 @@ image:
   # 发版不再回填 digest：values 按 tag 部署（release.yml 打 tag 时一次构建平台与全部
   # Runner 镜像）；digest 以 Release 镜像清单为准。个别要钉 digest 的部署，从对应版本的
   # Release 镜像清单取值填到 digest（_helpers.tpl digest 优先于 tag）。
-  tag: "0.17.0"
+  tag: "0.18.0"
   digest: ""
   pullPolicy: IfNotPresent
   pullSecrets: []
@@ -422,7 +422,7 @@ mockLlm:
     repository: ghcr.io/ucm-system/argus-mock-llm
     # 首个可用镜像随 v0.6.0 发版产生；在那之前的部署临时用上游镜像
     # ghcr.io/potterluo/gpt-zero:4.0.1，或本地 `build-push.ps1 -Component mockllm -Tag <tag>`。
-    tag: "0.17.0"
+    tag: "0.18.0"
     digest: ""
     pullPolicy: IfNotPresent
   # 容器监听端口（gpt-zero 缺省 8090；GPTZERO_PORT 可改但保持与这里一致）
@@ -447,3 +447,119 @@ mockLlm:
     limits:
       cpu: 1000m
       memory: 1000Mi
+
+# ---- 可选内置 SWE-bench 独立执行服务 ----
+# 默认关闭。开启前准备：dataset/state 两个 PVC、API Bearer token Secret，并把服务镜像
+# 放入内网 Harbor（离线镜像清单见 tools/swe-bench-service/deploy/images/README.md）。
+# 服务需要创建 Job/Pod，因此使用独立 worker namespace 内的专用 ServiceAccount/Role；
+# 绝不复用 argusd 的 ServiceAccount。Runner swe-bench-eval 通过 Service 地址调用它。
+sweBenchService:
+  enabled: false
+  # 是否由 chart 创建独立 worker namespace；集群若已预建 namespace，请保持 false。
+  # 该 Namespace 带 helm.sh/resource-policy: keep，卸载不会删除其 PVC/数据集。
+  createNamespace: false
+  namespace: argus-swe
+  image:
+    repository: ghcr.io/ucm-system/argus-swe-bench-service
+    tag: "0.18.0"
+    digest: ""
+    pullPolicy: IfNotPresent
+  serviceTokenSecret:
+    name: swe-bench-service-secret
+    key: token
+  dataset:
+    existingClaim: ""          # 空 = 使用镜像内置 Verified parquet（6.3MB）；非空 = 挂载自定义数据集 PVC 到 mountPath
+    fileName: swe-bench-verified.parquet
+    mountPath: /data
+  state:
+    existingClaim: swe-bench-state
+    dataDir: /var/lib/swebench-service
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  tmpSizeLimit: 1Gi
+  # 服务调参（环境变量见 tools/swe-bench-service/README.md）
+  datasetName: SWE-bench_Verified
+  datasetRevision: 78f471bf655a3137b2e8a75af1501690ec009ec3
+  imagePrefix: "registry.dev.huawei.com/"
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: ""        # 逗号分隔的 worker imagePullSecrets 名称
+  maxConcurrentPods: 8
+  defaultMaxParallel: 4
+  maxParallelLimit: 32
+  defaultTimeoutSeconds: 1800
+  maxTimeoutSeconds: 7200
+  timeoutGraceSeconds: 120
+  maxInstanceRetries: 1
+  jobNotFoundGraceSeconds: 30
+  reconcileIntervalSeconds: 2
+  gcIntervalSeconds: 60
+  bundleMaxBytes: 900000
+  maxPatchBytes: 8388608
+  backgroundWorker: true
+  worker:
+    cpuRequest: 500m
+    cpuLimit: "2"
+    memoryRequest: 1Gi
+    memoryLimit: 4Gi
+    ephemeralStorageRequest: 5Gi
+    ephemeralStorageLimit: 20Gi
+    seccompProfile: RuntimeDefault
+    runtimeClass: ""
+    nodeSelector: {}
+    tolerations: []
+  # 可选：默认拒绝 worker namespace 进出站，只放行 swe-bench-eval Runner -> 服务
+  # 以及服务到 DNS/Kubernetes API。需 CNI 支持 NetworkPolicy（kind 默认不支持）。
+  networkPolicy:
+    enabled: false
+    runnerNamespace: ""       # 默认 release namespace；Runner Pod label 为 argus.io/runner
+
+# ---- 可选内置 LLM API 性能代理（仅旁路计时，不实现 PD 调度）----
+# 默认关闭。上游应填已有模型网关/PD router 基地址（不含 /v1 后缀）；SWE agent 把
+# OPENAI_BASE_URL/ANTHROPIC_BASE_URL 指向本服务。逐请求 JSONL 默认写 emptyDir；
+# 生产请给 data.existingClaim 持久卷。route -> task/instance 上下文见 routes。
+sweBenchPerfProxy:
+  enabled: false
+  namespace: ""               # 空 = release namespace；可设为独立数据面 namespace
+  image:
+    repository: ghcr.io/ucm-system/argus-swe-bench-perf-proxy
+    tag: "0.18.0"
+    digest: ""
+    pullPolicy: IfNotPresent
+  upstreamURL: ""             # 如 http://model-gateway.argus.svc:8000（必填，开启时）
+  proxyAuthTokenSecret:
+    name: ""                  # 可选；非空时请求须带 X-Swe-Proxy-Token
+    key: token
+  upstreamAuthorizationSecret:
+    name: ""                  # 可选；覆盖转发给上游的 Authorization
+    key: authorization
+  routes: {}                  # route token -> {task_id, attempt_no, runner_seq, instance_id, agent_run_id}
+  data:
+    existingClaim: ""         # 空 = emptyDir（重启丢明细）；生产建议 PVC
+    dataDir: /var/lib/swe-bench-perf-proxy
+  tokenizer:
+    existingClaim: ""         # 可选：挂载本地 tokenizer/模型目录，提供 usage 缺失时的 token 回退
+    mountPath: /models
+  tokenizerPath: ""         # 容器内 tokenizer.json 或模型目录，如 /models/Qwen3-0.6B；空 = 不回退
+  host: 0.0.0.0
+  port: 8080
+  readTimeoutSeconds: 1800
+  connectTimeoutSeconds: 10
+  writeTimeoutSeconds: 60
+  poolTimeoutSeconds: 10
+  maxConnections: 200
+  maxRequestBytes: 16777216
+  maxNonstreamResponseBytes: 8388608
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  tmpSizeLimit: 1Gi
+  extraEnv: []

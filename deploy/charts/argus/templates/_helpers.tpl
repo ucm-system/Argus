@@ -231,3 +231,38 @@ persistence.existingClaim 优先，其次本 chart 创建的 PVC 名。
 {{- fail "session.secure=true 需要 HTTPS：要么开 ingress.enabled 并配 TLS，要么本地用 session.secure=false" }}
 {{- end }}
 {{- end }}
+
+{{/*
+Optional SWE-bench components. They are disabled by default; when enabled,
+fail at render time rather than creating a Pod that repeats restart errors.
+*/}}
+{{- define "argus.validateSweBench" -}}
+{{- if .Values.sweBenchService.enabled }}
+{{- if not .Values.sweBenchService.namespace }}
+{{- fail "sweBenchService.namespace 不能为空（必须使用独立 worker namespace，不能放在 Argus 控制面 namespace）" }}
+{{- end }}
+{{- if eq .Values.sweBenchService.namespace .Release.Namespace }}
+{{- fail "sweBenchService.namespace 不能等于 Release.Namespace：实例 Pod 是不可信评测负载，不能放进 Argus 控制面 namespace" }}
+{{- end }}
+{{- if not .Values.sweBenchService.state.existingClaim }}
+{{- fail "sweBenchService.state.existingClaim 必须指向服务 state PVC" }}
+{{- end }}
+{{- if or (not .Values.sweBenchService.serviceTokenSecret.name) (not .Values.sweBenchService.serviceTokenSecret.key) }}
+{{- fail "sweBenchService.serviceTokenSecret.name/key 必须配置（API Bearer token 只走 Secret）" }}
+{{- end }}
+{{- end }}
+{{- if .Values.sweBenchPerfProxy.enabled }}
+{{- if not .Values.sweBenchPerfProxy.upstreamURL }}
+{{- fail "sweBenchPerfProxy.upstreamURL 必须配置为模型网关/PD router 的基地址" }}
+{{- end }}
+{{- if and .Values.sweBenchPerfProxy.proxyAuthTokenSecret.name (not .Values.sweBenchPerfProxy.proxyAuthTokenSecret.key) }}
+{{- fail "sweBenchPerfProxy.proxyAuthTokenSecret.key 不能为空" }}
+{{- end }}
+{{- if and .Values.sweBenchPerfProxy.upstreamAuthorizationSecret.name (not .Values.sweBenchPerfProxy.upstreamAuthorizationSecret.key) }}
+{{- fail "sweBenchPerfProxy.upstreamAuthorizationSecret.key 不能为空" }}
+{{- end }}
+{{- if and .Values.sweBenchPerfProxy.tokenizerPath (not .Values.sweBenchPerfProxy.tokenizer.existingClaim) }}
+{{- fail "sweBenchPerfProxy.tokenizerPath 非空时还必须配置 tokenizer.existingClaim（挂载含 tokenizer.json 的本地模型目录）" }}
+{{- end }}
+{{- end }}
+{{- end }}

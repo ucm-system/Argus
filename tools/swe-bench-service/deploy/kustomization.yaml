@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+# 可选：
+# - pvc.example.yaml
+# - networkpolicy.example.yaml
+# 首次部署前需要：
+#   kubectl -n argus-swe create secret generic swe-bench-service-secret --from-literal=token='<random>'
+#   并准备 swe-bench-dataset（dataset parquet）与 swe-bench-state 两个 PVC。
+

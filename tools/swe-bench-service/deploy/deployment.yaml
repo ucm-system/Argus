@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: swe-bench-service
+  namespace: argus-swe
+  labels:
+    app.kubernetes.io/name: swe-bench-service
+    app.kubernetes.io/part-of: argus
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: swe-bench-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: swe-bench-service
+    spec:
+      serviceAccountName: swe-bench-service
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: service
+          image: ghcr.io/ucm-system/argus-swe-bench-service:0.18.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: swe-bench-service-config
+          env:
+            - name: SWEBENCH_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef: { name: swe-bench-service-secret, key: token }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: "200m", memory: "256Mi" }
+            limits: { cpu: "1", memory: "1Gi" }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/swebench-service
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim: { claimName: swe-bench-state }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
