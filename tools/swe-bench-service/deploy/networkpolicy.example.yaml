@@ -1,5 +1,5 @@
 # 示例策略，按目标集群 CNI/API Server 网络调通后再启用；默认不包含在 kustomization 中。
-# 目标：实例 Pod 无入站/出站；API 只允许 swe-bench-agent Runner -> 服务，以及服务/DNS/API Server。
+# 目标：实例 Pod 无入站/出站；API 只允许 swe-bench Runner -> 服务，以及服务/DNS/API Server。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -24,7 +24,7 @@ spec:
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: argus }
           podSelector:
-          matchLabels: { argus.io/runner: swe-bench-agent }
+          matchLabels: { argus.io/runner: swe-bench }
       ports:
         - { protocol: TCP, port: 8080 }
   egress:
