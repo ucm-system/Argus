@@ -347,7 +347,10 @@ class KubernetesJobBackend:
     def get_job_status(self, job_name: str) -> JobStatus:
         core, batch = self._apis()
         try:
-            job = batch.read_namespaced_job_status(job_name, self.settings.namespace)
+            # RBAC grants get on jobs (not jobs/status); the main resource
+            # includes .status and works on real clusters without extra
+            # subresource permission.
+            job = batch.read_namespaced_job(job_name, self.settings.namespace)
         except self._api_exception as exc:
             if self._is_not_found(exc):
                 raise JobNotFound(job_name) from exc
