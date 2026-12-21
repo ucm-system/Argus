@@ -138,6 +138,7 @@ def main() -> int:
             "working_dir": "/workspace/output/local-workdir",
             "step_limit": 6,
             "include_usage": False,
+            "evaluate": False,
         }) + "\n", encoding="utf-8")
         # Make the host bind mount writable by the non-root Runner UID on
         # Docker Desktop / Linux hosts. On Linux the directory must be writable.

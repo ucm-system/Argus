@@ -2,7 +2,7 @@
 
 SWE agent 解题阶段的透明流式 LLM API 性能代理。它位于 agent 与真实模型网关/PD 分离 router 之间，**原样转发请求与 SSE 响应**，旁路解析每个请求的 TTFT、TPOT、ITL/块间隔、E2E、token 用量，并写入逐请求 JSONL 与 Prometheus 指标。
 
-> 它不运行补丁、不调度 Pod、不实现 PD 路由/负载均衡；这些仍是 `swe-bench-service` 与现有 PD router 的职责。当前 PoC 的 `swe-bench-eval` 只做补丁评测（不调用 LLM），本代理服务于未来的 SWE agent/rollout 阶段。
+> 它不运行补丁、不调度 Pod、不实现 PD 路由/负载均衡；这些仍是 `swe-bench-service` 与现有 PD router 的职责。单一 `swe-bench-agent` Runner 负责 rollout，并在同一 Runner 内调用 `swe-bench-service` 完成评测；本代理服务于其 rollout 阶段的 LLM 性能观测。
 
 ## 1. 链路
 
@@ -116,7 +116,7 @@ curl -s 'http://127.0.0.1:8080/v1/summaries?task_id=t-123&attempt_no=1'
 curl -s -H 'X-Swe-Proxy-Token: <token>' 'http://127.0.0.1:8080/v1/summaries?task_id=t-123'
 ```
 
-未来 rollout Runner 可把汇总写进自己的 Argus `result.json.metrics[]`（例如 `llm_ttft` / `llm_tpot` / `llm_e2e` / `llm_requests`），并把 `requests.jsonl` 复制为 `raw/llm-requests.jsonl`。当前 `swe-bench-eval` 不调用 LLM，不产出这些指标。
+`swe-bench-agent` Runner 会把汇总写进自己的 Argus `result.json.metrics[]`（例如 `llm_ttft` / `llm_tpot` / `llm_e2e` / `llm_requests`），并把明细保存为 `raw/llm-requests.jsonl`；同一份 result 还包含内嵌评测的 `resolved_rate` 等质量指标。
 
 ## 5. 本地运行与测试
 

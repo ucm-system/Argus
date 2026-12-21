@@ -35,12 +35,12 @@ RUN set -eux; \
     python -m pip install --index-url "${PIP_INDEX_URL}" -r /tmp/requirements.txt; \
     rm -f /tmp/requirements.txt
 
-COPY run.sh run_swe_bench_agent.py streaming_model.py report.py /runner/
+COPY run.sh run_swe_bench_agent.py streaming_model.py report.py evaluation.py /runner/
 COPY data /runner/data
 RUN set -eux; \
     sed -i 's/\r$//' /runner/run.sh /runner/run_swe_bench_agent.py /runner/streaming_model.py /runner/report.py; \
     chmod +x /runner/run.sh /runner/run_swe_bench_agent.py; \
-    python -c "import ast; [ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_swe_bench_agent.py', '/runner/streaming_model.py', '/runner/report.py')]"; \
+    python -c "import ast; [ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_swe_bench_agent.py', '/runner/streaming_model.py', '/runner/report.py', '/runner/evaluation.py')]"; \
     test -x /runner/run.sh; \
     chown -R "${RUNNER_UID}:${RUNNER_GID}" /runner
 
