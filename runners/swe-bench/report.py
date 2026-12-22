@@ -303,6 +303,7 @@ def _workload_rows(result: dict[str, Any]) -> str:
         ("环境", workload.get("environment_class") or "k8s (swe-bench-service)"),
         ("实例 total / completed / submitted / failed", f'{_fmt(workload.get("instances_total"), 0)} / {_fmt(workload.get("instances_completed"), 0)} / {_fmt(workload.get("instances_submitted"), 0)} / {_fmt(workload.get("instances_failed"), 0)}'),
         ("Step limit", workload.get("step_limit")),
+        ("Rollout / 评测并发", f'{_fmt(workload.get("rollout_parallel"), 0)} / {_fmt(workload.get("max_parallel"), 0)}' if workload.get("rollout_parallel") is not None else None),
         ("Include usage", workload.get("include_usage")),
         ("Tokenizer", workload.get("tokenizer") or metadata.get("tokenizer_path")),
         ("Agent", f'{metadata.get("agent") or "mini-swe-agent"} {metadata.get("agent_version") or ""}'.strip()),

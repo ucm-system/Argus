@@ -299,7 +299,7 @@ flowchart TD
 | 单 Task runner 数 | 不超过 200 | 超限拒绝，`TASK_TOO_LARGE` |
 | 单 Task attempt 数 | 默认 3 | 超出拒绝重试，`ATTEMPT_EXHAUSTED` |
 | 全局并发 runner 数 | 默认 20 | 超出停在 `queued`，`waiting_reason` 为 `global_limit` |
-| 单 runner 执行时长 | 默认 4 小时，配置上限 24 小时 | 超时删 Job，`RUNNER_TIMEOUT` |
+| 单 runner 执行时长 | 默认 7 天，配置上限 30 天 | 超时删 Job，`RUNNER_TIMEOUT` |
 | 部署窗口（genet-deploy） | 默认 72 小时 | 超窗判该 runner 失败（`DEPLOY_BLOCKED`），Task 终态 `service_unavailable` |
 | 单 attempt 产物 | 10 GiB | 超限 `ARTIFACT_QUOTA_EXCEEDED` |
 | Task 报告 | 不超过 20 MB | 超出则产物外置 |
@@ -791,6 +791,6 @@ kubectl -n argus get jobs,pods -l argus.io/task=t-20261110-0001
 
 ### 术语与数字的对齐口径
 
-两篇共用同一份事实基线，以下项**不允许各写一套**：Task / attempt / runner 状态枚举与大小写口径（库与 API 用小写 token；Task 终态 `succeeded` / `failed` / `service_unavailable` / `canceled`，**无** `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段）；`waiting_reason` 六值；ID 形态（Task `t-YYYYMMDD-XXXX`、Job `j-` 加 8 位十六进制；runner 执行记录 = `(task_id, attempt_no, seq)` 三元组定位）；产物路径 `storage-root/{task_id}/attempts/{n}/runners/{seq}/`；关键数字（单 Task 不超过 200 runner、attempt 上限默认 3、全局并发默认 20、单 runner 默认 4 小时 / 上限 24 小时、部署窗口 72 小时、单 attempt 产物 10 GiB、Task 报告不超过 20 MB、状态查询 P95 小于 300 毫秒、调度事务小于 50 毫秒、SSE 端到端小于 1 秒）；错误码只取 ARCHITECTURE 附录 D 枚举（v2：`DEPLOY_BLOCKED` / `DEPLOY_FAILED` 只出现在 genet-deploy runner 上并映射 Task 终态；`CLEANUP_FAILED` 不改终态）。
+两篇共用同一份事实基线，以下项**不允许各写一套**：Task / attempt / runner 状态枚举与大小写口径（库与 API 用小写 token；Task 终态 `succeeded` / `failed` / `service_unavailable` / `canceled`，**无** `DEPLOYING` / `CLEANUP` / `PRECHECK` 平台阶段）；`waiting_reason` 六值；ID 形态（Task `t-YYYYMMDD-XXXX`、Job `j-` 加 8 位十六进制；runner 执行记录 = `(task_id, attempt_no, seq)` 三元组定位）；产物路径 `storage-root/{task_id}/attempts/{n}/runners/{seq}/`；关键数字（单 Task 不超过 200 runner、attempt 上限默认 3、全局并发默认 20、单 runner 默认 7 天 / 上限 30 天、部署窗口 72 小时、单 attempt 产物 10 GiB、Task 报告不超过 20 MB、状态查询 P95 小于 300 毫秒、调度事务小于 50 毫秒、SSE 端到端小于 1 秒）；错误码只取 ARCHITECTURE 附录 D 枚举（v2：`DEPLOY_BLOCKED` / `DEPLOY_FAILED` 只出现在 genet-deploy runner 上并映射 Task 终态；`CLEANUP_FAILED` 不改终态）。
 
 发现源文件与本篇冲突时，以 `design/ARCHITECTURE.md` 为准并回写 ARCHITECTURE §0.6 的变更记录，不在两篇之间静默改语义。

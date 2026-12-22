@@ -1,5 +1,12 @@
 # CHANGELOG — swe-bench
 
+## 0.5.6
+
+- #429：真正的 rollout 并发。`run_instances` 使用线程池并发运行多个独立实例 rollout session；新增 `rollout_parallel` 参数（1..500；0=跟随 `max_parallel`，默认即 4 并发）；每个实例独立 model/env/agent、rollout Pod/session、轨迹和性能记录；预测/失败按输入顺序汇总，单实例失败不影响其他实例；日志加锁保证并发下逐行完整。Host E2E 新增 3 实例 `rollout_parallel=3` 回归，断言同时至少 2 个在途模型请求（串行只可能 1）。
+- `max_parallel` 语义明确为评测阶段并发；`rollout_parallel=0` 时也决定 rollout 并发（向后兼容用户以 `max_parallel:8` 期望 8 并发的用法）；`result.workload` 与报告显示 `rollout_parallel / max_parallel`。
+- 平台 Runner 默认超时 4h → **7 天**（168h），最大 24h → **30 天**（720h）；Manifest `runners[].timeout_seconds` 范围 1..2592000，新增 DB migration 0021；Chart `config.taskTimeout/taskTimeoutMax` 环境变量名修正为 `AG_RUNNER_TIMEOUT/AG_RUNNER_TIMEOUT_MAX`。
+- 修正 Runner `logs/runner.log` 路径（之前误写到 `logs/logs/runner.log`），并发日志按完整行写入。
+
 ## 0.5.5
 
 - #426：`result.html` 主要区块改为独立 `<details>/<summary>`：实例（N）、SWE-bench 质量评测（N 个实例）、LLM API 性能（N 个请求）、逐请求明细（N 条）、负载口径与运行信息、说明；大列表（>20 行）默认折叠，小报告默认展开，KPI 保留顶部；无 JS/CSS 无外部依赖。新增 `test_report.py`（120 实例/130 请求回归）。

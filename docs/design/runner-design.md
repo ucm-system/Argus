@@ -644,7 +644,7 @@ sequenceDiagram
 | 产物三选一全部缺失（`result.json` / `result.html` / `result.csv` 均无或全为 0 字节） | 无结论 | `RESULT_MISSING`（500，D-74 重定义） |
 | `result.json` 产出但不合法 / 不合 schema / 超大（技术上限 100 MiB） | 机器读不了结论（`result.html` / `result.csv` 只做通用展示，不触发此码） | `RESULT_INVALID`（500，仅在 result.json 产出时适用，D-74；`detail.path` 到字段；超大时 `detail=too_large`） |
 | 退出码 0 但 `exports.env` 解析失败 | 下游注入可能被污染 | `EXPORT_INVALID`（500，v2 新增）：不收割，runner 判 `failed` |
-| runner 超时（平台默认 4h、上限 24h） | 长期占用端点 | `RUNNER_TIMEOUT`（504，v2 由 `TASK_TIMEOUT` 更名），删 Job；Runner 不声明超时（禁止字段） |
+| runner 超时（平台默认 7d、上限 30d） | 长期占用端点 | `RUNNER_TIMEOUT`（504，v2 由 `TASK_TIMEOUT` 更名），删 Job；Runner 不声明超时（禁止字段） |
 | 整 Task 重试超出 attempt 上限（默认 3） | 重试请求被拒 | `ATTEMPT_EXHAUSTED`（409，v2 新增） |
 | Runner 把凭据写进日志或 `exports.env` | 凭据泄漏 | 平台**不做日志脱敏**（团队已显式接受该风险）：作者义务是不打印、凭据不进 exports；处置靠轮换 Secret，不靠改 Manifest |
 | Runner 试图写 `/workspace/output` 之外 | 写失败（根文件系统只读） | 平台侧不兜底；Runner 应只写 `$AG_OUTPUT_DIR`，并对目录缺失自行 `mkdir -p` |

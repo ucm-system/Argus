@@ -124,7 +124,7 @@ type Config struct {
 	SharedMounts []domain.SharedMountSpec
 	// SharedMountsDisabledProfiles 是关闭统一挂载的 Profile 名集合（D-63 ③）。
 	SharedMountsDisabledProfiles map[string]bool
-	// RunnerTimeoutMax 是 runner 超时上限（AG_RUNNER_TIMEOUT_MAX 投影，默认 24h）。
+	// RunnerTimeoutMax 是 runner 超时上限（AG_RUNNER_TIMEOUT_MAX 投影，默认 30d）。
 	// 只用于 RUNNER_TIMEOUT 的 Failure.detail.platform_max_seconds（#160：让用户看到
 	// 「到点的时限」与「平台上界」两个数，分清是自己设的还是平台默认的）。
 	RunnerTimeoutMax time.Duration
@@ -137,7 +137,7 @@ type Config struct {
 
 func (c Config) withDefaults() Config {
 	if c.RunnerTimeoutMax <= 0 {
-		c.RunnerTimeoutMax = 24 * time.Hour
+		c.RunnerTimeoutMax = 30 * 24 * time.Hour
 	}
 	if c.Namespace == "" {
 		c.Namespace = "argus"

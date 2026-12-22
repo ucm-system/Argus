@@ -4981,7 +4981,7 @@ components:
             与 `next_action`（面向提交者的下一步建议）；`reason` 保留旧版归类 token。
             `RUNNER_TIMEOUT` 专有键：`timeout_seconds`（**到点的时限**，冻结值——来自提交体
             `runners[].timeout_seconds` 或平台默认 `AG_RUNNER_TIMEOUT`）、`platform_max_seconds`
-            （平台上界 `AG_RUNNER_TIMEOUT_MAX`，默认 86400）、`source`（`watchdog` 权威判定 /
+            （平台上界 `AG_RUNNER_TIMEOUT_MAX`，默认 2592000）、`source`（`watchdog` 权威判定 /
             `executor` Job 侧后备）、`runner_seq`；`message` 同时写明「超过时限 10m 被平台终止
             （timeout_seconds=600）」，用户据此分清是自己设的还是平台默认的。
         retryable:
@@ -5304,9 +5304,9 @@ components:
           $ref: '#/components/schemas/OnFailure'
         timeout_seconds:
           type: integer
-          description: 平台默认 + Manifest `runners[].timeout_seconds` 覆盖；执行期只读（CHECK：1..86400）
+          description: 平台默认 + Manifest `runners[].timeout_seconds` 覆盖；执行期只读（CHECK：1..2592000）
           minimum: 1
-          maximum: 86400
+          maximum: 2592000
         status:
           $ref: '#/components/schemas/RunnerStatus'
         status_reason:
@@ -6296,7 +6296,7 @@ components:
         timeout_seconds:
           type: integer
           minimum: 1
-          maximum: 86400
+          maximum: 2592000
           description: "覆盖平台默认 runner 超时；Runner 不声明时限"
         resources:
           $ref: '#/components/schemas/ResourceOverride'
@@ -6363,7 +6363,7 @@ components:
         timeout_seconds:
           type: integer
           minimum: 1
-          maximum: 86400
+          maximum: 2592000
 
     DeployManifest:
       type: object

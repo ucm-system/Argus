@@ -93,10 +93,10 @@ type Config struct {
 	// AttemptMax 是单 Task attempt 上限（AG_ATTEMPT_MAX，默认 3；重试超限
 	// 返回 409 ATTEMPT_EXHAUSTED，§12.7）。
 	AttemptMax int
-	// RunnerTimeoutDefault 是默认 runner 超时（AG_RUNNER_TIMEOUT，默认 4h；
+	// RunnerTimeoutDefault 是默认 runner 超时（AG_RUNNER_TIMEOUT，默认 7d；
 	// Manifest runners[].timeout_seconds 可覆盖，§6.6）。
 	RunnerTimeoutDefault time.Duration
-	// RunnerTimeoutMax 是 runner 超时上限（AG_RUNNER_TIMEOUT_MAX，默认 24h）。
+	// RunnerTimeoutMax 是 runner 超时上限（AG_RUNNER_TIMEOUT_MAX，默认 30d）。
 	RunnerTimeoutMax time.Duration
 	// DeployTimeout 是部署总窗口（AG_DEPLOY_TIMEOUT，默认 72h；= service-deploy
 	// runner 的执行时限，排队计入，K-6）。
@@ -278,8 +278,8 @@ func Load() (*Config, error) {
 		MaxGlobalConcurrency:     20,
 		TaskMaxRunners:           200,
 		AttemptMax:               3,
-		RunnerTimeoutDefault:     4 * time.Hour,
-		RunnerTimeoutMax:         24 * time.Hour,
+		RunnerTimeoutDefault:     7 * 24 * time.Hour,
+		RunnerTimeoutMax:         30 * 24 * time.Hour,
 		DeployTimeout:            72 * time.Hour,
 		GenetBaseURL:             env("AG_GENET_BASE_URL", ""),
 		RetentionDays:            30,
