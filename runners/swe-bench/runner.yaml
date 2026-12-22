@@ -1,10 +1,10 @@
 name: swe-bench
-version: 0.5.3
+version: 0.5.4
 display_name: SWE-bench 解题、评测与 LLM 性能
 description: |
   一个 Runner 完成 SWE-bench 解题与质量评测：Runner 内置性能代理（仅监听本机回环）记录每条模型请求的 TTFT/TPOT/ITL/E2E 与 token 用量，mini-swe-agent 在实例 Pod 中解题并产出 predictions.jsonl；随后同一 Runner 把 predictions.jsonl 交给 swe-bench-service，在 Kubernetes 中逐实例运行官方测试并判分，实时显示评测进度并收集各实例日志/报告，把 resolved_rate/completed_rate/infra_failure_rate 等质量指标与 llm_* 性能指标写入同一份 result.json。无需单独部署性能代理或第二个 Runner。
 
-  输入单行 JSONL：`dataset_path` 默认使用镜像内置 Verified parquet（也可指定 JSONL/parquet/目录）；可选 `split`、`instance_ids`、`limit`、`step_limit`、`request_timeout_seconds`、`max_tokens`、`temperature`、`include_usage`、`image_prefix`（默认 `registry.dev.huawei.com/`）。始终通过 swe-bench-service 在每实例 K8s Pod 内执行 rollout 命令。质量评测默认 `evaluate=true`，可选 `dataset`/`dataset_revision`/`max_parallel`/`eval_timeout_seconds`/`poll_interval_seconds`/`eval_request_timeout_seconds`/`download_logs`；`evaluate=false` 只解题不评测。模型入口/模型名由 `AG_SERVED_URL`/`AG_SERVED_MODEL_NAME` 提供，`AG_MODEL_PATH` 为可用 tokenizer；必须配置 env `AG_SWE_BENCH_SERVICE_URL` 与 Task secret `SWE_BENCH_SERVICE_TOKEN`，模型鉴权可选 `ENDPOINT_API_KEY`，性能代理可选 `SWE_BENCH_PERF_PROXY_TOKEN`。
+  输入单行 JSONL：`dataset_path` 默认使用镜像内置 Verified parquet（也可指定 JSONL/parquet/目录）；可选 `split`、`instance_ids`、`limit`、`step_limit`、`request_timeout_seconds`、`max_tokens`、`temperature`、`include_usage`、`image_prefix`（默认 `registry.dev.huawei.com/`）。始终通过 swe-bench-service 在每实例 K8s Pod 内执行 rollout 命令。质量评测默认 `evaluate=true`，可选 `dataset`/`dataset_revision`/`max_parallel`/`eval_timeout_seconds`/`poll_interval_seconds`/`eval_request_timeout_seconds`/`download_logs`；`evaluate=false` 只解题不评测。模型入口/模型名由 `AG_SERVED_URL`/`AG_SERVED_MODEL_NAME` 提供，`AG_MODEL_PATH` 为可用 tokenizer；service 地址与 token 由管理员统一维护（用户创建 Task 不感知/不填 env/secrets），模型鉴权可选 `ENDPOINT_API_KEY`，内嵌性能代理无需单独部署。
 
   产物：`result.json`（metrics 同时含 llm_ttft/llm_tpot/llm_e2e 等性能指标与 resolved_rate/completed_rate/infra_failure_rate/empty_patch_rate/instance_duration 等质量指标）、`result.html`（自包含报告：KPI、性能与评测指标、实例/逐请求明细、运行信息）、`predictions.jsonl`、`raw/agent/`、`raw/perf-proxy/`、`raw/llm-summary.json`、`raw/llm-requests.jsonl`、`raw/results.json`、`raw/instances.jsonl`、`raw/logs/`、`raw/logs-live/`、`logs/runner.log`。性能代理不可达时仍完成解题/评测，但 notes 标注无 llm_* 指标。
 
@@ -13,7 +13,7 @@ on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
 input_cardinality: single
-image: ghcr.io/ucm-system/argus-runner-swe-bench:0.5.3
+image: ghcr.io/ucm-system/argus-runner-swe-bench:0.5.4
 
 resources:
   cpu: "2"
@@ -109,7 +109,7 @@ parameters:
     type: integer
     required: false
     default: 4
-    description: "服务端同时运行的评测实例 Pod 数上限（1..128）。"
+    description: "服务端同时运行的评测实例 Pod 数上限（1..500；默认 4）。受 service SWEBENCH_MAX_PARALLEL_LIMIT（默认 500）与全局 SWEBENCH_MAX_CONCURRENT_PODS（Chart 默认 500）约束。"
     example: 4
   - name: eval_timeout_seconds
     type: integer

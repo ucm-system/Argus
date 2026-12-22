@@ -623,8 +623,12 @@ class SweBenchCore:
         previous_text = ""
         last_sent = time.monotonic()
         while True:
-            evaluation = self.store.get_evaluation(evaluation_id)
-            inst = self.store.get_instance(evaluation_id, instance_id)
+            if executor is not None:
+                evaluation, inst = await loop.run_in_executor(
+                    executor, self._stream_snapshot, evaluation_id, instance_id
+                )
+            else:
+                evaluation, inst = await asyncio.to_thread(self._stream_snapshot, evaluation_id, instance_id)
             if evaluation is None or inst is None:
                 yield {"type": "done", "evaluation_id": evaluation_id, "instance_id": instance_id, "reason": "not_found"}
                 return
@@ -652,13 +656,12 @@ class SweBenchCore:
                     "pod_name": inst.get("pod_name") or "",
                     "evaluation_phase": evaluation["phase"],
                 }
-            if inst["state"] == "running" and inst.get("job_name"):
-                if executor is not None:
-                    text = await loop.run_in_executor(executor, self._read_stream_log_text, inst)
-                else:
-                    text = await asyncio.to_thread(self._read_stream_log_text, inst)
+            # Even terminal/log_path reads touch SQLite/K8s/files; never run
+            # them on uvicorn's event loop (#419).
+            if executor is not None:
+                text = await loop.run_in_executor(executor, self._read_stream_log_text, inst)
             else:
-                text = self._read_stream_log_text(inst)
+                text = await asyncio.to_thread(self._read_stream_log_text, inst)
             if text != previous_text:
                 reset = not text.startswith(previous_text)
                 delta = text if reset else text[len(previous_text):]
@@ -707,6 +710,12 @@ class SweBenchCore:
                 }
                 last_sent = time.monotonic()
             await asyncio.sleep(poll_interval)
+
+    def _stream_snapshot(self, evaluation_id: str, instance_id: str) -> tuple[Any, Any]:
+        return (
+            self.store.get_evaluation(evaluation_id),
+            self.store.get_instance(evaluation_id, instance_id),
+        )
 
     # --------------------------------------------------------------- cancellation
     def cancel_evaluation(self, evaluation_id: str) -> dict[str, Any]:
