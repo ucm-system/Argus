@@ -1,4 +1,4 @@
 # Images to build from this repository and push to Harbor (not third-party pulls).
 # Replace harbor.internal/ucm-system with the actual Harbor host/project.
-harbor.internal/ucm-system/argus-swe-bench-service:0.19.5
-harbor.internal/ucm-system/argus-runner-swe-bench:0.5.5
+harbor.internal/ucm-system/argus-swe-bench-service:0.19.6
+harbor.internal/ucm-system/argus-runner-swe-bench:0.5.6

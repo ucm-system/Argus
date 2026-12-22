@@ -595,7 +595,7 @@ var (
 | 10 | `on_failure` 不得弱化 `runner.yaml.on_failure`；`pre_check` 与内置 deploy/clean 必须 `abort_task` | `VALIDATION_ERROR` |
 | 11 | `required` 的 env（Runner 声明）都有来源；`secrets` 引用存在 | `VALIDATION_ERROR` |
 | 12 | `precheck: auto` 时注册表恰好一个 `role=pre_check`（0 个或多个都拒绝） | `VALIDATION_ERROR` |
-| 13 | `runners[].timeout_seconds` ≤ 24h；`task.name` ≤ 200 字符（D-58）；attempt 上限为平台配置（默认 3，不进 Manifest） | `VALIDATION_ERROR` |
+| 13 | `runners[].timeout_seconds` ≤ 30d；`task.name` ≤ 200 字符（D-58）；attempt 上限为平台配置（默认 3，不进 Manifest） | `VALIDATION_ERROR` |
 
 > ~~`args` 词法切分~~ 与 ~~`cleanup.policy` 枚举~~ 两项随 v2 取消（D-66/D-70）：业务输入走输入文件、有部署必有 clean（finally）。
 
@@ -1027,8 +1027,8 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 | `AG_CONCURRENCY_MAX` | `20` | 全局并发 runner 数上限（§12.7） |
 | `AG_TASK_MAX_RUNNERS` | `200` | 单 Task runner 数上限 |
 | `AG_ATTEMPT_MAX` | `3` | 单 Task attempt 上限（重试拒绝超限，`ATTEMPT_EXHAUSTED`，§12.7） |
-| `AG_RUNNER_TIMEOUT` | `4h` | 默认 runner 超时（Manifest `runners[].timeout_seconds` 可覆盖） |
-| `AG_RUNNER_TIMEOUT_MAX` | `24h` | 覆盖上限 |
+| `AG_RUNNER_TIMEOUT` | `7d` | 默认 runner 超时（Manifest `runners[].timeout_seconds` 可覆盖） |
+| `AG_RUNNER_TIMEOUT_MAX` | `30d` | 覆盖上限 |
 | `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限；排队计入，K-6）。**argusd 侧按 duration 解析**；平台注入 deploy Job 的同名 env 是**整数秒**（runner 侧 `env_int` 读），Task env / runner.yaml 里给这个键时必须写整数秒 |
 | `AG_RESULT_MAX_BYTES` | `104857600`（100 MiB） | `result.json` 技术上限（仅防 OOM；K-10 不设业务限制；html/csv 不受此限）。接受纯数字或 `KiB/MiB/GiB/KB/MB/GB` 后缀（大小写不敏感）；chart 渲染期归一成纯数字，非法值直接 `helm template` 失败（#296） |
 | `AG_ARTIFACT_MAX_BYTES` | `10GiB` | 单 attempt 产物配额 |

@@ -35,7 +35,7 @@ import (
 //	10. required 的 env 都有来源；secrets 引用存在。Runner 声明的**必填 secret** 环境变量
 //	    Task 没给时按平台登记的同名凭据引用自动绑定（平台默认绑定，见 bindDefaultSecret）
 //	11. precheck: auto 时注册表恰好一个 role=pre_check
-//	12. timeout_seconds ≤ 24h；task.name ≤ 200（D-58，仅在用户给了名字时校验）
+//	12. timeout_seconds ≤ 30d；task.name ≤ 200（D-58，仅在用户给了名字时校验）
 //
 // 名称默认生成（D-78）：task.name 与 runners[].name 均为可选——task.name 缺省取 Task ID；
 // 未命名 runner 的执行行名按解析出的注册表 Runner 名派生（重名追加序号），并避开用户名与
@@ -143,7 +143,7 @@ type Assembler struct {
 	RunnerNamespace string
 	// DefaultTimeoutSeconds 是未显式给 timeout 时的平台默认（AG_RUNNER_TIMEOUT）。
 	DefaultTimeoutSeconds int
-	// MaxTimeoutSeconds 是覆盖上限（AG_RUNNER_TIMEOUT_MAX，默认 24h；
+	// MaxTimeoutSeconds 是覆盖上限（AG_RUNNER_TIMEOUT_MAX，默认 30d；
 	// 同时是 task_runners.timeout_seconds 的 CHECK 上限）。
 	MaxTimeoutSeconds int
 	// MaxRunners 是单 Task runner 数上限（AG_TASK_MAX_RUNNERS）。
@@ -152,10 +152,10 @@ type Assembler struct {
 
 func (a *Assembler) defaults() {
 	if a.DefaultTimeoutSeconds <= 0 {
-		a.DefaultTimeoutSeconds = 4 * 3600
+		a.DefaultTimeoutSeconds = 7 * 86400
 	}
 	if a.MaxTimeoutSeconds <= 0 {
-		a.MaxTimeoutSeconds = 24 * 3600
+		a.MaxTimeoutSeconds = 30 * 86400
 	}
 	if a.MaxRunners <= 0 {
 		a.MaxRunners = 200
@@ -430,7 +430,7 @@ func (a *Assembler) Assemble(ctx context.Context, m *Manifest, taskID, actor, ac
 					map[string]any{"path": fmt.Sprintf("runners[%d].execution.profile", i), "profile": in.Execution.Profile})
 			}
 		}
-		// 超时（C-5.1 第 12 条；CHECK 上限 86400）。
+		// 超时（C-5.1 第 12 条；0021 起 CHECK 上限 2592000）。
 		timeout := in.TimeoutSeconds
 		if timeout <= 0 {
 			timeout = a.DefaultTimeoutSeconds
@@ -950,7 +950,7 @@ func (a *Assembler) buildPipeline(ctx context.Context, m *Manifest, users []reso
 		}
 	}
 
-	// 注入行的执行时限：平台 CHECK 上限（86400）。**部署总窗口（AG_DEPLOY_TIMEOUT，默认 72h，
+	// 注入行的执行时限：平台 CHECK 上限（2592000，30 天）。**部署总窗口（AG_DEPLOY_TIMEOUT，默认 72h，
 	// K-6）不占本列**——role=deploy 的到期判定、Job activeDeadlineSeconds 与注入 runner 的
 	// AG_DEPLOY_TIMEOUT 都按窗口走（Config.DeployTimeout，见 job.go jobTimeoutSeconds /
 	// orchestrator.go deployWindowSeconds）。

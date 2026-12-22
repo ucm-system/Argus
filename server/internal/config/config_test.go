@@ -52,8 +52,8 @@ func TestLoad_Defaults(t *testing.T) {
 	if c.DeployTimeout != 259200*time.Second {
 		t.Errorf("DeployTimeout = %s, 期望 72h", c.DeployTimeout)
 	}
-	if c.RunnerTimeoutDefault != 4*time.Hour || c.RunnerTimeoutMax != 24*time.Hour {
-		t.Errorf("RunnerTimeout = %s / %s, 期望 4h / 24h", c.RunnerTimeoutDefault, c.RunnerTimeoutMax)
+	if c.RunnerTimeoutDefault != 7*24*time.Hour || c.RunnerTimeoutMax != 30*24*time.Hour {
+		t.Errorf("RunnerTimeout = %s / %s, 期望 7d / 30d", c.RunnerTimeoutDefault, c.RunnerTimeoutMax)
 	}
 	if c.RetentionDays != 30 {
 		t.Errorf("RetentionDays = %d, 期望 30（D-70：保留期只由配置决定）", c.RetentionDays)
@@ -137,7 +137,7 @@ func TestLoad_Invalid(t *testing.T) {
 		{"并发上限为 0", map[string]string{"AG_CONCURRENCY_MAX": "0"}},
 		{"部署窗口过小", map[string]string{"AG_DEPLOY_TIMEOUT": "60"}},
 		{"部署窗口过大", map[string]string{"AG_DEPLOY_TIMEOUT": "1000000"}},
-		{"runner 超时过大", map[string]string{"AG_RUNNER_TIMEOUT": "48h"}},
+		{"runner 超时过大", map[string]string{"AG_RUNNER_TIMEOUT": "800h"}},
 		{"attempt 上限为 0", map[string]string{"AG_ATTEMPT_MAX": "0"}},
 		{"鉴权模式非法", map[string]string{"AG_AUTH_MODE": "jwt"}},
 		{"整数非法", map[string]string{"AG_CONCURRENCY_MAX": "abc"}},

@@ -288,7 +288,7 @@ CREATE TABLE task_runners (
   profile            text NOT NULL,
   input_ref          text NOT NULL,                          -- input/<seq>/ 落档引用（每 runner 一个子目录，E-Q8）
   on_failure         text NOT NULL CHECK (on_failure IN ('continue','abort_task')),
-  timeout_seconds    int  NOT NULL CHECK (timeout_seconds > 0 AND timeout_seconds <= 86400),  -- 通用上限 24h；部署窗口（AG_DEPLOY_TIMEOUT，默认 72h）不占本列：role=deploy 的到期判定、Job activeDeadlineSeconds 与注入 runner 的 AG_DEPLOY_TIMEOUT 都按窗口走（§6.6、execution §5.1）
+  timeout_seconds    int  NOT NULL CHECK (timeout_seconds > 0 AND timeout_seconds <= 2592000),  -- 通用上限 30d（0021）；部署窗口（AG_DEPLOY_TIMEOUT，默认 72h）不占本列：role=deploy 的到期判定、Job activeDeadlineSeconds 与注入 runner 的 AG_DEPLOY_TIMEOUT 都按窗口走（§6.6、execution §5.1）
   status             text NOT NULL,
   status_reason      text,
   waiting_reason     text,

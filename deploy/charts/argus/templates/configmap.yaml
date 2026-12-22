@@ -23,8 +23,8 @@ data:
   AG_DB_MAX_OPEN_CONNS: {{ .Values.config.dbMaxOpenConns | quote }}
   AG_MAX_GLOBAL_CONCURRENCY: {{ .Values.config.maxGlobalConcurrency | quote }}
   AG_RUN_MAX_TASKS: {{ .Values.config.runMaxTasks | quote }}
-  AG_TASK_TIMEOUT: {{ .Values.config.taskTimeout | quote }}
-  AG_TASK_TIMEOUT_MAX: {{ .Values.config.taskTimeoutMax | quote }}
+  AG_RUNNER_TIMEOUT: {{ .Values.config.taskTimeout | quote }}
+  AG_RUNNER_TIMEOUT_MAX: {{ .Values.config.taskTimeoutMax | quote }}
   AG_DEPLOY_TIMEOUT: {{ .Values.config.deployTimeout | quote }}
   # #296：渲染期解析成纯字节数（默认 104857600 = 100 MiB）。带单位写法
   # （100MiB / 10GiB）也接受；非法值在 helm template 阶段直接报错，不留到容器 CrashLoop。

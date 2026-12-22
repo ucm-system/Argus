@@ -64,8 +64,8 @@ data:
   AG_RUN_MAX_TASKS: "200"
 
   # ---- 超时 ----
-  AG_TASK_TIMEOUT: "4h"
-  AG_TASK_TIMEOUT_MAX: "24h"
+  AG_RUNNER_TIMEOUT: "168h"
+  AG_RUNNER_TIMEOUT_MAX: "720h"
   AG_DEPLOY_TIMEOUT: "72h"
   # 纯字节数（100 MiB）；带单位写法也接受，但默认值保持无歧义（#296）。
   AG_RESULT_MAX_BYTES: "104857600"
@@ -115,6 +115,5 @@ data:
   # 行为表（观测 → Deploy 子状态）见 design/impl/execution.md §9.3；
   # 注意：Genet 的 endpoint.ready 只代表"地址解析完成"，可用性仍由 Pre-Check 判定。
   # ------------------------------------------------------------------------
-
 
 
