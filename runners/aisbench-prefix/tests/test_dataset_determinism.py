@@ -101,6 +101,41 @@ class DatasetTests(unittest.TestCase):
         self.assertNotEqual(self.digest(data_a), self.digest(data_b),
                             "换 seed 数据集没变 —— 挑题与随机 token 都没吃到 seed")
 
+    def test_seed_salt_prevents_cross_seed_hits(self):
+        """不同 seed 的前缀从第一个字符就不同（随机盐在最前面）。"""
+        a = os.path.join(self.tmp, "salt-a")
+        b = os.path.join(self.tmp, "salt-b")
+        prefix_a, _data_a = self.generate(a, seed=9527)
+        prefix_b, _data_b = self.generate(b, seed=9528)
+        text_a = json.loads(open(prefix_a, encoding="utf-8").readline())["question"]
+        text_b = json.loads(open(prefix_b, encoding="utf-8").readline())["question"]
+        self.assertNotEqual(text_a[0], text_b[0],
+                            "不同 seed 的前缀首字符相同 —— 随机盐没放在最前面")
+
+    def test_same_seed_warmup_prefix_is_literal_start_of_hit_rows(self):
+        """同 seed 的预热前缀就是完整数据集每一行的字面开头；行间 marker 唯一。"""
+        out = os.path.join(self.tmp, "prefix-start")
+        prefix_path, data_path = self.generate(out, seed=9527, number=8, prefix_num=1)
+        prefix = json.loads(open(prefix_path, encoding="utf-8").readline())["question"]
+        rows = [json.loads(line)["question"]
+                for line in open(data_path, encoding="utf-8") if line.strip()]
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(row.startswith(prefix) for row in rows),
+                        "预热前缀不是完整请求的字面前缀 —— 第二阶段无法命中")
+        markers = [row[len(prefix):len(prefix) + 3] for row in rows]
+        self.assertEqual(len(set(markers)), len(markers),
+                         "同 seed 内两行共享同一 marker —— 会命中其他请求的非前缀部分")
+
+    def test_prefix_salt_differs_between_prefix_indices(self):
+        """同 seed 下 prefix_num>1 的各前缀也从第一个字符就不同。"""
+        out = os.path.join(self.tmp, "prefix-index")
+        prefix_path, _data_path = self.generate(out, seed=7, prefix_num=2)
+        prefixes = [json.loads(line)["question"]
+                    for line in open(prefix_path, encoding="utf-8") if line.strip()]
+        self.assertEqual(len(prefixes), 2)
+        self.assertNotEqual(prefixes[0][0], prefixes[1][0],
+                            "同 seed 的不同 prefix 序号没有不同随机盐")
+
     def test_variable_length_also_reproducible(self):
         a = os.path.join(self.tmp, "va")
         b = os.path.join(self.tmp, "vb")

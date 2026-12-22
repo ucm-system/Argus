@@ -558,6 +558,28 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(workload["seed"], 1)
         self.assertNotIn("dataset", workload)      # "none" 不进 workload
 
+    def test_warmup_only_mode_reports_prefix_phase(self):
+        """prefix_cache_warmup 只跑预热阶段：指标 phase=prefix，无 hit_rate，报告退回展示 prefix 行。"""
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT, dataset_type="prefix_cache_warmup"),
+            {"kind": "metrics", "phase": "prefix", "concurrency": "1",
+             "values": dict(FULL_METRICS, max_cc=1, cc=1.0)},
+            {"kind": "hit", "phase": "prefix", "concurrency": "1",
+             "external_available": False,
+             "rows": [{"scope": "ALL_PODS", "hbm_hits": 0, "hbm_queries": 100,
+                       "external_hits": 0, "external_queries": 0,
+                       "external_available": False}],
+             "skipped_pods": [], "reason": ""},
+        ])
+        data = run_summarize(self.root)
+        self.assertEqual(data["status"], "succeeded")
+        self.assertTrue(self.metrics_by(data, "ttft", phase="prefix"))
+        self.assertEqual(self.metrics_by(data, "hit_rate"), [])
+        self.assertIn("prefix_cache_warmup", data["notes"])
+        doc = open(os.path.join(self.root, "result.html"), encoding="utf-8").read()
+        self.assertIn("各实验组阶梯（prefix 阶段）", doc)
+        self.assertIn("本次只运行了 prefix 预热阶段", doc)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -244,10 +244,15 @@ def build_metrics(events):
                 # 也不把哨兵当测量值写进 metrics。
                 missing.append("g%dc%d/%s 未解析到：%s" % (group, conc, phase, ", ".join(absent)))
     # 命中率：**每个并发点都要有自己的命中率**（只取最后一点会把阶梯里其余点的证据丢掉）
-    picks = {key: ev for key, ev in hit_events(events).items() if key[2] == "full"}
+    all_hits = hit_events(events)
+    picks = {key: ev for key, ev in all_hits.items() if key[2] == "full"}
     if not picks:
-        missing.append("hit_rate（工具没算出命中率快照：--prefix_test 关闭，"
-                       "或目标服务 /metrics 没有 vllm:prefix_cache_* 计数器）")
+        if any(key[2] == "prefix" for key in all_hits):
+            missing.append("hit_rate（本次只运行了 prefix 预热阶段（dataset_type=prefix_cache_warmup），"
+                           "没有 full 阶段命中率；命中率请看配对的 prefix_cache_hit 运行结果）")
+        else:
+            missing.append("hit_rate（工具没算出命中率快照：--prefix_test 关闭，"
+                           "或目标服务 /metrics 没有 vllm:prefix_cache_* 计数器）")
     endpoints_missing_external = []
     for (group, conc, _phase), event in sorted(picks.items()):
         plabel = point_label(group, conc)

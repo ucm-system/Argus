@@ -386,6 +386,97 @@ else
 fi
 
 echo
+echo "== A2.5 分离式运行（prefix_cache_warmup 只预热 / prefix_cache_hit 只全量）=="
+run_prefix "split-warmup" "$(base_params 9527 '"dataset_type":"prefix_cache_warmup"')"
+if [ "${CASE_RC}" -eq 0 ]; then ok "warmup 模式 exit 0"; else bad "warmup exit ${CASE_RC}"; tail -25 "${CASE_OUT}/stdout.log"; fi
+RESULT="${CASE_OUT}/result.json"
+if [ -f "${RESULT}" ]; then
+    has_metric "${RESULT}" ttft phase=prefix && ok "warmup 模式产出 prefix 阶段指标" || bad "warmup 缺 prefix 指标"
+    has_metric "${RESULT}" ttft phase=full && bad "warmup 模式不应有 full 阶段指标" || ok "warmup 模式没有 full 阶段指标"
+    grep -q '\[开始\] 全量数据集测试' "${CASE_OUT}/stdout.log" \
+        && bad "warmup 模式仍然跑了全量阶段" || ok "warmup 模式没有触发全量阶段"
+else
+    bad "split-warmup 没有 result.json"
+fi
+
+run_prefix "split-hit" "$(base_params 9527 '"dataset_type":"prefix_cache_hit"')"
+if [ "${CASE_RC}" -eq 0 ]; then ok "hit 模式 exit 0"; else bad "hit exit ${CASE_RC}"; tail -25 "${CASE_OUT}/stdout.log"; fi
+RESULT="${CASE_OUT}/result.json"
+if [ -f "${RESULT}" ]; then
+    has_metric "${RESULT}" ttft phase=full && ok "hit 模式产出 full 阶段指标" || bad "hit 缺 full 指标"
+    has_metric "${RESULT}" ttft phase=prefix && bad "hit 模式不应有 prefix 阶段指标" || ok "hit 模式没有 prefix 阶段指标"
+    has_metric "${RESULT}" hit_rate scope=hbm phase=full && ok "hit 模式产出 full 命中率" || bad "hit 模式缺命中率"
+    grep -q '\[开始\] 前缀数据集测试' "${CASE_OUT}/stdout.log" \
+        && bad "hit 模式仍然跑了预热阶段" || ok "hit 模式没有触发预热阶段"
+else
+    bad "split-hit 没有 result.json"
+fi
+
+warm_prefix_hash=$(find "${WORK}/split-warmup/prefix_out/datasets/g1/c2" -name 'prefix-GSM8K-*' -exec sha256sum {} \; 2>/dev/null | awk '{print $1}' | sort -u)
+hit_prefix_hash=$(find "${WORK}/split-hit/prefix_out/datasets/g1/c2" -name 'prefix-GSM8K-*' -exec sha256sum {} \; 2>/dev/null | awk '{print $1}' | sort -u)
+if [ -n "${warm_prefix_hash}" ] && [ "${warm_prefix_hash}" = "${hit_prefix_hash}" ]; then
+    ok "同 seed 的 warmup / hit 生成同一前缀文件（可命中）"
+else
+    bad "同 seed 的 warmup / hit 前缀文件不同：${warm_prefix_hash:0:12}… vs ${hit_prefix_hash:0:12}…"
+fi
+
+split_seeds=$("${PYTHON}" - "${WORK}/split-warmup" "${WORK}/split-hit" <<'PYSPLITSEED'
+import json, os, sys
+
+def seeds(root):
+    out = []
+    for conc in (2, 4):
+        path = os.path.join(root, "prefix_out", "points", "g1-c%d" % conc, "events.jsonl")
+        found = ""
+        for line in open(path, encoding="utf-8"):
+            event = json.loads(line)
+            if event.get("kind") == "config":
+                found = str(event.get("seed"))
+        out.append(found)
+    return ",".join(out)
+
+print("%s|%s" % (seeds(sys.argv[1]), seeds(sys.argv[2])))
+PYSPLITSEED
+)
+[ "${split_seeds}" = "9527,9528|9527,9528" ] \
+    && ok "分离式两次运行各并发点 seed 对齐（${split_seeds}）" \
+    || bad "分离式 seed 没对齐：${split_seeds}（期望 9527,9528|9527,9528）"
+
+run_prefix "split-hit-other" "$(base_params 9528 '"dataset_type":"prefix_cache_hit"')"
+other_prefix_hash=$(find "${WORK}/split-hit-other/prefix_out/datasets/g1/c2" -name 'prefix-GSM8K-*' -exec sha256sum {} \; 2>/dev/null | awk '{print $1}' | sort -u)
+if [ -n "${other_prefix_hash}" ] && [ "${other_prefix_hash}" != "${warm_prefix_hash}" ]; then
+    ok "不同 seed 的前缀文件不同（不会跨 seed 命中）"
+else
+    bad "不同 seed 仍生成相同前缀文件"
+fi
+
+PAIR_PARAMS="$(base_params 9527 '"dataset_type":"prefix_cache_warmup"')
+$(base_params 9527 '"dataset_type":"prefix_cache_hit"')"
+run_prefix_multi "split-pair" "${PAIR_PARAMS}"
+if [ "${CASE_RC}" -eq 0 ]; then ok "同一 JSONL 里 warmup 组 + hit 组 → exit 0"; else bad "split-pair exit ${CASE_RC}"; tail -25 "${CASE_OUT}/stdout.log"; fi
+pair_seeds=$("${PYTHON}" - "${WORK}/split-pair" <<'PYPAIRSEED'
+import json, os, sys
+root = sys.argv[1]
+out = []
+for group in (1, 2):
+    seeds = []
+    for conc in (2, 4):
+        path = os.path.join(root, "prefix_out", "points", "g%d-c%d" % (group, conc), "events.jsonl")
+        found = ""
+        for line in open(path, encoding="utf-8"):
+            event = json.loads(line)
+            if event.get("kind") == "config":
+                found = str(event.get("seed"))
+        seeds.append(found)
+    out.append(",".join(seeds))
+print("|".join(out))
+PYPAIRSEED
+)
+[ "${pair_seeds}" = "9527,9528|9527,9528" ] \
+    && ok "同一 runner 的 warmup/hit 两组按组内点序号对齐 seed（${pair_seeds}）" \
+    || bad "split-pair seed 没对齐：${pair_seeds}（期望 9527,9528|9527,9528）"
+
+echo
 echo "== B 可复现（同参数同 seed 两次 → 数据集逐字节相同）=="
 run_prefix "repro-a" "$(base_params 5)"
 run_prefix "repro-b" "$(base_params 5)"

@@ -2,6 +2,15 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.3.3（2026-12-22）
+
+- 新增分离式运行：`dataset_type: "prefix_cache_warmup"` 只跑预热阶段（发送前缀数据集），`dataset_type: "prefix_cache_hit"` 只跑第二阶段（发送完整数据集）。两次运行使用相同 `seed` / `seed_per_point` / 负载口径与 `concurrency` 顺序时，对应并发点的数据集逐字节相同，第二阶段可命中第一阶段的预热前缀。
+- 分离式模式按**组内并发点序号**派生点 seed（`seed + 点序号`），因此两个独立 runner 条目、或同一 JSONL 的 warmup/hit 两行都能配对；原有 `prefix_cache` / `normal` 仍按全局点序号，保持多组之间不重号。
+- 数据集强化 seed 隔离：每个公共前缀最前面插入由 `(seed, prefix 序号)` 决定的随机盐。同 seed 前缀一致（可命中），不同 seed 从首字符起就不同（不会跨 seed 命中）；同 seed 下不同 prefix 序号也不会互相命中。
+- 每个请求前缀后的 3-token 标记现在保证行间唯一（跳过解码为空/纯空白的 token，并校验编码后不重复），避免同 seed 内命中其他请求的非前缀部分。
+- `summarize.py` / `report.py`：只有 `prefix_cache_warmup` 阶段的任务会正确展示 `prefix` 阶段指标与说明，不再误报「没有 full 阶段数据」。
+- README 重写为面向使用者的结构（分离式运行、seed 命中原理、参数、产物与排障）；`runner.yaml` 的 placeholder 改为分离式 warmup + hit 示例，版本与镜像 tag 升到 0.3.3。
+
 ## 0.3.2（2026-12-17）
 
 - `run_aisbench()` 统一走共享进度适配器 `argus_progress.py`：AISBench 的 tqdm 当前行写 `$AG_OUTPUT_DIR/.argus-progress.json`，stdout 不再被每个 `\r` revision 刷屏；`aisbench.log` / `aisbench_all.log` 仍由内层 `tee` 保留原始输出。

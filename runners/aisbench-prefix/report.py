@@ -224,6 +224,11 @@ def collect_groups(events, hits):
     return groups, configs
 
 
+def _main_rows(item):
+    """主表展示的行：有 full 阶段就用 full；只有预热阶段（prefix_cache_warmup）时退回 prefix。"""
+    return item["rows"].get("full") or item["rows"].get("prefix") or []
+
+
 def _rate(value):
     """预埋率（repeat_rate）的展示值：工具里可能是 0.9 也可能是 "90%"，统一成百分数。"""
     if value is None:
@@ -282,11 +287,13 @@ def collect_endpoints(events, hits):
     labels = []
     has_ext = False
     for group, conc, ev_rows in events:
-        # 端点表只认 **full 阶段**：每个点目录里 hit 事件有 prefix（预热）与 full 两条，
-        # 取第一条会把预热命中率当成 full 展示（同一份报告里两处命中率对不上）。
-        event = next((r for r in ev_rows
-                      if r.get("kind") == "hit"
-                      and (r.get("phase") or "full") == "full"), None)
+        # 端点表优先取 **full 阶段**：每个点目录里 hit 事件有 prefix（预热）与 full 两条，
+        # 取第一条会把预热命中率当成 full 展示；只有分离式预热运行（无 full）才退回 prefix。
+        hit_rows = [r for r in ev_rows if r.get("kind") == "hit"]
+        event = next((r for r in hit_rows if (r.get("phase") or "full") == "full"), None)
+        if event is None:
+            # 分离式预热运行只有 prefix 阶段快照
+            event = next((r for r in hit_rows if r.get("phase") == "prefix"), None)
         if event is None:
             continue
         rows = endpoint_rows(event)
@@ -325,7 +332,7 @@ def _endpoint_table(groups, data, labels, scope, title):
     body = []
     for item in groups:
         group = item["index"]
-        rows = [row for row in item["rows"].get("full", []) if group in data and row["conc"] in data[group]]
+        rows = [row for row in _main_rows(item) if group in data and row["conc"] in data[group]]
         if not rows:
             continue
         body.append(f'<tr class="band"><th colspan="{len(labels) + 2}">'
@@ -360,7 +367,7 @@ def _main_table(groups, peak_throughput):
         for c in MAIN_COLUMNS)
     body = []
     for item in groups:
-        rows = item["rows"].get("full", [])
+        rows = _main_rows(item)
         if not rows:
             continue
         params = _group_params(item)
@@ -401,7 +408,7 @@ def _full_table(rows):
 
 def _kpis(groups):
     """结论速览：组/点数、峰值吞吐、最低 TTFT、命中率区间——先给结论再给明细。"""
-    rows = [(item, row) for item in groups for row in item["rows"].get("full", [])]
+    rows = [(item, row) for item in groups for row in _main_rows(item)]
     peak = best_ttft = None
     for item, row in rows:
         value = _num(row.get("output_throughput"))
@@ -510,8 +517,10 @@ def write_result_html(out, events, hits, config, meta):
     groups, configs = collect_groups(events, hits)
     endpoint_data, endpoint_labels, endpoint_ext = collect_endpoints(events, hits)
     full_rows = [row for item in groups for row in item["rows"].get("full", [])]
-    peak_throughput = max((_num(r.get("output_throughput")) or 0.0) for r in full_rows) \
-        if full_rows else None
+    main_rows = [row for item in groups for row in _main_rows(item)]
+    main_phase = "full" if full_rows else "prefix"
+    peak_throughput = max((_num(r.get("output_throughput")) or 0.0) for r in main_rows) \
+        if main_rows else None
     peak_throughput = peak_throughput or None
 
     status = html.escape(str(meta.get("status") or "unknown"))
@@ -547,7 +556,7 @@ def write_result_html(out, events, hits, config, meta):
                  f'tool {html.escape(str(meta.get("tool_version") or "?"))} · '
                  f'ais_bench {html.escape(str(meta.get("aisbench_version") or "?"))} · '
                  f'耗时 {html.escape(_duration(meta.get("duration_ms")))} · '
-                 f'{len(groups)} 组实验 / {len(full_rows)} 个 full 数据点'
+                 f'{len(groups)} 组实验 / {len(main_rows)} 个 {html.escape(main_phase)} 数据点'
                  + (f' · {len(endpoint_labels)} 个 metrics 端点'
                     if len(endpoint_labels) > 1 else '') + '</span></p>')
 
@@ -561,11 +570,16 @@ def write_result_html(out, events, hits, config, meta):
                 _dim_value(key, cfg.get(key)) for _g, cfg in sorted(configs.items()))
             for key, label in dims) + "。每组完整口径见下方「负载口径」。</p>")
 
-    parts.append("<h2>各实验组阶梯（full 阶段）</h2>")
-    if full_rows:
-        parts.append('<p class="table-note">一行 = 一个并发点的全量数据集测量；组行带上写的是'
+    parts.append(f"<h2>各实验组阶梯（{html.escape(main_phase)} 阶段）</h2>")
+    if main_rows:
+        if main_phase == "full":
+            intro = ('一行 = 一个并发点的全量数据集测量；组行带上写的是'
                      '<b>该组的参数口径</b>（输入/输出长度、预埋率等）——各组阶梯可以不同，'
-                     '所以只在本组内比较、不做跨组同并发对齐。'
+                     '所以只在本组内比较、不做跨组同并发对齐。')
+        else:
+            intro = ('本次只运行了 prefix 预热阶段（<code>dataset_type=prefix_cache_warmup</code>），'
+                     '没有 full 阶段测量；以下为预热阶段自己的指标。')
+        parts.append('<p class="table-note">' + intro +
                      '预埋率 = 参数 <code>repeat_rate</code>（前缀重复率），<b>不是</b>实测命中率：'
                      '实测命中率见 HBM / Ext 两列（External 没采集到就是 —）。'
                      '吞吐单元格的背景深浅 = 该点相对全局峰值的比例；— = 工具没解析到（哨兵值），'
