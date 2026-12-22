@@ -71,7 +71,9 @@ def create_gsm8k_dataset(dataset_type, input_len, data_num, model_path, dataset_
         logging.info(f"dataset work path {dataset_path} created.")
 
     base_name = os.path.basename(os.path.normpath(model_path))
-    if dataset_type == "prefix_cache":
+    # prefix_cache_* 三种形态共用同一套「公共前缀 + 每请求唯一 marker + 后缀」数据集；
+    # 区别只在 aisbench_test.py 主流程里跑哪个阶段（预热 / 全量 / 两者）。
+    if dataset_type in ("prefix_cache", "prefix_cache_warmup", "prefix_cache_hit"):
         prefix_jsonl_path, dataset_jsonl_path = create_multi_prefix_dataset(model_path,input_len,data_num,dataset_path,1,dp,repeat_rate,seed,prefix_num,
                                                                              length_mean, length_std, length_min, length_max)
         logging.info("[完成] 数据集已生成：")
@@ -546,6 +548,11 @@ if __name__ == '__main__':
             raise ValueError("prefix_num 必须 >= 1（0 会在数据集生成时除零）")
         if dp < 1:
             raise ValueError("dp 必须 >= 1")
+        if dataset_type not in ("normal", "prefix_cache",
+                                "prefix_cache_warmup", "prefix_cache_hit"):
+            raise ValueError(
+                "dataset_type 只能是 normal / prefix_cache / "
+                "prefix_cache_warmup / prefix_cache_hit")
     except ValueError as exc:
         logging.error("参数错误：%s", exc)
         sys.exit(prefix_env.EXIT_USAGE)
@@ -662,45 +669,47 @@ if __name__ == '__main__':
                             hit_tokens_new, hit_tokens_external_new,
                             phase=phase, labels=labels)
 
-    # 执行命令
-    if dataset_type == "prefix_cache":
-        # 前缀数据集测试
-        if prefix_test:
-            logging.info(f"[开始] 前缀数据集测试")
-            # 前缀测试: request rate 固定为 0
-            warmup_concurrency = prefix_num if dp == 1 else dp
-            modify_aisbench_api(str(warmup_concurrency), "1", request_rate_param="0")
-            dst_file = generate_test_dataset(src_file_prefix, dst_dir)
-
-            # 命中率计算
-            before = take_metrics_snapshot()
-
-            run_aisbench(ais_bench_cmd)
-            logging.info(f"[完成] 前缀数据集测试完成，结果保存在aisbench_result.csv")
-
+    def run_prefix_phase(measure_hit):
+        """只跑预热阶段：发前缀数据集，request_rate 固定 0，output_len=1。"""
+        logging.info(f"[开始] 前缀数据集测试")
+        # 前缀测试: request rate 固定为 0
+        warmup_concurrency = prefix_num if dp == 1 else dp
+        modify_aisbench_api(str(warmup_concurrency), "1", request_rate_param="0")
+        generate_test_dataset(src_file_prefix, dst_dir)
+        before = take_metrics_snapshot() if measure_hit else None
+        run_aisbench(ais_bench_cmd)
+        logging.info(f"[完成] 前缀数据集测试完成，结果保存在aisbench_result.csv")
+        if measure_hit:
             emit_hit(before, take_metrics_snapshot(), "prefix")
+        save_result(0, npu_num, repeat_rate, phase="prefix")
 
-            # 保存前缀测试结果
-            save_result(0, npu_num, repeat_rate, phase="prefix")
-            logging.info(f"[开始] 全量数据集测试")
-            # 命中率计算
-            before = take_metrics_snapshot()
-
-            modify_aisbench_api(concurrency,str(output_len))
-            dst_file = generate_test_dataset(src_file_data, dst_dir)
-            # 执行测试命令
-            run_aisbench(ais_bench_cmd)
-            logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
-
+    def run_full_phase(measure_hit):
+        """只跑第二阶段：发完整数据集，按 concurrency/output_len/request_rate 压测。"""
+        logging.info(f"[开始] 全量数据集测试")
+        before = take_metrics_snapshot() if measure_hit else None
+        modify_aisbench_api(concurrency, str(output_len))
+        generate_test_dataset(src_file_data, dst_dir)
+        run_aisbench(ais_bench_cmd)
+        logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
+        if measure_hit:
             emit_hit(before, take_metrics_snapshot(), "full")
+        save_result(request_rate, npu_num, repeat_rate, phase="full")
 
+    # 执行命令
+    #   prefix_cache         原有形态：prefix_test=true 时预热 + 全量，false 时只跑全量
+    #   prefix_cache_warmup  分离式第一阶段：只发预热（prefix 数据集）
+    #   prefix_cache_hit     分离式第二阶段：只发全量（完整数据集，期望命中预热的前缀）
+    #   normal               无公共前缀的普通数据集
+    if dataset_type == "prefix_cache":
+        if prefix_test:
+            run_prefix_phase(True)
+            run_full_phase(True)
         else:
-            logging.info(f"[开始] 全量数据集测试")
-            modify_aisbench_api(concurrency,str(output_len))
-            dst_file = generate_test_dataset(src_file_data, dst_dir)
-            run_aisbench(ais_bench_cmd)
-            logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
-
+            run_full_phase(False)
+    elif dataset_type == "prefix_cache_warmup":
+        run_prefix_phase(prefix_test)
+    elif dataset_type == "prefix_cache_hit":
+        run_full_phase(prefix_test)
     else:
         logging.info(f"[开始] 全量数据集测试")
         modify_aisbench_api(concurrency,str(output_len))
@@ -712,7 +721,5 @@ if __name__ == '__main__':
         else:
             run_aisbench(ais_bench_cmd)
         logging.info(f"[完成] 全量数据集测试完成，结果保存在aisbench_result.csv")
-
-
-    # 保存结果
-    save_result(request_rate, npu_num, repeat_rate, phase="full")
+        # 保存结果
+        save_result(request_rate, npu_num, repeat_rate, phase="full")

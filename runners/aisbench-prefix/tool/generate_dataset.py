@@ -2,6 +2,7 @@ import logging
 from data_picker import *
 import os
 import random
+import hashlib
 
 import prefix_env
 
@@ -118,9 +119,6 @@ def generate_unique_tokens(tokenizer_path, seed, n, number):
     Returns:
         list: 包含 number 行数据的列表
     """
-    # 设置随机种子
-    random.seed(seed)
-
     # 加载 tokenizer
     tokenizer = _load_tokenizer(tokenizer_path)
 
@@ -131,50 +129,113 @@ def generate_unique_tokens(tokenizer_path, seed, n, number):
         raise ValueError(f"每行请求的 token 数量 {n} 超过词表大小 {vocab_size}")
 
     all_lines = []
+    used = set()
     pbar = tqdm(total=number, desc="Generating unique tokens", unit="row") if tqdm else None
 
     for line_idx in range(number):
         if pbar:
             pbar.update(1)
-        # 为每一行使用不同的种子，确保行间数据不重复
+        # 【本地改动】每行用独立的 RNG（不污染全局 random 状态，suffix 生成因此
+        # 不再依赖本函数内部的 random.seed 顺序）；同时保证行间 marker 的唯一性。
+        # 原来的实现只保证「行内 n 个 token 不重复」，不同行的 marker 仍可能撞车；
+        # 撞车时两行会在 prefix 之后继续共享同样的 token，造成同 seed 内额外命中。
         line_seed = seed + line_idx
-        random.seed(line_seed)
-
-        unique_tokens = []
-        seen_tokens = set()
-        max_attempts = n * 10  # 防止无限循环
-        attempts = 0
-
-        while len(unique_tokens) < n and attempts < max_attempts:
-            # 随机生成 token ID
-            token_id = random.randint(0, vocab_size - 1)
-
-            # 检查是否重复
-            if token_id in seen_tokens:
-                attempts += 1
-                continue
-
-            # 转换为文本
-            try:
-                token_text = tokenizer.decode([token_id])
-
-                # 可选：跳过特殊 token 或空 token
-                # if token_text.strip() or token_text:  # 保留非空 token
-                unique_tokens.append(token_text)
+        marker = None
+        marker_key = None
+        for attempt in range(1000):
+            rng = random.Random(line_seed + attempt * 1_000_003)
+            texts = []
+            seen_tokens = set()
+            max_attempts = vocab_size * 10 + n * 100
+            tries = 0
+            while len(texts) < n and tries < max_attempts:
+                tries += 1
+                token_id = rng.randrange(vocab_size)
+                if token_id in seen_tokens:
+                    continue
+                try:
+                    token_text = tokenizer.decode([token_id])
+                except Exception:
+                    continue
+                # 空 token / 纯空白 token 解码后不可见：多个这样的 token 拼起来
+                # 与别的行看起来一模一样（假 tokenizer 的低 id 就是这种）。
+                if not token_text or not token_text.strip():
+                    continue
                 seen_tokens.add(token_id)
-            except:
-                pass
-
-            attempts += 1
-
-        if len(unique_tokens) < n:
-            print(f"警告：第 {line_idx + 1} 行只生成了 {len(unique_tokens)} 个唯一 token")
-        # combined_text = ''.join(unique_tokens)
-        all_lines.append(''.join(unique_tokens))
+                texts.append(token_text)
+            if len(texts) < n:
+                continue
+            candidate = ''.join(texts)
+            try:
+                candidate_key = tuple(tokenizer.encode(candidate, add_special_tokens=False))
+            except Exception:
+                candidate_key = (candidate,)
+            if candidate_key and candidate_key not in used:
+                marker = candidate
+                marker_key = candidate_key
+                break
+        if marker is None:
+            # 极端兜底：题库/词表太小，随机重试仍撞车。用行号区分，保证唯一性。
+            marker = f"{line_idx:0{n}d}"
+            marker_key = tuple(tokenizer.encode(marker, add_special_tokens=False)) or (marker,)
+            if marker_key in used:
+                marker = f"{line_idx}-{seed}"
+                marker_key = tuple(tokenizer.encode(marker, add_special_tokens=False)) or (marker,)
+        used.add(marker_key)
+        all_lines.append(marker)
 
     if pbar:
         pbar.close()
     return all_lines
+
+
+_SALT_CHARS = 8
+_SALT_ALPHABET = "0123456789abcdef"
+
+
+def seed_salt(seed, prefix_index=0):
+    """为 (seed, prefix_index) 生成确定性「随机」盐。
+
+    【本地改动】把随机盐放在每条请求/每个公共前缀的最前面：
+    * 同 seed + 同 prefix 序号 ⇒ 盐相同（预热文件与命中数据集共用同一份前缀）；
+    * 不同 seed（或同 seed 下不同 prefix 序号）⇒ 从第一个字符就不同，
+      即使挑到同一条 GSM8K 题库行，也不会跨 seed / 跨 prefix 命中缓存；
+    * seed=0 是「不固定」语义，用系统随机源，每次运行不同。
+    """
+    try:
+        seed_int = int(seed)
+        prefix_int = int(prefix_index)
+    except (TypeError, ValueError):
+        seed_int, prefix_int = 0, 0
+    if seed_int == 0:
+        return "".join(random.SystemRandom().choice(_SALT_ALPHABET)
+                       for _ in range(_SALT_CHARS))
+    digest = hashlib.sha256(
+        f"argus-prefix-salt:{seed_int}:{prefix_int}".encode("utf-8")
+    ).hexdigest()
+    return digest[:_SALT_CHARS]
+
+
+def _prefix_with_salt(tokenizer, prefix_text, target_len, seed, prefix_index):
+    """把 seed 盐拼到前缀最前面，并保持目标 token 长度不变。
+
+    盐占用的 token 从前缀正文尾部等量扣掉，因此 repeat_rate 的「前缀占比」
+    口径不变；target_len <= 0（repeat_rate=0）时不加盐，保持「没有公共前缀」。
+    """
+    if target_len <= 0:
+        return ""
+    salt_tokens = tokenizer.encode(seed_salt(seed, prefix_index), add_special_tokens=False)
+    if not salt_tokens:
+        salt_tokens = tokenizer.encode(str(seed), add_special_tokens=False)
+    if len(salt_tokens) >= target_len:
+        return tokenizer.decode(salt_tokens[:target_len], skip_special_tokens=True)
+    body_tokens = tokenizer.encode(prefix_text, add_special_tokens=False) if prefix_text else []
+    if not body_tokens:
+        body_tokens = list(salt_tokens)
+    need = target_len - len(salt_tokens)
+    while len(body_tokens) < need:
+        body_tokens = body_tokens * 2
+    return tokenizer.decode(salt_tokens + body_tokens[:need], skip_special_tokens=True)
 
 def write_data(path, dataset, num):
     if num is not None:
@@ -306,6 +367,15 @@ def create_multi_prefix_dataset(tokenizer_path: str, input_len: int, number: int
     if prefix_data is None:
         _dataset_failed(f"前缀池挑不出 {prefix_num} 条不重复的 GSM8K 行")
 
+    # 【本地改动】每个公共前缀最前面插入 (seed, prefix 序号) 决定的随机盐。
+    # 预热文件与完整数据集都从这里取 prefix_data，所以同 seed 的两次生成
+    # （分离式 warmup / hit）逐字节相同，且预热的前缀就是命中请求的前缀部分。
+    tokenizer = _load_tokenizer(tokenizer_path)
+    prefix_data = [
+        _prefix_with_salt(tokenizer, prefix_data[i], prefix_len, seed, i)
+        for i in range(prefix_num)
+    ]
+
     prefix_dataset = []
     for i in range(prefix_num):
         for j in range(dp):
@@ -365,6 +435,14 @@ def _create_prefix_dataset_variable(tokenizer_path, input_len, number, save_path
     else:
         prefix_data = [""] * prefix_num
 
+    # 【本地改动】变长前缀同样在最前面插入 seed 盐（按 prefix 序号区分），
+    # 后续逐条截断到 cl 时盐在最前面会被保留。
+    tokenizer = _load_tokenizer(tokenizer_path)
+    prefix_data = [
+        _prefix_with_salt(tokenizer, prefix_data[i], max_common_len, seed, i)
+        for i in range(prefix_num)
+    ]
+
     # 写前缀文件
     prefix_dataset = []
     for i in range(prefix_num):
@@ -387,8 +465,6 @@ def _create_prefix_dataset_variable(tokenizer_path, input_len, number, save_path
     suffix_pool = create_dataset(tokenizer_path, max_suffix_len, number, 0)
     if suffix_pool is None:
         _dataset_failed(f"变长后缀池挑不出 {number} 条长度 {max_suffix_len} 的行")
-
-    tokenizer = _load_tokenizer(tokenizer_path)
 
     # 逐条拼接
     dataset = []

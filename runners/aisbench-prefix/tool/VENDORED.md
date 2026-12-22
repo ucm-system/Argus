@@ -81,8 +81,10 @@ diff -u /tmp/up_aisbench_test.py runners/aisbench-prefix/tool/aisbench_test.py
 | 12 | `aisbench_test.py` | 日志与配置快照事件（`kind=config`）写出**归一化后**的口径 | 排查时要看「实际跑了什么」，不是原始输入 |
 | 13 | `cal_prefix_hit_rate.py` / `aisbench_test.py` / `config.py` | **metrics_info（2026-12）**：端点支持完整 URL；`AGP_METRICS_INFO`（JSON 数组，优先）与旧的 `AGP_POD_INFO`（host:port）都走 `normalize_metrics_endpoint()`；`cal_prefix_hit_info()` 额外发 `level=pod` 的**端点汇总行**（scope=host:port），engine/all 行带 `level` 标记 | PD 分离时各 P 节点的 metrics 常在不同端口/路径（`http://10.3.4.1:8090/metrics`），上游 `POD_INFO=["ip:port"]` + 固定拼 `/metrics` 表达不了，默认抓被测服务 host:port 往往一个也拿不到。逐端点 + 合计都要能展示，所以端点汇总行必须进 sidecar |
 | 14 | `generate_dataset.py` / `aisbench_test.py` | **参数口径与报错方式（2026-12，issue #233）**：`parse_prefix_ratio()` 接受裸百分数（`"90"` → 0.9，仅对不带 `%` 的裸数做 >1 → /100 归一，`"900%"` 仍然拒绝）；`aisbench_test.py` 里 `--repeat_rate` 解析失败与变长参数校验失败改为**一句话报错 + `EXIT_USAGE(2)`**（含 `prefix_num`/`dp` ≥1 入口检查），不再裸 `ValueError` traceback | 用户给 `repeat_rate:"90"` 时每个并发点各炸一次裸 traceback、全部跑完才下结论（退出码 1 会被 Runner 当业务失败）；比率 >1 不可能是别的含义，裸百分数没有歧义。参数错误与业务失败必须分开（§5.8，与第 11 条同一原则） |
+| 15 | `generate_dataset.py` | **seed 盐与唯一 marker（2026-12）**：每个公共前缀最前面插入由 `(seed, prefix 序号)` 决定的随机盐（`seed=0` 用系统随机源），盐占用长度从前缀正文尾部扣掉以保持 token 长度；`generate_unique_tokens()` 改用每行独立 RNG、跳过空/纯空白 token，并保证行间 3-token marker 编码后唯一 | 不同 seed（及同 seed 不同 prefix 序号）从首 token 起就不同，避免跨 seed 命中；同 seed 的预热前缀与完整数据集行共用同一份前缀，保证分离式 warmup/hit 可命中；行间唯一 marker 避免同 seed 内命中其他请求的非前缀部分 |
+| 16 | `aisbench_test.py` | **分离式阶段（2026-12）**：新增 `dataset_type` 取值 `prefix_cache_warmup`（只跑预热阶段）与 `prefix_cache_hit`（只跑第二阶段）；`create_gsm8k_dataset()` 对三种 prefix 形态共用同一套数据集生成；参数校验拒绝未知 `dataset_type` | 支持先单独预热、再单独压测的两次运行；两个阶段共用同一确定性数据集，同 seed 才能命中。原有 `prefix_cache`（预热+全量 / 仅全量）与 `normal` 行为不变 |
 
-**语义保持不变**的部分：数据集结构（前缀 + 3 个随机 token + 后缀）、`ais_bench` 命令的
+**语义保持不变**的部分：数据集结构（前缀 + 3 个随机 token + 后缀；前缀开头新增 seed 盐，见第 15 条）、`ais_bench` 命令的
 模型/数据集/汇总器选择、CSV 列与 `DEFAULT_METRICS` 口径、命中率差分算法（逐 engine 增量、
 `ALL_PODS` 汇总、快照不完整就跳过该 POD）一律照上游。
 

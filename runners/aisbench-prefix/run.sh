@@ -35,7 +35,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.3.2"
+VERSION="0.3.3"
 # 自身位置：镜像里是 /runner，仓库里直接跑就是 runners/aisbench-prefix——两种情况同构。
 SELF="${BASH_SOURCE[0]}"
 command -v readlink >/dev/null 2>&1 && SELF="$(readlink -f "${SELF}" 2>/dev/null || printf '%s' "${SELF}")"
@@ -89,6 +89,10 @@ usage() {
   （repeat_rate 形如 "90%"、"90"——裸百分数——或 0.9；超界/写错在开跑前就拒绝，带行号）
 其余有默认：seed 缺省 0（纯随机，不可复现）；work_path 缺省 /tmp/prefix-ws；
   dataset_type 缺省 prefix_cache；dp 缺省 1；seed_per_point 缺省 true。
+  dataset_type=prefix_cache_warmup 只跑预热阶段（发前缀数据集）；
+  dataset_type=prefix_cache_hit 只跑第二阶段（发完整数据集）。
+  分离式两次运行保持 seed / seed_per_point / 负载口径与 concurrency 顺序一致，
+  同 seed 会生成逐字节相同的前缀，第二阶段即可命中第一阶段的预热结果。
 例（4 组不同输入长度的对比实验）:
   {"concurrency":[8,16,32],"input_len":2048,"output_len":512,"data_num":128,
    "request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%",
@@ -484,7 +488,10 @@ prepare_group() {
     deduped+=("${c}")
   done
   CONCURRENCY_LIST=("${deduped[@]}")
-  case "${DATASET_TYPE}" in prefix_cache|normal) ;; *) param_error "g=${G} dataset_type 只能是 prefix_cache 或 normal" ;; esac
+  case "${DATASET_TYPE}" in
+    prefix_cache|prefix_cache_warmup|prefix_cache_hit|normal) ;;
+    *) param_error "g=${G} dataset_type 只能是 prefix_cache、prefix_cache_warmup、prefix_cache_hit 或 normal" ;;
+  esac
   case "${TEST_TYPE}" in stream|text) ;; *) param_error "g=${G} test_type 只能是 stream 或 text" ;; esac
   case "${SUMMARIZER_NAME}" in default_perf|stable_stage) ;; *) param_error "g=${G} summarizer 只能是 default_perf 或 stable_stage" ;; esac
   for flag in PREFIX_TEST SEED_PER_POINT KEEP_PICK_STATE NO_STREAM ENABLE_THINK TEST_ACCURACY; do
@@ -637,12 +644,20 @@ for ((G=1; G<=GROUP_COUNT; G++)); do
     log "g=${G} metrics 端点：未指定 → 用被测服务的 host:port（PD 分离时请填 metrics_info）"
   fi
 
+  LOCAL_IDX=0
   for C in "${CONCURRENCY_LIST[@]}"; do
     TOTAL_POINTS=$(( TOTAL_POINTS + 1 ))
     POINT_SEED="${SEED}"
     # seed=0（现在的默认）= 纯随机：不播种，各点、各轮的数据都不同；seed_per_point 只对 seed>0 有意义。
     if [ "${SEED_PER_POINT}" = "true" ] && [ "${SEED}" != "0" ]; then
-      POINT_SEED=$(( SEED + GLOBAL_IDX ))
+      # 分离式模式（warmup / hit）用**组内点序号**派生 seed：两次独立运行、或同一
+      # JSONL 里先 warmup 组后 hit 组，只要 concurrency 顺序一致，对应点的 seed
+      # 就相同，生成的数据集相同 → 第二阶段命中第一阶段预热的前缀。
+      # 原有 prefix_cache/normal 仍用全局点序号，保持多组间不重号。
+      case "${DATASET_TYPE}" in
+        prefix_cache_warmup|prefix_cache_hit) POINT_SEED=$(( SEED + LOCAL_IDX )) ;;
+        *) POINT_SEED=$(( SEED + GLOBAL_IDX )) ;;
+      esac
     fi
     if [ "${SEED_PER_POINT}" = "true" ]; then
       POINT_DATASET_PATH="${DATASETS_ROOT}/g${G}/c${C}"
@@ -725,6 +740,7 @@ for ((G=1; G<=GROUP_COUNT; G++)); do
       *) POINT_FAILURES+=("g=${G} c=${C} 失败（退出码 ${RC}）") ;;
     esac
     GLOBAL_IDX=$(( GLOBAL_IDX + 1 ))
+    LOCAL_IDX=$(( LOCAL_IDX + 1 ))
   done
 done
 
