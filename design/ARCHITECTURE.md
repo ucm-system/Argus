@@ -1290,7 +1290,7 @@ Argus 是对内工具，但**对内部网络与生产主机拥有执行能力**�
 | 单 Task 最大 runner 数 | 200（超出拒绝，`TASK_TOO_LARGE`） |
 | 单 Task 最大 attempt 数 | 默认 3（`POST /tasks/{id}/retry` 拒绝超出） |
 | 全局并发执行 runner 数 | 可配置，默认 20 |
-| 单 runner 最大执行时长 | 默认 4 小时，配置上限 24 小时（service-deploy 的部署窗口另行配置，默认 72 小时） |
+| 单 runner 最大执行时长 | 默认 7 天，配置上限 30 天（service-deploy 的部署窗口另行配置，默认 72 小时） |
 | 报告写入 | 单 Task 报告 ≤ 20 MB，超出则产物外置 |
 | 单次日志读取 | 分页返回 |
 | 单 attempt 产物上限 | 默认 10 GiB；超出判失败（`ARTIFACT_QUOTA_EXCEEDED`），collector 每 60s 扫描（G-7 沿用） |

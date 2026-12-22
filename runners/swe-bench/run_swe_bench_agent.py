@@ -15,6 +15,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ if str(RUNNER_DIR) not in sys.path:
 import evaluation
 
 RUNNER_NAME = "swe-bench"
-RUNNER_VERSION = "0.5.5"
+RUNNER_VERSION = "0.5.6"
 SCHEMA_VERSION = "2.0"
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -39,6 +40,7 @@ MAX_DATASET_BYTES = 256 * 1024 * 1024
 BUNDLED_DATASET_PATH = "/runner/data/swe-bench-verified.parquet"
 DEFAULT_IMAGE_PREFIX = "registry.dev.huawei.com/"
 CANCEL_EVENT = threading.Event()
+LOG_LOCK = threading.Lock()
 
 
 class ParamError(Exception):
@@ -53,15 +55,17 @@ def now_rfc3339() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def log(message: str, output_dir: Path | None = None) -> None:
+def log(message: str, log_dir: Path | None = None) -> None:
     line = f"[{now_rfc3339()}] [{RUNNER_NAME}] {message}"
-    print(line, flush=True)
-    if output_dir is not None:
-        try:
-            with (output_dir / "logs" / "runner.log").open("a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
-        except OSError:
-            pass
+    # Rollout workers log concurrently; keep each line whole in stdout/log.
+    with LOG_LOCK:
+        print(line, flush=True)
+        if log_dir is not None:
+            try:
+                with (log_dir / "runner.log").open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+            except OSError:
+                pass
 
 
 def _handle_signal(_signum, _frame) -> None:
@@ -147,7 +151,7 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
     allowed = {
         "dataset_path", "split", "instance_ids", "limit",
         "step_limit", "request_timeout_seconds", "max_tokens", "temperature", "include_usage", "image_prefix",
-        "evaluate", "dataset", "dataset_revision", "max_parallel", "eval_timeout_seconds",
+        "evaluate", "dataset", "dataset_revision", "max_parallel", "rollout_parallel", "eval_timeout_seconds",
         "poll_interval_seconds", "eval_request_timeout_seconds", "download_logs",
     }
     unknown = sorted(set(raw) - allowed)
@@ -192,6 +196,12 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
     download_logs = raw.get("download_logs", True)
     if not isinstance(download_logs, bool):
         raise ParamError("download_logs 必须是布尔值")
+    max_parallel = _int_param(raw, "max_parallel", 4, 1, 500)
+    rollout_parallel = _int_param(raw, "rollout_parallel", 0, 0, 500)
+    if rollout_parallel == 0:
+        # Backward-compatible intuitive default: max_parallel controls both
+        # rollout and evaluation concurrency unless explicitly separated.
+        rollout_parallel = max_parallel
     return {
         "dataset_path": dataset_path.strip(),
         "split": split.strip(),
@@ -206,7 +216,8 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
         "evaluate": evaluate,
         "dataset": dataset.strip(),
         "dataset_revision": dataset_revision.strip(),
-        "max_parallel": _int_param(raw, "max_parallel", 4, 1, 500),
+        "max_parallel": max_parallel,
+        "rollout_parallel": rollout_parallel,
         "eval_timeout_seconds": _int_param(raw, "eval_timeout_seconds", 1800, 1, 86400),
         "poll_interval_seconds": _int_param(raw, "poll_interval_seconds", 5, 1, 60),
         "eval_request_timeout_seconds": _int_param(raw, "eval_request_timeout_seconds", 30, 3, 600),
@@ -495,10 +506,15 @@ def _run_instances(
     os.environ.setdefault("OPENAI_API_KEY", "EMPTY")
     run_id = f"{context['task_id']}:{context['attempt_no']}:{context['runner_seq']}"
 
-    for index, instance in enumerate(instances, start=1):
-        if cancel_event.is_set():
-            log("收到取消信号，停止后续实例", log_dir)
-            break
+    rollout_parallel = max(1, min(int(params.get("rollout_parallel") or params["max_parallel"]), len(instances) or 1))
+    log(
+        f"Rollout 阶段：实例数={len(instances)} 并发={rollout_parallel} "
+        f"（rollout_parallel={params.get('rollout_parallel', params['max_parallel'])} max_parallel={params['max_parallel']}）；"
+        f"评测阶段并发={params['max_parallel']}",
+        log_dir,
+    )
+
+    def run_one(index: int, instance: dict[str, Any]) -> dict[str, Any]:
         iid = instance["instance_id"]
         log(f"开始实例 {index}/{len(instances)}：{iid}", log_dir)
         headers = {
@@ -573,15 +589,71 @@ def _run_instances(
                 agent.save(traj_path, {"instance_id": iid, "info": info})
             except Exception as exc:
                 log(f"保存轨迹失败（不改变实例结果）：{iid}: {exc}", log_dir)
-            predictions.append({"instance_id": iid, "model_name_or_path": env_cfg["model_name"], "model_patch": submission})
-            completed += 1
-            if exit_status == "Submitted":
-                submitted += 1
             log(f"实例完成 {iid}：exit_status={exit_status} patch_bytes={len(submission)}", log_dir)
+            return {
+                "index": index,
+                "iid": iid,
+                "prediction": {"instance_id": iid, "model_name_or_path": env_cfg["model_name"], "model_patch": submission},
+                "completed": True,
+                "submitted": exit_status == "Submitted",
+                "failed": None,
+            }
         except Exception as exc:
-            failed.append({"instance_id": iid, "error": f"{type(exc).__name__}: {exc}"[:1000]})
-            predictions.append({"instance_id": iid, "model_name_or_path": env_cfg["model_name"], "model_patch": ""})
             log(f"实例失败 {iid}：{type(exc).__name__}: {exc}", log_dir)
+            return {
+                "index": index,
+                "iid": iid,
+                "prediction": {"instance_id": iid, "model_name_or_path": env_cfg["model_name"], "model_patch": ""},
+                "completed": False,
+                "submitted": False,
+                "failed": {"instance_id": iid, "error": f"{type(exc).__name__}: {exc}"[:1000]},
+            }
+
+    results: dict[int, dict[str, Any]] = {}
+    futures: dict[Any, int] = {}
+    executor = ThreadPoolExecutor(max_workers=rollout_parallel, thread_name_prefix="swe-rollout")
+    try:
+        for index, instance in enumerate(instances, start=1):
+            if cancel_event.is_set():
+                log("收到取消信号，停止后续实例", log_dir)
+                break
+            futures[executor.submit(run_one, index, instance)] = index
+        for fut in as_completed(futures):
+            try:
+                result = fut.result()
+            except Exception as exc:  # defensive: run_one catches normal failures
+                idx = futures[fut]
+                iid = instances[idx - 1]["instance_id"]
+                result = {
+                    "index": idx,
+                    "iid": iid,
+                    "prediction": {"instance_id": iid, "model_name_or_path": env_cfg["model_name"], "model_patch": ""},
+                    "completed": False,
+                    "submitted": False,
+                    "failed": {"instance_id": iid, "error": f"{type(exc).__name__}: {exc}"[:1000]},
+                }
+            results[int(result["index"])] = result
+            if cancel_event.is_set():
+                for pending in futures:
+                    pending.cancel()
+                log("收到取消信号，停止等待未开始实例", log_dir)
+                break
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
+
+    predictions: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    completed = 0
+    submitted = 0
+    for index in sorted(results):
+        item = results[index]
+        predictions.append(item["prediction"])
+        if item["failed"]:
+            failed.append(item["failed"])
+        if item["completed"]:
+            completed += 1
+        if item["submitted"]:
+            submitted += 1
     pred_path = output_dir / "predictions.jsonl"
     with pred_path.open("w", encoding="utf-8") as fh:
         for row in predictions:
@@ -794,6 +866,8 @@ def main(argv: list[str] | None = None) -> int:
             "instances_completed": run["completed"],
             "instances_submitted": run["submitted"],
             "instances_failed": len(run["failed"]),
+            "rollout_parallel": params["rollout_parallel"],
+            "max_parallel": params["max_parallel"],
             "step_limit": params["step_limit"],
             "include_usage": params["include_usage"],
             "tokenizer": env_cfg["model_path"],

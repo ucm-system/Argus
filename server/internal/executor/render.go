@@ -92,11 +92,11 @@ const (
 	deadlineGraceSeconds = 60
 	// maxJobNameLen 是 DNS-1123 label 上限。
 	maxJobNameLen = 63
-	// maxTimeoutSeconds 是渲染期允许的最大超时（§12.7）。
-	maxTimeoutSeconds = 86400
+	// maxTimeoutSeconds 是渲染期允许的最大超时（§12.7；0021 起 30 天）。
+	maxTimeoutSeconds = 2592000
 	// maxDeployTimeoutSeconds 是 role=deploy 的渲染上限：部署总窗口（AG_DEPLOY_TIMEOUT，
 	// 默认 72h，配置允许到 168h=7d，见 config.go 的范围校验）不占 task_runners.timeout_seconds
-	// 的 24h 上限，所以 deploy Job 的 activeDeadlineSeconds 可以更长（K-6）。
+	// 的 30d 上限，所以 deploy Job 的 activeDeadlineSeconds 可以更长（K-6）。
 	maxDeployTimeoutSeconds = 604800
 	// DefaultTZ 是强制注入的时区（§2.2）。
 	DefaultTZ = "Asia/Shanghai"

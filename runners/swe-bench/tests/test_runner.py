@@ -74,6 +74,9 @@ class MockModelState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.calls = 0
+        self.active = 0
+        self.max_active = 0
+        self.delay = 0.0
         self.requests: list[dict] = []
         self.headers: list[dict] = []
 
@@ -91,18 +94,33 @@ def make_mock_handler(state: MockModelState):
             pass
 
         def do_POST(self) -> None:
+            with state.lock:
+                state.active += 1
+                state.max_active = max(state.max_active, state.active)
+            try:
+                self._do_post()
+            finally:
+                with state.lock:
+                    state.active -= 1
+
+        def _do_post(self) -> None:
             length = int(self.headers.get("content-length", "0"))
             raw = self.rfile.read(length)
             try:
                 body = json.loads(raw.decode("utf-8"))
             except Exception:
                 body = {}
+            if state.delay:
+                time.sleep(state.delay)
             with state.lock:
                 state.calls += 1
                 n = state.calls
                 state.requests.append(body)
                 state.headers.append({k.lower(): v for k, v in self.headers.items()})
-            command = command_create if n % 2 == 1 else command_submit
+            # Decide per conversation (not global call parity) so multiple
+            # concurrent rollout sessions each create then submit their patch.
+            has_tool_result = any(m.get("role") == "tool" for m in body.get("messages", []))
+            command = command_submit if has_tool_result else command_create
             tool_call = {
                 "index": 0,
                 "id": f"call_{n}",
@@ -155,6 +173,90 @@ def make_mock_handler(state: MockModelState):
 
 
 class AgentRunnerE2ETests(unittest.TestCase):
+    def test_parallel_rollout_sessions_are_really_concurrent(self):
+        tokenizer = os.environ.get("SWE_BENCH_TEST_TOKENIZER", "").strip()
+        if not tokenizer or not Path(tokenizer).exists():
+            raise unittest.SkipTest("set SWE_BENCH_TEST_TOKENIZER to a local tokenizer/model directory")
+        with tempfile.TemporaryDirectory() as tmp_name:
+            tmp = Path(tmp_name)
+            state = MockModelState()
+            state.delay = 0.15  # ensure overlapping in-flight model requests
+            mock = ThreadingHTTPServer(("127.0.0.1", 0), make_mock_handler(state))
+            mock_thread = threading.Thread(target=mock.serve_forever, daemon=True)
+            mock_thread.start()
+            mock_port = mock.server_address[1]
+            try:
+                tasks = tmp / "tasks.jsonl"
+                tasks.write_text(
+                    "".join(
+                        json.dumps({
+                            "instance_id": f"demo__task-{i}",
+                            "problem_statement": "Fix the mock issue. Create a patch and submit it.",
+                            "repo": "demo/repo", "base_commit": "abc123",
+                        }) + "\n"
+                        for i in range(1, 4)
+                    ),
+                    encoding="utf-8",
+                )
+                params_file = tmp / "params.jsonl"
+                params_file.write_text(json.dumps({
+                    "dataset_path": str(tasks),
+                    "split": "test",
+                    "limit": 3,
+                    "step_limit": 6,
+                    "include_usage": False,
+                    "evaluate": False,
+                    "max_parallel": 3,
+                    "rollout_parallel": 3,
+                }) + "\n", encoding="utf-8")
+                eval_token = "eval-test-secret"
+                stub_service = StubServiceProcess("--token", eval_token, "--steps", "2")
+                out_dir = tmp / "out"
+                env = os.environ.copy()
+                env.update({
+                    "AG_SERVED_URL": f"http://127.0.0.1:{mock_port}/v1",
+                    "AG_SERVED_MODEL_NAME": "mock-model",
+                    "AG_MODEL_PATH": tokenizer,
+                    "AG_OUTPUT_DIR": str(out_dir),
+                    "AG_TASK_ID": "t-agent-parallel",
+                    "AG_ATTEMPT": "1",
+                    "AG_RUNNER_SEQ": "1",
+                    "AG_RUNNER_IMAGE": "local-test",
+                    "AG_SWE_BENCH_SERVICE_URL": stub_service.base_url,
+                    "SWE_BENCH_SERVICE_TOKEN": eval_token,
+                    "PYTHONIOENCODING": "utf-8",
+                    "MSWEA_SILENT_STARTUP": "1",
+                    "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+                })
+                proc = subprocess.run(
+                    [sys.executable, str(RUNNER_DIR / "run_swe_bench_agent.py"), "--params-file", str(params_file)],
+                    cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                )
+                self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+                self.assertGreaterEqual(
+                    state.max_active, 2,
+                    "rollout_parallel=3 应至少有 2 个同时在途的模型请求（串行实现 max_active 只会是 1）",
+                )
+                result = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+                self.assertEqual(result["status"], "succeeded")
+                self.assertEqual(result["workload"]["instances_completed"], 3)
+                self.assertEqual(result["workload"]["instances_submitted"], 3)
+                self.assertEqual(result["workload"]["rollout_parallel"], 3)
+                preds = [json.loads(x) for x in (out_dir / "predictions.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+                self.assertEqual(sorted(p["instance_id"] for p in preds), ["demo__task-1", "demo__task-2", "demo__task-3"])
+                self.assertTrue(all("diff --git a/app.py" in p["model_patch"] for p in preds))
+                for i in range(1, 4):
+                    self.assertTrue((out_dir / "raw" / "agent" / f"demo__task-{i}.traj.json").is_file())
+                log_text = (out_dir / "logs" / "runner.log").read_text(encoding="utf-8")
+                self.assertIn("Rollout 阶段", log_text)
+                self.assertIn("并发=3", log_text)
+            finally:
+                if "stub_service" in locals():
+                    stub_service.close()
+                mock.shutdown()
+                mock.server_close()
+                mock_thread.join(timeout=3)
+
     def test_mock_llm_through_real_proxy_with_local_tokenizer(self):
         tokenizer = os.environ.get("SWE_BENCH_TEST_TOKENIZER", "").strip()
         if not tokenizer or not Path(tokenizer).exists():
@@ -231,7 +333,7 @@ class AgentRunnerE2ETests(unittest.TestCase):
                 self.assertEqual(result["status"], "succeeded")
                 self.assertEqual(result["schema_version"], "2.0")
                 self.assertEqual(result["runner"]["name"], "swe-bench")
-                self.assertEqual(result["runner"]["version"], "0.5.5")
+                self.assertEqual(result["runner"]["version"], "0.5.6")
                 self.assertTrue((out_dir / "result.html").is_file())
                 html_doc = (out_dir / "result.html").read_text(encoding="utf-8")
                 self.assertIn("SWE-bench ·", html_doc)
