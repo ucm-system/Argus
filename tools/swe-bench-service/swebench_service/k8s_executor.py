@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -248,30 +249,53 @@ def render_rollout_pod_body(spec: RolloutPodSpec, settings: Settings) -> dict[st
 class KubernetesJobBackend:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self._core = None
-        self._batch = None
+        # #431: kubernetes-client ApiClient/websocket state is not safe to share
+        # across threads. Each service worker/request thread gets its own
+        # CoreV1Api/BatchV1Api; websocket exec clients are dropped after use.
+        self._local = threading.local()
+        self._init_lock = threading.Lock()
+        self._client_module = None
+        self._api_exception = None
+
+    def _ensure_modules(self):
+        if self._client_module is not None:
+            return
+        with self._init_lock:
+            if self._client_module is not None:
+                return
+            try:
+                from kubernetes import client, config as k8s_config
+                from kubernetes.client.exceptions import ApiException
+            except Exception as exc:  # noqa: BLE001
+                raise ExecutorError(f"kubernetes Python client 不可用：{exc}") from exc
+            try:
+                import os
+
+                if os.environ.get("KUBERNETES_SERVICE_HOST"):
+                    k8s_config.load_incluster_config()
+                else:
+                    k8s_config.load_kube_config(config_file=self.settings.kubeconfig or None)
+            except Exception as exc:  # noqa: BLE001
+                raise ExecutorError(f"无法加载 Kubernetes 配置：{exc}") from exc
+            self._client_module = client
+            self._api_exception = ApiException
 
     def _apis(self):
-        if self._core is not None and self._batch is not None:
-            return self._core, self._batch
-        try:
-            from kubernetes import client, config as k8s_config
-            from kubernetes.client.exceptions import ApiException
-        except Exception as exc:  # noqa: BLE001
-            raise ExecutorError(f"kubernetes Python client 不可用：{exc}") from exc
-        try:
-            import os
+        self._ensure_modules()
+        core = getattr(self._local, "core", None)
+        batch = getattr(self._local, "batch", None)
+        if core is None or batch is None:
+            core = self._client_module.CoreV1Api()
+            batch = self._client_module.BatchV1Api()
+            self._local.core = core
+            self._local.batch = batch
+        return core, batch
 
-            if os.environ.get("KUBERNETES_SERVICE_HOST"):
-                k8s_config.load_incluster_config()
-            else:
-                k8s_config.load_kube_config(config_file=self.settings.kubeconfig or None)
-        except Exception as exc:  # noqa: BLE001
-            raise ExecutorError(f"无法加载 Kubernetes 配置：{exc}") from exc
-        self._api_exception = ApiException
-        self._core = client.CoreV1Api()
-        self._batch = client.BatchV1Api()
-        return self._core, self._batch
+    def _discard_local_apis(self) -> None:
+        # Drop the per-thread client after a websocket exec/error so the next
+        # REST call on this thread starts from clean connection state (#431).
+        self._local.core = None
+        self._local.batch = None
 
     def _is_not_found(self, exc: Exception) -> bool:
         return getattr(exc, "status", None) == 404
@@ -296,12 +320,14 @@ class KubernetesJobBackend:
             return
         except self._api_exception as exc:
             if not self._is_conflict(exc):
+                self._discard_local_apis()
                 raise ExecutorError(f"创建 ConfigMap 失败：{exc}") from exc
         try:
             existing = core.read_namespaced_config_map(spec.configmap_name, self.settings.namespace)
             body["metadata"]["resourceVersion"] = existing.metadata.resource_version
             core.replace_namespaced_config_map(spec.configmap_name, self.settings.namespace, body)
         except Exception as exc:  # noqa: BLE001
+            self._discard_local_apis()
             raise ExecutorError(f"更新 ConfigMap 失败：{exc}") from exc
 
     def create_instance_job(self, spec: InstanceJobSpec) -> None:
@@ -313,6 +339,7 @@ class KubernetesJobBackend:
         except self._api_exception as exc:
             if self._is_conflict(exc):
                 return  # deterministic job name: idempotent retry/reconcile
+            self._discard_local_apis()
             raise ExecutorError(f"创建 Job 失败：{exc}") from exc
 
     def _pod_reason(self, core, pods: list[Any]) -> str:
@@ -356,6 +383,7 @@ class KubernetesJobBackend:
         except self._api_exception as exc:
             if self._is_not_found(exc):
                 raise JobNotFound(job_name) from exc
+            self._discard_local_apis()
             raise ExecutorError(f"读取 Job 失败：{exc}") from exc
         try:
             pods = core.list_namespaced_pod(
@@ -393,6 +421,7 @@ class KubernetesJobBackend:
                 self.settings.namespace, label_selector=f"job-name={job_name}"
             ).items
         except Exception as exc:  # noqa: BLE001
+            self._discard_local_apis()
             raise ExecutorError(f"列出实例 Pod 失败：{exc}") from exc
         chunks: list[str] = []
         for pod in pods:
@@ -405,6 +434,7 @@ class KubernetesJobBackend:
             except self._api_exception as exc:
                 if self._is_not_found(exc):
                     continue
+                self._discard_local_apis()
                 raise ExecutorError(f"读取 Pod 日志失败：{exc}") from exc
         return "\n".join(chunks)
 
@@ -433,6 +463,7 @@ class KubernetesJobBackend:
                 label_selector=f"{MANAGED_BY_LABEL}={MANAGED_BY_VALUE}",
             ).items
         except Exception as exc:  # noqa: BLE001
+            self._discard_local_apis()
             raise ExecutorError(f"列出托管 Job 失败：{exc}") from exc
         return [j.metadata.name for j in jobs if j.metadata and j.metadata.name]
 
@@ -443,6 +474,7 @@ class KubernetesJobBackend:
         try:
             pods = core.list_namespaced_pod(self.settings.namespace, label_selector=selector).items
         except Exception as exc:  # noqa: BLE001
+            self._discard_local_apis()
             raise ExecutorError(f"列出 rollout Pod 失败：{exc}") from exc
         result: list[dict[str, Any]] = []
         for pod in pods:
@@ -467,6 +499,7 @@ class KubernetesJobBackend:
         except self._api_exception as exc:
             if self._is_conflict(exc):
                 return  # deterministic pod name: idempotent create
+            self._discard_local_apis()
             raise ExecutorError(f"创建 rollout Pod 失败：{exc}") from exc
 
     def get_rollout_pod_status(self, pod_name: str) -> RolloutPodStatus:
@@ -476,6 +509,7 @@ class KubernetesJobBackend:
         except self._api_exception as exc:
             if self._is_not_found(exc):
                 raise JobNotFound(pod_name) from exc
+            self._discard_local_apis()
             raise ExecutorError(f"读取 rollout Pod 失败：{exc}") from exc
         status = pod.status
         if status is None:
@@ -551,6 +585,7 @@ class KubernetesJobBackend:
                     resp.close()
                 except Exception:  # noqa: BLE001
                     pass
+            self._discard_local_apis()
         stdout = "".join(stdout_parts)
         stderr = "".join(stderr_parts)
         if timed_out:
@@ -580,4 +615,7 @@ class KubernetesJobBackend:
             core.delete_namespaced_pod(pod_name, self.settings.namespace, grace_period_seconds=0)
         except self._api_exception as exc:
             if not self._is_not_found(exc):
+                self._discard_local_apis()
                 raise ExecutorError(f"删除 rollout Pod 失败：{exc}") from exc
+        finally:
+            self._discard_local_apis()
