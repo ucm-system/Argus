@@ -65,13 +65,13 @@ python:3.11-slim-bookworm
 
 | 组件 | Dockerfile / 构建上下文 | 建议 Harbor 目标（按你的项目调整） |
 |---|---|---|
-| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.19.3` |
-| `swe-bench` Runner（K8s Pod 解题+评测+内嵌性能代理） | `runners/swe-bench/build/Dockerfile`，上下文**仓库根目录**（Dockerfile 会把 `tools/swe-bench-perf-proxy/perf_proxy` 打入镜像） | `harbor.internal/ucm-system/argus-runner-swe-bench:0.5.3` |
+| `swe-bench-service` | `tools/swe-bench-service/Dockerfile`，上下文 `tools/swe-bench-service` | `harbor.internal/ucm-system/argus-swe-bench-service:0.19.4` |
+| `swe-bench` Runner（K8s Pod 解题+评测+内嵌性能代理） | `runners/swe-bench/build/Dockerfile`，上下文**仓库根目录**（Dockerfile 会把 `tools/swe-bench-perf-proxy/perf_proxy` 打入镜像） | `harbor.internal/ucm-system/argus-runner-swe-bench:0.5.4` |
 
 同步/部署时要同步修改：
 
 - `tools/swe-bench-service/deploy/deployment.yaml` 的 `image:` 指向 service 内网镜像（生产用 digest）；
-- Argus 的 runner 镜像覆盖配置（`runners.imageOverrides`）把 `ghcr.io/ucm-system/argus-runner-swe-bench:0.5.3` 指到内网 Runner 镜像。
+- Argus 的 runner 镜像覆盖配置（`runners.imageOverrides`）把 `ghcr.io/ucm-system/argus-runner-swe-bench:0.5.4` 指到内网 Runner 镜像。
 
 ### D. 可选：仅合成 PoC 使用
 

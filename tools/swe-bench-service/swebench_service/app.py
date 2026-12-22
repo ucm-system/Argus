@@ -1,6 +1,7 @@
 """HTTP API for swe-bench-service (FastAPI/uvicorn)."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
@@ -46,6 +47,9 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
     # a slow/failed log stream can never starve FastAPI's request worker pool
     # or block the event loop that serves /readyz.
     log_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="swebench-log")
+    # Readiness has its own executor so it cannot queue behind slow K8s log
+    # reads or synchronous API workers (#419). The check itself is bounded.
+    ready_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="swebench-ready")
 
     def worker_loop(stop: threading.Event) -> None:
         interval = max(0.05, float(settings.reconcile_interval_seconds))
@@ -69,6 +73,7 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
             if thread is not None:
                 thread.join(timeout=5)
             log_executor.shutdown(wait=False, cancel_futures=True)
+            ready_executor.shutdown(wait=False, cancel_futures=True)
 
     app = FastAPI(
         title="swe-bench-service",
@@ -113,9 +118,11 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
     @app.get("/readyz")
     async def readyz() -> JSONResponse:
         try:
-            # Async route: execute the tiny SQLite check on the event loop
-            # instead of waiting behind stream/route workers (#419).
-            core.store.list_evaluations()
+            loop = asyncio.get_running_loop()
+            await asyncio.wait_for(
+                loop.run_in_executor(ready_executor, lambda: core.store.list_evaluations(timeout=1.0)),
+                timeout=3.0,
+            )
             return JSONResponse(
                 {
                     "status": "ready",
@@ -125,6 +132,8 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
                     "instances": len(core.dataset),
                 }
             )
+        except asyncio.TimeoutError:
+            return JSONResponse(status_code=503, content={"status": "not_ready", "error": "readiness check timed out"})
         except Exception as exc:  # noqa: BLE001
             return JSONResponse(status_code=503, content={"status": "not_ready", "error": str(exc)})
 

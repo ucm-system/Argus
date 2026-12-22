@@ -1,5 +1,10 @@
 # CHANGELOG — swe-bench
 
+## 0.5.4
+
+- 配套平台 v0.19.4：Runner 版本/镜像 tag 同步；`max_parallel` 校验上限从 128 提升到 **500**，默认仍为 **4**；高并发评测请显式设置 `max_parallel`。service 侧修复 #423 ConfigMap RBAC `list`、#419 探针/SQLite 锁，并将全局 Pod 上限/并发请求上限默认值提升到 500（见平台 release-0.19.4 runbook）。
+- 管理员默认配置 `AG_RUNNER_ENV_DEFAULTS_JSON` 与 token 默认凭据绑定保持不变；用户创建 Task 仍无需填写 service URL/token。
+
 ## 0.5.3
 
 - #415 管理员维护默认值：`AG_SWE_BENCH_SERVICE_URL` 不再要求 Task 填写；Chart 启用 `sweBenchService` 时通过控制面 `AG_RUNNER_ENV_DEFAULTS_JSON` 自动注入 `http://swe-bench-service.<sweBenchService.namespace>.svc:8080`（可用 `sweBenchService.runnerURL` 覆盖），runner.yaml 提供默认兜底。Task/runner 级 env 仍可覆盖（运维排障），但普通用户创建 Task 不用填。

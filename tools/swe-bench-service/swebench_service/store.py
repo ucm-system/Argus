@@ -63,14 +63,23 @@ class Store:
     def __init__(self, path: str | Path):
         self.path = str(path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        conn = sqlite3.connect(self.path, timeout=30)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(SCHEMA)
+            conn.commit()
+        finally:
+            conn.close()
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.path, timeout=30)
+    def _connect(self, timeout: float = 30.0) -> Iterator[sqlite3.Connection]:
+        # #419: journal_mode=WAL is persistent and set once in __init__.
+        # Re-running it per request can wait on the reconciler's write lock
+        # and block /readyz (or any async route calling the store) for seconds.
+        conn = sqlite3.connect(self.path, timeout=timeout)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(f"PRAGMA busy_timeout={max(1, int(timeout * 1000))}")
         conn.execute("PRAGMA synchronous=NORMAL")
         try:
             yield conn
@@ -92,8 +101,8 @@ class Store:
         with self._connect() as conn:
             return self._row(conn.execute("SELECT * FROM evaluations WHERE id=?", (evaluation_id,)).fetchone())
 
-    def list_evaluations(self) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+    def list_evaluations(self, timeout: float = 30.0) -> list[dict[str, Any]]:
+        with self._connect(timeout=timeout) as conn:
             return [dict(r) for r in conn.execute("SELECT * FROM evaluations ORDER BY created_at").fetchall()]
 
     def create_evaluation(self, evaluation: dict[str, Any], instances: list[dict[str, Any]]) -> None:
