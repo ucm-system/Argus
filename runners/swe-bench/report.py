@@ -50,6 +50,9 @@ td.missing{color:#cbd5e1;text-align:center}
 details{background:#fff;border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:0 12px}
 summary{cursor:pointer;padding:9px 0;font-weight:600;font-size:13px}
 summary .muted{font-weight:400}
+details.section>summary{font-size:15px;font-weight:650;padding:11px 0}
+details.section[open]>summary{border-bottom:1px solid var(--line);margin-bottom:6px}
+details.section .tablewrap{margin-top:4px}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));
 gap:0 22px;margin:6px 0 12px}
 .grid2 div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed #eef2f7;
@@ -375,9 +378,15 @@ def write_result_html(
         f'<span class="kpi-hint">{html.escape(hint)}</span></div>'
         for label, value, hint in tiles
     )
-    instance_table, _ = _instance_rows(output_dir, records, result)
+    instance_table, instance_ids = _instance_rows(output_dir, records, result)
+    instance_count = len(instance_ids)
+    instance_section = (
+        f'<details class="section"{" open" if instance_count <= 20 else ""}>'
+        f"<summary>实例（{instance_count}）</summary>{instance_table}</details>"
+    )
     eval_section = ""
     if eval_summary:
+        eval_count = len(eval_instances)
         eval_rows = []
         for item in eval_instances:
             outcome = str(item.get("outcome") or item.get("state") or "—")
@@ -413,12 +422,14 @@ def write_result_html(
                 f'<tr><th class="rowhead">{label}</th><td class="n">{_fmt(float(value) * 100, 2) + "%" if isinstance(value, (int, float)) else "—"}</td></tr>'
             )
         eval_section = (
-            "<h2>SWE-bench 质量评测（swe-bench-service）</h2>"
+            f'<details class="section"{" open" if eval_count <= 20 else ""}>'
+            f"<summary>SWE-bench 质量评测（{eval_count} 个实例）</summary>"
             '<p class="table-note">同一 Runner 在 rollout 后自动提交 predictions.jsonl 给 swe-bench-service，'
             '由服务在 K8s 实例 Pod 中运行官方测试。未通过测试是质量结果，不是 Runner 失败。</p>'
             '<div class="grid2"><div class="tablewrap tight" style="border:0"><table><tbody>'
             + "".join(eval_metrics_rows)
             + "</tbody></table></div></div>" + eval_table
+            + "</details>"
         )
     notes = [x.strip() for x in str(result.get("notes") or "").split(";") if x.strip()]
     error = result.get("error") if isinstance(result.get("error"), dict) else None
@@ -428,7 +439,10 @@ def write_result_html(
     if not summary:
         notes_html += '<li>未读取到性能代理汇总（raw/llm-summary.json 不存在或不可用）；无法展示 LLM 性能指标。</li>'
     notes_html += "".join(f"<li>{html.escape(note)}</li>" for note in notes)
-    notes_section = f'<h2>说明</h2><ul class="notes">{notes_html}</ul>' if notes_html else ""
+    notes_section = (
+        f'<details class="section" open><summary>说明</summary><ul class="notes">{notes_html}</ul></details>'
+        if notes_html else ""
+    )
     model_table = ""
     by_model = summary.get("by_model") if isinstance(summary.get("by_model"), dict) else {}
     if len(by_model) > 1:
@@ -441,10 +455,29 @@ def write_result_html(
                 f"<td>{_fmt(data.get('error_rate'))}</td><td>{_fmt(mttft.get('p50'))}</td><td>{_fmt(mtpot.get('p50'))}</td></tr>"
             )
         model_table = (
-            '<h2>按模型</h2><div class="tablewrap"><table><thead><tr><th class="left">Model</th>'
+            '<h3>按模型</h3><div class="tablewrap"><table><thead><tr><th class="left">Model</th>'
             '<th>请求</th><th>错误率</th><th>TTFT P50 ms</th><th>TPOT P50 ms</th></tr></thead><tbody>'
             + "".join(model_rows) + "</tbody></table></div>"
         )
+    request_count = len(records)
+    request_section = (
+        f'<details class="section"{" open" if request_count <= 20 else ""}>'
+        f"<summary>逐请求明细（{request_count} 条；显示前 {min(200, request_count)} 条）</summary>"
+        + _request_rows(records)
+        + "</details>"
+    )
+    perf_section = (
+        f'<details class="section" open><summary>LLM API 性能（{len(records)} 个被代理请求）</summary>'
+        '<p class="table-note">TTFT = 首个 token-bearing 事件（content、reasoning 或 tool_calls）；'
+        'TPOT 只在流式且 output_tokens &gt; 1 时可计算。— 表示缺失，不造 0。单位：ms（吞吐除外）。</p>'
+        + (_metric_rows(summary) if summary else '<p class="table-note">没有性能汇总。</p>')
+        + model_table
+        + "</details>"
+    )
+    workload_section = (
+        '<details class="section" open><summary>负载口径与运行信息</summary>'
+        '<div class="grid2">' + _workload_rows(result) + "</div></details>"
+    )
     html_doc = "".join(
         [
             '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
@@ -461,20 +494,11 @@ def write_result_html(
             f'duration {_fmt(result.get("duration_ms"), 0)} ms · '
             f'{_fmt(len(records), 0)} 个要求被代理记录的模型请求</span></p>',
             f'<div class="kpis">{kpis}</div>',
-            "<h2>实例</h2>",
-            instance_table,
+            instance_section,
             eval_section,
-            "<h2>LLM API 性能（全部被代理观测的请求）</h2>",
-            '<p class="table-note">TTFT = 首个 token-bearing 事件（content、reasoning 或 tool_calls）；'
-            'TPOT 只在流式且 output_tokens &gt; 1 时可计算。— 表示缺失，不造 0。单位：ms（吞吐除外）。</p>',
-            _metric_rows(summary) if summary else '<p class="table-note">没有性能汇总。</p>',
-            model_table,
-            "<h2>逐请求明细（前 200 条，点击折叠查看）</h2>",
-            "<details><summary>展开逐请求计时与 token source</summary>",
-            _request_rows(records),
-            "</details>",
-            "<h2>负载口径与运行信息</h2>",
-            '<div class="grid2">' + _workload_rows(result) + "</div>",
+            perf_section,
+            request_section,
+            workload_section,
             notes_section,
             '<footer>自包含报告：数据来自 result.json、raw/llm-summary.json、raw/llm-requests.jsonl、'
             'raw/results.json、raw/instances.jsonl、predictions.jsonl 与 raw/agent；无 CDN/JS/外部字体依赖。'

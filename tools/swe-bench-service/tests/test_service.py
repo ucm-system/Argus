@@ -36,6 +36,7 @@ from swebench_service.k8s_executor import (  # noqa: E402
     render_rollout_pod_body,
     rewrite_image_ref,
 )
+from swebench_service.rollout import RolloutManager  # noqa: E402
 from swebench_service.store import Store  # noqa: E402
 
 
@@ -145,6 +146,12 @@ class FakeBackend:
 
     def list_managed_job_names(self):
         return list(self.jobs.keys()) + sorted(self.orphans)
+
+    def list_managed_rollout_pods(self):
+        return [
+            {"name": name, "created_at": data.get("created_at", 0.0)}
+            for name, data in self.rollout_pods.items()
+        ]
 
     def create_rollout_pod(self, spec: RolloutPodSpec) -> None:
         self.rollout_created.append(spec)
@@ -571,6 +578,48 @@ class AsyncLogStreamTests(CoreTestBase):
         self.assertLess(elapsed, 0.5, "ready read must not wait on journal_mode lock")
 
 
+class RolloutGCTests(CoreTestBase):
+    def setUp(self):
+        super().setUp()
+        self.rollouts = RolloutManager(self.settings, self.dataset, self.backend, clock=self.clock)
+
+    def test_reaps_stale_orphans_and_keeps_active_or_recent_pods(self) -> None:
+        rollout_id = "t:1:1:demo__repo-1"
+        self.rollouts.create({"rollout_id": rollout_id, "instance_id": "demo__repo-1"})
+        active = RolloutManager.pod_name(rollout_id)
+        old = "swe-rollout-oldorphan"
+        recent = "swe-rollout-recent"
+        now = self.clock()
+        self.backend.rollout_pods[old] = {
+            "status": RolloutPodStatus("running"), "created_at": now - 8000,
+        }
+        self.backend.rollout_pods[recent] = {
+            "status": RolloutPodStatus("running"), "created_at": now - 100,
+        }
+        removed = self.rollouts.reap_stale()
+        self.assertEqual(removed, 1)
+        self.assertIn(old, self.backend.rollout_deleted)
+        self.assertNotIn(active, self.backend.rollout_deleted)
+        self.assertNotIn(recent, self.backend.rollout_deleted)
+        # Runner crashed and never called DELETE: after idle TTL the in-memory
+        # session is stale too and its Pod is reclaimed.
+        self.clock.advance(8000)
+        self.rollouts.reap_stale()
+        self.assertIn(active, self.backend.rollout_deleted)
+        self.assertNotIn(active, self.backend.rollout_pods)
+
+    def test_reaps_legacy_rollout_pods_after_service_restart(self) -> None:
+        # A fresh manager has no session state; Pods older than TTL (e.g.
+        # leftovers from an earlier service instance) are deleted.
+        old = "swe-rollout-legacy"
+        self.backend.rollout_pods[old] = {
+            "status": RolloutPodStatus("running"), "created_at": self.clock() - 9000,
+        }
+        fresh = RolloutManager(self.settings, self.dataset, self.backend, clock=self.clock)
+        self.assertEqual(fresh.reap_stale(), 1)
+        self.assertIn(old, self.backend.rollout_deleted)
+
+
 class BundleAndRenderTests(unittest.TestCase):
     def test_swe_bench_service_role_grants_configmap_list(self) -> None:
         # #423: real K8s rejected ConfigMap creation with "cannot list
@@ -748,6 +797,25 @@ class AppApiTests(CoreTestBase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertLess(elapsed, 1.5, f"/readyz 被阻塞 {elapsed:.2f}s")
         self.assertEqual(h.status_code, 200)
+
+    def test_readyz_reports_ready_when_database_check_is_transiently_busy(self) -> None:
+        # #419 reopen: under evaluation writes a bounded check may observe
+        # SQLITE_BUSY/timeout. That is transient; K8s probe should get 200
+        # (with db=busy) instead of a readiness 503 flap.
+        original = self.core.store.list_evaluations
+
+        def locked(timeout: float = 30.0):
+            raise sqlite3.OperationalError("database is locked")
+
+        self.core.store.list_evaluations = locked  # type: ignore[method-assign]
+        try:
+            r = self.client.get("/readyz")
+        finally:
+            self.core.store.list_evaluations = original  # type: ignore[method-assign]
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["status"], "ready")
+        self.assertEqual(body.get("db"), "busy")
 
     def test_log_stream_api_terminal_events_and_errors(self):
         hdr = {"Authorization": "Bearer test-token"}

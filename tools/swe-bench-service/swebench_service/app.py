@@ -5,6 +5,7 @@ import asyncio
 import hmac
 import json
 import logging
+import sqlite3
 import threading
 import time
 from collections import Counter, defaultdict
@@ -51,13 +52,29 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
     # reads or synchronous API workers (#419). The check itself is bounded.
     ready_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="swebench-ready")
 
+    def sweep_rollouts() -> None:
+        try:
+            removed = rollouts.reap_stale()
+            if removed:
+                logger.info("rollout GC removed %d stale pod(s)", removed)
+        except Exception:  # noqa: BLE001
+            logger.exception("rollout GC failed")
+
     def worker_loop(stop: threading.Event) -> None:
         interval = max(0.05, float(settings.reconcile_interval_seconds))
+        # #425: compensate for Runner crashes / failed DELETE / service restart
+        # immediately at startup, then sweep on the GC interval.
+        sweep_rollouts()
+        last_rollout_gc = time.monotonic()
         while not stop.wait(interval):
             try:
                 core.tick()
             except Exception:  # noqa: BLE001
                 logger.exception("reconcile worker failed")
+            now = time.monotonic()
+            if now - last_rollout_gc >= max(1.0, float(settings.gc_interval_seconds)):
+                sweep_rollouts()
+                last_rollout_gc = time.monotonic()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -117,25 +134,35 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
 
     @app.get("/readyz")
     async def readyz() -> JSONResponse:
+        db_busy = False
         try:
             loop = asyncio.get_running_loop()
             await asyncio.wait_for(
                 loop.run_in_executor(ready_executor, lambda: core.store.list_evaluations(timeout=1.0)),
                 timeout=3.0,
             )
-            return JSONResponse(
-                {
-                    "status": "ready",
-                    "version": __version__,
-                    "dataset": settings.dataset_name,
-                    "dataset_revision": settings.dataset_revision,
-                    "instances": len(core.dataset),
-                }
-            )
         except asyncio.TimeoutError:
-            return JSONResponse(status_code=503, content={"status": "not_ready", "error": "readiness check timed out"})
+            # The event loop is responsive; a transient busy DB must not make
+            # K8s mark this pod unready during normal evaluation writes (#419).
+            db_busy = True
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if "lock" in message or "busy" in message:
+                db_busy = True
+            else:
+                return JSONResponse(status_code=503, content={"status": "not_ready", "error": str(exc)})
         except Exception as exc:  # noqa: BLE001
             return JSONResponse(status_code=503, content={"status": "not_ready", "error": str(exc)})
+        payload: dict[str, Any] = {
+            "status": "ready",
+            "version": __version__,
+            "dataset": settings.dataset_name,
+            "dataset_revision": settings.dataset_revision,
+            "instances": len(core.dataset),
+        }
+        if db_busy:
+            payload["db"] = "busy"
+        return JSONResponse(payload)
 
     @app.get("/metrics", response_class=PlainTextResponse)
     def metrics() -> str:
