@@ -5,6 +5,7 @@ import json
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -917,6 +918,59 @@ class JobStatusReadTests(unittest.TestCase):
         self.assertEqual(status.state, "succeeded")
         batch.read_namespaced_job.assert_called_once_with("sweb-test", "argus-swe")
         batch.read_namespaced_job_status.assert_not_called()
+
+
+class KubernetesClientIsolationTests(unittest.TestCase):
+    def test_api_clients_are_thread_local_and_reset_after_websocket_exec(self) -> None:
+        # #431: sharing CoreV1Api/ApiClient across concurrent rollout exec and
+        # REST calls corrupted kubernetes-client websocket state. Each thread
+        # must get its own clients and a thread must get fresh clients after
+        # a websocket exec drops them.
+        class FakeModule:
+            def __init__(self) -> None:
+                self.lock = threading.Lock()
+                self.created: list[tuple[str, object]] = []
+
+            def _make(self, kind: str):
+                obj = object()
+                with self.lock:
+                    self.created.append((kind, obj))
+                return obj
+
+            def CoreV1Api(self):
+                return self._make("core")
+
+            def BatchV1Api(self):
+                return self._make("batch")
+
+        backend = KubernetesJobBackend.__new__(KubernetesJobBackend)
+        backend.settings = SimpleNamespace(namespace="argus-swe")
+        backend._local = threading.local()
+        backend._init_lock = threading.Lock()
+        backend._client_module = FakeModule()
+        backend._api_exception = Exception
+        results: dict[str, tuple[int, int, int]] = {}
+
+        def worker(name: str) -> None:
+            core1, batch1 = backend._apis()
+            core2, batch2 = backend._apis()
+            self.assertIs(core1, core2)
+            self.assertIs(batch1, batch2)
+            backend._discard_local_apis()
+            core3, batch3 = backend._apis()
+            self.assertIsNot(core1, core3)
+            self.assertIsNot(batch1, batch3)
+            results[name] = (id(core1), id(batch1), id(core3))
+
+        threads = [threading.Thread(target=worker, args=(f"t{i}",)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5)
+        self.assertEqual(len(results), 4)
+        self.assertEqual(len({v[0] for v in results.values()}), 4, "threads must not share CoreV1Api")
+        self.assertEqual(len({v[1] for v in results.values()}), 4, "threads must not share BatchV1Api")
+        self.assertTrue(all(v[0] != v[2] for v in results.values()), "discard must force fresh client")
 
 
 class ConfigTests(unittest.TestCase):
