@@ -27,7 +27,7 @@ if str(RUNNER_DIR) not in sys.path:
 import evaluation
 
 RUNNER_NAME = "swe-bench"
-RUNNER_VERSION = "0.5.6"
+RUNNER_VERSION = "0.5.7"
 SCHEMA_VERSION = "2.0"
 EXIT_OK = 0
 EXIT_FAILED = 1

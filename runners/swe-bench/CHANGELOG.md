@@ -1,5 +1,9 @@
 # CHANGELOG — swe-bench
 
+## 0.5.7
+
+- 配套平台 v0.19.7：Runner 代码无行为变化，版本/镜像 tag 随补丁发布同步。service 修复 #431：`KubernetesJobBackend` 改为线程本地 K8s client（CoreV1Api/BatchV1Api 不跨线程共享），websocket exec 结束后丢弃 client；修复并发 rollout 后 `Handshake status 200 OK` 导致评测 ConfigMap 创建失败与 rollout Pod DELETE/GC 失败。
+
 ## 0.5.6
 
 - #429：真正的 rollout 并发。`run_instances` 使用线程池并发运行多个独立实例 rollout session；新增 `rollout_parallel` 参数（1..500；0=跟随 `max_parallel`，默认即 4 并发）；每个实例独立 model/env/agent、rollout Pod/session、轨迹和性能记录；预测/失败按输入顺序汇总，单实例失败不影响其他实例；日志加锁保证并发下逐行完整。Host E2E 新增 3 实例 `rollout_parallel=3` 回归，断言同时至少 2 个在途模型请求（串行只可能 1）。
