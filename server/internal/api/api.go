@@ -96,6 +96,9 @@ type Server struct {
 	authn   *auth.Authenticator
 	version string
 	now     func() time.Time
+	// artifactKey signs short-lived links embedded in served result.html
+	// reports so sandboxed iframe links work without a Bearer header (#427).
+	artifactKey []byte
 	// sharedMounts 是 D-65 的运行时挂载来源（nil → 用 cfg.SharedMounts）。
 	sharedMounts func(ctx context.Context) ([]domain.SharedMountSpec, error)
 	// modelProbe 是模型目录探针（nil → GET /models 返回 available:false）。
@@ -126,6 +129,12 @@ func New(d Deps) *Server {
 		now:        func() time.Time { return time.Now().UTC() },
 		metrics:    newMetricsRegistry(),
 	}
+	key := append([]byte(nil), d.Config.SessionSecret...)
+	if len(key) < 32 {
+		key = make([]byte, 32)
+		_, _ = rand.Read(key)
+	}
+	s.artifactKey = key
 	s.clock = d.Clock
 	if s.clock == nil {
 		s.clock = domain.SystemClock
@@ -183,6 +192,9 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/auth/login", s.handleAuthLogin)
 	r.Get("/auth/callback", s.handleAuthCallback)
 	r.Post("/auth/logout", s.handleAuthLogout)
+	// 报告内的短时签名产物链接（#427）：token 自校验，供 sandbox iframe 直接导航，
+	// 不依赖浏览器额外带 Bearer/Cookie；仅能访问 token 绑定的单个文件。
+	r.Get("/artifact-links/{token}", s.handleSignedArtifactLink)
 
 	r.Route(s.cfg.APIPrefix, func(r chi.Router) {
 		r.NotFound(s.handleAPINotFound)

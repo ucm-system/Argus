@@ -1,5 +1,11 @@
 # CHANGELOG — swe-bench
 
+## 0.5.5
+
+- #426：`result.html` 主要区块改为独立 `<details>/<summary>`：实例（N）、SWE-bench 质量评测（N 个实例）、LLM API 性能（N 个请求）、逐请求明细（N 条）、负载口径与运行信息、说明；大列表（>20 行）默认折叠，小报告默认展开，KPI 保留顶部；无 JS/CSS 无外部依赖。新增 `test_report.py`（120 实例/130 请求回归）。
+- #427：平台在服务端 `result.html` 响应中把相对 `href`（如 `raw/agent/*.traj.json`、`raw/llm-requests.jsonl`）改写为 `/artifact-links/<HMAC 短时 token>` 绝对链接；sandbox iframe 点击可直接打开/下载对应单个产物，无需额外 Bearer。Runner 生成的原始报告仍保持相对链接/自包含。
+- 平台 v0.19.5 同时修复 #419 readiness 在 SQLite 短暂 busy 时返回 503（改为 200 + `db=busy` 最佳努力）与 #425残留 rollout Pod GC（TTL + 启动补偿清理）；详见平台 release-0.19.5 runbook。
+
 ## 0.5.4
 
 - 配套平台 v0.19.4：Runner 版本/镜像 tag 同步；`max_parallel` 校验上限从 128 提升到 **500**，默认仍为 **4**；高并发评测请显式设置 `max_parallel`。service 侧修复 #423 ConfigMap RBAC `list`、#419 探针/SQLite 锁，并将全局 Pod 上限/并发请求上限默认值提升到 500（见平台 release-0.19.4 runbook）。

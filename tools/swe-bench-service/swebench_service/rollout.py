@@ -8,6 +8,7 @@ The service uses namespace-scoped pods/exec and deletes the Pod on close.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import time
 from typing import Any, Callable
@@ -21,6 +22,8 @@ from .k8s_executor import (
     rewrite_image_ref,
 )
 
+logger = logging.getLogger("swebench_service")
+
 ROLLOUT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
@@ -30,6 +33,19 @@ class RolloutManager:
         self.dataset = dataset
         self.backend = backend
         self._clock = clock
+        # Pods created/executed by this process, keyed by pod name with the
+        # last activity timestamp. Used to distinguish live sessions from
+        # orphans after Runner crashes or DELETE failures (#425).
+        self._active: dict[str, float] = {}
+
+    def _touch(self, pod_name: str) -> None:
+        self._active[pod_name] = self._clock()
+
+    def _stale_seconds(self) -> float:
+        # Longer than one longest exec command; a session is stale only after
+        # this much inactivity (or, after a service restart with no in-memory
+        # state, when its Pod is older than this TTL).
+        return max(1800.0, float(getattr(self.settings, "max_timeout_seconds", 7200)) + 300.0)
 
     @staticmethod
     def _hash(text: str, length: int) -> str:
@@ -96,8 +112,10 @@ class RolloutManager:
         )
         try:
             self.backend.create_rollout_pod(spec)
+            self._touch(pod_name)
             status = self.backend.get_rollout_pod_status(pod_name)
         except JobNotFound:
+            self._touch(pod_name)
             status = RolloutPodStatus("pending", "", "")
         except ExecutorError as exc:
             raise bad_request(str(exc), "ROLLOUT_CREATE_FAILED") from exc
@@ -109,9 +127,11 @@ class RolloutManager:
         try:
             status = self.backend.get_rollout_pod_status(pod_name)
         except JobNotFound as exc:
+            self._active.pop(pod_name, None)
             raise not_found(f"rollout session 不存在：{rollout_id}", "ROLLOUT_NOT_FOUND") from exc
         except ExecutorError as exc:
             raise bad_request(str(exc), "ROLLOUT_STATUS_FAILED") from exc
+        self._touch(pod_name)
         return self._view(rollout_id, "", status)
 
     def exec(self, rollout_id: str, payload: Any) -> dict[str, Any]:
@@ -137,9 +157,11 @@ class RolloutManager:
         try:
             result = self.backend.exec_rollout_command(pod_name, command, cwd, timeout)
         except JobNotFound as exc:
+            self._active.pop(pod_name, None)
             raise not_found(f"rollout session 不存在：{rollout_id}", "ROLLOUT_NOT_FOUND") from exc
         except ExecutorError as exc:
             raise bad_request(str(exc), "ROLLOUT_EXEC_FAILED") from exc
+        self._touch(pod_name)
         if not isinstance(result, dict):
             raise bad_request("exec 返回格式错误", "ROLLOUT_EXEC_FAILED")
         return {
@@ -158,5 +180,54 @@ class RolloutManager:
             self.backend.delete_rollout_pod(pod_name)
         except ExecutorError as exc:
             raise bad_request(str(exc), "ROLLOUT_DELETE_FAILED") from exc
+        self._active.pop(pod_name, None)
         return {"rollout_id": rollout_id, "deleted": True}
 
+    def reap_stale(self) -> int:
+        """Delete managed rollout Pods that have no live/recent session (#425).
+
+        - In-process sessions are kept while last activity is within TTL.
+        - Pods unknown to this process (e.g. service restarted, Runner died
+          before DELETE) are deleted once their creation age exceeds TTL.
+        - Stale Pods left by older versions are also covered because the
+          Kubernetes backend lists by managed-by + role labels.
+        Returns the number of deleted Pods; individual delete failures are
+        logged and retried on the next sweep.
+        """
+        lister = getattr(self.backend, "list_managed_rollout_pods", None)
+        if lister is None:
+            return 0
+        pods = lister()
+        now = self._clock()
+        ttl = self._stale_seconds()
+        removed = 0
+        for item in pods:
+            if isinstance(item, dict):
+                name = item.get("name")
+                created = item.get("created_at")
+            else:
+                name = getattr(item, "name", None)
+                created = getattr(item, "created_at", None)
+            if not isinstance(name, str) or not name:
+                continue
+            last = self._active.get(name)
+            if last is not None:
+                if now - last < ttl:
+                    continue
+            else:
+                try:
+                    created_at = float(created or 0.0)
+                except (TypeError, ValueError):
+                    created_at = 0.0
+                # After service restart we have no session state; protect
+                # recently created pods from being killed mid-rollout, while
+                # reclaiming anything older than the stale TTL.
+                if created_at > 0 and now - created_at < ttl:
+                    continue
+            try:
+                self.backend.delete_rollout_pod(name)
+                self._active.pop(name, None)
+                removed += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("rollout GC delete %s failed: %s", name, exc)
+        return removed
