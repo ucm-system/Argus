@@ -80,6 +80,8 @@ class JobBackend(Protocol):
 
     def list_managed_job_names(self) -> list[str]: ...
 
+    def list_managed_rollout_pods(self) -> list[dict[str, Any]]: ...
+
 
 def rewrite_image_ref(image_ref: str, prefix: str) -> str:
     """Apply an internal Harbor/proxy prefix to a dataset image reference.
@@ -433,6 +435,28 @@ class KubernetesJobBackend:
         except Exception as exc:  # noqa: BLE001
             raise ExecutorError(f"列出托管 Job 失败：{exc}") from exc
         return [j.metadata.name for j in jobs if j.metadata and j.metadata.name]
+
+    def list_managed_rollout_pods(self) -> list[dict[str, Any]]:
+        """List rollout Pods owned by this service (label selector) for GC (#425)."""
+        core, _ = self._apis()
+        selector = f"{MANAGED_BY_LABEL}={MANAGED_BY_VALUE},swebench.io/role=rollout"
+        try:
+            pods = core.list_namespaced_pod(self.settings.namespace, label_selector=selector).items
+        except Exception as exc:  # noqa: BLE001
+            raise ExecutorError(f"列出 rollout Pod 失败：{exc}") from exc
+        result: list[dict[str, Any]] = []
+        for pod in pods:
+            meta = getattr(pod, "metadata", None)
+            name = getattr(meta, "name", None) if meta is not None else None
+            if not name:
+                continue
+            ts = getattr(meta, "creation_timestamp", None)
+            try:
+                created = float(ts.timestamp()) if ts is not None else 0.0
+            except Exception:  # noqa: BLE001
+                created = 0.0
+            result.append({"name": name, "created_at": created})
+        return result
 
     # ----------------------------------------------------------- rollout Pods
     def create_rollout_pod(self, spec: RolloutPodSpec) -> None:

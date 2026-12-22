@@ -2,13 +2,21 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"html"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -272,18 +280,137 @@ func seqOfExportFile(name string) *int {
 // 超过则 413，提示改用 Range 分段（07 §5.1「files 下载」）。
 const maxFileDownloadBytes = 1 << 30
 
+const (
+	artifactLinkTTL     = 15 * time.Minute
+	maxHTMLRewriteBytes = 10 << 20
+)
+
+var reportHrefRE = regexp.MustCompile(`(?i)(href\s*=\s*)(["'])([^"']+)(["'])`)
+
+type artifactLinkClaims struct {
+	TaskID  string `json:"t"`
+	Path    string `json:"p"`
+	Expires int64  `json:"e"`
+}
+
+func (s *Server) artifactSigningKey() []byte {
+	if len(s.artifactKey) >= 32 {
+		return s.artifactKey
+	}
+	var key []byte
+	if s.cfg != nil {
+		key = append([]byte(nil), s.cfg.SessionSecret...)
+	}
+	if len(key) < 32 {
+		key = make([]byte, 32)
+		_, _ = rand.Read(key)
+	}
+	s.artifactKey = key
+	return key
+}
+
+// signArtifactLink returns a URL-safe short-lived token bound to taskID + rel.
+// Possession grants read access to exactly that one validated Task artifact
+// until expiry (used for report links inside a sandboxed srcDoc iframe).
+func (s *Server) signArtifactLink(taskID, rel string) string {
+	claims := artifactLinkClaims{TaskID: taskID, Path: rel, Expires: time.Now().Add(artifactLinkTTL).Unix()}
+	payload, _ := json.Marshal(claims)
+	encoded := base64.RawURLEncoding.EncodeToString(payload)
+	mac := hmac.New(sha256.New, s.artifactSigningKey())
+	_, _ = mac.Write([]byte(encoded))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return encoded + "." + sig
+}
+
+func (s *Server) validateArtifactLink(token string) (artifactLinkClaims, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return artifactLinkClaims{}, false
+	}
+	want, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return artifactLinkClaims{}, false
+	}
+	mac := hmac.New(sha256.New, s.artifactSigningKey())
+	_, _ = mac.Write([]byte(parts[0]))
+	if !hmac.Equal(want, mac.Sum(nil)) {
+		return artifactLinkClaims{}, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return artifactLinkClaims{}, false
+	}
+	var claims artifactLinkClaims
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		return artifactLinkClaims{}, false
+	}
+	if claims.TaskID == "" || claims.Path == "" || claims.Expires < time.Now().Unix() {
+		return artifactLinkClaims{}, false
+	}
+	return claims, true
+}
+
+// rewriteReportArtifactLinks resolves report-relative hrefs (raw/agent/...)
+// against the report's directory and replaces them with signed absolute URLs
+// that a sandboxed iframe can navigate to directly (#427).
+func rewriteReportArtifactLinks(doc, taskID, reportRel string, sign func(string, string) string) string {
+	dir := path.Dir(strings.ReplaceAll(reportRel, "\\", "/"))
+	if dir == "." {
+		dir = ""
+	}
+	return reportHrefRE.ReplaceAllStringFunc(doc, func(match string) string {
+		parts := reportHrefRE.FindStringSubmatch(match)
+		if len(parts) != 5 {
+			return match
+		}
+		href := html.UnescapeString(parts[3])
+		if href == "" || strings.HasPrefix(href, "#") || strings.HasPrefix(href, "/") ||
+			strings.HasPrefix(href, "mailto:") || strings.HasPrefix(href, "javascript:") ||
+			strings.HasPrefix(href, "data:") || strings.HasPrefix(href, "blob:") ||
+			strings.Contains(href, "://") {
+			return match
+		}
+		clean := href
+		if i := strings.IndexAny(clean, "?#"); i >= 0 {
+			clean = clean[:i]
+		}
+		resolved := path.Clean(path.Join(dir, strings.ReplaceAll(clean, "\\", "/")))
+		if resolved == "." || resolved == ".." || strings.HasPrefix(resolved, "../") ||
+			strings.HasPrefix(resolved, "/") || strings.Contains(resolved, "\x00") {
+			return match
+		}
+		token := sign(taskID, resolved)
+		return parts[1] + parts[2] + "/artifact-links/" + token + parts[4]
+	})
+}
+
+func isResultHTMLPath(rel string) bool {
+	return strings.EqualFold(path.Base(strings.ReplaceAll(rel, "\\", "/")), "result.html")
+}
+
+// handleSignedArtifactLink serves one file authorized solely by a valid,
+// unexpired HMAC token issued while rendering a platform result report (#427).
+func (s *Server) handleSignedArtifactLink(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	claims, ok := s.validateArtifactLink(token)
+	if !ok {
+		http.Error(w, "artifact link invalid or expired", http.StatusForbidden)
+		return
+	}
+	taskID, ok := safePathComponent(claims.TaskID)
+	if !ok {
+		http.Error(w, "invalid artifact link", http.StatusBadRequest)
+		return
+	}
+	s.serveTaskFileRel(w, r, taskID, claims.Path, false)
+}
+
 // handleTaskFile 是 GET /api/v1/tasks/{task_id}/files?path=<Task 目录相对路径>：
 // 产物下载，支持 HTTP Range（206/416）。路径只由 task 目录 + 校验后的相对路径拼出。
 func (s *Server) handleTaskFile(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
 	taskID, ok := safePathComponent(chi.URLParam(r, "task_id"))
 	if !ok {
 		fail(w, r, http.StatusBadRequest, domain.CodeValidationError, "非法 task id", nil, false)
-		return
-	}
-	task, err := s.st.Tasks.Get(ctx, nil, taskID)
-	if err != nil {
-		s.failErr(w, r, err)
 		return
 	}
 	rel := r.URL.Query().Get("path")
@@ -293,6 +420,16 @@ func (s *Server) handleTaskFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 容忍两种形态：task 相对（契约）与 storage-root 相对（/artifacts 返回的 path）。
+	rel = stripTaskPrefix(taskID, rel)
+	s.serveTaskFileRel(w, r, taskID, rel, true)
+}
+
+func (s *Server) serveTaskFileRel(w http.ResponseWriter, r *http.Request, taskID, rel string, rewriteReport bool) {
+	task, err := s.st.Tasks.Get(r.Context(), nil, taskID)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	rel = stripTaskPrefix(task.ID, rel)
 	full, ok := safeJoin(s.cfg.StorageRoot, task.ID, rel)
 	if !ok {
@@ -335,6 +472,14 @@ func (s *Server) handleTaskFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Disposition", "inline; filename=\""+path.Base(full)+"\"")
+	if rewriteReport && isResultHTMLPath(rel) && r.Header.Get("Range") == "" && info.Size() <= maxHTMLRewriteBytes {
+		if raw, readErr := os.ReadFile(full); readErr == nil {
+			rewritten := rewriteReportArtifactLinks(string(raw), task.ID, rel, s.signArtifactLink)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			http.ServeContent(w, r, path.Base(full), info.ModTime(), strings.NewReader(rewritten))
+			return
+		}
+	}
 	// ServeContent 负责 200/206/416 与 If-Range 等完整语义。
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
