@@ -5,8 +5,7 @@ description: |
   用 AISBench 压测 OpenAI 兼容推理服务，测量不同输入长度、前缀重复率与并发下的 TTFT、TPOT、端到端时延、吞吐及前缀缓存命中率（按目标服务 `/metrics` 的 `vllm:prefix_cache_*` 计数器前后差分）。
 
   输入为 JSONL，每行是一个独立实验组：每组有自己的负载与 `concurrency` 阶梯（如 `[8,16,32]`），组内重复值会去重，跨组可重复；一次 Task 按组顺序执行并汇总到同一份产物。每行必填 `concurrency`、`input_len`、`output_len`、`data_num`、`request_rate`（0 = 不限速）、`repeat_rate`（`90`、`90%`、`0.9` 都表示 90%）、`prefix_num`、`prefix_test`（采集命中率快照；组合模式 `prefix_cache` 下还控制是否先预热）。可选 `seed`（默认 0 = 纯随机；大于 0 可复现）、`dataset_type`、`dp`、`dataset`、`work_path`、`metrics_info` 等。推荐 `request_rate: 0` 且 `data_num >= 4 × 最大并发` 以压满目标并发。完整示例见输入占位。
-
-  `dataset_type` 支持 `prefix_cache`（默认，预热+全量）、`prefix_cache_warmup`（只发预热阶段，把公共前缀灌入缓存）、`prefix_cache_hit`（只发第二阶段，测命中与性能）、`normal`（无公共前缀基线）。分离式运行：先用 `prefix_cache_warmup` 预热，再用 `prefix_cache_hit` 压测；两次运行保持相同的 `seed`、`seed_per_point`、负载口径和 `concurrency` 顺序，同一 seed 会生成逐字节相同的前缀（每个前缀最前面带按 seed 与前缀序号生成的随机盐），因此第二阶段可命中预热结果；不同 seed 从首 token 起就不同，不会跨 seed 命中。每个请求在前缀后还有唯一的 3-token 标记，同 seed 内不会命中其他请求的非前缀部分。
+  `dataset_type` 支持 `prefix_cache`（默认，预热+全量）、`prefix_cache_warmup`（只发预热阶段，把公共前缀灌入缓存）、`prefix_cache_hit`（只发第二阶段，测命中与性能）、`normal`（无公共前缀基线）。分离式运行：先用 `prefix_cache_warmup` 预热，再用 `prefix_cache_hit` 压测；两次运行保持相同的 `seed`、`seed_per_point`、负载参数和 `concurrency` 顺序，同一 seed 会生成逐字节相同的前缀（每个前缀最前面带按 seed 与前缀序号生成的随机盐），因此第二阶段可命中预热结果；不同 seed 从首 token 起就不同，不会跨 seed 命中。每个请求在前缀后还有唯一的 3-token 标记，同 seed 内不会命中其他请求的非前缀部分。
 
   前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`，其中 `AG_MODEL_PATH` 必须能加载 tokenizer，否则开跑前报 `VALIDATION_ERROR`；数据集配置由镜像或共享存储挂载提供。PD 分离时用 `metrics_info` 给出各 P 节点的完整 metrics URL。产物包含 `result.json`、`result.html`、`result.csv`、`logs/` 与 `prefix_out/`（每点原始结果）。长上下文按内存公式 `memory ≥ 1.5Gi + max(input_len × data_num) × 150B` 预留内存；`work_path` 不要指向 `/benchmark`。
 
