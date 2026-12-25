@@ -2,6 +2,22 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.3.5（2026-12-25）
+
+- 每个实验组（JSONL 每行）新增可选 `headers` 对象：`{"X-data-parallel-rank":"0"}`，附加到该组所有推理请求；不写则不加。可与 `prefix_cache_warmup` / `prefix_cache_hit` 与分离式 seed 组合（先分别用 header 预热 DP0/DP1，再不带 header 压测）。
+- AISBench 3.1.20260630 的 `BaseAPIModel` 没有自定义 header 构造参数；新增 `tool/argus_api_model.py` 包装类（`ArgusVLLMCustomAPIChat` / `ArgusVLLMCustomAPIChatStream`）在模型构建后把 `AGP_REQUEST_HEADERS` 合并进 `self.headers`，不修改上游代码。
+- `run.sh` 在拆组预检中校验 header 名/值（合法 HTTP token、拒绝大小写重复、拒绝 CR/LF/NUL），以 JSON 经 `AGP_REQUEST_HEADERS` 环境变量传给工具与 ais_bench 子进程；header 值不写入 `temp_api.py` / result.json。
+- 新增 `headers` 解析/校验单测、模型包装单测（本机有 ais_bench 时）与离线冒烟断言。
+
+## 0.3.4（2026-12-25）
+
+- 命中率采集新增 SGLang 支持并自动探测后端（无需新增参数）：
+  - vLLM：继续使用 `vllm:prefix_cache_{queries,hits}_total`（以及 external 计数器）前后差分；
+  - SGLang 新版本：使用累计计数器 `sglang:prompt_tokens_total` / `sglang:cached_tokens_total` 前后差分（`cached_tokens_total` 的 `cache_source` 等 label 序列自动求和）；
+  - SGLang 老版本：只有 `sglang:cache_hit_rate` gauge 时自动回退到该值（最近一次 prefill 批次的命中率，结果 notes 会说明其不是区间加权命中率）。
+- `result.json` 新增 `workload.metrics_backend`（`vllm` / `sglang` / `sglang_gauge` / `mixed`），SGLang 命中率来源写入 `notes`；gauge 模式不伪造 `sample_size`。
+- 离线测试新增 vLLM / SGLang 计数器 / SGLang gauge 自动探测单测与 SGLang 全链路冒烟用例。
+
 ## 0.3.3（2026-12-22）
 
 - 新增分离式运行：`dataset_type: "prefix_cache_warmup"` 只跑预热阶段（发送前缀数据集），`dataset_type: "prefix_cache_hit"` 只跑第二阶段（发送完整数据集）。两次运行使用相同 `seed` / `seed_per_point` / 负载口径与 `concurrency` 顺序时，对应并发点的数据集逐字节相同，第二阶段可命中第一阶段的预热前缀。

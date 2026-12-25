@@ -81,6 +81,7 @@ _WORKLOAD_LABELS = [
     ("input_len", "输入长度"), ("output_len", "输出长度"), ("data_num", "数据条数"),
     ("request_rate", "请求速率"), ("dataset_type", "数据集形态"), ("repeat_rate", "前缀重复率"),
     ("prefix_num", "前缀种类"), ("dp", "dp 域"), ("prefix_test", "前缀预热"),
+    ("metrics_backend", "指标后端"),
     ("seed", "随机种子"), ("dataset", "现成数据集"),
     ("summarizer", "汇总器"), ("test_type", "测试形态"), ("npu_num", "卡数"),
 ]
