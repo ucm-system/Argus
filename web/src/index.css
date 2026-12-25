@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./styles/fonts.css";
+@import "./styles/argus-cloud.css";
 
 /* =============================================================================
    TestPlane 主题 —— shadcn 语义 token（Tailwind v4，oklch）

@@ -17,6 +17,7 @@
 | [swe-bench-runner-feasibility.md](swe-bench-runner-feasibility.md) | 初版可行性调研：上游 harness 的每实例镜像与 Docker/root/SYS_ADMIN 约束、Argus Runner/Executor 冲突、本地 restricted/rootless Podman 探针与性能监控分层；其中推荐的 batch executor 方案已被独立服务设计取代 | 后续 `swe-bench-eval` 内置 Runner 设计；尚无 D 编号 |
 | [swe-bench-service-design.md](swe-bench-service-design.md) | 独立 `swe-bench-service` 持有 K8s API 权限并管理每实例 Pod，内置薄 Runner `swe-bench-eval` 调用服务；含 API/RBAC/安全/镜像站实测/监控与分期；**§9 记录已跑通的 PoC 实现与验证** | 实现位置 `tools/swe-bench-service/`、`runners/swe-bench-eval/`；尚无 D 编号 |
 | [swe-bench-llm-perf-proxy.md](swe-bench-llm-perf-proxy.md) | 追加设计：`swe-bench-service` 作为 Argus chart 可选内置组件；SWE agent 解题阶段 LLM API 的透明流式性能代理（TTFT/TPOT/ITL/E2E），评估复用 EvalScope/ClawPerf/PD router 的边界；**chart 模板、`tools/swe-bench-perf-proxy/` 与 `runners/swe-bench-agent/` 已落地，并完成容器化 mock E2E 与 result.html** | 实现：`deploy/charts/argus/templates/swe-bench-*.yaml`、`tools/swe-bench-perf-proxy/`、`runners/swe-bench-agent/`；真实 SWE Docker 环境/真实模型服务未验证；尚无 D 编号 |
+| [argus-cloud-theme/](argus-cloud-theme/README.md) | Argus Web「云端少女」装扮：用户新提供的浅/深专用原画（周围元素已缩小）、窄屏上下裁切填色、玻璃材质、统一进用户菜单的主题+背景/看板娘极简开关、可拖动持久化看板娘与深色仅调色无光晕、生成脚本与验收截图 | `web/src/styles/argus-cloud.css`、`web/src/components/app/ArgusAppearanceOptions.tsx`、`web/src/components/app/UserMenu.tsx`、`web/src/components/app/ArgusCloudPet.tsx`、`web/tests/argus-cloud-theme.spec.ts` |
 
 ## 引用约定
 

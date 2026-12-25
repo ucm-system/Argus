@@ -17,6 +17,16 @@
             pref === 'dark' || (pref !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
           document.documentElement.classList.toggle('dark', dark)
           document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+          /* Argus 云端少女装扮：两个开关默认都开；与 src/hooks/use-argus-appearance.tsx 共用
+             `argus:cloud-appearance`。首帧就落属性，避免默认主题先闪一帧原生外观。 */
+          var appearance = {}
+          try {
+            appearance = JSON.parse(window.localStorage.getItem('argus:cloud-appearance') || '{}') || {}
+          } catch (badAppearance) {
+            appearance = {}
+          }
+          document.documentElement.dataset.argusBg = appearance.background === false ? 'off' : 'on'
+          document.documentElement.dataset.argusMascot = appearance.mascot === false ? 'off' : 'on'
         } catch (error) {
           /* 隐私模式下 localStorage 可能抛：退化成浅色即可 */
         }

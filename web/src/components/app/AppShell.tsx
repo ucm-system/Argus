@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { AppSidebar } from '@/components/app/AppSidebar'
+import { ArgusCloudPet } from '@/components/app/ArgusCloudPet'
 import { CommandMenuProvider } from '@/components/app/CommandMenu'
 import { SiteHeader } from '@/components/app/SiteHeader'
 import { SidebarInset, SidebarProvider } from '@/components/ui/shadcn/sidebar'
@@ -106,6 +107,7 @@ export function AppShell() {
             </div>
           </main>
         </SidebarInset>
+        <ArgusCloudPet />
       </CommandMenuProvider>
     </SidebarProvider>
   )
