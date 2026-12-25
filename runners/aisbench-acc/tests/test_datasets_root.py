@@ -1,14 +1,9 @@
-"""infer_datasets_root 的推导必须对齐 ais_bench 的 get_data_path 语义。
+"""校验 AISBench 数据集目录/配置目录的新约定。
 
-ais_bench 在根后面拼 `ais_bench/datasets/<name>`，根里不能再含这两段。
-这里把曾经踩过的坑固化成用例：/benchmark/ais_bench/datasets 必须推出 /benchmark
-（不是 /benchmark/ais_bench —— 那样会得到
- /benchmark/ais_bench/ais_bench/datasets/gsm8k 并 FileExistsError）。
-
-#298 起配置在 <数据根>/aisbench_configs/datasets、数据在 <数据根>/ais_bench/datasets；
-#配置目录的上一级是 <数据根>/aisbench_configs，不能直接当根。
-#当前 chart 的 dataset 卷挂到 /mnt/private，原 /data 内容位于卷内 dataset/ 子目录，
-#所以数据根是 /mnt/private/dataset；旧 /data 路径仍按同一规则兼容。
+- 数据集配置来自镜像内置 ais_bench 包，不再要求共享卷挂载 datasets_dir；
+- 真实数据根默认 /mnt/private/dataset，数据放在 <root>/ais_bench/datasets/<配置 path；
+- 多模态配置有明确分类，默认不执行，需 enable_multimodal=true；
+- 裸数据集目录名/错误配置名会被拒绝并提示可用配置。
 """
 import os
 import sys
@@ -17,38 +12,42 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import run_acc  # noqa: E402
 
-CASES = [
-    ("/benchmark/ais_bench/datasets", "/benchmark"),
-    ("/benchmark/ais_bench/datasets/", "/benchmark"),
-    ("/data/ais_bench/datasets", "/data"),
-    ("/ais_bench/datasets", "/"),
-    ("/data/aisbench_configs/datasets", "/data"),
-    ("/data/aisbench_configs/datasets/", "/data"),
-    ("/data/configs/datasets", "/data/configs"),
-    ("/data/mydatasets", "/data"),
-    ("/mnt/private/dataset/ais_bench/datasets", "/mnt/private/dataset"),
-    ("/mnt/private/dataset/aisbench_configs/datasets", "/mnt/private/dataset"),
-    ("/mnt/private/dataset/aisbench_configs/datasets/", "/mnt/private/dataset"),
-    ("/mnt/private/dataset/configs/datasets", "/mnt/private/dataset/configs"),
-    ("/mnt/private/dataset/mydatasets", "/mnt/private/dataset"),
-]
-
 fails = []
-for src, want in CASES:
-    got = run_acc.infer_datasets_root(src)
-    flag = "PASS" if got == want else "FAIL"
-    print("  %s %-32s -> %-18s (期望 %s)" % (flag, src, got, want))
-    if got != want:
-        fails.append("%s -> %s，期望 %s" % (src, got, want))
 
-# 默认值必须跟随 chart 的 /mnt/private 挂载（原 /data 内容位于卷内 dataset/ 子目录）。
-if run_acc.DEFAULT_DATASETS_DIR != "/mnt/private/dataset/aisbench_configs/datasets":
-    fails.append("DEFAULT_DATASETS_DIR = %r，期望 /mnt/private/dataset/aisbench_configs/datasets"
-                 % run_acc.DEFAULT_DATASETS_DIR)
+
+def check(name, cond, detail=""):
+    print(("  PASS " if cond else "  FAIL ") + name + ((" — " + detail) if detail and not cond else ""))
+    if not cond:
+        fails.append(name)
+
+
+check("默认 datasets_root 是 /mnt/private/dataset",
+      run_acc.DEFAULT_DATASET_ROOT == "/mnt/private/dataset")
+check("默认真实数据前缀是 ais_bench/datasets",
+      run_acc._DATA_PATH_PREFIX == "ais_bench/datasets")
+
+index = run_acc.builtin_config_index()
+check("能发现镜像内置 datasets 配置", len(index) > 200, f"实际 {len(index)} 个")
+for name in ("gsm8k_gen_0_shot_cot_str", "mmlu_gen_5_shot_chat_prompt",
+             "ceval_gen_0_shot_cot_chat_prompt", "humaneval_gen_0_shot",
+             "longbenchv2_gen", "mmmu_gen", "docvqa_gen"):
+    check(f"经典配置存在：{name}", name in index)
+for helper in sorted(run_acc.AUXILIARY_CONFIG_FILES):
+    check(f"辅助模块不作为配置：{helper}", helper not in index)
+
+check("gsm8k 配置不是多模态", not run_acc.is_multimodal_dataset("gsm8k_gen_0_shot_cot_str"))
+for name in ("mmmu_gen", "mmmu_pro_options10_gen", "docvqa_gen",
+             "textvqa_gen_base64", "glm4v_textvqa_gen_base64", "videobench_gen_base64",
+             "vocalsound_gen_base64"):
+    check(f"多模态分类：{name}", run_acc.is_multimodal_dataset(name))
+
+check("gsm8k 相对数据路径来自内置配置",
+      run_acc.data_subpath_for("gsm8k_gen_0_shot_cot_str") == "ais_bench/datasets/gsm8k",
+      run_acc.data_subpath_for("gsm8k_gen_0_shot_cot_str"))
 
 print()
 if fails:
     for f in fails:
         print("  FAIL", f)
     sys.exit(1)
-print("  PASS infer_datasets_root 全部用例通过")
+print("  PASS 内置配置目录/默认数据根/多模态分类全部通过")

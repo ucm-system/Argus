@@ -21,7 +21,7 @@ ais_bench 的精度汇总（`--mode all`），产出各数据集的分数。
 ## 2. 快速开始
 
 ```json
-{"datasets":["gsm8k_gen_0_shot_cot_str","aime2024_gen_0_shot"]}
+{"datasets":["gsm8k_gen_0_shot_cot_str","aime2024_gen_0_shot_str"]}
 ```
 
 ### 多行输入（每行一个独立实验组）
@@ -36,7 +36,7 @@ ais_bench 的精度汇总（`--mode all`），产出各数据集的分数。
 # 第 1 组：gsm8k，max_out_len=512 / batch_size=32
 {"datasets":["gsm8k_gen_0_shot_cot_str"],"max_out_len":512,"batch_size":32}
 # 第 2 组：aime，另一套参数
-{"datasets":["aime2024_gen_0_shot"],"max_out_len":2048,"batch_size":16}
+{"datasets":["aime2024_gen_0_shot_str"],"max_out_len":2048,"batch_size":16}
 ```
 
 每组独立运行，目录按组隔离（单行输入保持旧路径，见第 4 节）：多行时 `acc_out/g<组>/`
@@ -55,16 +55,20 @@ env:
 > **`AG_MODEL_PATH` 是硬要求。** ais_bench 要用它加载 tokenizer 做判分与长度控制；
 > 缺了或路径不存在，真跑时会在**跑完之后**才报错。本 Runner 开跑前就拦下（退出码 2）。
 
-> **数据集名要写配置名。** `datasets` 的元素是 `<datasets_dir>` 下 `**/<名字>.py` 的
-> **配置名**（如 `gsm8k_gen_0_shot_cot_str`），不是数据集目录名。写裸名 `gsm8k` 会报
-> `UTILS-MATCH-001 match config file failed`。
-> **离线数据集准备、现有 `evalscope/` 数据复用与全部可选配置分类见 [DATASETS.md](DATASETS.md)。**
+> **数据集名要写配置名。** `datasets` 的元素是 AISBench 内置的数据集**配置名**
+> （如 `gsm8k_gen_0_shot_cot_str`），不是数据集目录名。写裸名 `gsm8k` 会直接 `VALIDATION_ERROR`，
+> Runner 会在错误建议里给出可用配置（如 `gsm8k → gsm8k_gen_0_shot_cot_str`）。
+> **离线数据集准备、现有 `evalscope/` 数据复用与经典配置分类见 [DATASETS.md](DATASETS.md)。**
 >
-> **默认路径跟随 chart。** `argus-dataset` 卷默认挂在 `/mnt/private`（NFS 导出根 `/private`），
-> 原先 `/data` 下的内容位于卷内 `dataset/` 子目录，因此配置目录默认
-> `/mnt/private/dataset/aisbench_configs/datasets`，数据根默认为 `/mnt/private/dataset`。
-> 旧的 `/data/aisbench_configs/datasets` 与 `/benchmark/ais_bench/datasets` 仍兼容，但只在集群
-> 按旧布局挂载时才需要显式指定。
+> **配置不需要挂载，只维护真实数据。** AISBench 的数据集/模型/汇总器配置已经随镜像内的
+> `ais-bench-benchmark` 包提供，无需挂载 `aisbench_configs/datasets`、`models`、`summarizers`。
+> Runner 默认 `datasets_root=/mnt/private/dataset`，只需把真实数据放在
+> `/mnt/private/dataset/ais_bench/datasets/` 下（配置里的相对 `path` 会拼在该目录后）。
+> 旧输入中的 `datasets_dir` 已废弃并被忽略（兼容读取，不参与执行）。
+>
+> **多模态数据集默认不执行。** 多模态配置（如 `mmmu_gen`、`docvqa_gen`）即使写进 `datasets`
+> 也不会运行，除非在输入中显式设置 `enable_multimodal: true`。混合选择时只运行文本数据集，
+> 多模态项在结果中记为 `skipped` 并写入 `notes`；若所选全部为多模态则开跑前 `VALIDATION_ERROR`。
 
 ### `ignore_eos` 的警告
 
@@ -78,7 +82,8 @@ env:
 | 参数 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `datasets` | array | **必填** | ais_bench 数据集**配置名**列表（如 `gsm8k_gen_0_shot_cot_str`；裸名 `gsm8k` 会 `UTILS-MATCH-001`），逐个评测 |
-| `datasets_dir` | string | `/mnt/private/dataset/aisbench_configs/datasets` | 数据集配置目录（chart 的 `argus-dataset` 卷挂在 `/mnt/private`，原 `/data` 内容位于卷内 `dataset/` 子目录；`/data/...`、`/benchmark/...` 是旧挂载兼容路径） |
+| `datasets_root` | string | `/mnt/private/dataset` | 真实数据根（容器内绝对路径）；其下必须存在 `ais_bench/datasets/`，配置里的 `path` 会拼在该目录后 |
+| `enable_multimodal` | bool | `false` | 多模态总开关；只有 `true` 才运行多模态配置，默认 false 时多模态项跳过；仅多模态且未开启会预检报错 |
 | `max_out_len` | int | `1024` | 每题最大输出 tokens |
 | `batch_size` | int | `64` | 并发批大小 |
 | `num_prompts` | int | `0` | 限制抽样题数；0 = 跑完整数据集 |
@@ -224,10 +229,10 @@ Dockerfile 用官方多架构基础镜像 `python:3.10-slim-bookworm` + pip 装 
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| `VALIDATION_ERROR: 数据集配置目录不存在` | 共享挂载没到 `/mnt/private`，或 `datasets_dir` 不对。chart 默认配置在 `/mnt/private/dataset/aisbench_configs/datasets`；`/benchmark` 是镜像内空目录，不是默认值 |
-| `UTILS-MATCH-001 match config file failed` | `datasets` 里写的是数据集目录名（如 `gsm8k`），必须写配置名（如 `gsm8k_gen_0_shot_cot_str`） |
-| 警告「没有同名 *.py」 | 数据集名与文件名不 1:1（有的配置一个 py 注册多个 dataset），或写成了裸名；不拦截，日志会提示可能的完整配置名 |
-| 警告「datasets_root=... 下没有 ais_bench/datasets」 | 配置目录与数据目录不同父，自动推导的根不对；显式给 `datasets_root`（默认布局是 `/mnt/private/dataset`） |
+| `VALIDATION_ERROR: 不支持的数据集配置名` | `datasets` 填了裸数据集目录名或拼错配置名；按错误里的建议改成完整配置名（如 `gsm8k_gen_0_shot_cot_str`），完整经典清单见 [DATASETS.md](DATASETS.md) |
+| `VALIDATION_ERROR: datasets_root 不存在` / `缺少 ais_bench/datasets` | 真实数据未按 `ais_bench/datasets/<路径>` 挂载，或 `datasets_root` 不对；默认根为 `/mnt/private/dataset` |
+| `VALIDATION_ERROR: 所选数据集均为多模态...` | 只选了多模态配置但未设置 `enable_multimodal: true` |
+| `UTILS-MATCH-001 match config file failed` | 直接运行 ais_bench 时出现；本 Runner 已提前校验配置名并给出建议 |
 | `RUNNER_NONZERO_EXIT` + 零分数 | 看 `logs/acc.log` 里该数据集的完整输出 |
 | 分数明显偏低 | 检查是否误设 `ignore_eos: true` |
 | `UTILS-CFG-002` / `UTILS-FILE-003` | `AG_MODEL_PATH` 下没有可用 tokenizer（本 Runner 已提前拦） |

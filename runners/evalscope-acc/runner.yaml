@@ -4,7 +4,7 @@ display_name: EvalScope 文本与多模态精度测试
 description: |
   用 EvalScope（固定 1.16.0）对已在线的 OpenAI 兼容服务做精度评测，支持文本与多模态数据集，输出各数据集与子集的分数、样本数、原始预测和报告。只报告指标，不判定是否达标。
 
-  输入为 JSONL：每个非空行是一条独立实验组，必须包含 `datasets`（数组）。文本数据集：`aime24`、`aime25`、`aime26`、`arc`、`arc_agi_2`、`ceval`、`cmath`、`cmmlu`、`general_fc`、`gpqa_diamond`、`gsm8k`、`longbench_v2`、`mmlu`；多模态数据集：`cmmmu`、`mmmu_pro`、`gsm8k_v`、`omni_bench`、`seed_bench_2_plus`、`docvqa`。多模态数据集默认不执行，必须显式设置 `enable_multimodal: true` 才会测试；未开启时多模态项被跳过，若全部为多模态则报 VALIDATION_ERROR。可用 `dataset_subsets` 选择数据集子项，`dataset_extra_params` 传递数据集专属选项（如 MMMU-Pro 的 `dataset_format`、OmniBench 的 `use_image`/`use_audio`）。其余参数见下方参数表与 README。
+  输入为 JSONL：每个非空行是一条独立实验组，必须包含 `datasets`（数组）。支持纯文本与多模态经典数据集（文本如 `gsm8k`、`mmlu`、`ceval`、`gpqa_diamond`、`longbench_v2`；多模态如 `cmmmu`、`mmmu_pro`、`docvqa` 等），完整数据集清单与目录别名见 README。多模态数据集默认不执行，必须显式设置 `enable_multimodal: true`；未开启时多模态项被跳过，若全部为多模态则报 VALIDATION_ERROR。可用 `dataset_subsets` 选择数据子项，`dataset_extra_params` 传递数据集专属选项（如 MMMU-Pro 的 `dataset_format`、OmniBench 的 `use_image`/`use_audio`）。其余参数见参数表与 README。
 
   前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`，可选 secret `ENDPOINT_API_KEY` 用于鉴权。Runner 镜像已自包含 EvalScope 与全部运行依赖，运行期强制离线，不下载模型、分词器或数据集；数据必须已由共享存储挂载到 `dataset_base_path`（默认 `/mnt/private/dataset/evalscope`）。评测结果只写入 Task 产物：`result.json`、`result.csv`、`result.html`、`evaluation_summary.csv`、`logs/` 与 `evalscope_out/`（原始 reports、predictions、reviews、configs）；多行输入按组隔离在 `evalscope_out/g<组>/`。
 
@@ -42,7 +42,7 @@ parameters:
     type: array
     required: true
     description: |
-      要评测的数据集名数组（每行必填、不能为空）。纯文本：aime24、aime25、aime26、arc、arc_agi_2、ceval、cmath、cmmlu、general_fc、gpqa_diamond、gsm8k、longbench_v2、mmlu。多模态（需 enable_multimodal=true）：cmmmu、mmmu_pro、gsm8k_v、omni_bench、seed_bench_2_plus、docvqa。也接受挂载目录/仓库别名（如 ai2_arc、arc-agi-2、GeneralFunctionCall-Test、LongBench-v2、lmms-lab/CMMMU、evalscope/MMMU_Pro 等）。重复项会去重；不支持的名字开跑前以 VALIDATION_ERROR 拒绝。
+      要评测的数据集名数组（每行必填、不能为空）。纯文本如 gsm8k、mmlu、ceval；多模态如 cmmmu、mmmu_pro、docvqa（需 enable_multimodal=true）。完整 canonical 名、已收纳数据集与仓库别名见 README 数据集章节。重复项会去重；不支持的名字开跑前以 VALIDATION_ERROR 拒绝。
     example: ["gsm8k"]
 
   - name: dataset_base_path
@@ -71,7 +71,7 @@ parameters:
     type: boolean
     required: false
     default: false
-    description: 多模态测试总开关。默认 false：即使 datasets 里选了多模态数据集也不会执行，只会在 notes 记录已跳过；若所选全部为多模态则开跑前报 VALIDATION_ERROR。设为 true 才真正运行 cmmmu、mmmu_pro、gsm8k_v、omni_bench、seed_bench_2_plus、docvqa。
+    description: 多模态测试总开关。默认 false：即使 datasets 里选了多模态数据集也不会执行，只会在 notes 记录已跳过；若所选全部为多模态则开跑前报 VALIDATION_ERROR。设为 true 才真正运行 README 所列多模态数据集。
     example: false
 
   - name: dataset_subsets

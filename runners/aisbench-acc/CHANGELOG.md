@@ -2,6 +2,14 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 3.1.0（2026-12-25）
+
+- **不再依赖配置目录挂载**：AISBench 数据集配置由镜像内的 `ais-bench-benchmark` 包提供（`configs/datasets`），`datasets_dir` 参数与即席配置目录预检移除（旧输入若仍带 `datasets_dir` 会被忽略并提示）；Runner 只使用 `datasets_root`（默认 `/mnt/private/dataset`）下的真实数据 `ais_bench/datasets/...`，预检缺目录时给出清晰提示。
+- **配置名校验与建议**：启动前根据镜像内置配置校验 `datasets`，写裸数据集目录名或拼错配置名会直接 `VALIDATION_ERROR`，并给出可用配置建议（如 `gsm8k → gsm8k_gen_0_shot_cot_str`）。
+- **多模态开关**：新增 `enable_multimodal`（默认 `false`）。选中多模态配置但未开启时只跳过并在结果中记 `skipped`/`notes`；若选中项全为多模态则启动前报 `VALIDATION_ERROR`。`workload` 记录 `active_datasets`、`skipped_datasets`、`enable_multimodal`。
+- **精简 YAML 与文档**：`runner.yaml` 只保留按类型各选的经典配置示例，完整经典清单、数据准备/下载/链接方式统一收拢到 `DATASETS.md`；新增数据集配置共 22 个经典配置（数学、知识/推理、代码、指令、长文本、多模态图像/视频/音频），不再在 YAML 中穷举全部配置名。
+- 版本与镜像 tag 同步升到 3.1.0；`RUNNER_VERSION` 缺省值同步修正。
+
 ## 3.0.4（2026-12-17）
 
 - AISBench 子进程统一走共享进度适配器 `argus_progress.py`：在 PTY 中运行、维护 tqdm 当前行，并把进度快照写入 `$AG_OUTPUT_DIR/.argus-progress.json`。平台 stdout 只保留普通日志和最终进度行，不再把每个 `\r` 刷新拆成一行；`acc.log` 仍保留原始字节供排查。

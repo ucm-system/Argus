@@ -37,7 +37,7 @@ write_lines(path, [
     "# 注释行，跳过",
     "",
     '{"datasets":["gsm8k_gen_0_shot_cot_str"],"max_out_len":111,"batch_size":7}',
-    '{"datasets":["aime2024_gen_0_shot"],"max_out_len":222}',
+    '{"datasets":["aime2024_gen_0_shot_str"],"max_out_len":222}',
     '{"datasets":["gsm8k_gen_0_shot_cot_str"],"no_stream":true}',
 ])
 rows = run_acc.read_params(path)
@@ -48,7 +48,7 @@ check("返回与记录等长的配置列表", len(configs), 3)
 check("组号从 1 开始递增", [c["group"] for c in configs], [1, 2, 3])
 check("输入行号保留在配置上", [c["input_line"] for c in configs], [3, 4, 5])
 check("第 1 组 datasets", configs[0]["datasets"], ["gsm8k_gen_0_shot_cot_str"])
-check("第 2 组 datasets", configs[1]["datasets"], ["aime2024_gen_0_shot"])
+check("第 2 组 datasets", configs[1]["datasets"], ["aime2024_gen_0_shot_str"])
 check("第 1 组 max_out_len 按本行", configs[0]["max_out_len"], 111)
 check("第 1 组 batch_size 按本行", configs[0]["batch_size"], 7)
 check("第 2 组 max_out_len 按本行", configs[1]["max_out_len"], 222)
@@ -78,7 +78,7 @@ bad2 = os.path.join(tmp, "bad-range.jsonl")
 write_lines(bad2, [
     "# 注释",
     '{"datasets":["gsm8k_gen_0_shot_cot_str"]}',
-    '{"datasets":["aime2024_gen_0_shot"],"max_out_len":0}',
+    '{"datasets":["aime2024_gen_0_shot_str"],"max_out_len":0}',
 ])
 try:
     run_acc.normalize_params(run_acc.read_params(bad2), {})
@@ -111,6 +111,49 @@ except run_acc.ParamError as exc:
     message = exc.message
     check("未声明字段错误带第 2 行/第 2 组", ("第 2 行" in message and "第 2 组" in message), True)
     check("未声明字段错误带字段名", "max_outlen" in message, True)
+
+print("\n=== 6. 配置名校验、多模态开关与 datasets_root ===")
+try:
+    run_acc._normalize_record({"datasets": ["gsm8k"]}, {})
+    check("裸数据集目录名应被预检拒绝", False, True)
+except run_acc.ParamError as exc:
+    check("裸名错误给出完整配置名建议",
+          "gsm8k_gen_0_shot_cot_str" in (exc.message + " " + exc.detail), True)
+
+mixed = run_acc._normalize_record(
+    {"datasets": ["gsm8k_gen_0_shot_cot_str", "mmmu_gen"]},
+    {"datasets_root": "/mnt/private/dataset"},
+)
+check("默认 enable_multimodal=false", mixed["enable_multimodal"], False)
+check("混合选择默认只保留文本 active", mixed["active_datasets"], ["gsm8k_gen_0_shot_cot_str"])
+check("混合选择默认记录跳过多模态", mixed["skipped_datasets"], ["mmmu_gen"])
+
+enabled = run_acc._normalize_record(
+    {"datasets": ["gsm8k_gen_0_shot_cot_str", "mmmu_gen"], "enable_multimodal": True},
+    {"datasets_root": "/mnt/private/dataset"},
+)
+check("显式 enable_multimodal=true 才执行多模态",
+      enabled["active_datasets"], ["gsm8k_gen_0_shot_cot_str", "mmmu_gen"])
+check("开启多模态后 skipped 为空", enabled["skipped_datasets"], [])
+
+try:
+    run_acc._normalize_record(
+        {"datasets": ["mmmu_gen", "docvqa_gen"]},
+        {"datasets_root": "/mnt/private/dataset"},
+    )
+    check("仅多模态且未开启开关应被预检拒绝", False, True)
+except run_acc.ParamError as exc:
+    check("仅多模态错误提到 enable_multimodal", "enable_multimodal" in exc.message, True)
+
+check("datasets_root 默认 /mnt/private/dataset",
+      mixed["datasets_root"], "/mnt/private/dataset")
+legacy = run_acc._normalize_record(
+    {"datasets": ["gsm8k_gen_0_shot_cot_str"], "datasets_dir": "/old/configs/datasets"},
+    {},
+)
+check("旧 datasets_dir 被兼容忽略且不再进入配置", "datasets_dir" not in legacy, True)
+check("旧 datasets_dir 不影响默认 datasets_root",
+      legacy["datasets_root"], "/mnt/private/dataset")
 
 print()
 if fails:
