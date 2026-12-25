@@ -58,6 +58,7 @@ env:
 > **数据集名要写配置名。** `datasets` 的元素是 `<datasets_dir>` 下 `**/<名字>.py` 的
 > **配置名**（如 `gsm8k_gen_0_shot_cot_str`），不是数据集目录名。写裸名 `gsm8k` 会报
 > `UTILS-MATCH-001 match config file failed`。
+> **离线数据集准备、现有 `evalscope/` 数据复用与全部可选配置分类见 [DATASETS.md](DATASETS.md)。**
 >
 > **默认路径跟随 chart。** `argus-dataset` 卷默认挂在 `/mnt/private`（NFS 导出根 `/private`），
 > 原先 `/data` 下的内容位于卷内 `dataset/` 子目录，因此配置目录默认
