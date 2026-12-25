@@ -1,13 +1,45 @@
 # aisbench-prefix
 
-用 AISBench 压测 OpenAI 兼容推理服务，测量前缀缓存场景下的 **TTFT、TPOT、E2EL、吞吐**，并通过目标服务 `/metrics` 的 `vllm:prefix_cache_*` 计数器差分给出 **前缀缓存命中率**。
+用 AISBench 压测 OpenAI 兼容推理服务，测量前缀缓存场景下的 **TTFT、TPOT、E2EL、吞吐**，并通过目标服务 `/metrics` 的指标自动识别 vLLM / SGLang 后端，给出 **前缀缓存命中率**。
 
-一个输入文件可以包含多个实验组（JSONL 每行一组），每组有自己的负载口径和 `concurrency` 阶梯。结果汇总为 `result.json`、`result.csv` 和 `result.html`。
+一个输入文件可以包含多个实验组（JSONL 每行一组），每组有自己的负载参数和 `concurrency` 阶梯。结果汇总为 `result.json`、`result.csv` 和 `result.html`。
 
 - 角色：`test`
 - 入口：`/runner/run.sh`
 - 独占 endpoint：是（压测会打满服务，且命中率受当前 KV cache 内容影响）
 - 工具来源与本地改动：见 [`tool/VENDORED.md`](tool/VENDORED.md)
+
+## 内网 Agent 速查
+
+> 先生成合法输入，再看后面的详细说明。输入是 **JSONL**：每行一个完整 JSON 对象 = 一个独立实验组。
+
+每行必填字段（无默认值）：
+
+```text
+concurrency  input_len  output_len  data_num  request_rate  repeat_rate  prefix_num  prefix_test
+```
+
+最常用的组合模式模板（预热 + 全量测量一次完成）：
+
+```json
+{"concurrency":[8,16,32],"input_len":2048,"output_len":1024,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":9527,"seed_per_point":true,"run_timeout":1800}
+```
+
+按目标选 `dataset_type`：
+
+| 目标 | `dataset_type` | 关键要求 |
+|---|---|---|
+| 预热 + 正式测量在一次运行内完成 | `prefix_cache` | `prefix_test: true` |
+| 只预热（常用来分别预热不同 DP rank） | `prefix_cache_warmup` | 后面再配 `prefix_cache_hit` |
+| 只做正式测量并产出 `hit_rate` | `prefix_cache_hit` | `prefix_test: true`；先跑完 warmup |
+| 无公共前缀基线 | `normal` | 无命中率 |
+
+Agent 生成输入时的硬约束：
+
+- 先 `prefix_cache_warmup` 后 `prefix_cache_hit`，两次必须打同一个服务实例；两次的 `input_len`、`output_len`、`data_num`、`repeat_rate`、`prefix_num`、`dp`、`seed`、`seed_per_point`、`concurrency` 顺序完全一致，且 `seed > 0`。
+- 固定 DP rank：在对应实验组加 `"headers":{"X-data-parallel-rank":"0"}`。header 的粒度是 **JSONL 行（实验组）**，该组所有请求都会带上。
+- 命中率自动探测 vLLM / SGLang；PD 分离或 metrics 端口不在被测服务上时，用 `"metrics_info":["http://host:port/metrics"]` 指定。
+- `repeat_rate` 支持 `90%`、`90`、`0.9`；`concurrency` 不能为空数组；未知字段会被拒绝；`work_path` / `dataset_path` 必须可写。
 
 ## 分离式运行：只预热，再单独压测
 
@@ -63,7 +95,7 @@ task:
   runners:
     - name: prefix-warmup
       runner: aisbench-prefix
-      version: "0.3.3"
+      version: "0.3.5"
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -73,7 +105,7 @@ task:
          "run_timeout":1800}
     - name: prefix-hit
       runner: aisbench-prefix
-      version: "0.3.3"
+      version: "0.3.5"
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -93,6 +125,20 @@ task:
 - `model_path` 是公共参数，通过 `AG_MODEL_PATH` 注入，不写进 `input`；它必须指向能加载 tokenizer 的目录。
 - 需要鉴权时，在 Task 的 `secrets` 里提供 `ENDPOINT_API_KEY`。
 - 原有的 `dataset_type: "prefix_cache"` 仍然可用：`prefix_test: true` 时在同一个并发点内先预热再全量测量；`prefix_test: false` 时只跑全量且没有命中率。
+
+## 自定义 HTTP header（按实验组 / 按 DP rank）
+
+每个 JSONL 实验组可以带一个 `headers` 对象，附加到该组的所有推理请求（预热、全量都生效）；不写则不加。典型用法是按 DP rank 路由：
+
+```json
+{"concurrency":[8,16,32],"input_len":2048,"output_len":1024,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache_warmup","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":9527,"seed_per_point":true,"headers":{"X-data-parallel-rank":"0"}}
+{"concurrency":[8,16,32],"input_len":2048,"output_len":1024,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache_warmup","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":9527,"seed_per_point":true,"headers":{"X-data-parallel-rank":"1"}}
+{"concurrency":[8,16,32],"input_len":2048,"output_len":1024,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache_hit","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":9527,"seed_per_point":true}
+```
+
+三条实验组分别：只预热 DP0、只预热 DP1、不带 header 做正式压测（同一 seed 下前缀一致，可以命中前两次预埋）。header 名与值在开跑前校验：必须是合法 HTTP header 名，值不能含 CR/LF/NUL，忽略大小写的同名 header 只允许一个；header 值只通过环境变量传给 ais_bench 进程，不写入 `temp_api.py` 或 `result.json`。
+
+> 说明：AISBench 3.1.20260630 的 `BaseAPIModel` 本身没有自定义 header 构造参数（只有 `Content-Type` 与 `Authorization`）。Runner 通过 `tool/argus_api_model.py` 的包装类在模型构建后把 header 合并进 `self.headers`，无需修改 AISBench 上游代码；`aisbench_extra_args` 不能替代这个功能。
 
 ## 数据集形态与 seed
 
@@ -114,7 +160,7 @@ task:
 
 ## 输入参数
 
-输入为 JSONL，每行是一个独立实验组。以下负载口径每行**必填、无默认值**：
+输入为 JSONL，每行是一个独立实验组。以下负载参数每行**必填、无默认值**：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -141,6 +187,7 @@ task:
 | `summarizer` | `default_perf` | `default_perf` 或 `stable_stage` |
 | `metrics_info` | — | 命中率采集端点数组（完整 URL 或 `host:port`）；PD 分离时填各 P 节点 |
 | `pods` | — | 旧写法，`host:port` 数组；与 `metrics_info` 同时给时以 `metrics_info` 为准 |
+| `headers` | `{}` | 该实验组所有推理请求的附加 HTTP header（JSON 对象），如 `{"X-data-parallel-rank":"0"}` |
 | `test_type` | `stream` | `stream` 或 `text` |
 | `enable_think` | `false` | 给请求附带 `enable_thinking: true` |
 | `test_accuracy` | `false` | 改跑精度（精度分数不进入本 Runner 的 `result.json`） |
@@ -159,7 +206,15 @@ task:
 
 ## 命中率采集
 
-命中率来自目标服务 `/metrics` 的前后差分：
+命中率采集会**自动识别目标服务 `/metrics` 的后端**，不需要额外配置：
+
+| 后端 | 使用的指标 | 计算方式 |
+|---|---|---|
+| vLLM | `vllm:prefix_cache_queries_total` / `vllm:prefix_cache_hits_total`（及 `external_prefix_cache_*`） | 测试前后快照差分 |
+| SGLang（有计数器） | `sglang:prompt_tokens_total` / `sglang:cached_tokens_total` | 前后快照差分；多个 `cache_source` / `is_streaming` label 序列自动求和 |
+| SGLang（老版本仅 gauge） | `sglang:cache_hit_rate` | 取测量后快照值；它是最近一次 prefill 批次的命中率，不是区间加权值，`notes` 会明确说明 |
+
+计数器后端的命中率计算：
 
 ```text
 hit_rate = (after hits - before hits) / (after queries - before queries)
@@ -173,7 +228,8 @@ hit_rate = (after hits - before hits) / (after queries - before queries)
 ```
 
 - 每个端点各自计算，同时给出所有端点的合计；`result.json` 中合计值不带 `endpoint` 标签，逐端点值带 `labels.endpoint`。
-- `vllm:prefix_cache_*`（HBM）缺失或快照不完整时不写 `hit_rate`，在 `notes` 说明；`external_prefix_cache_*`（外部缓存）多数 vLLM 部署没有，缺失时不会伪造成 0。
+- 识别到的后端写在 `result.json` 的 `workload.metrics_backend`（`vllm` / `sglang` / `sglang_gauge` / `mixed`），来源说明在 `notes`。
+- 指标缺失或快照不完整时不写 `hit_rate`，在 `notes` 说明；`external_prefix_cache_*`（外部缓存）多数 vLLM 部署没有，SGLang 也没有该外部计数器，缺失时不会伪造成 0。
 - `phase=prefix` 是预热阶段的统计（仅作证据）；`phase=full` 是第二阶段测量结果。`result.json` 的 `hit_rate` 只取 `phase=full`，因此只运行预热的 `prefix_cache_warmup` 任务不会产出 `hit_rate`，命中率请看配对的 `prefix_cache_hit` 任务。
 
 ## 产物
@@ -226,7 +282,7 @@ hit_rate = (after hits - before hits) / (after queries - before queries)
 本地运行（镜像需先构建并推送；`run-local.sh` 只 run 不 build）：
 
 ```bash
-IMAGE=ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.3 \
+IMAGE=ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.5 \
 URL=http://host.docker.internal:8000/v1 \
 MODEL=Qwen3-32B MODEL_PATH=/models/Qwen3-32B \
 ./run-local.sh

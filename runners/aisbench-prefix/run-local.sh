@@ -8,7 +8,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-IMAGE="${IMAGE:-ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.3}"
+IMAGE="${IMAGE:-ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.5}"
 OUT_DIR="${OUT_DIR:-${HERE}/../../.data/prefix-runner/local}"
 URL="${URL:-http://host.docker.internal:8000/v1}"
 MODEL="${MODEL:-Qwen3-32B}"

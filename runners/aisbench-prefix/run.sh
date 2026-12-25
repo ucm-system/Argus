@@ -35,7 +35,7 @@
 # =============================================================================
 set -uo pipefail   # 不用 -e：任何一步失败也要把 result.json 写出来（§5.9）
 
-VERSION="0.3.3"
+VERSION="0.3.5"
 # 自身位置：镜像里是 /runner，仓库里直接跑就是 runners/aisbench-prefix——两种情况同构。
 SELF="${BASH_SOURCE[0]}"
 command -v readlink >/dev/null 2>&1 && SELF="$(readlink -f "${SELF}" 2>/dev/null || printf '%s' "${SELF}")"
@@ -116,6 +116,8 @@ usage() {
   {"metrics_info":["http://10.3.4.1:8090/metrics","http://10.3.4.2:8090/metrics"]}
                                       命中率快照端点（完整 URL，PD 分离时每行一个 P 节点；
                                       给了就按这些端点采集，逐端点 + 合计都进结果）
+  {"headers":{"X-data-parallel-rank":"0"}}  每条请求附加的自定义 HTTP header（每个实验组可不同，
+                                       不写则不加；例如按 DP rank 路由）
   {"keep_pick_state":false,"no_stream":false}
 
 其它上游开关: {"test_type":"stream"|"text","enable_think":false,"test_accuracy":false,
@@ -194,7 +196,7 @@ KNOWN = set("""input_len output_len data_num concurrency request_rate dataset_ty
 prefix_num repeat_rate prefix_test seed seed_per_point dp dataset dataset_path work_path
 summarizer aisbench_cmd aisbench_extra_args num_warmups run_timeout pods keep_pick_state
 no_stream test_type enable_think test_accuracy repeat npu_num metrics_info
-length_mean length_std length_min length_max""".split())
+length_mean length_std length_min length_max headers""".split())
 
 # 负载口径必填（0.2.6 起，无默认值）。在拆组时就把关：缺参的错误**不该等** 3 分钟
 # 可达性预检跑完才暴露。缺省值只保留给非口径参数（seed=0 纯随机、work_path=/tmp/prefix-ws）。
@@ -230,7 +232,12 @@ with open(path, "r", encoding="utf-8") as handle:
             if key not in KNOWN:
                 print("输入第 %d 行含未声明字段：%s" % (lineno, key), file=sys.stderr)
                 raise SystemExit(2)
-            if key in ("concurrency", "pods", "metrics_info"):
+            if key == "headers":
+                if not isinstance(value, dict):
+                    print("输入第 %d 行：headers 必须是对象（header 名 → 值）" % lineno, file=sys.stderr)
+                    raise SystemExit(2)
+                print("HEADERS\t%s" % json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+            elif key in ("concurrency", "pods", "metrics_info"):
                 items = value if isinstance(value, list) else [value]
                 for item in items:
                     if not scalar(item):
@@ -261,6 +268,7 @@ PYPARSE
       # aisbench_extra_args 在脚本里叫 AISBENCH_EXTRA；summarizer 与工具名 summarize.py 撞名。
       AISBENCH_EXTRA_ARGS) AISBENCH_EXTRA="${val}" ;;
       SUMMARIZER)  SUMMARIZER_NAME="${val}" ;;
+      HEADERS)     HEADERS_JSON="${val}" ;;
       *)           printf -v "${key}" '%s' "${val}" ;;
     esac
   done < "${PARSED_TMP}"
@@ -275,7 +283,7 @@ SEED_PER_POINT=""; DP=""; DATASET=""; DATASET_PATH=""; WORK_PATH=""
 SUMMARIZER_NAME=""; AISBENCH_CMD=""; AISBENCH_EXTRA=""; NUM_WARMUPS=""; RUN_TIMEOUT=""
 KEEP_PICK_STATE=""; NO_STREAM="false"; TEST_TYPE=""; ENABLE_THINK="false"
 TEST_ACCURACY="false"; REPEAT=""; NPU_NUM=""; LENGTH_MEAN=""; LENGTH_STD=""
-LENGTH_MIN=""; LENGTH_MAX=""
+LENGTH_MIN=""; LENGTH_MAX=""; HEADERS_JSON=""
 CONCURRENCY_LIST=(); PODS_LIST=(); METRICS_INFO_LIST=()
 HELP_REQUESTED="false"; UNKNOWN=(); PARSED_FILE=""
 
@@ -318,13 +326,14 @@ mkdir -p "${GROUP_DIR}" || hard_fail "无法创建组参数目录 ${GROUP_DIR}"
 GROUP_COUNT="$("${PYTHON}" - "${PARAMS_SOURCE}" "${GROUP_DIR}" <<'PYSPLIT'
 import json
 import os
+import re
 import sys
 
 KNOWN = set("""input_len output_len data_num concurrency request_rate dataset_type
 prefix_num repeat_rate prefix_test seed seed_per_point dp dataset dataset_path work_path
 summarizer aisbench_cmd aisbench_extra_args num_warmups run_timeout pods keep_pick_state
 no_stream test_type enable_think test_accuracy repeat npu_num metrics_info
-length_mean length_std length_min length_max""".split())
+length_mean length_std length_min length_max headers""".split())
 
 # 负载口径必填（0.2.6 起，无默认值）。在拆组时就把关：缺参的错误**不该等** 3 分钟
 # 可达性预检跑完才暴露。缺省值只保留给非口径参数（seed=0 纯随机、work_path=/tmp/prefix-ws）。
@@ -388,7 +397,29 @@ with open(src, "r", encoding="utf-8") as handle:
                 raise SystemExit(2)
             if key == "repeat_rate":
                 check_repeat_rate(value, lineno)
-            if key in ("concurrency", "pods", "metrics_info"):
+            if key == "headers":
+                if not isinstance(value, dict):
+                    fail(lineno, "headers 必须是对象（header 名 → 值），形如 "
+                                 '{"X-data-parallel-rank":"0"}')
+                seen_headers = set()
+                for header_name, header_value in value.items():
+                    if not isinstance(header_name, str) or not re.match(
+                            r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$", header_name):
+                        fail(lineno, f"headers 含非法 HTTP header 名：{header_name!r}")
+                    if header_name.lower() in seen_headers:
+                        fail(lineno, f"headers 含重复 header 名（忽略大小写）：{header_name}")
+                    seen_headers.add(header_name.lower())
+                    if isinstance(header_value, bool):
+                        value_text = "true" if header_value else "false"
+                    elif isinstance(header_value, (int, float)):
+                        value_text = str(header_value)
+                    elif isinstance(header_value, str):
+                        value_text = header_value
+                    else:
+                        fail(lineno, f"headers[{header_name}] 的值必须是字符串/数字/布尔")
+                    if any(char in value_text for char in "\r\n\0"):
+                        fail(lineno, f"headers[{header_name}] 的值不能包含 CR/LF/NUL")
+            elif key in ("concurrency", "pods", "metrics_info"):
                 items = value if isinstance(value, list) else [value]
                 if key == "concurrency" and len(items) == 0:
                     fail(lineno, "concurrency 不能为空数组（至少给一个并发点，形如 [8,16,32]）")
@@ -440,6 +471,7 @@ prepare_group() {
   KEEP_PICK_STATE=""; NO_STREAM="false"; TEST_TYPE=""; ENABLE_THINK="false"
   TEST_ACCURACY="false"; REPEAT=""; NPU_NUM=""; LENGTH_MEAN=""; LENGTH_STD=""
   LENGTH_MIN=""; LENGTH_MAX=""
+  HEADERS_JSON=""
   CONCURRENCY_LIST=(); PODS_LIST=(); METRICS_INFO_LIST=()
 
   parse_params_file "${group_file}"
@@ -710,6 +742,7 @@ for ((G=1; G<=GROUP_COUNT; G++)); do
       "AGP_AISBENCH_EXTRA_ARGS=${GROUP_EXTRA}"
       "AIS_BENCH_DATASETS_CACHE=${WORK_PATH}"
       "AGP_RESET_PICK_STATE=$( [ "${KEEP_PICK_STATE}" = "true" ] && echo 0 || echo 1 )"
+      "AGP_REQUEST_HEADERS=${HEADERS_JSON}"
     )
     [ -n "${GROUP_POD_INFO}" ] && POINT_ENV+=("AGP_POD_INFO=${GROUP_POD_INFO}")
     # metrics_info 永远注入（空数组时工具自己回退），保证上一组的端点不会泄漏到下一组。

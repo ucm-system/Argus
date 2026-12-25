@@ -35,6 +35,8 @@ WORK="${SMOKE_WORK:-${DEFAULT_WORK}}"
 PORT="${SMOKE_PORT:-18099}"
 # 第二个 mock：只当 metrics_info 的第二个端点（验证「逐端点 + 合计」都出数）
 MOCK2_PORT="${SMOKE_MOCK2_PORT:-$(( PORT + 1 ))}"
+# 第三个 mock：SGLang 风格 metrics（自动探测 + cached/prompt 计数器差分）
+SGLANG_PORT="${SMOKE_SGLANG_PORT:-$(( PORT + 2 ))}"
 MODEL="mock-llm"
 SECRET="sk-tes…890Q"
 STUB="${RUNNER_DIR}/tests/stub_aisbench.py"
@@ -130,7 +132,10 @@ MOCK_PID=$!
 ENDPOINT_API_KEY="${SECRET}" "${PYTHON}" "${MOCK}" --port "${MOCK2_PORT}" --model "${MODEL}" \
     >"${WORK}/mock2.log" 2>&1 &
 MOCK2_PID=$!
-trap 'kill "${MOCK_PID}" "${MOCK2_PID}" 2>/dev/null' EXIT
+ENDPOINT_API_KEY="${SECRET}" "${PYTHON}" "${MOCK}" --port "${SGLANG_PORT}" --model "${MODEL}" \
+    --metrics-style sglang >"${WORK}/mock-sglang.log" 2>&1 &
+SGLANG_PID=$!
+trap 'kill "${MOCK_PID}" "${MOCK2_PID}" "${SGLANG_PID}" 2>/dev/null' EXIT
 wait_port() {   # <port> <说明>
     local port="$1" label="$2" ready=0
     for _ in $(seq 1 60); do
@@ -146,7 +151,8 @@ PYWAIT
 }
 wait_port "${PORT}" "mock 服务"
 wait_port "${MOCK2_PORT}" "第二个 mock 服务"
-ok "mock 服务就绪（:${PORT} 与 :${MOCK2_PORT}，后者当 metrics_info 的第二个端点）"
+wait_port "${SGLANG_PORT}" "SGLang metrics mock 服务"
+ok "mock 服务就绪（:${PORT}、:${MOCK2_PORT}、SGLang :${SGLANG_PORT}）"
 
 # run_prefix <case-name> <params-json> [额外 env ...]
 CASE_RC=0
@@ -356,6 +362,35 @@ fi
 
 
 echo
+echo "== A1.7 SGLang metrics 自动探测（sglang:prompt_tokens_total / cached_tokens_total）=="
+SGL_TEST_PARAMS='{"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"concurrency":[2],"seed":1,"repeat_rate":"75%","prefix_num":1,"dp":1,"dataset_type":"prefix_cache","prefix_test":true,"work_path":"'"${WORK_PATH}"'","aisbench_cmd":"'"${PYTHON}"' '"${STUB}"'","metrics_info":["http://127.0.0.1:'"${SGLANG_PORT}"'/metrics"]}'
+run_prefix "sglang-metrics" "${SGL_TEST_PARAMS}" \
+    STUB_TRAFFIC_URL="http://127.0.0.1:${SGLANG_PORT}" STUB_REPEAT_RATE=0.75
+if [ "${CASE_RC}" -eq 0 ]; then ok "SGLang metrics → exit 0"; else bad "SGLang metrics exit ${CASE_RC}"; tail -30 "${CASE_OUT}/stdout.log"; fi
+RESULT="${CASE_OUT}/result.json"
+if [ -f "${RESULT}" ]; then
+    sgl_check=$("${PYTHON}" - "${RESULT}" <<'PYSGL'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+hits = [m for m in data.get("metrics", [])
+        if m["name"] == "hit_rate" and m["labels"].get("phase") == "full"
+        and m["labels"].get("scope") == "hbm" and "endpoint" not in m["labels"]]
+value = hits[0]["value"] if hits else None
+backend = data.get("workload", {}).get("metrics_backend")
+notes = data.get("notes", "")
+print("%s|%s|%s" % (value, backend, "SGLang" in notes))
+PYSGL
+)
+    case "${sgl_check}" in
+        75.0\|sglang\|True) ok "自动识别 SGLang 计数器，命中率 75%（${sgl_check}）" ;;
+        *) bad "SGLang 命中率/后端识别不对：${sgl_check}（期望 75.0|sglang|True）" ;;
+    esac
+    has_metric "${RESULT}" hit_rate scope=hbm phase=full && ok "SGLang hit_rate 进入 result.json" || bad "SGLang 缺 hit_rate"
+else
+    bad "sglang-metrics 没有 result.json"
+fi
+
+echo
 echo "== A2 字段名不匹配的输入项也要落到工具（summarizer / aisbench_extra_args）=="
 run_prefix "mapping" "$(base_params 1 '"summarizer":"stable_stage","aisbench_extra_args":"--max-num-workers 4","dataset_type":"normal","prefix_test":false')"
 if [ "${CASE_RC}" -eq 0 ]; then ok "exit 0"; else bad "exit ${CASE_RC}"; tail -20 "${CASE_OUT}/stdout.log"; fi
@@ -368,6 +403,37 @@ grep -q -- '--config-dir' "${CASE_OUT}/stdout.log" \
 grep -q 'hit_rate（' "${CASE_OUT}/result.json" 2>/dev/null \
     && ok "prefix_test=false 时 notes 说明没有命中率" \
     || bad "prefix_test=false 却没在 notes 里说明 hit_rate 缺失"
+
+echo
+echo "== A2.6 自定义请求 header（每个实验组独立，透传到 ais_bench 进程）=="
+run_prefix "custom-headers" "$(base_params 1 '"headers":{"X-data-parallel-rank":"0","X-Test-Mode":"hdr-sentinel"}')"
+if [ "${CASE_RC}" -eq 0 ]; then ok "带 headers 的实验组 exit 0"; else bad "带 headers 的实验组 exit ${CASE_RC}"; tail -20 "${CASE_OUT}/stdout.log"; fi
+header_check=$("${PYTHON}" - "${CASE_OUT}/stdout.log" <<'PYHEADER'
+import json, sys
+found = None
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if "AGP_REQUEST_HEADERS=" in line:
+        raw = line.split("AGP_REQUEST_HEADERS=", 1)[1].strip()
+        try:
+            found = json.loads(raw)
+        except ValueError:
+            found = raw
+print(json.dumps(found, sort_keys=True) if found is not None else "MISSING")
+PYHEADER
+)
+[ "${header_check}" = '{"X-Test-Mode": "hdr-sentinel", "X-data-parallel-rank": "0"}' ] \
+    && ok "headers 透传到 ais_bench 进程（${header_check}）" \
+    || bad "headers 没透传/解析不对：${header_check}"
+if [ -f "${CASE_OUT}/prefix_out/points/g1-c2/temp_api.py" ]; then
+    grep -q 'from argus_api_model import ArgusVLLMCustomAPIChat' "${CASE_OUT}/prefix_out/points/g1-c2/temp_api.py" \
+        && ok "生成的模型配置使用带 header 支持的包装类" \
+        || bad "temp_api.py 没使用 Argus 包装类"
+    grep -q 'X-data-parallel-rank\|hdr-sentinel' "${CASE_OUT}/prefix_out/points/g1-c2/temp_api.py" \
+        && bad "header 值落进了 temp_api.py" \
+        || ok "header 值不写入 temp_api.py（只走环境变量）"
+else
+    bad "缺 temp_api.py"
+fi
 
 echo
 echo "== A3 只读文件系统安全（kind 实测踩过的 EROFS）=="
@@ -538,6 +604,10 @@ run_prefix "missing-required" '{"concurrency":[2],"input_len":128}'
 grep -q '缺少必填参数' "${CASE_OUT}/stdout.log" && ok "报错列出缺的必填项" || bad "报错没写明缺哪些必填项"
 run_prefix "bad-seed" '{"concurrency":[2],"seed":-1}'
 [ "${CASE_RC}" -eq 2 ] && ok "seed 非法 → exit 2" || bad "exit ${CASE_RC}（期望 2）"
+run_prefix "bad-header-name" "$(base_params 1 '"headers":{"Bad Header Name":"1"}')"
+[ "${CASE_RC}" -eq 2 ] && ok "非法 header 名 → 开跑前 exit 2" || bad "exit ${CASE_RC}（期望 2）"
+grep -q 'headers 含非法 HTTP header 名' "${CASE_OUT}/stdout.log" \
+    && ok "报错点名非法 header 名" || bad "报错没说明 header 名非法"
 # issue #233：concurrency 缺失（其余必填都给全）此前没有任何一层拦截——静默跑 0 个点、
 # 等 3 分钟预检后才报难懂的全失败。现在解析期拒绝。
 run_prefix "no-concurrency" '{"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"repeat_rate":"90%","prefix_num":1,"prefix_test":true}'

@@ -1,5 +1,5 @@
 import os
-from ais_bench.benchmark.models import test_type_for_replace
+from argus_api_model import argus_model_for_replace
 
 # 【本地改动】凭据只走环境变量（§12.4）：模板里不再有 `api_key_for_replace`，
 # 而是写一句「运行时从 ENDPOINT_API_KEY 读」的表达式。这样
@@ -10,7 +10,7 @@ _API_KEY = os.environ.get("ENDPOINT_API_KEY", "")
 models = [
     dict(
         attr="service",
-        type=test_type_for_replace,
+        type=argus_model_for_replace,
         abbr='test_abbr_for_replace',
         path="model_path_for_replace",
         model="model_name_for_replace",

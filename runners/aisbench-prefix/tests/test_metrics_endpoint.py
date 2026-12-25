@@ -33,19 +33,44 @@ external_prefix_cache_queries_total{model_name="mock-llm",engine="0"} 200
 external_prefix_cache_hits_total{model_name="mock-llm",engine="0"} 60
 """
 
+METRICS_TEXT_SGLANG = """# HELP sglang:prompt_tokens_total Number of prefill tokens processed.
+# TYPE sglang:prompt_tokens_total counter
+sglang:prompt_tokens_total{model_name="mock-llm",engine_type="unified",is_streaming="true"} 1000
+# HELP sglang:cached_tokens_total Number of cached prompt tokens by source.
+# TYPE sglang:cached_tokens_total counter
+sglang:cached_tokens_total{model_name="mock-llm",engine_type="unified",cache_source="device"} 600
+sglang:cached_tokens_total{model_name="mock-llm",engine_type="unified",cache_source="host"} 100
+# TYPE sglang:cache_hit_rate gauge
+sglang:cache_hit_rate{model_name="mock-llm",engine_type="unified"} 0.7
+"""
+
+# 老版本 SGLang 只有 gauge、没有 cached_tokens_total 计数器
+METRICS_TEXT_SGLANG_GAUGE = """# TYPE sglang:prompt_tokens_total counter
+sglang:prompt_tokens_total{model_name="mock-llm",is_streaming="true"} 1000
+# TYPE sglang:cache_hit_rate gauge
+sglang:cache_hit_rate{model_name="mock-llm",tp_rank="0"} 0.3
+sglang:cache_hit_rate{model_name="mock-llm",tp_rank="1"} 0.5
+"""
+
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         if self.path in ("/metrics", "/custom/metrics"):
             body = METRICS_TEXT.encode()
+        elif self.path == "/sglang/metrics":
+            body = METRICS_TEXT_SGLANG.encode()
+        elif self.path == "/gauge/metrics":
+            body = METRICS_TEXT_SGLANG_GAUGE.encode()
+        else:
+            self.send_response(404)
+            self.end_headers()
+            return
+        if body:
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        else:
-            self.send_response(404)
-            self.end_headers()
 
     def log_message(self, *args):  # 安静
         pass
@@ -118,6 +143,34 @@ class EndpointFetchTests(unittest.TestCase):
         normal, external = hit.get_prefix_queries_total(
             f"http://127.0.0.1:{self.port}/nope")
         self.assertEqual((normal, external), ({}, {}))
+
+    def test_sglang_counter_backend_is_auto_detected(self):
+        snapshot = hit.collect_prefix_metrics(
+            f"http://127.0.0.1:{self.port}/sglang/metrics")
+        self.assertEqual(snapshot["backend"], "sglang")
+        self.assertEqual(snapshot["prompt_tokens_total"], 1000.0)
+        self.assertEqual(snapshot["cached_tokens_total"], 700.0)
+        self.assertEqual(snapshot["query_tokens"], {"total": 1000.0})
+        self.assertEqual(snapshot["hit_tokens"], {"total": 700.0})
+        # 旧调用方也兼容
+        normal, external = hit.get_prefix_hits_total(
+            f"http://127.0.0.1:{self.port}/sglang/metrics")
+        self.assertEqual(normal, {0: 700.0})
+        self.assertEqual(external, {})
+
+    def test_sglang_gauge_backend_is_auto_detected(self):
+        snapshot = hit.collect_prefix_metrics(
+            f"http://127.0.0.1:{self.port}/gauge/metrics")
+        self.assertEqual(snapshot["backend"], "sglang_gauge")
+        self.assertAlmostEqual(snapshot["gauge_rate"], 0.4)  # 多序列取平均
+        self.assertEqual(snapshot["query_tokens"], {})
+        self.assertEqual(snapshot["hit_tokens"], {})
+
+    def test_vllm_backend_is_auto_detected(self):
+        snapshot = hit.collect_prefix_metrics(f"127.0.0.1:{self.port}")
+        self.assertEqual(snapshot["backend"], "vllm")
+        self.assertEqual(snapshot["query_tokens"], {0: 1000.0})
+        self.assertEqual(snapshot["hit_tokens"], {0: 700.0})
 
 
 if __name__ == "__main__":

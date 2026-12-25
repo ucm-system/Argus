@@ -1,6 +1,7 @@
 import os, errno
 import sys
 import argparse
+import math
 import re
 import logging
 import signal
@@ -160,7 +161,14 @@ def run_aisbench(cmd):
         ["bash", "-o", "pipefail", "-c", cmd],
         progress_file,
     )
-    proc = subprocess.Popen(wrapped, start_new_session=True)
+    # 自定义 header 的模型包装模块 argus_api_model / prefix_env 在 /runner/tool；
+    # ais_bench 及其 worker 是独立进程，必须把工具目录放进它们的 PYTHONPATH。
+    child_env = os.environ.copy()
+    tool_dir = prefix_env.TOOL_DIR
+    existing_pythonpath = child_env.get("PYTHONPATH", "")
+    child_env["PYTHONPATH"] = (tool_dir + os.pathsep + existing_pythonpath
+                               if existing_pythonpath else tool_dir)
+    proc = subprocess.Popen(wrapped, start_new_session=True, env=child_env)
     try:
         rc = proc.wait(timeout=timeout if timeout > 0 else None)
     except subprocess.TimeoutExpired:
@@ -227,6 +235,7 @@ def modify_aisbench_api(concurrency, output_len, request_rate_param=None):
         tt = tt.replace("model_name_for_replace", MODEL_NAME)
         tt = tt.replace("rr_for_replace", request_rate_param)
         tt = tt.replace("test_type_for_replace", api_test_type)
+        tt = tt.replace("argus_model_for_replace", api_model_class)
         tt = tt.replace("test_abbr_for_replace", api_test_abbr)
         tt = tt.replace("ip_for_replace", HOST_IP)
         tt = tt.replace("port_for_replace", HOST_PORT)
@@ -267,35 +276,42 @@ def _endpoint_labels(endpoints):
     return labels
 
 def _fetch_pod_metrics(endpoint, label):
-    """抓一个 metrics 端点的计数器；返回 (端点, 标签, queries, queries_ext, hits, hits_ext)。
+    """抓一个 metrics 端点的快照；返回 (端点, 快照)。
 
     端点是**完整 URL 或 host:port**（见 cal_prefix_hit_rate.normalize_metrics_endpoint）；
     标签取 host:port，供报告里按端点分开展示（URL 太长，放表头会撑爆）。
+    `collect_prefix_metrics` 会自动识别 vLLM / SGLang（计数器或 gauge）。
     """
-    query_token, query_external = get_prefix_queries_total(endpoint)
-    hit_token, hit_external = get_prefix_hits_total(endpoint)
-    return endpoint, label, query_token, query_external, hit_token, hit_external
+    return endpoint, collect_prefix_metrics(endpoint)
 
 def get_pod_metrics_info(endpoints):
-    """并发抓取所有 metrics 端点 → (queries, queries_ext, hits, hits_ext, labels)。
+    """并发抓取所有 metrics 端点 → 快照元组。
 
-    字典以**端点**为键（同一 host:port 不同路径也能区分），labels 给展示用标签。"""
+    返回 (queries, queries_ext, hits, hits_ext, labels, backends, gauges)。
+    字典以**端点**为键（同一 host:port 不同路径也能区分），labels 给展示用标签；
+    backends 记录自动探测到的后端，gauges 保存 SGLang gauge 命中率（0..1）。
+    """
     query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = {}, {}, {}, {}
+    backends, gauges = {}, {}
     labels = _endpoint_labels(endpoints)
     with ThreadPoolExecutor(max_workers=max(1, len(endpoints))) as executor:
         futures = [executor.submit(_fetch_pod_metrics, endpoint, labels[endpoint])
                    for endpoint in endpoints]
         for future in as_completed(futures):
-            endpoint, label, q_n, q_e, h_n, h_e = future.result()
-            query_tokens[endpoint] = q_n
-            query_tokens_external[endpoint] = q_e
-            hit_tokens[endpoint] = h_n
-            hit_tokens_external[endpoint] = h_e
-    return query_tokens, query_tokens_external, hit_tokens, hit_tokens_external, labels
+            endpoint, snapshot = future.result()
+            backends[endpoint] = snapshot.get("backend", "unknown")
+            query_tokens[endpoint] = snapshot.get("query_tokens") or {}
+            query_tokens_external[endpoint] = snapshot.get("query_external") or {}
+            hit_tokens[endpoint] = snapshot.get("hit_tokens") or {}
+            hit_tokens_external[endpoint] = snapshot.get("hit_tokens_external") or {}
+            if snapshot.get("gauge_rate") is not None:
+                gauges[endpoint] = {"total": snapshot["gauge_rate"]}
+    return (query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,
+            labels, backends, gauges)
 
 def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external, query_tokens_new,
                         query_tokens_external_new, hit_tokens_new, hit_tokens_external_new, phase="full",
-                        labels=None):
+                        labels=None, backends=None, gauges=None):
     # 【本地改动】加 phase 参数并把结果同时发一份 JSON 到 sidecar：
     # 打屏的那张表是给人看的（对齐宽度、`0.00%` 字符串），Runner 的 result.json
     # 不该靠正则解析它。原始增量（hits/queries）与 skipped_pods 都在这里emit，
@@ -306,10 +322,13 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
     #   level=pod    → 某端点自己的汇总（scope="<端点>"），**聚合分开展示**用
     #   level=all    → 所有端点的合计（scope="ALL_PODS"）
     labels = labels or {}
-    if not query_tokens:
+    backends = backends or {}
+    gauges = gauges or {}
+    if not query_tokens and not gauges:
         logging.warning("No prefix cache metrics found.")
         prefix_env.emit("hit", phase=phase, concurrency=EFFECTIVE_BATCH_SIZE,
-                        rows=[], skipped_pods=[], reason="目标服务没有暴露 prefix_cache 计数器（/metrics 抓取失败或无该指标）")
+                        rows=[], skipped_pods=[],
+                        reason="目标服务没有暴露可识别的前缀缓存指标（支持 vLLM prefix_cache 计数器、SGLang prompt/cached 计数器及 sglang:cache_hit_rate gauge）")
         return
 
     # 输出格式
@@ -322,14 +341,23 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
     def format_rate(hits, queries):
         return "0.00%" if queries == 0 else format(hits / queries, ".2%")
 
-    def build_row(scope, hbm_hits, hbm_queries, external_hits, external_queries):
-        return (f"{scope:<{scope_width}}{format_rate(hbm_hits, hbm_queries):<{hbm_rate_width}}"
-                f"{f'{hbm_hits}/{hbm_queries}':<{hbm_detail_width}}"
+    def build_row(scope, hbm_hits, hbm_queries, external_hits, external_queries,
+                  hbm_rate_percent=None):
+        if hbm_rate_percent is None:
+            hbm_rate_text = format_rate(hbm_hits, hbm_queries)
+            hbm_detail = f"{hbm_hits}/{hbm_queries}"
+        else:
+            hbm_rate_text = f"{hbm_rate_percent:.2f}%"
+            hbm_detail = "gauge"
+        return (f"{scope:<{scope_width}}{hbm_rate_text:<{hbm_rate_width}}"
+                f"{hbm_detail:<{hbm_detail_width}}"
                 f"{format_rate(external_hits, external_queries):<{external_rate_width}}"
                 f"{external_hits}/{external_queries}")
 
     total_hbm_queries = total_hbm_hits = total_external_queries = total_external_hits = 0
     pod_sections, skipped_pods, metric_rows = [], [], []
+    gauge_percents = []
+    counters_used = False
     # 【本地改动·kind 实测】hbm 与 external 分开判：上游要求「8 个字典全都在」才差分，
     # 而 vLLM 默认只暴露 vllm:prefix_cache_{queries,hits}_total —— external_prefix_cache_*
     # 是连接器（LMCache 等）才有的。真跑时因此整张命中率表被丢掉（Skipped PODs），
@@ -337,6 +365,7 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
     # external 四项齐 → 才出 external 列（否则 sidecar 标 external_available=false）。
     for pod, engines in sorted(query_tokens.items()):
         label = labels.get(pod, pod)
+        backend = backends.get(pod, "vllm")
         hbm_pair = [query_tokens.get(pod), hit_tokens.get(pod),
                     query_tokens_new.get(pod), hit_tokens_new.get(pod)]
         ext_pair = [query_tokens_external.get(pod), hit_tokens_external.get(pod),
@@ -348,30 +377,34 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
         if any(set(metric) != engine_ids for metric in hbm_pair[1:]):
             skipped_pods.append(label)
             continue
-        external_ok = all(ext_pair) and all(set(metric) == engine_ids for metric in ext_pair[1:])
+        external_ok = (backend == "vllm" and all(ext_pair)
+                       and all(set(metric) == engine_ids for metric in ext_pair[1:]))
 
-        # 按 engine_id 升序遍历，为每个 engine 单独生成一行
+        # vLLM 按 engine_id 升序遍历，为每个 engine 单独生成一行；
+        # SGLang 只有聚合计数器（total），不伪造 engine 行。
         engine_rows = []
-        for engine_id in sorted(engine_ids):
-            engine_scope = f"{label}/engine{engine_id}"
-            engine_hbm_queries = query_tokens_new[pod][engine_id] - query_tokens[pod][engine_id]
-            engine_hbm_hits = hit_tokens_new[pod][engine_id] - hit_tokens[pod][engine_id]
-            if external_ok:
-                engine_external_queries = query_tokens_external_new[pod][engine_id] \
-                    - query_tokens_external[pod][engine_id]
-                engine_external_hits = hit_tokens_external_new[pod][engine_id] \
-                    - hit_tokens_external[pod][engine_id]
-            else:
-                engine_external_queries = engine_external_hits = 0
-            engine_rows.append(build_row(engine_scope, engine_hbm_hits, engine_hbm_queries,
-                                         engine_external_hits, engine_external_queries))
-            metric_rows.append({
-                "level": "engine",
-                "scope": engine_scope,
-                "hbm_hits": engine_hbm_hits, "hbm_queries": engine_hbm_queries,
-                "external_hits": engine_external_hits, "external_queries": engine_external_queries,
-                "external_available": external_ok,
-            })
+        if backend != "sglang":
+            for engine_id in sorted(engine_ids, key=str):
+                engine_scope = f"{label}/engine{engine_id}"
+                engine_hbm_queries = query_tokens_new[pod][engine_id] - query_tokens[pod][engine_id]
+                engine_hbm_hits = hit_tokens_new[pod][engine_id] - hit_tokens[pod][engine_id]
+                if external_ok:
+                    engine_external_queries = query_tokens_external_new[pod][engine_id] \
+                        - query_tokens_external[pod][engine_id]
+                    engine_external_hits = hit_tokens_external_new[pod][engine_id] \
+                        - hit_tokens_external[pod][engine_id]
+                else:
+                    engine_external_queries = engine_external_hits = 0
+                engine_rows.append(build_row(engine_scope, engine_hbm_hits, engine_hbm_queries,
+                                             engine_external_hits, engine_external_queries))
+                metric_rows.append({
+                    "level": "engine",
+                    "scope": engine_scope,
+                    "hbm_hits": engine_hbm_hits, "hbm_queries": engine_hbm_queries,
+                    "external_hits": engine_external_hits, "external_queries": engine_external_queries,
+                    "external_available": external_ok,
+                    "backend": backend,
+                })
 
         # 合并当前 POD 下所有 engine_id 的指标增量，用于端点汇总与 ALL_PODS 汇总
         pod_hbm_queries = sum(query_tokens_new[pod][engine_id] - query_tokens[pod][engine_id]
@@ -397,6 +430,7 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
             "hbm_hits": pod_hbm_hits, "hbm_queries": pod_hbm_queries,
             "external_hits": pod_external_hits, "external_queries": pod_external_queries,
             "external_available": external_ok,
+            "backend": backend,
         })
 
         # 每个 POD 按 engine 升序输出，POD 之间用分隔线隔开
@@ -405,6 +439,33 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
         total_hbm_hits += pod_hbm_hits
         total_external_queries += pod_external_queries
         total_external_hits += pod_external_hits
+        counters_used = True
+
+    # SGLang 老版本只有 sglang:cache_hit_rate gauge：它不是累计计数器，不能做差分；
+    # 取测量后快照的 gauge 值（多序列取平均）作为该端点的命中率。
+    for pod, rates in sorted(gauges.items()):
+        label = labels.get(pod, pod)
+        backend = backends.get(pod, "sglang_gauge")
+        if not isinstance(rates, dict) or not rates:
+            continue
+        values = [float(value) for value in rates.values()
+                  if isinstance(value, (int, float)) and math.isfinite(value)]
+        if not values:
+            continue
+        percent = sum(values) / len(values) * 100.0
+        gauge_percents.append(percent)
+        metric_rows.append({
+            "level": "pod",
+            "scope": label,
+            "endpoint": label,
+            "hbm_rate_percent": percent,
+            "rate_kind": "gauge",
+            "external_hits": 0, "external_queries": 0,
+            "external_available": False,
+            "backend": backend,
+        })
+        pod_sections.append([build_row(f"{label} 合计", 0, 0, 0, 0,
+                                       hbm_rate_percent=percent)])
 
     if not pod_sections:
         logging.warning(f"No valid prefix cache metrics found. Skipped PODs: {', '.join(skipped_pods)}")
@@ -413,25 +474,45 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
                         reason="测试前后的计数器快照不完整或 engine_id 对不上，无法差分")
         return
 
+    all_rate_percent = None
+    if not counters_used and gauge_percents:
+        all_rate_percent = sum(gauge_percents) / len(gauge_percents)
     all_pods_row = build_row("ALL_PODS", total_hbm_hits, total_hbm_queries,
-                             total_external_hits, total_external_queries)
+                             total_external_hits, total_external_queries,
+                             hbm_rate_percent=all_rate_percent)
     skipped_pods_line = f"Skipped PODs: {', '.join(skipped_pods)}" if skipped_pods else None
 
     # 【本地改动】给 Runner 的结构化副本（phase + 本阶段实际 batch_size 一起给）。
     any_external = any(row.get("external_available") for row in metric_rows)
-    metric_rows.append({
+    used_backends = sorted({row.get("backend") for row in metric_rows
+                            if row.get("backend")})
+    backend_summary = (used_backends[0] if len(used_backends) == 1
+                       else ("mixed" if used_backends else "unknown"))
+    all_row = {
         "level": "all",
         "scope": "ALL_PODS",
         "hbm_hits": total_hbm_hits, "hbm_queries": total_hbm_queries,
         "external_hits": total_external_hits, "external_queries": total_external_queries,
         "external_available": any_external,
-    })
+        "backend": backend_summary,
+    }
+    if all_rate_percent is not None:
+        all_row["hbm_rate_percent"] = all_rate_percent
+        all_row["rate_kind"] = "gauge"
+    metric_rows.append(all_row)
     prefix_env.emit("hit", phase=phase, concurrency=EFFECTIVE_BATCH_SIZE,
                     rows=metric_rows, skipped_pods=list(skipped_pods),
-                    external_available=any_external, reason="")
+                    external_available=any_external, reason="",
+                    backend=backend_summary)
     if not any_external:
-        logging.info("external_prefix_cache_* 计数器不可用（多数 vLLM 部署如此）："
-                     "只给 hbm 命中率，external 列不计入结果")
+        if backend_summary in ("sglang", "sglang_gauge"):
+            logging.info("SGLang 后端没有 external 前缀缓存计数器：只给 HBM 命中率")
+        else:
+            logging.info("external_prefix_cache_* 计数器不可用（多数 vLLM 部署如此）："
+                         "只给 hbm 命中率，external 列不计入结果")
+    if backend_summary == "sglang_gauge":
+        logging.warning("命中率来自 SGLang sglang:cache_hit_rate gauge（最近一次 prefill 批次），"
+                        "不是区间加权命中率；服务暴露 cached_tokens_total 时会优先用计数器差分")
 
     # 控制台只输出所有有效 POD 的汇总
     console_lines = ["=" * line_width, "Prefix cache hit summary", "=" * line_width, header,
@@ -529,6 +610,8 @@ if __name__ == '__main__':
     logging.info("aisbench.log has been cleared for this run.")
     logging.info("aisbench_all.log separator added for this run.")
 
+    request_headers = {}
+    request_header_names = []
     # 变长参数校验（【本地改动（issue #233）】坏参数按 EXIT_USAGE 收场，不再裸 ValueError；
     # 顺带把会直接崩掉的口径挡在入口：prefix_num=0 会在数据集生成里除零）
     try:
@@ -553,6 +636,8 @@ if __name__ == '__main__':
             raise ValueError(
                 "dataset_type 只能是 normal / prefix_cache / "
                 "prefix_cache_warmup / prefix_cache_hit")
+        request_headers = prefix_env.request_headers()
+        request_header_names = sorted(request_headers)
     except ValueError as exc:
         logging.error("参数错误：%s", exc)
         sys.exit(prefix_env.EXIT_USAGE)
@@ -580,16 +665,21 @@ if __name__ == '__main__':
     logging.info(f"length_std: {length_std}")
     logging.info(f"length_min: {length_min}")
     logging.info(f"length_max: {length_max}")
+    if request_header_names:
+        logging.info("request custom header names: %s", ", ".join(request_header_names))
 
     # 区分流式和非流式
     if test_type == "text":
         api_test_type = "VLLMCustomAPIChat"
+        api_model_class = "ArgusVLLMCustomAPIChat"
         api_test_abbr = "vllm-api-general-chat"
     elif test_type == "stream":
         api_test_type = "VLLMCustomAPIChatStream"
+        api_model_class = "ArgusVLLMCustomAPIChatStream"
         api_test_abbr = "vllm-api-stream-chat"
     else:
         api_test_type = "VLLMCustomAPIChatStream"
+        api_model_class = "ArgusVLLMCustomAPIChatStream"
         api_test_abbr = "vllm-api-stream-chat"
 
     # 【本地改动】把本次真正生效的口径写进 sidecar，供 result.json 的 workload 使用。
@@ -609,6 +699,7 @@ if __name__ == '__main__':
                     npu_num=npu_num, repeat=test_times,
                     length_mean=length_mean, length_std=length_std,
                     length_min=length_min, length_max=length_max,
+                    request_header_names=request_header_names,
                     gsm8k_pool=prefix_env.gsm8k_pool(),
                     api_key_from_env=bool(os.environ.get("ENDPOINT_API_KEY")))
 
@@ -661,13 +752,15 @@ if __name__ == '__main__':
 
     def emit_hit(before, after, phase):
         (query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,
-         _labels_before) = before
+         _labels_before, _backends_before, _gauges_before) = before
         (query_tokens_new, query_tokens_external_new,
-         hit_tokens_new, hit_tokens_external_new, labels) = after
+         hit_tokens_new, hit_tokens_external_new, labels,
+         backends, gauges) = after
         cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,
                             query_tokens_new, query_tokens_external_new,
                             hit_tokens_new, hit_tokens_external_new,
-                            phase=phase, labels=labels)
+                            phase=phase, labels=labels, backends=backends,
+                            gauges=gauges)
 
     def run_prefix_phase(measure_hit):
         """只跑预热阶段：发前缀数据集，request_rate 固定 0，output_len=1。"""

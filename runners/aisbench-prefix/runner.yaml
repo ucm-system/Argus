@@ -1,13 +1,13 @@
 name: aisbench-prefix
-version: 0.3.3
+version: 0.3.5
 display_name: AISBench 前缀缓存性能测量
 description: |
-  用 AISBench 压测 OpenAI 兼容推理服务，测量不同输入长度、前缀重复率与并发下的 TTFT、TPOT、端到端时延、吞吐及前缀缓存命中率（按目标服务 `/metrics` 的 `vllm:prefix_cache_*` 计数器前后差分）。
+  用 AISBench 压测 OpenAI 兼容推理服务，测量不同输入长度、前缀重复率与并发下的 TTFT、TPOT、端到端时延、吞吐及前缀缓存命中率（自动识别目标服务 `/metrics` 的 vLLM / SGLang 前缀缓存指标并计算）。
 
   输入为 JSONL，每行是一个独立实验组：每组有自己的负载与 `concurrency` 阶梯（如 `[8,16,32]`），组内重复值会去重，跨组可重复；一次 Task 按组顺序执行并汇总到同一份产物。每行必填 `concurrency`、`input_len`、`output_len`、`data_num`、`request_rate`（0 = 不限速）、`repeat_rate`（`90`、`90%`、`0.9` 都表示 90%）、`prefix_num`、`prefix_test`（采集命中率快照；组合模式 `prefix_cache` 下还控制是否先预热）。可选 `seed`（默认 0 = 纯随机；大于 0 可复现）、`dataset_type`、`dp`、`dataset`、`work_path`、`metrics_info` 等。推荐 `request_rate: 0` 且 `data_num >= 4 × 最大并发` 以压满目标并发。完整示例见输入占位。
   `dataset_type` 支持 `prefix_cache`（默认，预热+全量）、`prefix_cache_warmup`（只发预热阶段，把公共前缀灌入缓存）、`prefix_cache_hit`（只发第二阶段，测命中与性能）、`normal`（无公共前缀基线）。分离式运行：先用 `prefix_cache_warmup` 预热，再用 `prefix_cache_hit` 压测；两次运行保持相同的 `seed`、`seed_per_point`、负载参数和 `concurrency` 顺序，同一 seed 会生成逐字节相同的前缀（每个前缀最前面带按 seed 与前缀序号生成的随机盐），因此第二阶段可命中预热结果；不同 seed 从首 token 起就不同，不会跨 seed 命中。每个请求在前缀后还有唯一的 3-token 标记，同 seed 内不会命中其他请求的非前缀部分。
 
-  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`，其中 `AG_MODEL_PATH` 必须能加载 tokenizer，否则开跑前报 `VALIDATION_ERROR`；数据集配置由镜像或共享存储挂载提供。PD 分离时用 `metrics_info` 给出各 P 节点的完整 metrics URL。产物包含 `result.json`、`result.html`、`result.csv`、`logs/` 与 `prefix_out/`（每点原始结果）。长上下文按内存公式 `memory ≥ 1.5Gi + max(input_len × data_num) × 150B` 预留内存；`work_path` 不要指向 `/benchmark`。
+  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`，其中 `AG_MODEL_PATH` 必须能加载 tokenizer，否则开跑前报 `VALIDATION_ERROR`；数据集配置由镜像或共享存储挂载提供。PD 分离时用 `metrics_info` 给出各 P 节点的完整 metrics URL。每个实验组可用 `headers` 给该组的所有推理请求附加自定义 HTTP header（如 `X-data-parallel-rank`），不写则不加。产物包含 `result.json`、`result.html`、`result.csv`、`logs/` 与 `prefix_out/`（每点原始结果）。长上下文按内存公式 `memory ≥ 1.5Gi + max(input_len × data_num) × 150B` 预留内存；`work_path` 不要指向 `/benchmark`。
 
 role: test
 
@@ -23,7 +23,7 @@ input_format: jsonl
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
 # 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.3
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.5
 
 resources:
   # 内存按数据集规模给：ais_bench 进程内 tokenize（list[int] ≈36B/token + 原文 ≈4B/token，
@@ -57,11 +57,12 @@ consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME]
 
 # placeholder 必须与 input_format 同格式（D-67）：jsonl = 每行一个完整 JSON 对象。
 # **每行 = 一个实验组**（0.2.0 起）：各组独立跑完整并发阶梯，结果按组聚合。
-# 负载口径 8 项必填（0.2.6 起，无默认值）：concurrency input_len output_len data_num
+# 负载参数 8 项必填（无默认值）：concurrency input_len output_len data_num
 # request_rate repeat_rate prefix_num prefix_test；seed 缺省 0=纯随机，work_path 缺省 /tmp/prefix-ws。
 # 块标量（|）保留换行——单引号多行标量会被 YAML 折叠成一行，4 组就粘连成非法 JSONL。
 placeholder: |
-  {"concurrency":[8,16,32],"input_len":2048,"output_len":1024,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache_warmup","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":9527,"seed_per_point":true,"run_timeout":1800}
+  {"concurrency":[8,16,32],"input_len":2048,"output_len":1024,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache_warmup","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":9527,"seed_per_point":true,"run_timeout":1800,"headers":{"X-data-parallel-rank":"0"}}
+  {"concurrency":[8,16,32],"input_len":2048,"output_len":1024,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache_warmup","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":9527,"seed_per_point":true,"run_timeout":1800,"headers":{"X-data-parallel-rank":"1"}}
   {"concurrency":[8,16,32],"input_len":2048,"output_len":1024,"data_num":128,"request_rate":0,"dataset_type":"prefix_cache_hit","repeat_rate":"90%","prefix_num":1,"dp":1,"prefix_test":true,"seed":9527,"seed_per_point":true,"run_timeout":1800}
 
 parameters:
@@ -112,7 +113,7 @@ parameters:
       - `prefix_cache_warmup`：分离式第一阶段，只发预热用的前缀数据集，不跑全量。
       - `prefix_cache_hit`：分离式第二阶段，只发完整数据集（公共前缀 + 每请求唯一 marker + 后缀）。
       - `normal`：无公共前缀的普通数据集，用来拿「无命中」基线。
-      分离式两次运行使用相同 `seed`、`seed_per_point`、负载口径与 `concurrency` 顺序时，同一并发点派生出的 seed 相同、数据集逐字节一致，第二阶段即可命中第一阶段的预热结果；不同 seed 的前缀最前面带不同随机盐，不会互相命中。
+      分离式两次运行使用相同 `seed`、`seed_per_point`、负载参数与 `concurrency` 顺序时，同一并发点派生出的 seed 相同、数据集逐字节一致，第二阶段即可命中第一阶段的预热结果；不同 seed 的前缀最前面带不同随机盐，不会互相命中。
     example: prefix_cache
 
   - name: repeat_rate
@@ -200,6 +201,9 @@ parameters:
     description: |
       命中率采集端点列表，**每项一个完整 URL 或 host:port**（推荐完整 URL）：
       `["http://10.3.4.1:8090/metrics","http://10.3.4.2:8091/metrics"]`。
+      后端自动探测（无需手填）：vLLM 用 `vllm:prefix_cache_*` 计数器前后差分；
+      SGLang 优先用 `sglang:prompt_tokens_total` / `sglang:cached_tokens_total` 计数器差分，
+      老版本只有 `sglang:cache_hit_rate` gauge 时回退到该 gauge（最近一次 prefill 批次命中率）。
       **PD 分离场景填各 P 节点**——这类服务的 metrics 往往分布在多个端口/路径，
       默认只抓被测服务的 host:port，常常一个也抓不到。
       给了就按这些端点做前后快照差分；**逐端点 + 合计都上报**：
@@ -208,6 +212,18 @@ parameters:
       缺省（不给）时回退到 `pods`，再回退到被测服务的 host:port。
       与 `pods` 同时给时**以 metrics_info 为准**（pods 是旧的 host:port 写法）。
     example: ["http://10.3.4.1:8090/metrics", "http://10.3.4.2:8091/metrics"]
+
+  - name: headers
+    type: object
+    required: false
+    default: "{}"
+    description: |
+      附加到该实验组每条推理请求的自定义 HTTP header（JSON 对象：header 名 → 字符串/数字/布尔值）。
+      每个 JSONL 行独立配置；不写或 `{}` 表示不加。例如 `{"X-data-parallel-rank":"0"}` 可把请求固定
+      路由到某个 DP rank；可与 `dataset_type: prefix_cache_warmup` / `prefix_cache_hit` 及分离式 seed
+      组合（例如先分别预热 DP0 / DP1，再不带 header 压测）。header 名与值在开跑前校验（拒绝非法名、
+      重复名、CR/LF/NUL），只通过环境变量传给 ais_bench 进程，不写入 temp_api.py。
+    example: {"X-data-parallel-rank": "0"}
 
   - name: pods
     type: array

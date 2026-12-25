@@ -580,6 +580,56 @@ class SummarizeTests(unittest.TestCase):
         self.assertIn("各实验组阶梯（prefix 阶段）", doc)
         self.assertIn("本次只运行了 prefix 预热阶段", doc)
 
+    def test_sglang_gauge_hit_rate_without_sample_size(self):
+        """SGLang 老版本只有 sglang:cache_hit_rate gauge：直接上报百分比，不编 sample_size。"""
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            {"kind": "hit", "phase": "full", "concurrency": "8",
+             "backend": "sglang_gauge", "external_available": False,
+             "rows": [
+                 {"level": "pod", "scope": "10.0.0.1:18080", "endpoint": "10.0.0.1:18080",
+                  "hbm_rate_percent": 72.5, "rate_kind": "gauge",
+                  "external_hits": 0, "external_queries": 0,
+                  "external_available": False, "backend": "sglang_gauge"},
+                 {"level": "all", "scope": "ALL_PODS", "hbm_rate_percent": 72.5,
+                  "rate_kind": "gauge", "hbm_hits": 0, "hbm_queries": 0,
+                  "external_hits": 0, "external_queries": 0,
+                  "external_available": False, "backend": "sglang_gauge"},
+             ],
+             "skipped_pods": [], "reason": ""},
+        ])
+        data = run_summarize(self.root)
+        hbm = self.metrics_by(data, "hit_rate", phase="full", scope="hbm")
+        aggregate = [m for m in hbm if "endpoint" not in m["labels"]]
+        endpoint = [m for m in hbm if m["labels"].get("endpoint") == "10.0.0.1:18080"]
+        self.assertEqual(len(aggregate), 1)
+        self.assertEqual(len(endpoint), 1)
+        self.assertEqual(aggregate[0]["value"], 72.5)
+        self.assertEqual(endpoint[0]["value"], 72.5)
+        self.assertNotIn("sample_size", aggregate[0])
+        self.assertNotIn("sample_size", endpoint[0])
+        self.assertEqual(data["workload"]["metrics_backend"], "sglang_gauge")
+        self.assertIn("sglang:cache_hit_rate", data["notes"])
+
+    def test_sglang_counter_backend_is_noted(self):
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            {"kind": "hit", "phase": "full", "concurrency": "8",
+             "backend": "sglang", "external_available": False,
+             "rows": [{"scope": "ALL_PODS", "hbm_hits": 700, "hbm_queries": 1000,
+                       "external_hits": 0, "external_queries": 0,
+                       "external_available": False, "backend": "sglang"}],
+             "skipped_pods": [], "reason": ""},
+        ])
+        data = run_summarize(self.root)
+        hbm = self.metrics_by(data, "hit_rate", phase="full", scope="hbm")
+        self.assertEqual(hbm[0]["value"], 70.0)
+        self.assertEqual(hbm[0]["sample_size"], 1000)
+        self.assertEqual(data["workload"]["metrics_backend"], "sglang")
+        self.assertIn("SGLang 计数器", data["notes"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

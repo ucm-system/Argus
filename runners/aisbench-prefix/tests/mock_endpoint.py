@@ -6,7 +6,9 @@
 
 * `GET  /v1/models`            → {"data":[{"id": <model>}]}（run.sh 的可达性预检 + 探活）
 * `POST /v1/chat/completions`  → 一个能过 OpenAI 客户端形状的最短响应
-* `GET  /metrics`              → vllm 风格的前缀缓存计数器（**累计值**）
+* `GET  /metrics`              → vLLM 风格前缀缓存计数器，或 SGLang 风格
+  `sglang:prompt_tokens_total` / `sglang:cached_tokens_total`（**累计值**）
+  及 `sglang:cache_hit_rate` gauge（由 `--metrics-style` 选择）
 * `POST /__sim__/traffic?queries&hits&ext_queries&ext_hits` → 累加计数器
   （由 tests/stub_aisbench.py 在每次「压测」后推送，模拟真实跑完后的增量）
 
@@ -38,6 +40,10 @@ COUNTERS = {
 STATS = {"requests": 0, "started": time.time()}
 MODEL = "mock-llm"
 ENGINE = 0
+METRICS_STYLE = "vllm"
+SGLANG_PROMPT = 0
+SGLANG_CACHED = 0
+SGLANG_LAST_RATE = 0.0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -64,10 +70,29 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/metrics":
             with LOCK:
                 lines = []
-                for name, value in COUNTERS.items():
-                    lines.append(f"# TYPE {name} counter")
-                    lines.append(f'{name}{{model_name="{MODEL}",engine="{ENGINE}"}} {value}')
-                lines.append(f'# HELP stub_requests_total total chat requests seen')
+                if METRICS_STYLE == "vllm":
+                    for name, value in COUNTERS.items():
+                        lines.append(f"# TYPE {name} counter")
+                        lines.append(f'{name}{{model_name="{MODEL}",engine="{ENGINE}"}} {value}')
+                else:
+                    lines.append("# HELP sglang:prompt_tokens_total Number of prefill tokens processed.")
+                    lines.append("# TYPE sglang:prompt_tokens_total counter")
+                    lines.append(
+                        f'sglang:prompt_tokens_total{{model_name="{MODEL}",'
+                        f'engine_type="unified",is_streaming="true"}} {SGLANG_PROMPT}')
+                    if METRICS_STYLE == "sglang":
+                        lines.append("# TYPE sglang:cached_tokens_total counter")
+                        lines.append(
+                            f'sglang:cached_tokens_total{{model_name="{MODEL}",'
+                            f'engine_type="unified",cache_source="device"}} {SGLANG_CACHED}')
+                        lines.append(
+                            f'sglang:cached_tokens_total{{model_name="{MODEL}",'
+                            f'engine_type="unified",cache_source="host"}} 0')
+                    lines.append("# TYPE sglang:cache_hit_rate gauge")
+                    lines.append(
+                        f'sglang:cache_hit_rate{{model_name="{MODEL}",'
+                        f'engine_type="unified"}} {SGLANG_LAST_RATE}')
+                lines.append('# HELP stub_requests_total total chat requests seen')
                 lines.append(f'stub_requests_total{{model_name="{MODEL}",engine="{ENGINE}"}} '
                              f'{STATS["requests"]}')
                 body = "\n".join(lines) + "\n"
@@ -75,12 +100,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/__sim__/state":
             with LOCK:
-                self._send(200, json.dumps({"counters": COUNTERS, "stats": STATS}))
+                self._send(200, json.dumps({
+                    "counters": COUNTERS, "stats": STATS,
+                    "sglang": {"prompt_tokens_total": SGLANG_PROMPT,
+                               "cached_tokens_total": SGLANG_CACHED,
+                               "cache_hit_rate": SGLANG_LAST_RATE},
+                }))
             return
         self._send(404, json.dumps({"error": "not found"}))
 
     # ----------------------------------------------------------------- POST
     def do_POST(self):
+        global SGLANG_PROMPT, SGLANG_CACHED, SGLANG_LAST_RATE
         parsed = urlparse(self.path)
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
@@ -100,6 +131,10 @@ class Handler(BaseHTTPRequestHandler):
                 COUNTERS["vllm:prefix_cache_hits_total"] += num("hits")
                 COUNTERS["vllm:external_prefix_cache_queries_total"] += num("ext_queries")
                 COUNTERS["vllm:external_prefix_cache_hits_total"] += num("ext_hits")
+                SGLANG_PROMPT += num("queries")
+                SGLANG_CACHED += num("hits")
+                if num("queries") > 0:
+                    SGLANG_LAST_RATE = num("hits") / num("queries")
                 snapshot = dict(COUNTERS)
             self._send(200, json.dumps(snapshot))
             return
@@ -132,9 +167,13 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=18080)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--model", default="mock-llm")
+    parser.add_argument("--metrics-style", choices=("vllm", "sglang", "sglang-gauge"),
+                        default="vllm",
+                        help="vllm=原 vLLM 计数器；sglang=计数器+gauge；sglang-gauge=仅 gauge 兜底")
     args = parser.parse_args(argv)
-    global MODEL
+    global MODEL, METRICS_STYLE
     MODEL = re.sub(r"[\"\\\\]", "", args.model)
+    METRICS_STYLE = args.metrics_style
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"[mock] listening on http://{args.host}:{args.port} model={MODEL}", flush=True)
     try:
