@@ -2,6 +2,16 @@
 
 本文件保留 Runner 的历史版本说明与验证记录。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 1.1.0（2026-12-25）
+
+- 新增 6 个多模态数据集（逐一用 EvalScope 1.16.0 本地离线加载/推理/判分验证）：`cmmmu`（`lmms-lab/CMMMU`）、`mmmu_pro`（`evalscope/MMMU_Pro`）、`gsm8k_v`（`evalscope/GSM8K-V`）、`omni_bench`（`m-a-p/OmniBench`）、`seed_bench_2_plus`（`evalscope/SEED-Bench-2-Plus`）、`docvqa`（`lmms-lab/DocVQA`）。同时支持它们的数据仓库/目录别名。
+- 新增 **`enable_multimodal`**（默认 `false`）：未显式设为 `true` 时，即使 `datasets` 选了多模态数据集也不会执行；混合选择时仅运行文本数据集，多模态项在结果中记为 `skipped` 并在 `notes` 说明；若所选全为多模态则开跑前报 `VALIDATION_ERROR`。
+- 新增 **`dataset_subsets`**（按数据集选择 EvalScope `subset_list` 子项，支持数组或逗号分隔字符串，未选择的数据集报预检错误）与 **`dataset_extra_params`**（传递数据集专属 `extra_params`，如 MMMU-Pro 的 `dataset_format`、OmniBench 的 `use_image`/`use_audio`）。
+- 新增可配参数：`seed`、`repeats`、`temperature`、`top_p`、`max_tokens`、`request_timeout`、`retries`、`stream`、`collect_perf`，统一映射到 EvalScope 的 `--seed`/`--repeats`/`--generation-config`/`--no-collect-perf`；`workload`/`workload.groups` 记录这些参数用于复现。
+- 修正只读数据集视图：`/tmp` 视图递归创建真实目录并仅对文件做符号链接，兼容 `standard (4 options)` 等多层/带空格目录，避免 `datasets` 不进入符号链接目录导致找不到数据文件；继续屏蔽各层 `dataset_infos.json`，不修改源数据。
+- 文档重写数据集章节，区分「纯文本默认启用」与「多模态可选、需开关」，补全别名、样本数、子集、参数与示例；runner 版本、镜像 tag 与 `AG_RUNNER_VERSION` 同步升到 `1.1.0`。
+- 新增单元/stub 冒烟/离线真实验证覆盖多模态开关、子集、额外参数、生成参数与跳过语义。
+
 ## 1.0.1（2026-12-17）
 
 - EvalScope 子进程统一走共享进度适配器 `argus_progress.py`：PTY 下 EvalScope 的 `TqdmLogging`（外层 `Running[eval]` + 内层数据集进度条）由终端行模型维护成 `$AG_OUTPUT_DIR/.argus-progress.json` 当前帧（选最内层进度条作为主百分比），stdout 只保留普通日志与最终进度行，不再把每次 `\r` 重绘拆成行；`logs/evalscope*.log` 仍保留原始字节供排查。

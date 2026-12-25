@@ -1,10 +1,10 @@
 name: aisbench-acc
-version: 3.0.4
+version: 3.1.0
 display_name: AISBench 精度测试
 description: |
   用 AISBench（ais_bench）对已在线的 OpenAI 兼容服务做精度评测：按输入给出的数据集逐个串行执行 generate/ppl，解析各场景得分并汇总为可跨数据集比较的精度结果。只报告精度指标，不判定是否达标；阈值由下游根据 `metrics`（`unit=score`，用 `labels.dataset` 区分数据集、`labels.group` 区分实验组）自行判断。
 
-  输入为 JSONL：每个非空行是一条独立实验组，按出现顺序从 1 编号为 `group`；空白行与 `#` 开头的注释行跳过。每行都必须包含 `datasets`（必填，元素是 ais_bench 数据集配置名，如 `gsm8k_gen_0_shot_cot_str`，对应 `<datasets_dir>` 下 `**/<名字>.py`，不是数据集目录名；重复项会去重），其余字段各自独立套默认值，行与行之间不合并、不覆盖。`datasets_dir` 默认 `/mnt/private/dataset/aisbench_configs/datasets`，需要由共享存储挂载并提供含 `*.py` 的配置；数据文件根目录可用 `datasets_root` 指定（留空按 `datasets_dir` 推导）。常用选项：`max_out_len`（默认 1024）、`batch_size`（64）、`num_prompts`（0 = 跑完整数据集）、`request_rate`（0 = 不限速）、`temperature`（0）、`ignore_eos`（精度场景保持 false）、`run_timeout`（0 = 不限）、`work_path`（`/tmp/aisbench-ws`）。示例：`{"datasets":["gsm8k_gen_0_shot_cot_str"]}`。
+  输入为 JSONL：每个非空行是一条独立实验组，按出现顺序从 1 编号为 `group`；空白行与 `#` 开头的注释行跳过。每行必须包含 `datasets`（数组，元素是 ais_bench 数据集配置名，不是数据集目录名；如 `gsm8k_gen_0_shot_cot_str`、`mmlu_gen_5_shot_chat_prompt`、`ceval_gen_0_shot_cot_chat_prompt`、`longbench`、`longbenchv2_gen`、`mmmu_pro_options10_gen`；用户选定的 20 个数据集、子项与下载方式见 README 数据集章节；写错会给出可用配置建议）。数据集配置已随镜像内置，无需挂载配置目录；共享卷只需把真实数据放到 `datasets_root`（默认 `/mnt/private/dataset`）下的 `ais_bench/datasets/`。多模态数据集默认不执行，必须显式设置 `enable_multimodal: true`；未开启时被跳过，若所选全部为多模态则报 VALIDATION_ERROR。常用选项：`max_out_len`（1024）、`batch_size`（64）、`num_prompts`（0 = 完整数据集）、`request_rate`（0 = 不限速）、`temperature`（0）、`ignore_eos`（精度场景保持 false）、`run_timeout`（0 = 不限）、`work_path`（`/tmp/aisbench-ws`）。示例：`{"datasets":["gsm8k_gen_0_shot_cot_str"]}`。
 
   前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`、`AG_MODEL_PATH`（地址、模型名、权重路径不写进输入）；鉴权用 `ENDPOINT_API_KEY`。产物写入 `AG_OUTPUT_DIR`：`result.json`、`result.csv`、`accuracy_result.csv`、`acc_out/` 下的模型配置与 ais_bench 原始输出、`logs/`。多行输入时每组产物隔离在 `acc_out/g<组号>/` 下，`result.csv` / `accuracy_result.csv` 带 `group` 列；单行输入同样记 `group=1`。不要用内置 mock 评估精度，固定/随机文本会导致判分失败，mock 只适合验证链路。单个数据集失败不会中断其余数据集或其余组，失败原因记入 `notes`；至少一个数据集出分即成功。
 
@@ -21,7 +21,7 @@ input_format: jsonl
 # 按 ais_bench 官方 ubuntu Dockerfile 的思路自打：python:3.10-slim（多架构）+ CPU torch
 # + pip `ais-bench-benchmark==3.1.20260630`。官方 ghcr 镜像是单架构 tag，过不了发版的
 # 双架构清单校验；而本 Runner 走 API 评测路径，不需要官方镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-acc:3.0.4
+image: ghcr.io/ucm-system/argus-runner-aisbench-acc:3.1.0
 
 resources:
   cpu: "4"
@@ -37,9 +37,8 @@ concurrency:
 
 # 数据集**由 Execution Profile 挂载**提供，路径是不透明字符串（§10.4）：Runner 不声明 mounts，
 # 因为把某个 Profile 的目录布局写死进契约等于禁止其他部署形态。约定容器内路径：
-#   aisbench datasets 配置目录：/mnt/private/dataset/aisbench_configs/datasets（chart 默认把
-#     argus-dataset 卷挂到 /mnt/private，原 /data 内容位于卷内 dataset/ 子目录；可被参数
-#     datasets_dir 覆盖。旧挂载 /data 与旧平台 /benchmark/ais_bench/datasets 仍可显式指定）
+#   aisbench 数据集配置：随镜像内置（ais-bench-benchmark 包内的 configs/datasets），无需挂载
+#   真实数据：datasets_root 默认 /mnt/private/dataset，其下需有 ais_bench/datasets/<数据集路径>
 #   model_path：走 AG_MODEL_PATH（D-63 统一共享挂载，如 /models/Qwen3-32B）
 mounts: []
 
@@ -57,27 +56,29 @@ parameters:
     required: true
     description: |
       ais_bench 数据集**配置名**数组（元素为 string），如
-      `["gsm8k_gen_0_shot_cot_str","aime2024_gen"]`。名字对应数据集配置目录下
-      `**/<名字>.py`（ais_bench 自己的查找规则），**不是数据集目录名**：
-      `gsm8k` 这种裸名会报 `UTILS-MATCH-001 match config file failed`，必须写
-      `<数据集>_<变体>_<shot>_<cot>` 形式的完整配置名。本 Runner 逐个串行评测，
-      结果用 `labels.dataset` 区分。**只接受非空字符串**，重复项会去重并记日志。
+      `["gsm8k_gen_0_shot_cot_str","mmlu_gen_5_shot_chat_prompt"]`。名字对应数据集配置目录下
+      `**/<名字>.py`（ais_bench 自己的查找规则），**不是数据集目录名**：`gsm8k` 这种裸名会报
+      `UTILS-MATCH-001 match config file failed`，必须写完整配置名。经典配置按类型示例：数学
+      `gsm8k_gen_0_shot_cot_str`、知识 `mmlu_gen_5_shot_chat_prompt`、中文 `ceval_gen_0_shot_cot_chat_prompt`、
+      长文本 `longbench` / `longbenchv2_gen`、多模态 `mmmu_pro_options10_gen` / `docvqa_gen`；
+      用户选定的 20 个数据集、子项与下载/链接方式见 README 的数据集章节。本 Runner 逐个串行评测，
+      结果用 `labels.dataset` 区分。**只接受非空字符串**，重复项去重并记日志。
     example: ["gsm8k_gen_0_shot_cot_str"]
-
-  - name: datasets_dir
-    type: string
-    required: false
-    default: /mnt/private/dataset/aisbench_configs/datasets
-    description: |
-      ais_bench 数据集配置目录（容器内绝对路径）。默认 /mnt/private/dataset/aisbench_configs/datasets（跟随 chart 的 /mnt/private 共享挂载，原 /data 内容位于卷内 dataset/ 子目录），需要由共享存储挂载并提供含 *.py 的配置文件；旧的 /data/aisbench_configs/datasets 与 /benchmark/ais_bench/datasets 仅在按旧布局挂载时显式指定。Runner 会预检目录存在且含 *.py，不满足时以 VALIDATION_ERROR（退出码 2）退出。
-    example: /mnt/private/dataset/aisbench_configs/datasets
 
   - name: datasets_root
     type: string
     required: false
+    default: /mnt/private/dataset
     description: |
-      数据集真实数据的根目录（容器内绝对路径）。ais_bench 会在其下拼接 ais_bench/datasets/<数据集>（例如 .../ais_bench/datasets/gsm8k）。留空时根据 datasets_dir 推导：.../ais_bench/datasets 取其上一级，.../aisbench_configs/datasets 取数据根（默认 /mnt/private/dataset）；若真实布局不是 <root>/ais_bench/datasets，请显式指定。
+      数据集真实数据的根目录（容器内绝对路径），默认 /mnt/private/dataset。ais_bench 会在其下拼 ais_bench/datasets/<数据集>（例如 /mnt/private/dataset/ais_bench/datasets/gsm8k）；该根目录下必须存在 ais_bench/datasets，否则以 VALIDATION_ERROR 退出。准备方式见 README 的数据集章节。
     example: /mnt/private/dataset
+
+  - name: enable_multimodal
+    type: boolean
+    required: false
+    default: false
+    description: 多模态测试总开关。默认 false：即使 datasets 里选了多模态配置（如 mmmu_pro_options10_gen、docvqa_gen）也不会执行，结果记为 skipped 并写入 notes；若所选全部为多模态则开跑前报 VALIDATION_ERROR。设为 true 才会真正运行多模态数据集。
+    example: false
 
   - name: max_out_len
     type: integer

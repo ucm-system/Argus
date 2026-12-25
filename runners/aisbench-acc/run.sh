@@ -38,7 +38,7 @@ mkdir -p "${OUT}/logs" 2>/dev/null || {
 }
 
 # 版本由镜像构建期注入（AG_RUNNER_VERSION），缺省值与 runner.yaml.version 保持一致。
-export AG_RUNNER_VERSION="${AG_RUNNER_VERSION:-3.0.4}"
+export AG_RUNNER_VERSION="${AG_RUNNER_VERSION:-3.1.0}"
 
 if [ ! -f "${DRIVER}" ]; then
   echo "[aisbench-acc] 驱动脚本缺失：${DRIVER}（镜像损坏或 RUNNER_DIR 指错）" >&2

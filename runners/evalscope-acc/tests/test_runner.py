@@ -96,16 +96,29 @@ with tempfile.TemporaryDirectory(prefix="evalscope-acc-tests-") as tmp_text:
     check("仓库目录名 LongBench-v2 → longbench_v2",
           runner.canonical_dataset_name("LongBench-v2") == "longbench_v2")
     check("大小写不敏感", runner.canonical_dataset_name("GSM8K") == "gsm8k")
+    check("多模态仓库别名 lmms-lab/CMMMU → cmmmu",
+          runner.canonical_dataset_name("lmms-lab/CMMMU") == "cmmmu")
+    check("多模态仓库别名 evalscope/MMMU_Pro → mmmu_pro",
+          runner.canonical_dataset_name("evalscope/MMMU_Pro") == "mmmu_pro")
+    check("多模态仓库别名 evalscope/GSM8K-V → gsm8k_v",
+          runner.canonical_dataset_name("evalscope/GSM8K-V") == "gsm8k_v")
+    check("多模态仓库别名 m-a-p/OmniBench → omni_bench",
+          runner.canonical_dataset_name("m-a-p/OmniBench") == "omni_bench")
+    check("多模态仓库别名 evalscope/SEED-Bench-2-Plus → seed_bench_2_plus",
+          runner.canonical_dataset_name("evalscope/SEED-Bench-2-Plus") == "seed_bench_2_plus")
+    check("多模态仓库别名 lmms-lab/DocVQA → docvqa",
+          runner.canonical_dataset_name("lmms-lab/DocVQA") == "docvqa")
     expect_param_error("Chinese-SimpleQA 明确不支持",
                        lambda: runner.canonical_dataset_name("Chinese-SimpleQA"))
     expect_param_error("未知数据集被拒", lambda: runner.canonical_dataset_name("not_a_dataset"))
 
     # --- 2. 全部已收纳数据集都能在 alias 布局里解析 --------------------------
     alias_base = make_fake_base(tmp, aliases=True)
-    records = [(1, {"datasets": list(runner.DATASET_SPECS.keys()), "dataset_base_path": str(alias_base)})]
+    records = [(1, {"datasets": list(runner.DATASET_SPECS.keys()), "dataset_base_path": str(alias_base),
+                    "enable_multimodal": True})]
     cfgs = runner.normalize_records(records)
-    check("已收纳 13 个数据集全部预检通过", len(cfgs) == 1 and
-          len(cfgs[0]["resolved_datasets"]) == len(runner.DATASET_SPECS) == 13)
+    check("已收纳 19 个数据集全部预检通过", len(cfgs) == 1 and
+          len(cfgs[0]["resolved_datasets"]) == len(runner.DATASET_SPECS) == 19)
     resolved = {item["name"]: item for item in cfgs[0]["resolved_datasets"]}
     check("general_fc 的 dataset_id 指向 test.jsonl 文件",
           resolved["general_fc"]["kind"] == "file"
@@ -116,8 +129,31 @@ with tempfile.TemporaryDirectory(prefix="evalscope-acc-tests-") as tmp_text:
     check("默认 batch_size=8 / limit=0 / ignore_errors=true",
           cfgs[0]["batch_size"] == 8 and cfgs[0]["limit"] == 0
           and cfgs[0]["ignore_errors"] is True)
+    check("默认关闭多模态测试", runner.DEFAULTS["enable_multimodal"] is False)
+    check("默认生成配置保持兼容（seed=42/temperature=0/top_p=1/retries=5/stream=false）",
+          cfgs[0]["seed"] == 42 and cfgs[0]["temperature"] == 0.0
+          and cfgs[0]["top_p"] == 1.0 and cfgs[0]["retries"] == 5
+          and cfgs[0]["stream"] is False and cfgs[0]["collect_perf"] is True)
     check("默认 dataset_base_path 是 /mnt/private/dataset/evalscope",
           runner.DEFAULTS["dataset_base_path"] == "/mnt/private/dataset/evalscope")
+
+    default_cfg = runner.normalize_records([(
+        1, {"datasets": list(runner.DATASET_SPECS.keys()), "dataset_base_path": str(alias_base)}
+    )])[0]
+    multimodal_names = {
+        "cmmmu", "mmmu_pro", "gsm8k_v", "omni_bench", "seed_bench_2_plus", "docvqa",
+    }
+    check("多模态默认 false：只运行文本数据集，多模态被跳过",
+          default_cfg["enable_multimodal"] is False
+          and set(default_cfg["skipped_datasets"]) == multimodal_names
+          and set(default_cfg["active_datasets"]) == set(runner.DATASET_SPECS) - multimodal_names
+          and len(default_cfg["resolved_datasets"]) == 13)
+    expect_param_error(
+        "仅选多模态且未开启开关被预检拒绝",
+        lambda: runner.normalize_records([(
+            1, {"datasets": ["cmmmu", "lmms-lab/DocVQA"], "dataset_base_path": str(alias_base)}
+        )]),
+    )
 
     # --- 3. 缺目录/缺文件/非绝对路径/空 datasets ------------------------------
     base = make_fake_base(tmp)
@@ -155,6 +191,57 @@ with tempfile.TemporaryDirectory(prefix="evalscope-acc-tests-") as tmp_text:
         "limit<0 被拒",
         lambda: runner.normalize_records([(1, {"datasets": ["gsm8k"], "dataset_base_path": str(base), "limit": -1})]),
     )
+    expect_param_error(
+        "repeats<1 被拒",
+        lambda: runner.normalize_records([(1, {"datasets": ["gsm8k"], "dataset_base_path": str(base), "repeats": 0})]),
+    )
+    expect_param_error(
+        "temperature>2 被拒",
+        lambda: runner.normalize_records([(1, {"datasets": ["gsm8k"], "dataset_base_path": str(base), "temperature": 3})]),
+    )
+    expect_param_error(
+        "top_p<=0 被拒",
+        lambda: runner.normalize_records([(1, {"datasets": ["gsm8k"], "dataset_base_path": str(base), "top_p": 0})]),
+    )
+    expect_param_error(
+        "max_tokens<0 被拒",
+        lambda: runner.normalize_records([(1, {"datasets": ["gsm8k"], "dataset_base_path": str(base), "max_tokens": -1})]),
+    )
+    expect_param_error(
+        "dataset_subsets 非对象被拒",
+        lambda: runner.normalize_records([(1, {"datasets": ["gsm8k"], "dataset_base_path": str(base),
+                                                  "dataset_subsets": ["main"]})]),
+    )
+    expect_param_error(
+        "dataset_subsets 指定未选择的数据集被拒",
+        lambda: runner.normalize_records([(1, {"datasets": ["gsm8k"], "dataset_base_path": str(base),
+                                                  "dataset_subsets": {"mmlu": ["math"]}})]),
+    )
+    expect_param_error(
+        "dataset_subsets 空子项列表被拒",
+        lambda: runner.normalize_records([(1, {"datasets": ["gsm8k"], "dataset_base_path": str(base),
+                                                  "dataset_subsets": {"gsm8k": []}})]),
+    )
+
+    subset_cfg = runner.normalize_records([(
+        1, {
+            "datasets": ["general_fc", "mmlu"],
+            "dataset_base_path": str(base),
+            "dataset_subsets": {
+                "GeneralFunctionCall-Test": ["default"],
+                "mmlu": "abstract_algebra,anatomy",
+            },
+            "dataset_extra_params": {"general_fc": {"custom": True}},
+        }
+    )])[0]
+    check("dataset_subsets 归一化并去重/兼容逗号字符串",
+          subset_cfg["dataset_subsets"] == {"general_fc": ["default"], "mmlu": ["abstract_algebra", "anatomy"]})
+    prepared = runner.prepare_dataset_args(subset_cfg, tmp / "staging", {})
+    check("dataset_subsets 写入 dataset_args.subset_list",
+          prepared["mmlu"].get("subset_list") == ["abstract_algebra", "anatomy"]
+          and prepared["general_fc"].get("subset_list") == ["default"])
+    check("dataset_extra_params 写入 dataset_args.extra_params",
+          prepared["general_fc"].get("extra_params") == {"custom": True})
 
     # --- 4. 多行 JSONL：逐行独立套默认值/校验，错误带行号 ---------------------
     records = [
@@ -263,6 +350,28 @@ with tempfile.TemporaryDirectory(prefix="evalscope-acc-tests-") as tmp_text:
           and cmd[cmd.index("--model") + 1] == "mock-model")
     check("命令带 batch-size 与 ignore-errors", "--eval-batch-size" in cmd and "--ignore-errors" in cmd)
     check("limit=3 时传 --limit", "--limit" in cmd and cmd[cmd.index("--limit") + 1] == "3")
+    check("命令带 seed / repeats", cmd[cmd.index("--seed") + 1] == "42"
+          and cmd[cmd.index("--repeats") + 1] == "1")
+    gen_cfg = json.loads(cmd[cmd.index("--generation-config") + 1])
+    check("默认 generation-config 显式传递 temperature/top_p/retries/stream",
+          gen_cfg == {"temperature": 0.0, "top_p": 1.0, "retries": 5, "stream": False}
+          and "max_tokens" not in gen_cfg and "timeout" not in gen_cfg)
+    tune_cfg = dict(cfg)
+    tune_cfg.update({
+        "seed": 7, "repeats": 3, "temperature": 0.6, "top_p": 0.9,
+        "max_tokens": 512, "request_timeout": 30.0, "retries": 2,
+        "stream": True, "collect_perf": False,
+    })
+    cmd_tuned = runner.build_command(tune_cfg, "m", "http://svc:8000/v1", str(tmp / "w"), {})
+    gen_tuned = json.loads(cmd_tuned[cmd_tuned.index("--generation-config") + 1])
+    check("额外生成参数写入 generation-config 与 CLI",
+          gen_tuned == {
+              "temperature": 0.6, "top_p": 0.9, "max_tokens": 512,
+              "timeout": 30.0, "retries": 2, "stream": True,
+          }
+          and cmd_tuned[cmd_tuned.index("--seed") + 1] == "7"
+          and cmd_tuned[cmd_tuned.index("--repeats") + 1] == "3"
+          and "--no-collect-perf" in cmd_tuned)
     check("--api-key 恒为空串（真 key 走环境变量）",
           cmd[cmd.index("--api-key") + 1] == "")
     check("命令不含任何 secret 字段", "secret" not in joined.lower())
@@ -349,13 +458,26 @@ with tempfile.TemporaryDirectory(prefix="evalscope-acc-tests-") as tmp_text:
     (reports / "arc_agi_2.json").write_text(json.dumps(fake_report), encoding="utf-8")
     (work / "logs").mkdir()
     (work / "logs" / "eval.log").write_text("x", encoding="utf-8")
-    group_cfg = dict(multi_cfgs[0], datasets=["arc_agi_2", "gsm8k"], group=1, input_line=1,
-                     ignore_errors=True)
+    group_cfg = dict(multi_cfgs[0], datasets=["arc_agi_2", "gsm8k"],
+                     active_datasets=["arc_agi_2", "gsm8k"], skipped_datasets=[],
+                     group=1, input_line=1, ignore_errors=True)
     g_outcomes, g_notes = runner.collect_group_outcomes(
         group_cfg, work, 0, False, 1.23, work / "logs" / "eval.log")
     check("collect_group_outcomes 成功+缺失各一条",
           g_outcomes[0]["status"] == "succeeded" and g_outcomes[1]["status"] == "failed"
           and g_outcomes[1]["error_code"] == "RESULT_MISSING")
+    skipped_cfg = dict(group_cfg, datasets=["arc_agi_2", "cmmmu"],
+                       active_datasets=["arc_agi_2"], skipped_datasets=["cmmmu"])
+    s_outcomes, s_notes = runner.collect_group_outcomes(
+        skipped_cfg, work, 0, False, 1.23, work / "logs" / "eval.log")
+    check("collect_group_outcomes 为未开启的多模态数据集记 skipped",
+          len(s_outcomes) == 2 and s_outcomes[1]["dataset"] == "cmmmu"
+          and s_outcomes[1]["status"] == "skipped" and not s_outcomes[1]["metrics"]
+          and "enable_multimodal=false" in s_outcomes[1]["reason"])
+    skipped_result = runner.build_result(
+        [skipped_cfg], ctx, s_outcomes, "succeeded", None, [], [])
+    check("结果 notes 记录已跳过多模态（不记为失败）",
+          "已跳过" in skipped_result["notes"] and "未出数" not in skipped_result["notes"])
     (out / "logs").mkdir(exist_ok=True)
     (out / "logs" / "eval.log").write_text("x", encoding="utf-8")
     artifacts = runner.list_artifacts(out)

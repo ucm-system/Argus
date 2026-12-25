@@ -39,7 +39,7 @@ if str(_RUNNER_DIR) not in sys.path:
 import argus_progress  # noqa: E402
 
 RUNNER_NAME = "evalscope-acc"
-RUNNER_VERSION = "1.0.1"
+RUNNER_VERSION = "1.1.0"
 SCHEMA_VERSION = "2.0"
 
 # 退出码（§5.8）：0 成功 / 1 业务失败 / 2 参数或输入错误。
@@ -60,6 +60,16 @@ DEFAULT_EVALSCOPE_CMD = "evalscope"
 DEFAULT_BATCH_SIZE = 8
 DEFAULT_LIMIT = 0
 DEFAULT_IGNORE_ERRORS = True
+DEFAULT_ENABLE_MULTIMODAL = False
+DEFAULT_SEED = 42
+DEFAULT_REPEATS = 1
+DEFAULT_TEMPERATURE = 0.0
+DEFAULT_TOP_P = 1.0
+DEFAULT_MAX_TOKENS = 0
+DEFAULT_REQUEST_TIMEOUT = 0.0
+DEFAULT_RETRIES = 5
+DEFAULT_STREAM = False
+DEFAULT_COLLECT_PERF = True
 
 # 已收纳的数据集：每个都在本地用 evalscope==1.16.0 + 离线模拟 OpenAI 服务验证过。
 # 目录候选既兼容 evalscope benchmark 名，也兼容用户挂载卷里 dataset 仓库名。
@@ -81,6 +91,34 @@ DATASET_SPECS: dict[str, dict[str, Any]] = {
     "gsm8k": {"dirs": ("gsm8k",), "markers": ("main", "train.jsonl", "*.parquet")},
     "longbench_v2": {"dirs": ("longbench_v2", "LongBench-v2"), "markers": ("data.json", "*.parquet")},
     "mmlu": {"dirs": ("mmlu",), "markers": ("abstract_algebra", "all", "data", "*/test-*.parquet")},
+    # ---- 多模态数据集：默认不执行，必须显式设置 enable_multimodal=true ----
+    "cmmmu": {
+        "dirs": ("cmmmu", "CMMMU", "lmms-lab/CMMMU"),
+        "markers": ("data", "*.parquet"), "modality": "multimodal",
+    },
+    "mmmu_pro": {
+        "dirs": ("mmmu_pro", "MMMU_Pro", "MMMU-Pro", "mmmu-pro",
+                 "evalscope/MMMU_Pro", "AI-ModelScope/MMMU_Pro"),
+        "markers": ("standard (4 options)", "standard (10 options)", "vision", "data", "*.parquet"),
+        "modality": "multimodal",
+    },
+    "gsm8k_v": {
+        "dirs": ("gsm8k_v", "GSM8K-V", "GSM8K_V", "gsm8k-v", "evalscope/GSM8K-V"),
+        "markers": ("*.tsv", "*.parquet", "*.jsonl", "data"), "modality": "multimodal",
+    },
+    "omni_bench": {
+        "dirs": ("omni_bench", "OmniBench", "omnibench", "m-a-p/OmniBench"),
+        "markers": ("data", "*.parquet"), "modality": "multimodal",
+    },
+    "seed_bench_2_plus": {
+        "dirs": ("seed_bench_2_plus", "SEED-Bench-2-Plus", "seed-bench-2-plus",
+                 "SEED-Bench-2-plus", "evalscope/SEED-Bench-2-Plus"),
+        "markers": ("data", "*.parquet"), "modality": "multimodal",
+    },
+    "docvqa": {
+        "dirs": ("docvqa", "DocVQA", "lmms-lab/DocVQA"),
+        "markers": ("DocVQA", "data", "*.parquet"), "modality": "multimodal",
+    },
 }
 
 # 用户输入里常见的 dataset 仓库名/大小写别名 → 内部 benchmark 名。
@@ -98,6 +136,20 @@ DATASET_ALIASES = {
     "chinese-simpleqa": "chinese_simpleqa",
     "chinese_simple_qa": "chinese_simpleqa",
     "chinesesimpleqa": "chinese_simpleqa",
+    "lmms-lab/cmmmu": "cmmmu",
+    "evalscope/mmmu_pro": "mmmu_pro",
+    "evalscope/mmmu-pro": "mmmu_pro",
+    "ai-modelscope/mmmu_pro": "mmmu_pro",
+    "mmmu-pro": "mmmu_pro",
+    "mmmupro": "mmmu_pro",
+    "evalscope/gsm8k-v": "gsm8k_v",
+    "gsm8k-v": "gsm8k_v",
+    "gsm8kv": "gsm8k_v",
+    "m-a-p/omnibench": "omni_bench",
+    "omnibench": "omni_bench",
+    "evalscope/seed-bench-2-plus": "seed_bench_2_plus",
+    "seed-bench-2-plus": "seed_bench_2_plus",
+    "lmms-lab/docvqa": "docvqa",
 }
 
 UNSUPPORTED_DATASETS = {
@@ -111,6 +163,18 @@ DEFAULTS: dict[str, Any] = {
     "batch_size": DEFAULT_BATCH_SIZE,
     "limit": DEFAULT_LIMIT,
     "ignore_errors": DEFAULT_IGNORE_ERRORS,
+    "enable_multimodal": DEFAULT_ENABLE_MULTIMODAL,
+    "dataset_subsets": {},
+    "dataset_extra_params": {},
+    "seed": DEFAULT_SEED,
+    "repeats": DEFAULT_REPEATS,
+    "temperature": DEFAULT_TEMPERATURE,
+    "top_p": DEFAULT_TOP_P,
+    "max_tokens": DEFAULT_MAX_TOKENS,
+    "request_timeout": DEFAULT_REQUEST_TIMEOUT,
+    "retries": DEFAULT_RETRIES,
+    "stream": DEFAULT_STREAM,
+    "collect_perf": DEFAULT_COLLECT_PERF,
     "extra_info": "",
     "evalscope_cmd": DEFAULT_EVALSCOPE_CMD,
 }
@@ -278,31 +342,37 @@ def resolve_dataset_source(base_path: Path, canonical: str) -> dict[str, Any]:
 
 
 def _make_wrapper(source_dir: Path, dest: Path) -> Path:
-    """创建只含符号链接的数据集视图；不删除源目录里的 dataset_infos.json。"""
+    """递归创建真实目录 + 文件符号链接的数据集视图；避免修改源目录。"""
     if dest.is_symlink() or dest.is_file():
         dest.unlink()
     elif dest.exists():
         shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True, exist_ok=True)
-    for entry in source_dir.iterdir():
-        if entry.name in ("dataset_infos.json", ".git", ".cache"):
-            continue
-        target = dest / entry.name
-        try:
-            target.symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
-        except OSError:
-            # 少数文件系统不支持 symlink：退化到复制（不复制 dataset_infos.json）。
-            if entry.is_dir():
-                shutil.copytree(entry, target, symlinks=True)
-            else:
+
+    def link_tree(current_src: Path, current_dest: Path) -> None:
+        for entry in current_src.iterdir():
+            if entry.name in ("dataset_infos.json", ".git", ".cache"):
+                continue
+            target = current_dest / entry.name
+            if entry.is_dir() and not entry.is_symlink():
+                # 目录必须建成真实目录：datasets 的 data_files glob 不会进入符号链接目录。
+                target.mkdir(parents=True, exist_ok=True)
+                link_tree(entry, target)
+                continue
+            try:
+                target.symlink_to(entry.resolve())
+            except OSError:
+                # 少数文件系统不支持 symlink：退化到复制（不复制 dataset_infos.json）。
                 shutil.copy2(entry, target)
+
+    link_tree(source_dir, dest)
     return dest
 
 
 def prepare_dataset_args(cfg: dict[str, Any], staging_root: Path,
-                         staged: dict[str, str]) -> dict[str, dict[str, str]]:
+                         staged: dict[str, str]) -> dict[str, dict[str, Any]]:
     """构造 evalscope --dataset-args；通用数据集目录走临时 symlink 视图。"""
-    args: dict[str, dict[str, str]] = {}
+    args: dict[str, dict[str, Any]] = {}
     for item in cfg["resolved_datasets"]:
         name = item["name"]
         if item["kind"] == "file":
@@ -313,6 +383,10 @@ def prepare_dataset_args(cfg: dict[str, Any], staging_root: Path,
                 staged[name] = str(wrapper)
             dataset_id = staged[name]
         args[name] = {"dataset_id": dataset_id}
+        if name in cfg["dataset_subsets"]:
+            args[name]["subset_list"] = list(cfg["dataset_subsets"][name])
+        if name in cfg["dataset_extra_params"]:
+            args[name]["extra_params"] = dict(cfg["dataset_extra_params"][name])
     return args
 
 
@@ -387,6 +461,115 @@ def parse_datasets(value: Any) -> list[str]:
     return cleaned
 
 
+def is_multimodal_dataset(name: str) -> bool:
+    return DATASET_SPECS.get(name, {}).get("modality") == "multimodal"
+
+
+def _parse_mapping(value: Any, field: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ParamError(f"{field} 必须是 JSON 对象（dataset -> 值），实际 {type(value).__name__}")
+    return value
+
+
+def _normalize_dataset_subsets(value: Any, selected: set[str]) -> dict[str, list[str]]:
+    """dataset_subsets: {"mmlu": ["abstract_algebra"], "ceval": "law,logic"}。"""
+    mapping = _parse_mapping(value, "dataset_subsets")
+    result: dict[str, list[str]] = {}
+    for raw_name, raw_subs in mapping.items():
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ParamError("dataset_subsets 的数据集名必须是非空字符串")
+        canonical = canonical_dataset_name(raw_name)
+        if canonical not in selected:
+            raise ParamError(
+                f"dataset_subsets 指定了未在 datasets 中选择的数据集：{raw_name}")
+        if isinstance(raw_subs, str):
+            items = [part for part in re.split(r"[,\s]+", raw_subs.strip()) if part]
+        elif isinstance(raw_subs, list):
+            items = raw_subs
+        else:
+            raise ParamError(
+                f"dataset_subsets[{raw_name}] 必须是字符串数组（或逗号分隔字符串），"
+                f"实际 {type(raw_subs).__name__}")
+        if not items:
+            raise ParamError(f"dataset_subsets[{raw_name}] 不能为空")
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for index, item in enumerate(items):
+            if not isinstance(item, str) or not item.strip():
+                raise ParamError(
+                    f"dataset_subsets[{raw_name}][{index}] 必须是非空字符串，实际 {item!r}")
+            subset = item.strip()
+            if subset in seen:
+                continue
+            seen.add(subset)
+            cleaned.append(subset)
+        result[canonical] = cleaned
+    return result
+
+
+def _normalize_dataset_extra_params(value: Any, selected: set[str]) -> dict[str, dict[str, Any]]:
+    """dataset_extra_params: {"mmmu_pro": {"dataset_format": "vision"}}。"""
+    mapping = _parse_mapping(value, "dataset_extra_params")
+    result: dict[str, dict[str, Any]] = {}
+    for raw_name, raw_params in mapping.items():
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ParamError("dataset_extra_params 的数据集名必须是非空字符串")
+        canonical = canonical_dataset_name(raw_name)
+        if canonical not in selected:
+            raise ParamError(
+                f"dataset_extra_params 指定了未在 datasets 中选择的数据集：{raw_name}")
+        if raw_params is None:
+            continue
+        if not isinstance(raw_params, dict):
+            raise ParamError(
+                f"dataset_extra_params[{raw_name}] 必须是 JSON 对象，实际 {type(raw_params).__name__}")
+        cleaned: dict[str, Any] = {}
+        for key, val in raw_params.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ParamError(f"dataset_extra_params[{raw_name}] 的键必须是非空字符串")
+            cleaned[key.strip()] = val
+        if cleaned:
+            result[canonical] = cleaned
+    return result
+
+
+def _int_field(merged: dict[str, Any], name: str, default: int, minimum: int) -> int:
+    raw = merged.get(name, default)
+    if isinstance(raw, bool):
+        raise ParamError(f"{name} 必须是整数，实际 {raw!r}")
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ParamError(f"{name} 必须是整数，实际 {raw!r}")
+    if value < minimum:
+        raise ParamError(f"{name} 必须 >= {minimum}，实际 {value}")
+    return value
+
+
+def _float_field(merged: dict[str, Any], name: str, default: float,
+                 minimum: float | None = None, maximum: float | None = None,
+                 exclusive_minimum: bool = False) -> float:
+    raw = merged.get(name, default)
+    if isinstance(raw, bool):
+        raise ParamError(f"{name} 必须是数值，实际 {raw!r}")
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ParamError(f"{name} 必须是数值，实际 {raw!r}")
+    if not math.isfinite(value):
+        raise ParamError(f"{name} 必须是有限数值，实际 {raw!r}")
+    if minimum is not None:
+        if exclusive_minimum and value <= minimum:
+            raise ParamError(f"{name} 必须 > {minimum}，实际 {value}")
+        if not exclusive_minimum and value < minimum:
+            raise ParamError(f"{name} 必须 >= {minimum}，实际 {value}")
+    if maximum is not None and value > maximum:
+        raise ParamError(f"{name} 必须 <= {maximum}，实际 {value}")
+    return value
+
+
 def _normalize_record(row: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
     unknown = sorted(set(row) - set(DECLARED))
     if unknown:
@@ -396,7 +579,32 @@ def _normalize_record(row: dict[str, Any], defaults: dict[str, Any]) -> dict[str
     if "datasets" not in merged or merged.get("datasets") is None:
         raise ParamError("缺少必填参数 datasets")
     datasets = parse_datasets(merged["datasets"])
+    enable_multimodal = as_bool(merged.get("enable_multimodal"), DEFAULT_ENABLE_MULTIMODAL)
+    active_datasets = [
+        name for name in datasets
+        if enable_multimodal or not is_multimodal_dataset(name)
+    ]
+    skipped_datasets = [
+        name for name in datasets
+        if is_multimodal_dataset(name) and not enable_multimodal
+    ]
+    if not active_datasets:
+        raise ParamError(
+            "所选数据集均为多模态数据集，但当前未开启多模态测试（enable_multimodal=false）："
+            + ", ".join(skipped_datasets),
+            "多模态数据集默认不执行；请在输入里显式设置 enable_multimodal=true，"
+            "或同时选择纯文本数据集",
+        )
+    merged["enable_multimodal"] = enable_multimodal
     merged["datasets"] = datasets
+    merged["active_datasets"] = active_datasets
+    merged["skipped_datasets"] = skipped_datasets
+
+    selected_set = set(datasets)
+    merged["dataset_subsets"] = _normalize_dataset_subsets(
+        merged.get("dataset_subsets"), selected_set)
+    merged["dataset_extra_params"] = _normalize_dataset_extra_params(
+        merged.get("dataset_extra_params"), selected_set)
 
     base = as_text(merged.get("dataset_base_path")) or DEFAULT_DATASET_BASE_PATH
     if not os.path.isabs(base):
@@ -405,16 +613,11 @@ def _normalize_record(row: dict[str, Any], defaults: dict[str, Any]) -> dict[str
     if not base_path.is_dir():
         raise ParamError(f"dataset_base_path 不存在或不是目录：{base}")
     merged["dataset_base_path"] = base
-    merged["resolved_datasets"] = [resolve_dataset_source(base_path, name) for name in datasets]
+    merged["resolved_datasets"] = [
+        resolve_dataset_source(base_path, name) for name in active_datasets
+    ]
 
-    try:
-        batch_size = int(str(merged.get("batch_size", DEFAULT_BATCH_SIZE)).strip())
-    except (TypeError, ValueError):
-        raise ParamError(f"batch_size 必须是正整数，实际 {merged.get('batch_size')!r}")
-    if batch_size <= 0:
-        raise ParamError(f"batch_size 必须 > 0，实际 {batch_size}")
-    merged["batch_size"] = batch_size
-
+    merged["batch_size"] = _int_field(merged, "batch_size", DEFAULT_BATCH_SIZE, 1)
     limit_raw = merged.get("limit", DEFAULT_LIMIT)
     if limit_raw is None or (isinstance(limit_raw, str) and not limit_raw.strip()):
         limit = 0
@@ -430,6 +633,19 @@ def _normalize_record(row: dict[str, Any], defaults: dict[str, Any]) -> dict[str
     merged["limit"] = limit
 
     merged["ignore_errors"] = as_bool(merged.get("ignore_errors"), DEFAULT_IGNORE_ERRORS)
+    merged["seed"] = _int_field(merged, "seed", DEFAULT_SEED, 0)
+    merged["repeats"] = _int_field(merged, "repeats", DEFAULT_REPEATS, 1)
+    merged["temperature"] = _float_field(
+        merged, "temperature", DEFAULT_TEMPERATURE, minimum=0.0, maximum=2.0)
+    merged["top_p"] = _float_field(
+        merged, "top_p", DEFAULT_TOP_P, minimum=0.0, maximum=1.0,
+        exclusive_minimum=True)
+    merged["max_tokens"] = _int_field(merged, "max_tokens", DEFAULT_MAX_TOKENS, 0)
+    merged["request_timeout"] = _float_field(
+        merged, "request_timeout", DEFAULT_REQUEST_TIMEOUT, minimum=0.0)
+    merged["retries"] = _int_field(merged, "retries", DEFAULT_RETRIES, 0)
+    merged["stream"] = as_bool(merged.get("stream"), DEFAULT_STREAM)
+    merged["collect_perf"] = as_bool(merged.get("collect_perf"), DEFAULT_COLLECT_PERF)
     merged["extra_info"] = as_text(merged.get("extra_info"))
     merged["evalscope_cmd"] = as_text(merged.get("evalscope_cmd")) or DEFAULT_EVALSCOPE_CMD
     return merged
@@ -502,7 +718,7 @@ def build_child_env(api_key: str, url: str) -> dict[str, str]:
 
 
 def build_command(cfg: dict[str, Any], model_name: str, url: str,
-                  work_dir: str, dataset_args: dict[str, dict[str, str]]) -> list[str]:
+                  work_dir: str, dataset_args: dict[str, dict[str, Any]]) -> list[str]:
     try:
         base = shlex.split(cfg["evalscope_cmd"])
     except ValueError as exc:
@@ -514,17 +730,33 @@ def build_command(cfg: dict[str, Any], model_name: str, url: str,
         "--model", model_name,
         "--api-url", url,
         "--api-key", "",                # 真凭据走 EVALSCOPE_API_KEY，避免进 argv/ps
-        "--datasets", *cfg["datasets"],
+        "--datasets", *cfg["active_datasets"],
         "--dataset-args", json.dumps(dataset_args, ensure_ascii=False, separators=(",", ":")),
         "--work-dir", work_dir,
         "--no-timestamp",
         "--eval-batch-size", str(cfg["batch_size"]),
         "--eval-type", "openai_api",
+        "--seed", str(cfg["seed"]),
+        "--repeats", str(cfg["repeats"]),
     ]
+    generation_config: dict[str, Any] = {
+        "temperature": cfg["temperature"],
+        "top_p": cfg["top_p"],
+        "retries": cfg["retries"],
+        "stream": cfg["stream"],
+    }
+    if cfg["max_tokens"] > 0:
+        generation_config["max_tokens"] = cfg["max_tokens"]
+    if cfg["request_timeout"] > 0:
+        generation_config["timeout"] = cfg["request_timeout"]
+    cmd += ["--generation-config",
+            json.dumps(generation_config, ensure_ascii=False, separators=(",", ":"))]
     if cfg["limit"] > 0:
         cmd += ["--limit", str(cfg["limit"])]
     if cfg["ignore_errors"]:
         cmd += ["--ignore-errors"]
+    if not cfg["collect_perf"]:
+        cmd += ["--no-collect-perf"]
     return cmd
 
 
@@ -759,7 +991,7 @@ def collect_group_outcomes(cfg: dict[str, Any], group_dir: Path, rc: int,
     for error in read_errors:
         notes.append(f"第 {cfg['group']} 组报告解析失败：{error}")
     outcomes: list[dict[str, Any]] = []
-    for dataset in cfg["datasets"]:
+    for dataset in cfg["active_datasets"]:
         entry = reports.get(dataset)
         status = "failed"
         reason = ""
@@ -801,6 +1033,19 @@ def collect_group_outcomes(cfg: dict[str, Any], group_dir: Path, rc: int,
             "duration_s": round(elapsed_s, 2),
             "execution_summary": execution_summary,
         })
+    for dataset in cfg.get("skipped_datasets") or []:
+        outcomes.append({
+            "group": cfg["group"],
+            "input_line": cfg["input_line"],
+            "dataset": dataset,
+            "dataset_pretty": dataset,
+            "status": "skipped",
+            "reason": "未开启多模态测试（enable_multimodal=false），已跳过",
+            "error_code": "",
+            "metrics": [],
+            "duration_s": 0.0,
+            "execution_summary": {},
+        })
     if rc != 0 and not canceled:
         tail = log_tail(log_path)
         notes.append(
@@ -835,18 +1080,36 @@ def list_artifacts(output_dir: Path) -> list[dict[str, Any]]:
 def _group_summary(cfg: dict[str, Any], outcomes: list[dict[str, Any]]) -> dict[str, Any]:
     group_outcomes = [o for o in outcomes if int(o.get("group", 0)) == int(cfg["group"])]
     succeeded = [o for o in group_outcomes if o["status"] == "succeeded"]
+    skipped = [o for o in group_outcomes if o["status"] == "skipped"]
+    failed = [o for o in group_outcomes if o["status"] == "failed"]
     return {
         "group": cfg["group"],
         "input_line": cfg["input_line"],
         "datasets": cfg["datasets"],
+        "active_datasets": cfg["active_datasets"],
+        "skipped_datasets": cfg["skipped_datasets"],
         "dataset_base_path": cfg["dataset_base_path"],
         "batch_size": cfg["batch_size"],
         "limit": cfg["limit"],
         "ignore_errors": cfg["ignore_errors"],
+        "enable_multimodal": cfg["enable_multimodal"],
+        "dataset_subsets": cfg["dataset_subsets"],
+        "dataset_extra_params": cfg["dataset_extra_params"],
+        "seed": cfg["seed"],
+        "repeats": cfg["repeats"],
+        "temperature": cfg["temperature"],
+        "top_p": cfg["top_p"],
+        "max_tokens": cfg["max_tokens"],
+        "request_timeout": cfg["request_timeout"],
+        "retries": cfg["retries"],
+        "stream": cfg["stream"],
+        "collect_perf": cfg["collect_perf"],
         "extra_info": cfg["extra_info"],
         "status": "succeeded" if succeeded else "failed",
         "datasets_total": len(group_outcomes),
         "datasets_succeeded": len(succeeded),
+        "datasets_skipped": len(skipped),
+        "datasets_failed": len(failed),
     }
 
 
@@ -873,17 +1136,34 @@ def build_result(cfgs: list[dict[str, Any]], context: dict[str, Any],
     if dropped:
         notes.append(f"{dropped} 条指标因 (name,statistic,labels) 重复被丢弃")
     for outcome in outcomes:
-        if outcome["status"] != "succeeded":
+        if outcome["status"] == "skipped":
+            notes.append(
+                f"第 {outcome['group']} 组数据集 {outcome['dataset']} 已跳过：{outcome['reason']}")
+        elif outcome["status"] != "succeeded":
             notes.append(
                 f"第 {outcome['group']} 组数据集 {outcome['dataset']} 未出数：{outcome['reason']}")
     first = cfgs[0]
     workload: dict[str, Any] = {
         "model_name": first.get("model_name", ""),
         "datasets": first["datasets"],
+        "active_datasets": first["active_datasets"],
+        "skipped_datasets": first["skipped_datasets"],
         "dataset_base_path": first["dataset_base_path"],
         "batch_size": first["batch_size"],
         "limit": first["limit"],
         "ignore_errors": first["ignore_errors"],
+        "enable_multimodal": first["enable_multimodal"],
+        "dataset_subsets": first["dataset_subsets"],
+        "dataset_extra_params": first["dataset_extra_params"],
+        "seed": first["seed"],
+        "repeats": first["repeats"],
+        "temperature": first["temperature"],
+        "top_p": first["top_p"],
+        "max_tokens": first["max_tokens"],
+        "request_timeout": first["request_timeout"],
+        "retries": first["retries"],
+        "stream": first["stream"],
+        "collect_perf": first["collect_perf"],
         "extra_info": first["extra_info"],
         "target": first.get("target", {}),
     }
@@ -1033,10 +1313,24 @@ def build_failure_payload(context: dict[str, Any], code: str, message: str,
         "workload": {
             "model_name": context.get("model_name", ""),
             "datasets": [],
+            "active_datasets": [],
+            "skipped_datasets": [],
             "dataset_base_path": DEFAULT_DATASET_BASE_PATH,
             "batch_size": DEFAULT_BATCH_SIZE,
             "limit": DEFAULT_LIMIT,
             "ignore_errors": DEFAULT_IGNORE_ERRORS,
+            "enable_multimodal": DEFAULT_ENABLE_MULTIMODAL,
+            "dataset_subsets": {},
+            "dataset_extra_params": {},
+            "seed": DEFAULT_SEED,
+            "repeats": DEFAULT_REPEATS,
+            "temperature": DEFAULT_TEMPERATURE,
+            "top_p": DEFAULT_TOP_P,
+            "max_tokens": DEFAULT_MAX_TOKENS,
+            "request_timeout": DEFAULT_REQUEST_TIMEOUT,
+            "retries": DEFAULT_RETRIES,
+            "stream": DEFAULT_STREAM,
+            "collect_perf": DEFAULT_COLLECT_PERF,
             "extra_info": "",
             "target": {"api_url": context.get("api_url", ""), "model_name": context.get("model_name", "")},
         },
@@ -1143,7 +1437,12 @@ def main(argv: list[str]) -> int:
                     log_path.unlink()
                 except OSError:
                     pass
-            log(f"第 {group}/{len(cfgs)} 组：{', '.join(cfg['datasets'])}（batch_size={cfg['batch_size']}，limit={cfg['limit']}）")
+            log(
+                f"第 {group}/{len(cfgs)} 组：active={', '.join(cfg['active_datasets'])}"
+                f"（batch_size={cfg['batch_size']}，limit={cfg['limit']}，"
+                f"enable_multimodal={cfg['enable_multimodal']}）"
+                + (f"，skipped={', '.join(cfg['skipped_datasets'])}" if cfg["skipped_datasets"] else "")
+            )
             started_group = time.time()
             rc = 1
             try:
@@ -1180,13 +1479,13 @@ def main(argv: list[str]) -> int:
         }
         notes.append("Task 取消，结果不完整")
     elif overall_status == "failed":
-        failed = next((o for o in outcomes if o["status"] != "succeeded"), None)
+        failed = next((o for o in outcomes if o["status"] == "failed"), None)
         code = (failed or {}).get("error_code") or CODE_RESULT_MISSING
         message = ((failed or {}).get("reason") or "evalscope 评测未产出任何结果")
         error = {"code": code, "message": message[:1000], "detail": {
             "failed_datasets": [
                 {"group": o["group"], "dataset": o["dataset"], "reason": o["reason"]}
-                for o in outcomes if o["status"] != "succeeded"
+                for o in outcomes if o["status"] == "failed"
             ]},
             "retryable": False,
         }

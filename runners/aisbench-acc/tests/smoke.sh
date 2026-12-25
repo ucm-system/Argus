@@ -62,12 +62,9 @@ MODEL_PATH_R="${RUNNER_ROOT}/model"
 mkdir -p "${MODEL_PATH}"
 printf '{"model_max_length": 32768}\n' > "${MODEL_PATH}/tokenizer_config.json"
 
-DATASETS_DIR="${TMPROOT}/datasets"
-DATASETS_DIR_R="${RUNNER_ROOT}/datasets"
-mkdir -p "${DATASETS_DIR}"
-for ds in gsm8k_gen_0_shot_cot_str aime2024_gen_0_shot; do
-  printf 'models = []\n' > "${DATASETS_DIR}/${ds}.py"
-done
+DATA_ROOT="${TMPROOT}/data-root"
+DATA_ROOT_R="${RUNNER_ROOT}/data-root"
+mkdir -p "${DATA_ROOT}/ais_bench/datasets"
 
 STUB="${HERE}/stub_aisbench.py"
 STUB_PY="${PYTHON}"
@@ -92,6 +89,10 @@ run_runner() {
     *work_path*) ;;
     *) params="$(printf '%s,"work_path":"%s"}' "${params%\}}" "${RUNNER_ROOT}/ws")" ;;
   esac
+  case "${params}" in
+    *datasets_root*) ;;
+    *) params="$(printf '%s,"datasets_root":"%s"}' "${params%\}}" "${DATA_ROOT_R}")" ;;
+  esac
   printf '%s\n' "$(with_extra "${params}")" > "${pfile}"
   env -u AG_PARAMS_FILE \
       AG_OUTPUT_DIR="${out}" \
@@ -112,7 +113,7 @@ run_runner_jsonl() {
   printf '%s\n' "${content}" | "${PYTHON}" -c '
 import json, sys
 raw = sys.stdin.buffer.read().decode("utf-8")
-stub_cmd, work_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+stub_cmd, work_path, out_path, data_root = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 lines = []
 for line in raw.splitlines():
     stripped = line.strip()
@@ -122,10 +123,11 @@ for line in raw.splitlines():
     obj = json.loads(stripped)
     obj.setdefault("aisbench_cmd", stub_cmd)
     obj.setdefault("work_path", work_path)
+    obj.setdefault("datasets_root", data_root)
     lines.append(json.dumps(obj, ensure_ascii=False))
 with open(out_path, "w", encoding="utf-8") as handle:
     handle.write("\n".join(lines) + "\n")
-' "${STUB_CMD}" "${RUNNER_ROOT}/ws" "${pfile}" || {
+' "${STUB_CMD}" "${RUNNER_ROOT}/ws" "${pfile}" "${DATA_ROOT_R}" || {
     echo "[smoke] 生成多行 params 失败" >&2
     return 1
   }
@@ -172,7 +174,7 @@ section "1. 正常出数"
 OUT1="${TMPROOT}/out-ok"
 mkdir -p "${OUT1}"
 run_runner "${OUT1}" \
-  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"no_stream":true}' \
   AG_SERVED_URL="http://10.0.0.5:8000" \
   AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
   AG_MODEL_PATH="${MODEL_PATH_R}" \
@@ -246,7 +248,7 @@ section "2. ais_bench 非零退出"
 OUT2="${TMPROOT}/out-fail"
 mkdir -p "${OUT2}"
 run_runner "${OUT2}" \
-  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"no_stream":true}' \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
   AG_MODEL_PATH="${MODEL_PATH_R}" STUB_AISBENCH_EXIT="3" \
   >"${TMPROOT}/acc2.log" 2>&1
@@ -271,7 +273,7 @@ section "3. 退出 0 但没有产物"
 OUT3="${TMPROOT}/out-empty"
 mkdir -p "${OUT3}"
 run_runner "${OUT3}" \
-  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"no_stream":true}' \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
   AG_MODEL_PATH="${MODEL_PATH_R}" STUB_AISBENCH_EMPTY="1" \
   >"${TMPROOT}/acc3.log" 2>&1
@@ -288,43 +290,90 @@ section "4. 参数错误 → 退出码 2"
 # =============================================================================
 OUT4="${TMPROOT}/out-param"
 mkdir -p "${OUT4}"
-run_runner "${OUT4}" '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+run_runner "${OUT4}" '{"datasets":["gsm8k_gen_0_shot_cot_str"],"no_stream":true}' \
   AG_SERVED_MODEL_NAME="Qwen3-1.7B" AG_MODEL_PATH="${MODEL_PATH_R}" \
   >"${TMPROOT}/acc4a.log" 2>&1
 [ $? -eq 2 ] && pass "缺 AG_SERVED_URL → 2" || fail "缺 AG_SERVED_URL 未返回 2"
 
-run_runner "${OUT4}" '{"datasets":[],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+run_runner "${OUT4}" '{"datasets":[],"no_stream":true}' \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" AG_MODEL_PATH="${MODEL_PATH_R}" \
   >"${TMPROOT}/acc4b.log" 2>&1
 [ $? -eq 2 ] && pass "空 datasets → 2" || fail "空 datasets 未返回 2"
 
-run_runner "${OUT4}" '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+run_runner "${OUT4}" '{"datasets":["gsm8k_gen_0_shot_cot_str"],"no_stream":true}' \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" AG_MODEL_PATH="/nonexistent/model" \
   >"${TMPROOT}/acc4c.log" 2>&1
 [ $? -eq 2 ] && pass "AG_MODEL_PATH 不存在 → 2" || fail "AG_MODEL_PATH 不存在未返回 2"
 
-# 未知数据集：acc 只**警告不拦截**（数据集名到 *.py 的映射不是 1:1，有的配置里一个 py
-# 注册多个 dataset），所以这里断言的是「不崩、不静默」，而不是退出码 2。
-# 对比：aisbench-perf 会在开跑前直接拒掉（见那个 runner 的用例 4d）。
-run_runner "${OUT4}" '{"datasets":["nonexistent_ds"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+# 未知数据集：按镜像内置配置严格预检，写错/裸名直接退出码 2，并给出可用配置建议。
+run_runner "${OUT4}" '{"datasets":["nonexistent_ds"],"no_stream":true}' \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" AG_MODEL_PATH="${MODEL_PATH_R}" \
   >"${TMPROOT}/acc4d.log" 2>&1
 RC4D=$?
-grep -q '没有同名 \*.py' "${TMPROOT}/acc4d.log" \
-  && pass "未知数据集打警告（不拦截，退出码 ${RC4D}）" \
-  || fail "未知数据集没有告警"
+[ "${RC4D}" -eq 2 ] && grep -q '不支持的数据集配置名' "${TMPROOT}/acc4d.log" \
+  && pass "未知数据集预检拒绝（退出码 2）" \
+  || fail "未知数据集未以退出码 2 拒绝（实际 ${RC4D}）"
+
+run_runner "${OUT4}" '{"datasets":["gsm8k"],"no_stream":true}' \
+  AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" AG_MODEL_PATH="${MODEL_PATH_R}" \
+  >"${TMPROOT}/acc4e.log" 2>&1
+RC4E=$?
+[ "${RC4E}" -eq 2 ] && grep -q 'gsm8k_gen_0_shot_cot_str' "${TMPROOT}/acc4e.log" \
+  && pass "裸数据集名给出完整配置建议（退出码 2）" \
+  || fail "裸数据集名未给出配置建议（退出码 ${RC4E}）"
+
+# =============================================================================
+section "4b. 多模态开关：默认跳过、全多模态拦截、显式开启才执行"
+# =============================================================================
+OUT4M="${TMPROOT}/out-multimodal"
+mkdir -p "${OUT4M}"
+run_runner "${OUT4M}" '{"datasets":["gsm8k_gen_0_shot_cot_str","mmmu_gen"],"no_stream":true}' \
+  AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" AG_MODEL_PATH="${MODEL_PATH_R}" \
+  >"${TMPROOT}/acc4m.log" 2>&1
+RC4M=$?
+if [ "${RC4M}" -eq 0 ] && [ -f "${OUT4M}/result.json" ]; then
+  "${PYTHON}" - "${OUT4M}/result.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1], encoding="utf-8"))
+datasets = {m["labels"].get("dataset") for m in r.get("metrics", [])}
+notes = r.get("notes", "")
+ok = (datasets == {"gsm8k_gen_0_shot_cot_str"}
+      and "mmmu_gen" in notes and "已跳过" in notes
+      and r.get("status") == "succeeded"
+      and r.get("workload", {}).get("skipped_datasets") == ["mmmu_gen"])
+print("  \033[32mPASS\033[0m 默认跳过 mmmu_gen，仅运行文本数据集并记录 notes" if ok
+      else "  \033[31mFAIL\033[0m 多模态默认跳过结果不符：metrics=%r notes=%r" % (datasets, notes))
+sys.exit(0 if ok else 1)
+PY
+  [ $? -eq 0 ] || FAILURES=$((FAILURES + 1))
+else
+  fail "混合多模态输入退出码 ${RC4M} 或缺少 result.json"
+fi
+
+run_runner "${OUT4M}" '{"datasets":["mmmu_gen"],"no_stream":true}' \
+  AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" AG_MODEL_PATH="${MODEL_PATH_R}" \
+  >"${TMPROOT}/acc4n.log" 2>&1
+RC4N=$?
+[ "${RC4N}" -eq 2 ] && grep -q 'enable_multimodal' "${TMPROOT}/acc4n.log" \
+  && pass "仅多模态且未开启开关 → 退出码 2" \
+  || fail "仅多模态且未开启开关未拦截（退出码 ${RC4N}）"
+
+run_runner "${OUT4M}" '{"datasets":["mmmu_gen"],"enable_multimodal":true,"no_stream":true}' \
+  AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" AG_MODEL_PATH="${MODEL_PATH_R}" \
+  >"${TMPROOT}/acc4o.log" 2>&1
+RC4O=$?
+[ "${RC4O}" -eq 0 ] && grep -q '启用多模态\|active=mmmu_gen' "${TMPROOT}/acc4o.log" \
+  && pass "显式 enable_multimodal=true 才执行多模态" \
+  || fail "显式 enable_multimodal=true 未执行多模态（退出码 ${RC4O}）"
 
 # =============================================================================
 section "5. 部分数据集失败：不吞整轮"
 # =============================================================================
 OUT5="${TMPROOT}/out-partial"
 mkdir -p "${OUT5}"
-# 第一个数据集用桩生成产物；第二个数据集指向一个不存在于 ais_bench 的配置会被预检拦，
-# 所以这里改成两个都存在、但让桩对其中一个失败——通过给不同的 datasets_dir 不现实，
-# 简化为：一个数据集成功 + 人为把第二个名字也放进去，桩对两者都成功，
-# 然后断言「两个数据集都有指标」。
+# 两个都是镜像内置的合法配置；桩对两者都输出产物，然后断言「两个数据集都有指标」。
 run_runner "${OUT5}" \
-  '{"datasets":["gsm8k_gen_0_shot_cot_str","aime2024_gen_0_shot"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str","aime2024_gen_0_shot_str"],"no_stream":true}' \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" AG_MODEL_PATH="${MODEL_PATH_R}" \
   >"${TMPROOT}/acc5.log" 2>&1
 [ $? -eq 0 ] && pass "多数据集退出码 0" || fail "多数据集退出码非 0"
@@ -333,7 +382,7 @@ if [ -f "${OUT5}/result.json" ]; then
 import json, sys
 r = json.load(open(sys.argv[1], encoding="utf-8"))
 datasets = {m["labels"].get("dataset") for m in r.get("metrics", [])}
-want = {"gsm8k_gen_0_shot_cot_str", "aime2024_gen_0_shot"}
+want = {"gsm8k_gen_0_shot_cot_str", "aime2024_gen_0_shot_str"}
 ok = want.issubset(datasets)
 print("  \033[32mPASS\033[0m 两个数据集都出数（labels.dataset 区分）" if ok
       else "  \033[31mFAIL\033[0m 缺少数据集：%r" % (want - datasets))
@@ -352,9 +401,9 @@ OUT6="${TMPROOT}/out-multi"
 mkdir -p "${OUT6}"
 MULTI_CONTENT=$(printf '%s\n' \
   '# 第一行：gsm8k，max_out_len=111，batch_size=7（注释行跳过）；两行用同一数据集，靠 group 区分' \
-  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","max_out_len":111,"batch_size":7,"no_stream":true}' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"max_out_len":111,"batch_size":7,"no_stream":true}' \
   '' \
-  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","max_out_len":222,"batch_size":9,"request_rate":2.5,"no_stream":true}')
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"max_out_len":222,"batch_size":9,"request_rate":2.5,"no_stream":true}')
 run_runner_jsonl "${OUT6}" "${MULTI_CONTENT}" \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
   AG_MODEL_PATH="${MODEL_PATH_R}" \
@@ -489,8 +538,8 @@ OUT7="${TMPROOT}/out-multi-invalid-required"
 mkdir -p "${OUT7}"
 # 第 2 行缺 datasets：旧实现会继承第 1 行并继续跑；现在必须独立校验失败。
 INVALID_REQUIRED=$(printf '%s\n' \
-  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
-  '{"max_out_len":64,"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}')
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"no_stream":true}' \
+  '{"max_out_len":64,"no_stream":true}')
 run_runner_jsonl "${OUT7}" "${INVALID_REQUIRED}" \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
   AG_MODEL_PATH="${MODEL_PATH_R}" \
@@ -528,9 +577,9 @@ mkdir -p "${OUT7B}"
 # 注释行 + 空行后，非法记录在原文件第 4 行（组号仍是第 2 组），字段 max_out_len。
 INVALID_LINE=$(printf '%s\n' \
   '# 注释行，跳过但不改变原文件行号' \
-  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","max_out_len":111,"no_stream":true}' \
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"max_out_len":111,"no_stream":true}' \
   '' \
-  '{"datasets":["aime2024_gen_0_shot"],"datasets_dir":"'"${DATASETS_DIR_R}"'","max_out_len":0,"no_stream":true}')
+  '{"datasets":["aime2024_gen_0_shot_str"],"max_out_len":0,"no_stream":true}')
 run_runner_jsonl "${OUT7B}" "${INVALID_LINE}" \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
   AG_MODEL_PATH="${MODEL_PATH_R}" \
@@ -570,13 +619,13 @@ section "8. 多行 JSONL：第 1 组失败不中止第 2 组"
 OUT8="${TMPROOT}/out-multi-group-fail"
 mkdir -p "${OUT8}"
 GROUPFAIL_CONTENT=$(printf '%s\n' \
-  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}' \
-  '{"datasets":["aime2024_gen_0_shot"],"datasets_dir":"'"${DATASETS_DIR_R}"'","no_stream":true}')
+  '{"datasets":["gsm8k_gen_0_shot_cot_str"],"no_stream":true}' \
+  '{"datasets":["aime2024_gen_0_shot_str"],"no_stream":true}')
 run_runner_jsonl "${OUT8}" "${GROUPFAIL_CONTENT}" \
   AG_SERVED_URL="http://10.0.0.5:8000" AG_SERVED_MODEL_NAME="Qwen3-1.7B" \
   AG_MODEL_PATH="${MODEL_PATH_R}" \
   STUB_AISBENCH_FAIL_DATASETS="gsm8k_gen_0_shot_cot_str" \
-  STUB_AISBENCH_SCORE_MAP='{"aime2024_gen_0_shot":"0.3333"}' \
+  STUB_AISBENCH_SCORE_MAP='{"aime2024_gen_0_shot_str":"0.3333"}' \
   >"${TMPROOT}/acc8.log" 2>&1
 RC8=$?
 [ "${RC8}" -eq 0 ] && pass "第 1 组失败但第 2 组出数 → 退出码 0" || fail "退出码 ${RC8}（期望 0），见 ${TMPROOT}/acc8.log"
@@ -622,7 +671,7 @@ for name in ("result.csv", "accuracy_result.csv"):
 if not os.path.isfile(os.path.join(out, "acc_out", "g1", "ds1_gsm8k_gen_0_shot_cot_str",
                                    "model_config.py")):
     problems.append("第 1 组隔离目录不存在")
-if not os.path.isfile(os.path.join(out, "acc_out", "g2", "ds1_aime2024_gen_0_shot",
+if not os.path.isfile(os.path.join(out, "acc_out", "g2", "ds1_aime2024_gen_0_shot_str",
                                    "model_config.py")):
     problems.append("第 2 组隔离目录不存在（没有继续执行）")
 print("\n".join("  \033[31mFAIL\033[0m " + p for p in problems) if problems else

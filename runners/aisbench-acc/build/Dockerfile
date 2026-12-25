@@ -85,7 +85,7 @@ RUN set -eux; \
         tqdm
 
 # Runner 自身代码。全部放 /runner（只读），运行期需要的可写目录在下面单独建。
-COPY run.sh run_acc.py argus_progress.py /runner/
+COPY run.sh run_acc.py argus_progress.py dataset_catalog.py /runner/
 # Windows 检出的 CRLF 会让 `#!/usr/bin/env bash` 变成 `bash\r`，启动即 "not found"。
 # 构建期统一转 LF，避免依赖 .gitattributes 的覆盖率。
 RUN set -eux; \

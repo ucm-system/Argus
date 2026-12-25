@@ -31,6 +31,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--eval-type", default="")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--ignore-errors", action="store_true")
+    parser.add_argument("--generation-config", default="{}")
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--repeats", type=int, default=None)
+    parser.add_argument("--no-collect-perf", action="store_true")
     args, unknown = parser.parse_known_args(argv)
 
     work_dir = Path(args.work_dir)
@@ -114,6 +118,10 @@ def main(argv: list[str]) -> int:
         "eval_type": args.eval_type,
         "limit": args.limit,
         "ignore_errors": args.ignore_errors,
+        "generation_config": json.loads(args.generation_config or "{}"),
+        "seed": args.seed,
+        "repeats": args.repeats,
+        "collect_perf": not args.no_collect_perf,
         "unknown": unknown,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     if fail_this_group:
