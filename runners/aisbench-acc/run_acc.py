@@ -54,7 +54,7 @@ import argus_progress
 SCHEMA_VERSION = "2.0"
 
 # 运行期版本缺省值：与 runner.yaml.version / run.sh 的 AG_RUNNER_VERSION 缺省保持一致。
-RUNNER_VERSION = "3.1.0"
+RUNNER_VERSION = "3.1.1"
 
 # 模型配置模板。占位符沿用 ais_bench 官方示例的命名习惯（model_path_for_replace 等），
 # 用 str.replace 而不是 re.sub 替换——模型路径/URL 里出现 `\1` 这类序列时 re.sub 会当反向引用。
@@ -140,7 +140,7 @@ AUXILIARY_CONFIG_FILES = frozenset({
     "mmlu_pro_categories",
 })
 
-# 用户最终选定的 20 个数据集的默认代表配置（用于裸名时的错误建议与 README 示例）。
+# 用户最终选定的 19 个数据集的默认代表配置（用于裸名时的错误建议与 README 示例）。
 CLASSIC_CONFIG_BY_DATASET = {
     "aime2024": "aime2024_gen_0_shot_str",
     "aime2025": "aime2025_gen_0_shot_chat_prompt",
@@ -164,8 +164,6 @@ CLASSIC_CONFIG_BY_DATASET = {
     "mmmu_pro": "mmmu_pro_options10_gen",
     "MathVision": "mathvision_gen",
     "mathvision": "mathvision_gen",
-    "Video-MME": "videomme_gen",
-    "videomme": "videomme_gen",
     "DocVQA": "docvqa_gen",
     "docvqa": "docvqa_gen",
     "textvqa": "textvqa_gen_base64",
