@@ -22,6 +22,8 @@ OpenAI 兼容服务做精度评测：逐个数据集加载本地数据、跑推�
 数据集根目录默认 `/mnt/private/dataset/evalscope`（来自 `argus-dataset` 共享卷，挂在
 `/mnt/private`）。以下所有数据集都已在本地用 `evalscope==1.16.0` + 离线模拟 OpenAI 服务验证；
 “样本数 / 子集数”是 EvalScope 1.16.0 从本地目录实际加载出的数量。
+数据集目录名保持 ModelScope/HuggingFace 下载时的仓库名，不改文件夹名；`datasets` 既可用
+canonical 名，也可用下表的挂载目录/仓库别名（大小写不敏感）。子项选择方式见 2.2。
 
 ### 1.1 纯文本数据集（默认启用）
 
@@ -119,6 +121,9 @@ OpenAI 兼容的多模态消息内容（图片使用 `image_url` data URI）；O
 - 只有 EvalScope 该数据集真实存在的子项名才会生效；名称拼错或不存在时由 EvalScope 在加载数据集时报错，该组记为失败并写入 `notes`，其他组/数据集继续。
 - `dataset_extra_params` 中 `mmmu_pro` 的 `dataset_format` 不是子项，而是格式选项，请放 `dataset_extra_params`；`dataset_subsets` 选择的是学科名称（如 `Math`、`Physics`）。
 - `dataset_subsets` 的键必须是本行 `datasets` 已选择的数据集；否则开跑前 `VALIDATION_ERROR`。
+
+> `dataset_subsets` 是 EvalScope Runner 的能力；AISBench Runner 没有同名参数，它通过主配置名
+> 一次加载全部子项（详见 [aisbench-acc README](../aisbench-acc/README.md) 的数据集章节）。
 
 ### 2.3 数据集专属选项：`dataset_extra_params`
 

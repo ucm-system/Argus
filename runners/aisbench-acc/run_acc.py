@@ -140,30 +140,35 @@ AUXILIARY_CONFIG_FILES = frozenset({
     "mmlu_pro_categories",
 })
 
-# 每个经典类型选一个代表配置（与 DATASETS.md 保持一致，用于错误提示/文档说明）。
+# 用户最终选定的 20 个数据集的默认代表配置（用于裸名时的错误建议与 README 示例）。
 CLASSIC_CONFIG_BY_DATASET = {
-    "gsm8k": "gsm8k_gen_0_shot_cot_str",
     "aime2024": "aime2024_gen_0_shot_str",
-    "math": "math500_gen_0_shot_cot_chat_prompt",
-    "mmlu": "mmlu_gen_5_shot_chat_prompt",
-    "mmlu_pro": "mmlu_pro_gen_0_shot_str",
+    "aime2025": "aime2025_gen_0_shot_chat_prompt",
+    "aime2026": "aime2026_gen_0_shot_str",
+    "ARC_c": "ARC_c_gen_0_shot_chat_prompt",
+    "ARC_e": "ARC_e_gen_0_shot_chat_prompt",
     "ceval": "ceval_gen_0_shot_cot_chat_prompt",
     "cmmlu": "cmmlu_gen_0_shot_cot_chat_prompt",
     "gpqa": "gpqa_gen_0_shot_cot_chat_prompt",
-    "BBH": "bbh_gen_3_shot_cot_chat",
-    "hellaswag": "hellaswag_gen_0_shot_chat_prompt",
-    "race": "race_high_gen_5_shot_cot_chat",
-    "humaneval": "humaneval_gen_0_shot",
-    "mbpp": "mbpp_passk_gen_3_shot_chat_prompt",
-    "ifeval": "ifeval_0_shot_gen_str",
+    "gsm8k": "gsm8k_gen_0_shot_cot_str",
+    "longbench": "longbench",
+    "LongBench": "longbench",
+    "longbenchv2": "longbenchv2_gen",
     "LongBench-v2": "longbenchv2_gen",
-    "mmmu": "mmmu_gen",
+    "mmlu": "mmlu_gen_5_shot_chat_prompt",
+    "mmlu_pro": "mmlu_pro_gen_0_shot_str",
+    "aime26": "aime2026_gen_0_shot_str",
+    "needlebench_v2": "needlebench_v2_32k",
+    "SuperGLUE_BoolQ": "SuperGLUE_BoolQ_gen_0_shot_str",
+    "MMMU_Pro": "mmmu_pro_options10_gen",
     "mmmu_pro": "mmmu_pro_options10_gen",
+    "MathVision": "mathvision_gen",
+    "mathvision": "mathvision_gen",
+    "Video-MME": "videomme_gen",
+    "videomme": "videomme_gen",
+    "DocVQA": "docvqa_gen",
     "docvqa": "docvqa_gen",
     "textvqa": "textvqa_gen_base64",
-    "mathvision": "mathvision_gen",
-    "videobench": "videobench_gen_base64",
-    "vocalsound": "vocalsound_gen_base64",
 }
 CLASSIC_DATASET_CONFIGS = tuple(CLASSIC_CONFIG_BY_DATASET.values())
 
@@ -660,7 +665,7 @@ def _normalize_record(row: dict, defaults: dict) -> dict:
                 "不支持的数据集配置名：" + ", ".join(invalid)
                 + "（datasets 必须填 AISBench 配置文件名去掉 .py，不能写数据集目录名）",
                 "建议改为：" + "；".join(hints)
-                + "。经典配置清单见 README / DATASETS.md",
+                + "。数据集清单、下载与子项说明见 README 的数据集章节",
             )
 
     enable_multimodal = as_bool(merged.get("enable_multimodal"), False)
@@ -774,14 +779,14 @@ def check_datasets_root(datasets_root: str) -> None:
         raise ParamError(
             f"datasets_root 不存在或不是目录：{datasets_root}",
             detail="请把真实数据集按 ais_bench/datasets/<数据集路径> 放到共享卷，"
-                   "或在输入里用 datasets_root 指定该根目录；准备方式见 DATASETS.md",
+                   "或在输入里用 datasets_root 指定该根目录；准备方式见 README 的数据集章节",
         )
     expected = os.path.join(datasets_root, "ais_bench", "datasets")
     if not os.path.isdir(expected):
         raise ParamError(
             f"datasets_root 下缺少 ais_bench/datasets 目录：{expected}",
-            detail="真实数据应放在 <datasets_root>/ais_bench/datasets/...；"
-                   "默认 datasets_root=/mnt/private/dataset，准备方式见 DATASETS.md",
+            detail="真实数据应放在 <datasets_root>/ais_bench/datasets/...（注意 ais_bench 有下划线）；"
+                   "默认 datasets_root=/mnt/private/dataset，准备方式见 README 的数据集准备章节",
         )
 
 

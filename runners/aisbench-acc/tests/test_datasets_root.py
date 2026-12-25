@@ -32,6 +32,8 @@ for name in ("gsm8k_gen_0_shot_cot_str", "mmlu_gen_5_shot_chat_prompt",
              "ceval_gen_0_shot_cot_chat_prompt", "humaneval_gen_0_shot",
              "longbenchv2_gen", "mmmu_gen", "docvqa_gen"):
     check(f"经典配置存在：{name}", name in index)
+for bare, name in sorted(run_acc.CLASSIC_CONFIG_BY_DATASET.items()):
+    check(f"裸名建议映射到真实配置：{bare} -> {name}", name in index)
 for helper in sorted(run_acc.AUXILIARY_CONFIG_FILES):
     check(f"辅助模块不作为配置：{helper}", helper not in index)
 
