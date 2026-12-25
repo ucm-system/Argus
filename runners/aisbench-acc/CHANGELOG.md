@@ -2,6 +2,11 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 3.1.1（2026-12-25）
+
+- 根据实际下载情况从 README 数据准备说明中移除 `Video-MME`（体积过大未下载，也不再列为推荐数据集）；最终选定数据集由 20 个调整为 19 个。
+- 同步移除裸名建议中的 `Video-MME`、`videomme`；版本、镜像 tag、`run.sh` 与 `RUNNER_VERSION` 升到 3.1.1。
+
 ## 3.1.0（2026-12-25）
 
 - **不再依赖配置目录挂载**：AISBench 数据集配置由镜像内的 `ais-bench-benchmark` 包提供（`configs/datasets`），`datasets_dir` 参数与即席配置目录预检移除（旧输入若仍带 `datasets_dir` 会被忽略并提示）；Runner 只使用 `datasets_root`（默认 `/mnt/private/dataset`）下的真实数据 `ais_bench/datasets/...`，预检缺目录时给出清晰提示。

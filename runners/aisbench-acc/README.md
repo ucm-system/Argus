@@ -111,7 +111,7 @@ env:
 `LongBench/data/*.jsonl`，已有的 `mmlu_pro` 需要把 parquet 放到 `mmlu_pro/` 顶层（不是
 `mmlu_pro/data/`）。不确定就先按 3.4 下载，避免复制出“目录存在但布局不对”的假就绪状态。
 
-### 3.3 你最终选定的 20 个数据集
+### 3.3 你最终选定的 19 个数据集
 
 下表中的“目标目录/文件”都相对 `$AIS_DATA`（下载暂存时是
 `/mnt/private/dataset/aisbench/datasets/`）。配置名填写到输入的 `datasets` 数组中；
@@ -136,7 +136,6 @@ env:
 | `SuperGLUE_BoolQ` | `SuperGLUE/BoolQ/val.jsonl`、`SuperGLUE/BoolQ/test.jsonl` | `SuperGLUE_BoolQ_gen_0_shot_str`（另有 cot/non-cot/5-shot/gen 变体） | `SuperGLUE.zip` 解压到根目录 |
 | `MMMU_Pro` | `mmmu_pro/MMMU_Pro_10c.tsv`、`mmmu_pro/MMMU_Pro_V.tsv` | 10 选项：`mmmu_pro_options10_gen`、`mmmu_pro_options10_cot_gen`；vision：`mmmu_pro_vision_gen`、`mmmu_pro_vision_cot_gen`（均需 `enable_multimodal: true`） | OpenXLab 下载两个 TSV 到 `mmmu_pro/` |
 | `MathVision` | `mathvision/data/test-*.parquet` | `mathvision_gen`（单个配置包含 5 个难度 level，即 level 1~5；均需 `enable_multimodal: true`） | ModelScope `evalscope/MathVision` clone 为 `mathvision/` |
-| `Video-MME` | `Video-MME/videomme/test-00000-of-00001.parquet`、`Video-MME/video/*.mp4`、`subtitle/` | `videomme_gen`（单个配置；视频路径为 `file://`，需服务能读同路径；需 `enable_multimodal: true`） | HuggingFace `lmms-lab/Video-MME` 下载到 `Video-MME/`（体积大） |
 | `DocVQA` | `DocVQA/DocVQA_VAL.tsv` | `docvqa_gen`（单子集，指标 anls；需 `enable_multimodal: true`） | OpenXLab 下载 `DocVQA_VAL.tsv` 到 `DocVQA/` |
 | `textvqa` | `textvqa/textvqa_json/textvqa_val.jsonl`、`textvqa/train_images/` | `textvqa_gen_base64`（推荐，图片 base64）；`textvqa_gen` 使用本地图片路径；`glm4v_textvqa_gen_base64` 为特定模型输出格式（均需 `enable_multimodal: true`） | HuggingFace `maoxx241/textvqa_subset` clone 为 `textvqa/`，把根层 `*.json`/`*.jsonl` 移到 `textvqa/textvqa_json/` |
 
@@ -181,7 +180,7 @@ Runner 也没有额外增加子项过滤参数。
    运行时过滤能力；当前需要跑主配置的全套子项，或另行生成/修改数据集配置。不要把它误认为
    EvalScope 的 `dataset_subsets` 可以直接复用。
 
-### 3.4 下载/复用命令（只准备上述 20 个数据集）
+### 3.4 下载/复用命令（只准备上述 19 个数据集）
 
 > 下面的 `AIS_DATA` 使用当前暂存路径 `/mnt/private/dataset/aisbench/datasets`；
 > 如果已经切换到最终路径，只需把 `AIS_DATA` 改成
@@ -244,7 +243,7 @@ unzip -oq "$AIS_DATA/aime2026/aime2026.zip" -d "$AIS_DATA/aime2026"
 rm -f "$AIS_DATA/aime2026/aime2026.zip"
 ```
 
-长文本与多模态数据（按需准备；`Video-MME` 体积很大）：
+长文本与多模态数据（按需准备）：
 
 ```bash
 cd "$AIS_DATA"
@@ -275,10 +274,6 @@ if [ ! -d textvqa ]; then
   mv textvqa/*.json textvqa/*.jsonl textvqa/textvqa_json/ 2>/dev/null || true
 fi
 
-# Video-MME（目录名 Video-MME；包含 videomme/ 标注、video/ 视频、subtitle/）
-if [ ! -d Video-MME ]; then
-  huggingface-cli download lmms-lab/Video-MME --repo-type dataset --local-dir Video-MME
-fi
 ```
 
 说明：
@@ -287,10 +282,9 @@ fi
   `/mnt/private/dataset` 是否已有同布局目录再复制。
 - `MathVision` 首次加载时 AISBench 会在 `mathvision/MathVision_images/` 生成图片文件；如果
   数据集卷只读，请把该数据集放在可写目录，或预先让该子目录可写。
-- `Video-MME`、`textvqa`（非 base64 配置）、`MathVision`、`MMMU_Pro`、`DocVQA` 属于多模态，
-  运行前要在输入行加 `"enable_multimodal": true`；`Video-MME` 的 `videomme_gen` 和
-  `textvqa_gen` 使用 `file://` 路径，纯在线服务请优先用 `textvqa_gen_base64` 并确认服务
-  能访问视频/图片路径（必要时把相同路径挂载到被测服务侧）。
+- `textvqa`（非 base64 配置）、`MathVision`、`MMMU_Pro`、`DocVQA` 属于多模态，
+  运行前要在输入行加 `"enable_multimodal": true`；`textvqa_gen` 使用 `file://` 路径，
+  纯在线服务请优先用 `textvqa_gen_base64` 并确认服务能访问图片路径（必要时把相同路径挂载到被测服务侧）。
 
 ### 3.5 下载后核对目录布局
 
@@ -319,8 +313,6 @@ for p in \
   mmmu_pro/MMMU_Pro_10c.tsv \
   mmmu_pro/MMMU_Pro_V.tsv \
   mathvision/data \
-  Video-MME/videomme/test-00000-of-00001.parquet \
-  Video-MME/video \
   DocVQA/DocVQA_VAL.tsv \
   textvqa/textvqa_json/textvqa_val.jsonl \
   textvqa/train_images; do
