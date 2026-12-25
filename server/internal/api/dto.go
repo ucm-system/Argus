@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/ucm-system/testplane/server/internal/orchestrator"
@@ -122,6 +123,10 @@ type runnerDTO struct {
 	Env              json.RawMessage `json:"env"`
 	Placeholder      *string         `json:"placeholder"`
 	CleanRunner      *string         `json:"clean_runner"`
+	// Runner 根目录 README.md（可选，只读展示）：has_readme=false 时 readme_url=null，
+	// README 端点 404，UI 不渲染 README 也不给跳转链接。
+	HasReadme bool    `json:"has_readme"`
+	ReadmeURL *string `json:"readme_url"`
 
 	// 注册表元数据（openapi Runner 的 allOf 第二支）。
 	ContentSHA   string     `json:"content_sha"`
@@ -343,6 +348,7 @@ func toRunnerDTO(n *store.Runner) runnerDTO {
 		Env:              jsonOrObject(n.EnvDecl),
 		Placeholder:      n.Placeholder,
 		CleanRunner:      n.CleanRunner,
+		HasReadme:        strings.TrimSpace(n.Readme) != "",
 		ContentSHA:       n.ContentSHA, SourceFile: n.SourceFile,
 		Orphaned: n.Orphaned, Retired: n.Orphaned,
 		RemovedAt:     utcPtr(n.RemovedAt),

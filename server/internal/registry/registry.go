@@ -76,6 +76,8 @@ func (e *ValidationError) Unwrap() error { return ErrInvalid }
 const (
 	// RunnerFileName 是注册表唯一识别的文件名（§5.5：只认 Runner 根目录下的 runner.yaml）。
 	RunnerFileName = "runner.yaml"
+	// RunnerReadmeFileName 是 Runner 根目录下可选的 README（只读展示文档；不参与注册校验与 ContentSHA）。
+	RunnerReadmeFileName = "README.md"
 	// BuiltinDeployName 是内置 deploy runner（Genet/fake-genet 接入点）。
 	BuiltinDeployName = "genet-deploy"
 	// BuiltinMockDeployName 是 mock 预设条目（逻辑同源 exist-deploy、独立镜像独立版本，
@@ -152,6 +154,9 @@ type Record struct {
 	ContentSHA string            `json:"content_sha"`
 	SourceFile string            `json:"source_file"`
 	Orphaned   bool              `json:"orphaned"`
+	// Readme 是 Runner 根目录 README.md 的原文（可选，只读展示）；空 = 没有 README。
+	// 它不参与 ContentSHA：改文档不需要升 Runner 版本。
+	Readme string `json:"readme,omitempty"`
 }
 
 // Store 是注册表对持久化的唯一依赖（由 store.RunnerRegistry 适配）。
@@ -1079,10 +1084,18 @@ func loadDir(dir string, builtin bool) (Record, error) {
 		}
 	}
 
+	// README.md 是可选的使用说明：读不到 / 空文件都按「没有 README」处理。
+	// 它只用于站内渲染与 Agent 读取，不参与校验，也不进入 ContentSHA（改文档无需升版本）。
+	readme := ""
+	if b, rerr := os.ReadFile(filepath.Join(dir, RunnerReadmeFileName)); rerr == nil {
+		readme = normalizeText(b)
+	}
+
 	return Record{
 		Spec:       spec,
 		ContentSHA: contentSHA(raw, entryBytes),
 		SourceFile: manifestPath,
+		Readme:     readme,
 	}, nil
 }
 

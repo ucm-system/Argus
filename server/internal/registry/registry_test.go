@@ -339,6 +339,64 @@ func TestScanRegistersAndIsIdempotent(t *testing.T) {
 	}
 }
 
+// README.md 是可选展示文档：缺失为空、读取时统一换行、改文档不改变 ContentSHA（无需升版本），
+// 重扫仍会把新内容刷进注册行。
+func TestScanLoadsOptionalReadmeWithoutChangingContentSHA(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	dir := writeRunnerDir(t, root, "my-runner", validManifest)
+	store := NewMemoryStore()
+	reg := New(store, Options{})
+	if _, err := reg.Scan(ctx, root); err != nil {
+		t.Fatalf("Scan without README: %v", err)
+	}
+	rec, err := store.GetRunner(ctx, "my-runner", "1.2.3")
+	if err != nil {
+		t.Fatalf("GetRunner: %v", err)
+	}
+	if rec.Readme != "" {
+		t.Fatalf("没有 README.md 时 Readme 应为空，实际 %q", rec.Readme)
+	}
+	shaWithoutReadme := rec.ContentSHA
+
+	// 加 README（含 CRLF）：同步进注册行、行尾归一化，但 ContentSHA 不变。
+	if err := os.WriteFile(filepath.Join(dir, RunnerReadmeFileName), []byte("# 用法\r\n\r\n第一条\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := reg.Scan(ctx, root)
+	if err != nil {
+		t.Fatalf("Scan with README: %v", err)
+	}
+	if len(diff.Unchanged) != 1 || len(diff.Added) != 0 || len(diff.Conflicts) != 0 {
+		t.Fatalf("README 变化不应被视为版本内容变化：diff = %+v", diff)
+	}
+	rec, err = store.GetRunner(ctx, "my-runner", "1.2.3")
+	if err != nil {
+		t.Fatalf("GetRunner after README: %v", err)
+	}
+	if rec.Readme != "# 用法\n\n第一条\n" {
+		t.Errorf("Readme = %q", rec.Readme)
+	}
+	if rec.ContentSHA != shaWithoutReadme {
+		t.Errorf("README 不得进入 ContentSHA：%s != %s", rec.ContentSHA, shaWithoutReadme)
+	}
+
+	// 只改 README，不升版本：重扫仍刷新 Readme，不报 pinned 冲突。
+	if err := os.WriteFile(filepath.Join(dir, RunnerReadmeFileName), []byte("# 用法\n\n第二版\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Scan(ctx, root); err != nil {
+		t.Fatalf("rescan updated README: %v", err)
+	}
+	rec, err = store.GetRunner(ctx, "my-runner", "1.2.3")
+	if err != nil {
+		t.Fatalf("GetRunner after README update: %v", err)
+	}
+	if rec.Readme != "# 用法\n\n第二版\n" {
+		t.Errorf("README 更新后 Readme = %q", rec.Readme)
+	}
+}
+
 func TestScanDegradesSameVersionDifferentContent(t *testing.T) {
 	// issue #309：同版本不同内容**不再拒绝启动**——降级为 WARN + 保留原注册内容
 	//（一次内容改动不该造成平台级 CrashLoop，现场连修复动作都做不了）。

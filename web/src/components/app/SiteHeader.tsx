@@ -24,7 +24,7 @@ const TITLES: Array<{ test: (path: string) => boolean; title: string; sub: strin
   { test: (p) => p === '/admin', title: '管理台', sub: 'Profile / 集群 / Secret 引用 / 审计（仅 admin）' },
   { test: (p) => p === '/404', title: '页面不存在', sub: '这个地址没有对应的页面' },
   // 文档与 API：只给标题，不给副标题（用户要求页头不再自说自话）
-  { test: (p) => p === '/docs', title: '文档', sub: '' },
+  { test: (p) => p === '/docs' || p.startsWith('/docs/'), title: '文档', sub: '' },
   { test: (p) => p === '/api', title: 'API', sub: '' },
 ]
 

@@ -1,3 +1,4 @@
+import type { ComponentPropsWithoutRef } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { cn } from '@/lib/utils'
@@ -16,12 +17,18 @@ export function MarkdownView({
   source,
   className,
   compact = false,
+  resolveLink,
   'data-testid': testId,
 }: {
   source: string
   className?: string
   /** 紧凑排版（tooltip / 抽屉参数说明）：text-xs、段列表零外边距——文档页的 doc 排版在小浮层里全是空洞。 */
   compact?: boolean
+  /**
+   * 可选链接改写（Runner README 用）：相对链接按文档所属仓库位置解析为站内路由或仓库地址。
+   * 返回 undefined 表示保留原 href。改写后的 http(s) 链接在新标签打开。
+   */
+  resolveLink?: (href: string) => string | undefined
   'data-testid'?: string
 }) {
   const prose = compact
@@ -59,12 +66,34 @@ export function MarkdownView({
         '[&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-3 [&_blockquote]:text-fg-3',
         '[&_hr]:my-4 [&_hr]:border-line',
       ]
+  const components = resolveLink
+    ? {
+        a: ({ href, children, ...rest }: ComponentPropsWithoutRef<'a'>) => {
+          const resolved = href ? resolveLink(href) : undefined
+          const next = resolved ?? href
+          const external = Boolean(next && /^https?:\/\//i.test(next))
+          return (
+            <a
+              {...rest}
+              href={next}
+              target={external ? '_blank' : undefined}
+              rel={external ? 'noreferrer' : undefined}
+            >
+              {children}
+            </a>
+          )
+        },
+      }
+    : undefined
+
   return (
     <div
       data-testid={testId}
       className={cn(...prose, className)}
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{source}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        {source}
+      </ReactMarkdown>
     </div>
   )
 }

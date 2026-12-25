@@ -375,6 +375,7 @@ func TestIT_RunnerCatalogEndpoints(t *testing.T) {
 		Concurrency: []byte(`{}`), Mounts: []byte(`[]`), K8s: []byte(`{}`),
 		Parameters: []byte(`[]`), Exports: []byte(`[]`), Consumes: []byte(`[]`),
 		EnvDecl: []byte(`{}`), SourceFile: "runners/aisbench-acc/runner.yaml",
+		Readme:     "# aisbench-acc\n\n用法说明\n",
 		ContentSHA: "deadbeef", RegisteredBy: "it",
 	}
 	if err := st.Runners.Upsert(context.Background(), nil, row); err != nil {
@@ -394,9 +395,25 @@ func TestIT_RunnerCatalogEndpoints(t *testing.T) {
 	if first["latest"] != true {
 		t.Fatalf("默认视图条目应 latest=true")
 	}
+	if first["has_readme"] != true || first["readme_url"] != "/api/v1/runners/aisbench-acc/readme" {
+		t.Fatalf("有 README 的 Runner 应带 has_readme=true 与 readme_url: has=%v url=%v",
+			first["has_readme"], first["readme_url"])
+	}
 	// D-90：未声明 input_view 时字段为 null（不是空串），前端据此判断不挂载结构化视图。
 	if v, ok := first["input_view"]; !ok || v != nil {
 		t.Fatalf("未声明 input_view 应回 null: %v", first["input_view"])
+	}
+
+	// README 原文端点：text/markdown；没有 README 的 Runner 返回 404（不返回空文档）。
+	recReadme := srv.do(t, http.MethodGet, "/api/v1/runners/aisbench-acc/readme", "")
+	if recReadme.Code != http.StatusOK {
+		t.Fatalf("README 端点应 200: %d %s", recReadme.Code, recReadme.Body.String())
+	}
+	if ct := recReadme.Header().Get("Content-Type"); ct != "text/markdown; charset=utf-8" {
+		t.Fatalf("README Content-Type = %q", ct)
+	}
+	if recReadme.Body.String() != "# aisbench-acc\n\n用法说明\n" {
+		t.Fatalf("README 原文 = %q", recReadme.Body.String())
 	}
 
 	// 声明了 input_view 的 YAML runner：目录与详情都要回显。
@@ -418,8 +435,20 @@ func TestIT_RunnerCatalogEndpoints(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("详情应 200: %d", rec.Code)
 	}
-	if v, _ := decodeBody(t, rec)["input_view"].(string); v != view {
-		t.Fatalf("input_view 应回显 %q: %v", view, decodeBody(t, rec)["input_view"])
+	genetBody := decodeBody(t, rec)
+	if v, _ := genetBody["input_view"].(string); v != view {
+		t.Fatalf("input_view 应回显 %q: %v", view, genetBody["input_view"])
+	}
+	if genetBody["has_readme"] != false || genetBody["readme_url"] != nil {
+		t.Fatalf("没有 README 的 Runner 应回 has_readme=false / readme_url=null: %v %v",
+			genetBody["has_readme"], genetBody["readme_url"])
+	}
+	recMissing := srv.do(t, http.MethodGet, "/api/v1/runners/genet-deploy/readme", "")
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("没有 README 的 Runner 端点应 404: %d %s", recMissing.Code, recMissing.Body.String())
+	}
+	if code, _ := decodeBody(t, recMissing)["code"].(string); code != "NOT_FOUND" {
+		t.Fatalf("没有 README 时错误码 = %q，期望 NOT_FOUND", code)
 	}
 
 	rec = srv.do(t, http.MethodGet, "/api/v1/runners/aisbench-acc", "")
@@ -428,6 +457,10 @@ func TestIT_RunnerCatalogEndpoints(t *testing.T) {
 	}
 	if v, _ := decodeBody(t, rec)["version"].(string); v != "1.0.0" {
 		t.Fatalf("版本不符: %v", decodeBody(t, rec)["version"])
+	}
+	detail := decodeBody(t, rec)
+	if detail["has_readme"] != true || detail["readme_url"] != "/api/v1/runners/aisbench-acc/readme" {
+		t.Fatalf("详情应带 has_readme / readme_url: %v %v", detail["has_readme"], detail["readme_url"])
 	}
 
 	rec = srv.do(t, http.MethodGet, "/api/v1/runners/aisbench-acc/versions/1.0.0", "")

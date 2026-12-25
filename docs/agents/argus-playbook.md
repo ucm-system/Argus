@@ -60,6 +60,7 @@ Runner 注册表由目录扫描落库（K-3：无运行时注册），**只读**
 ```bash
 curl -sS "$API/api/v1/runners" -H "Authorization: Bearer $TOKEN"
 curl -sS "$API/api/v1/runners/endpoint-probe" -H "Authorization: Bearer $TOKEN"
+curl -sS "$API/api/v1/runners/endpoint-probe/readme" -H "Authorization: Bearer $TOKEN"
 curl -sS "$API/api/v1/profiles" -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -74,8 +75,9 @@ curl -sS "$API/api/v1/profiles" -H "Authorization: Bearer $TOKEN"
 | `env` | Runner 声明读取的环境变量；`required: true` 且 `secret: true` 的要有来源——Task 级 `secrets` 显式给（值 = `<Secret名>/<key>`），或平台登记同名凭据引用后自动绑定（`default_secrets` 列出） |
 | `entry` / `image` | 参考信息：argv 恒空（D-66），业务参数全部走 `input` |
 | `latest` / `retired` / `orphaned` | 默认列表只回每个 name 的最新版本；`retired/orphaned` 行仍可按 name@version 引用历史 Task |
+| `has_readme` / `readme_url` | Runner 根目录是否自带 `README.md` 与原文端点；`true` 时按 `readme_url` 取 Markdown 原文（`GET /api/v1/runners/{name}/readme` → `text/markdown`，`X-Runner-Version` 标明版本）。没有 README 的 Runner 为 `false` / `null`，端点 404 `NOT_FOUND`（不返回空文档）——内网不必访问 GitHub |
 
-MCP：`argus_list_runners`。CLI：`argus runners`。
+MCP：`argus_list_runners`；读 README 用 `argus_get_runner_readme {name}`。CLI：`argus runners`；读 README 用 `argus runner-readme <name>`（stdout 只写 Markdown 原文，版本 / 字节数在 stderr；`--json` 输出 `{name,version,content}`）。
 
 ## 2. 组合提交体（Manifest v2）
 
@@ -408,11 +410,12 @@ MCP：`argus_retry_task` / `argus_cancel_task` / `argus_clean_task`。CLI：`arg
 规律：`retryable=true` 才允许自动重试类动作（整 Task `retry` 是唯一平台内重试入口）；
 `409 CONFLICT/ATTEMPT_EXHAUSTED/CANCELED` 是终局拒绝；提交类 400 一律先修 Manifest 再重发。
 
-## 8. MCP 工具 ↔ REST 端点对照（16 工具）
+## 8. MCP 工具 ↔ REST 端点对照（17 工具）
 
 | MCP 工具 | REST 端点 | 对应本手册 |
 |---|---|---|
 | `argus_list_runners` | `GET /api/v1/runners`（+`/{name}`、`/{name}/versions/{version}`） | §1 |
+| `argus_get_runner_readme` | `GET /api/v1/runners/{name}/readme`（`text/markdown` 原文） | §1 |
 | `argus_list_profiles` | `GET /api/v1/profiles` | §1 |
 | `argus_list_skills` | `GET /api/v1/skills/published`（只读已发布面） | §2.2 |
 | `argus_get_skill` | `GET /api/v1/skills/published/{slug}`（published_version 正文） | §2.2 |

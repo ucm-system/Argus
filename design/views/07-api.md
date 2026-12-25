@@ -420,8 +420,9 @@ X-Log-Coverage: 2026-11-10T01:00:00Z/2026-11-10T01:32:10Z
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`input_cardinality`（jsonl 记录数约束：single/multi，缺省 multi）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据）、`related_skills[]`（D-91 发现性提示：适用该 Runner 名的**已发布** Skill 摘要，最多 5 条，不含正文；不按版本过滤，D-101） |
-| `GET` | `/runners/{name}` | 该 name 的最新版本（带 `latest` / `retired` 与 `related_skills[]`） |
+| `GET` | `/runners` | 目录（`role` 过滤；**默认每个 name 只回最新版本**，`include_retired=true` 回全部版本；条目带 `latest` / `retired`，`orphaned` 为旧别名）。条目含 `entry`（exec form 数组）、`input_format`（jsonl/yaml/text）、`input_cardinality`（jsonl 记录数约束：single/multi，缺省 multi）、`parameters`（jsonl 结构校验 schema：类型 + required，平台校验，D-67；每项可带 `enum_source: model_catalog`——UI 下拉数据源，D-81）、`exports[]` / `consumes[]`（§5.12 组合期校验依据）、`related_skills[]`（D-91 发现性提示：适用该 Runner 名的**已发布** Skill 摘要，最多 5 条，不含正文；不按版本过滤，D-101）、`has_readme` / `readme_url`（D-102：是否自带 README 与原文端点；无 README 为 false / null） |
+| `GET` | `/runners/{name}` | 该 name 的最新版本（带 `latest` / `retired`、`related_skills[]` 与 README 的 `has_readme` / `readme_url`） |
+| `GET` | `/runners/{name}/readme` | 最新版本目录里 `README.md` 的 Markdown 原文（`text/markdown`，D-102；`X-Runner-Version` 标明版本）。没有 README（或空文件）→ 404 `NOT_FOUND`，不返回空文档；供内网 Agent 与站内文档页读取 |
 | `GET` | `/runners/{name}/versions/{version}` | 指定版本（含 parameters/env 声明与适用该 Runner 名的 `related_skills[]`；退役版本仍可按 `name@version` 精确读取） |
 | `GET` | `/profiles` | Execution Profile + 挂载能力 |
 | `GET` | `/clusters` | 集群概要（不返回凭据） |
@@ -771,6 +772,14 @@ deprecated）；`deprecate` 仅对 `published` 生效、保留行与全部版本
 也不让 Skill 参与校验判定。MCP `initialize` 的 `instructions` 明确提示先看 Runner 的
 `related_skills` 再调 `argus_list_skills` / `argus_get_skill` / `argus_get_skill_file`。`related_skills` 是查询期派生
 （不落库、无版本快照），草稿 / 已废弃 / 未发布候选永不出现；空数组表示没有相关已发布指南。
+
+**Runner README（D-102）**：`runners.readme` 保存注册扫描时读取的 Runner 根目录 `README.md` 原文
+（空串 = 没有 README；不进 `content_sha`，改文档无需升版本）。`Runner` 条目与详情带 `has_readme` /
+`readme_url`；`GET /runners/{name}/readme` 返回最新版本的 Markdown 原文（`text/markdown`、`X-Runner-Version`），
+没有 README 时 404 `NOT_FOUND`（不返回空文档）。Web `/docs` 只列出有 README 的 Runner，并在
+`/docs/runners/{name}` 站内渲染；Runner 参数与详情抽屉对有 README 的 Runner 显示跳转链接。
+`/meta` 增加 `features.runner_readme` 与 `agent_caps.runner_readme`；`/llms.txt`、Agent 操作手册、
+MCP `argus_get_runner_readme`、CLI `argus runner-readme <name>` 给出同一份原文的 Agent 读取入口。
 
 **包预览 / 安装（D-95，Web 管理抽屉）**：抽屉按 `预览 / 文件（N）/ 版本历史（M）` 三个页签展示——
 预览页渲染 SKILL.md 的 frontmatter + Markdown 正文并列出 `refs`；文件页列出 `SKILL.md` 与该版本全部
