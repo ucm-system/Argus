@@ -266,6 +266,7 @@ func TestToolsList(t *testing.T) {
 		"argus_retry_task",
 		"argus_clean_task",
 		"argus_list_runners",
+		"argus_get_runner_readme",
 		"argus_get_report",
 		"argus_get_logs",
 		"argus_list_artifacts",
@@ -299,6 +300,9 @@ func TestToolsList(t *testing.T) {
 	if !strings.Contains(got["argus_list_runners"].Description, "related_skills") ||
 		!strings.Contains(got["argus_list_runners"].Description, "argus_get_skill") {
 		t.Errorf("argus_list_runners 描述应提到 related_skills 与 argus_get_skill: %s", got["argus_list_runners"].Description)
+	}
+	if !strings.Contains(got["argus_list_runners"].Description, "argus_get_runner_readme") {
+		t.Errorf("argus_list_runners 描述应提到 argus_get_runner_readme: %s", got["argus_list_runners"].Description)
 	}
 	required, _ := submit.InputSchema["required"].([]any)
 	if len(required) != 1 || required[0] != "manifest" {
@@ -562,6 +566,30 @@ func TestToolsCallGetReportMarkdown(t *testing.T) {
 	}
 	if res.Content[0].Text != "# t-1\n\n- 状态：succeeded\n" {
 		t.Errorf("markdown 原文被改写: %q", res.Content[0].Text)
+	}
+}
+
+func TestToolsCallGetRunnerReadme(t *testing.T) {
+	h := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v1/runners/genet-deploy/readme" {
+			t.Errorf("意外的请求: %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Accept"); !strings.Contains(got, "text/markdown") {
+			t.Errorf("Accept = %q，应接受 text/markdown", got)
+		}
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		_, _ = io.WriteString(w, "# genet-deploy\n\n用法说明\n")
+	}))
+	resp := h.call(t, 11, "tools/call", map[string]any{
+		"name":      "argus_get_runner_readme",
+		"arguments": map[string]any{"name": "genet-deploy"},
+	})
+	res := decodeToolResult(t, resp)
+	if res.IsError {
+		t.Fatalf("runner readme 不应 isError: %s", res.Content[0].Text)
+	}
+	if res.Content[0].Text != "# genet-deploy\n\n用法说明\n" {
+		t.Errorf("README 原文被改写: %q", res.Content[0].Text)
 	}
 }
 

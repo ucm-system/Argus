@@ -26,6 +26,7 @@ func TestRecordRunnerRoundTrip(t *testing.T) {
 	rec := registry.Record{
 		ContentSHA: "abc123",
 		SourceFile: "runners/aisbench-acc/runner.yaml",
+		Readme:     "# aisbench-acc\n\n用法\n",
 	}
 	rec.Spec.Name = "aisbench-acc"
 	rec.Spec.Version = "1.0.0"
@@ -41,7 +42,7 @@ func TestRecordRunnerRoundTrip(t *testing.T) {
 
 	n := recordToRunner(rec)
 	back := runnerToRecord(n)
-	if back.ContentSHA != rec.ContentSHA || back.SourceFile != rec.SourceFile {
+	if back.ContentSHA != rec.ContentSHA || back.SourceFile != rec.SourceFile || back.Readme != rec.Readme {
 		t.Fatalf("元数据丢失: %+v", back)
 	}
 	if back.Spec.Name != rec.Spec.Name || back.Spec.Version != rec.Spec.Version ||

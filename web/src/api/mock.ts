@@ -839,6 +839,9 @@ const ATTEMPT_MAX = 3
 
 /* ================================================================ Runner 目录（附录 C v2） */
 
+/** mock Runner 的 README 原文（name → Markdown）；与后端 `runners.readme` 同口径，空 = 没有 README。 */
+const RUNNER_READMES: Record<string, string> = {}
+
 function runnerWire(input: {
   name: string
   version: string
@@ -858,7 +861,11 @@ function runnerWire(input: {
   consumes?: string[]
   /** deploy 角色的配对 clean runner 名（runner.yaml clean_runner）；未声明 = 无 clean 阶段 */
   clean_runner?: string
+  /** 可选的 README.md 原文（D-102）：有才渲染文档 / 给详情链接；缺省 = 没有 README */
+  readme?: string
 }): RunnerWire {
+  const readme = input.readme?.trim() ? input.readme : ''
+  if (readme) RUNNER_READMES[input.name] = readme
   return {
     name: input.name,
     version: input.version,
@@ -889,6 +896,8 @@ function runnerWire(input: {
     latest: true,
     registered_at: iso(60 * 24 * 7),
     registered_by: 'system',
+    has_readme: readme !== '',
+    readme_url: readme ? `/api/v1/runners/${input.name}/readme` : null,
   }
 }
 
@@ -911,6 +920,27 @@ const RUNNERS: RunnerWire[] = [
       { name: 'stream', type: 'boolean', required: false, default: true, description: '流式探活；true 时首 token 到达即通过' },
     ],
     exports: ['AG_PRECHECK_OK'],
+    readme: [
+      '# endpoint-probe',
+      '',
+      '对已部署的 LLM 服务做生成型探活：首个 token 到达即判定可服务。',
+      '',
+      '## 输入',
+      '',
+      '| 字段 | 说明 |',
+      '| --- | --- |',
+      '| `wait_timeout_seconds` | 就绪等待窗口（秒） |',
+      '| `retry_interval_seconds` | 两次探测间隔（秒） |',
+      '',
+      '## 输出',
+      '',
+      '- `AG_PRECHECK_OK`：探活通过后导出',
+      '',
+      '## 排障',
+      '',
+      '1. 确认服务地址可达；',
+      '2. 查看 runner 日志里的 `endpoint_probe` 输出。',
+    ].join('\n'),
   }),
   // deploy 角色的内置 runner（服务来源卡的选项；clean 配对由 clean_runner 声明，解耦裁决）：
   runnerWire({
@@ -1181,6 +1211,21 @@ const RUNNERS: RunnerWire[] = [
     exports: ['AG_SERVED_URL', 'AG_SERVED_MODEL_NAME', 'AG_MODEL_PATH', 'AG_DEPLOY_REF'],
     consumes: [],
     clean_runner: 'genet-clean',
+    readme: [
+      '# genet-deploy',
+      '',
+      '读取 Genet 部署描述（values）并轮询到就绪，导出 `AG_SERVED_URL` 等四件套。',
+      '',
+      '## 提交前检查',
+      '',
+      '- `service.role` 指向生成 API Service 的角色；',
+      '- `roles[].http.ports` 至少一个端口；',
+      '- 资源与镜像写在 `roles[]` 里。',
+      '',
+      '## 相关文档',
+      '',
+      '- [aisbench-acc 的 README](../aisbench-acc/README.md)',
+    ].join('\n'),
   }),
   runnerWire({
     name: 'exist-deploy',
@@ -1265,6 +1310,17 @@ const RUNNERS: RunnerWire[] = [
       { name: 'dataset', type: 'string', required: true, description: '数据集在容器内的绝对路径' },
       { name: 'limit', type: 'integer', required: false, description: '最多评测多少条样本' },
     ],
+    readme: [
+      '# aisbench-acc',
+      '',
+      '数据集精度评测：输出逐数据集 accuracy。',
+      '',
+      '## 最小输入',
+      '',
+      '```json',
+      '{"dataset":"/data/gsm8k.jsonl","limit":200}',
+      '```',
+    ].join('\n'),
   }),
   runnerWire({
     name: 'aisbench-perf',
@@ -4483,6 +4539,21 @@ export const mockApi: Api = {
     if (!runner) notFound(`Runner ${name}`)
     const normalized = normalizeRunner(runner)
     return { ...normalized, related_skills: mockRelatedSkills(normalized.name, normalized.version) }
+  },
+
+  async getRunnerReadme(name: string): Promise<string> {
+    await delay(80)
+    const runner = state.runners.find((r) => r.name === name)
+    if (!runner) notFound(`Runner ${name}`)
+    const readme = normalizeRunner(runner).has_readme ? RUNNER_READMES[name] : undefined
+    if (!readme) {
+      throw new ApiClientError(404, {
+        code: 'NOT_FOUND',
+        message: `Runner ${name} 没有 README`,
+        retryable: false,
+      })
+    }
+    return readme
   },
 
   async listClusters(): Promise<Cluster[]> {

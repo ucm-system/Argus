@@ -320,6 +320,13 @@ export const realApi: Api = {
     return normalizeRunner(await request<unknown>(`/runners/${encodeURIComponent(name)}`))
   },
 
+  async getRunnerReadme(name: string): Promise<string> {
+    const text = await requestText(`/runners/${encodeURIComponent(name)}/readme`, {
+      headers: { Accept: 'text/markdown' },
+    })
+    return text.text
+  },
+
   async getTaskManifest(taskId: string): Promise<ManifestSnapshot> {
     return request<ManifestSnapshot>(`/tasks/${encodeURIComponent(taskId)}/manifest`)
   },

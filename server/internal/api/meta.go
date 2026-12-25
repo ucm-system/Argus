@@ -90,6 +90,14 @@ func agentCaps() map[string]any {
 			"mcp_tools":      []string{"argus_list_skills", "argus_get_skill", "argus_get_skill_file"},
 			"cli":            []string{"argus skills", "argus skill <slug>"},
 		},
+		// Runner README：Runner 根目录 README.md 的只读原文（没有 README 时端点 404、字段为 false/null）。
+		"runner_readme": map[string]any{
+			"list_field": "has_readme",
+			"url_field":  "readme_url",
+			"endpoint":   "/api/v1/runners/{name}/readme",
+			"mcp_tools":  []string{"argus_get_runner_readme"},
+			"cli":        []string{"argus runner-readme <name>"},
+		},
 		"pagination": map[string]any{
 			"ui":    "offset",
 			"agent": "cursor",
@@ -110,6 +118,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 			"deploy_state":   true,
 			"queue_status":   true,
 			"skill_library":  true,
+			"runner_readme":  true,
 		},
 		"agent_caps": agentCaps(),
 	})

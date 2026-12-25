@@ -2136,6 +2136,7 @@ paths:
       description: |
         按 `role`、`orphaned` 过滤。**默认每个 name 只回最新版本**；`include_retired=true` 时返回全部版本，条目的 `latest` / `retired` 说明是否最新、是否已退役。`parameters` 是 jsonl 输入的结构校验 schema（平台在提交期校验类型与 required）；枚举值、范围、跨字段约束由 Runner 自行处理。`exports[]` / `consumes[]` 用于组合期校验。`orphaned=true` 表示目录中已移除、但历史 Task 仍引用的 Runner；该标记持久保存，重启不丢。
         **`related_skills`**：每项附带适用该 Runner 名的**已发布** Skill 摘要数组。Agent 可据此再调 `GET /api/v1/skills/published/{slug}` 或 MCP `argus_get_skill` 取正文；这只是发现性提示，不参与 Runner 校验。
+        **README**：Runner 自带的 `README.md` 不内联在列表里；条目用 `has_readme` / `readme_url` 标明是否有可读说明，有则用 `GET /api/v1/runners/{name}/readme` 取 Markdown 原文。没有 README 的 Runner 两字段分别为 false / null。
       tags: [runners]
       parameters:
         - name: role
@@ -2191,6 +2192,7 @@ paths:
         `GET /runners/{name}` 返回最新版本。指定版本走
         `/runners/{name}/versions/{version}`。版本不可覆盖：同 `name+version` 不同内容会被拒。
         响应带 `related_skills`：适用该 Runner 名的已发布 Skill 摘要（最多 5 条；不含正文；不按版本过滤）。
+        `has_readme` / `readme_url` 标明该版本是否自带 README，以及读取其 Markdown 原文的端点。
       tags: [runners]
       parameters:
         - name: name
@@ -2209,6 +2211,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Runner'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/runners/{name}/readme:
+    get:
+      operationId: getRunnerReadme
+      summary: Runner 最新版本的 README 原文（text/markdown）
+      description: |
+        返回 Runner 最新版本目录里 `README.md` 的 Markdown 原文，与 Web 文档页的站内渲染同源，
+        供内网 Agent 直接阅读。平台不做 HTML 渲染，调用方按不可信文本处理。
+        没有 README（或文件为空）时返回 404 `NOT_FOUND`，不返回空文档；先看 Runner 的 `has_readme`。
+        响应头 `X-Runner-Version` 标明实际版本。
+      tags: [runners]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: Runner 名称（`runner.yaml.name`）
+          schema:
+            type: string
+      responses:
+        '200':
+          description: README 原文（Markdown）
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-Runner-Version:
+              description: README 所属的 Runner 版本
+              schema:
+                type: string
+          content:
+            text/markdown:
+              schema:
+                type: string
+                description: README.md 原文（未渲染）
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
@@ -7040,18 +7083,20 @@ components:
             deploy_state: true
             queue_status: true
             skill_library: true
+            runner_readme: true
         agent_caps:
           type: object
           additionalProperties: true
           description: |
             Agent 集成能力清单（编译期事实，不是数据状态）：`llms_txt` / `openapi` / `mcp`
-            （transport + 工具数）/ `cli` / `pagination` / `error_envelope` / `skills`。
+            （transport + 工具数）/ `cli` / `pagination` / `error_envelope` / `skills` / `runner_readme`。
             起 `agent_caps.skills` 给出 Skill 库的已发布只读入口与 MCP / CLI 名称，
             Agent 可据此在提交前按 Runner / 版本读取操作指南（Skill 只是建议性知识，不替代校验）。
+            `agent_caps.runner_readme` 给出 Runner README 的原文端点与 MCP / CLI 名称。
           example:
             llms_txt: /llms.txt
             openapi: /openapi.yaml
-            mcp: {transport: stdio, tools: 16}
+            mcp: {transport: stdio, tools: 17}
             cli: argus
             skills:
               published_only: true
@@ -7061,6 +7106,12 @@ components:
               package: "/api/v1/skills/published/{slug}/package.zip"
               mcp_tools: [argus_list_skills, argus_get_skill, argus_get_skill_file]
               cli: [argus skills, "argus skill <slug>", "argus skill <slug> --file <path>"]
+            runner_readme:
+              list_field: has_readme
+              url_field: readme_url
+              endpoint: "/api/v1/runners/{name}/readme"
+              mcp_tools: [argus_get_runner_readme]
+              cli: ["argus runner-readme <name>"]
 
     # ------------------------------------------------------------------
     # Runner 目录（runner.yaml，ARCHITECTURE 附录 C v2）
@@ -7188,7 +7239,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/RunnerDefinition'
         - type: object
-          required: [content_sha, source_file, orphaned, latest, retired, registered_at, registered_by]
+          required: [content_sha, source_file, orphaned, latest, retired, registered_at, registered_by, has_readme, readme_url]
           properties:
             content_sha:
               type: string
@@ -7223,6 +7274,16 @@ components:
                 没有匹配时为空数组；Skill 读取失败时降级为空数组，不阻断 Runner 目录。
               items:
                 $ref: '#/components/schemas/RunnerSkillRef'
+            has_readme:
+              type: boolean
+              description: |
+                该 Runner 版本是否自带非空 `README.md`。false 时 `readme_url` 为 null、README 端点返回 404，
+                Web 文档页不渲染该 Runner 的 README，Runner 参数与详情里也不出现跳转链接。
+            readme_url:
+              type: [string, 'null']
+              description: |
+                README 原文端点（`GET /api/v1/runners/{name}/readme`，`text/markdown`）；
+                没有 README 时为 null（不是空串）。
 
     RunnerSkillRef:
       type: object
