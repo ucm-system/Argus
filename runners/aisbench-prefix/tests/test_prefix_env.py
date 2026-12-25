@@ -117,6 +117,24 @@ class TargetTests(unittest.TestCase):
             del os.environ["AGP_RESET_PICK_STATE"]
             del os.environ["AGP_STATE_DIR"]
 
+    def test_request_headers_parse_and_validate(self):
+        os.environ["AGP_REQUEST_HEADERS"] = (
+            '{"X-data-parallel-rank": 0, "X-Flag": true, "X-Text": "ok"}')
+        try:
+            headers = prefix_env.request_headers()
+            self.assertEqual(headers, {
+                "X-data-parallel-rank": "0", "X-Flag": "true", "X-Text": "ok"})
+        finally:
+            os.environ.pop("AGP_REQUEST_HEADERS", None)
+        for bad in ('[]', '"x"', '{"bad name": "1"}', '{"X-A": "1", "x-a": "2"}',
+                    '{"X-A": "a\\r\\nb"}', '{"X-A": ["1"]}'):
+            os.environ["AGP_REQUEST_HEADERS"] = bad
+            try:
+                with self.assertRaises(ValueError):
+                    prefix_env.request_headers()
+            finally:
+                os.environ.pop("AGP_REQUEST_HEADERS", None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

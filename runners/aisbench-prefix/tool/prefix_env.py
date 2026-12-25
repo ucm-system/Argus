@@ -32,6 +32,7 @@
     AGP_AISBENCH_EXTRA_ARGS    追加到 ais_bench 命令末尾的原始参数串
     AGP_NUM_WARMUPS            --num-warmups 的值（默认 0；留空=不传该参数）
     AGP_RUN_TIMEOUT            单次 ais_bench 调用的超时秒数（默认 0=不限）
+    AGP_REQUEST_HEADERS        每个实验组附加到推理请求的自定义 HTTP header（JSON 对象）
     AGP_EXIT_DATASET/…         一般不用改，见下面的退出码常量
 """
 from __future__ import annotations
@@ -88,6 +89,48 @@ def env_bool(name: str, default: bool = True) -> bool:
     if raw in ("0", "false", "no", "n", "off"):
         return False
     return default
+
+
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def request_headers() -> dict:
+    """解析 AGP_REQUEST_HEADERS（JSON 对象）并校验为可发送的 HTTP header。
+
+    Runner 把每个实验组的 `headers` 字段序列化后放进环境变量；工具与
+    ais_bench 的模型包装（argus_api_model）共用本函数。非法输入抛 ValueError，
+    由调用方映射为 EXIT_USAGE（参数错误）。
+    """
+    raw = os.environ.get("AGP_REQUEST_HEADERS", "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"AGP_REQUEST_HEADERS 不是合法 JSON：{exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("AGP_REQUEST_HEADERS 必须是 JSON 对象（header 名 → 值）")
+    headers = {}
+    seen = set()
+    for name, value in data.items():
+        if not isinstance(name, str) or not _HEADER_NAME_RE.match(name):
+            raise ValueError(f"非法 HTTP header 名：{name!r}")
+        lowered = name.lower()
+        if lowered in seen:
+            raise ValueError(f"重复的 HTTP header 名（忽略大小写）：{name}")
+        seen.add(lowered)
+        if isinstance(value, bool):
+            text = "true" if value else "false"
+        elif isinstance(value, (int, float)):
+            text = str(value)
+        elif isinstance(value, str):
+            text = value
+        else:
+            raise ValueError(f"header {name} 的值必须是字符串/数字/布尔")
+        if any(char in text for char in "\r\n\0"):
+            raise ValueError(f"header {name} 的值不能包含 CR/LF/NUL")
+        headers[name] = text
+    return headers
 
 
 # vendored 工具根（镜像里固定在 /runner/tool；本地测试可用 RUNNER_TOOL_DIR 覆盖）。

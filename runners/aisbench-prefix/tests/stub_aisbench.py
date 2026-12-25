@@ -203,6 +203,7 @@ def main():
           f"dataset={dataset_path}")
     print(f"[stub] config={config_path} url={params['url']} model={params['model']} "
           f"request_rate={params['request_rate']}")
+    print(f"[stub] AGP_REQUEST_HEADERS={os.environ.get('AGP_REQUEST_HEADERS', '')}")
 
     fail_at = {item.strip() for item in
                re.split(r"[,\s]+", os.environ.get("STUB_FAIL_AT", "")) if item.strip()}

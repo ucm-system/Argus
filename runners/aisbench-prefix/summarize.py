@@ -137,6 +137,12 @@ def row_percent(row, scope, external_available=None):
         external_ok = external_ok or bool(external_available)
     if scope == "external" and not external_ok:
         return None, 0
+    # SGLang 老版本只有 gauge（sglang:cache_hit_rate）：事件里直接带百分比，
+    # 没有 hits/queries 可差分；queries 返回 0 表示「无样本量可报」。
+    direct_key = {"hbm": "hbm_rate_percent", "external": "external_rate_percent"}[scope]
+    direct = as_number(row.get(direct_key))
+    if direct is not None:
+        return float(direct), 0
     hits = as_number(row.get({"hbm": "hbm_hits", "external": "external_hits"}[scope]))
     queries = as_number(row.get({"hbm": "hbm_queries", "external": "external_queries"}[scope]))
     if hits is None or queries is None or queries <= 0:
@@ -272,14 +278,16 @@ def build_metrics(events):
                 else:
                     missing.append("hit_rate[hbm]@%s（queries=0，命中率无定义）" % plabel)
                 continue
-            add_metric(metrics, seen, {
+            hit_entry = {
                 "name": "hit_rate",
                 "value": round(percent, 2),
                 "unit": "percent",
                 "statistic": "mean",
                 "labels": dict(labels_base, scope=scope),
-                "sample_size": queries,
-            }, missing_duplicates)
+            }
+            if queries > 0:
+                hit_entry["sample_size"] = queries
+            add_metric(metrics, seen, hit_entry, missing_duplicates)
         # 【metrics_info】按端点分开展示的那一份：labels.endpoint = "host:port"。
         # 聚合值（不带 endpoint）照旧上报，平台/downstream 不用改口径；
         # 想按 P 节点看就在同一 labels 上加 endpoint 过滤。
@@ -293,14 +301,16 @@ def build_metrics(events):
                         # 按端点去重：3 组 × 3 点 × 3 端点都写一条会把 notes 撑爆
                         endpoints_missing_external.append(endpoint_label)
                     continue
-                add_metric(metrics, seen, {
+                endpoint_entry = {
                     "name": "hit_rate",
                     "value": round(percent, 2),
                     "unit": "percent",
                     "statistic": "mean",
                     "labels": dict(labels_base, scope=scope, endpoint=endpoint_label),
-                    "sample_size": queries,
-                }, missing_duplicates)
+                }
+                if queries > 0:
+                    endpoint_entry["sample_size"] = queries
+                add_metric(metrics, seen, endpoint_entry, missing_duplicates)
     if endpoints_missing_external:
         missing.append("hit_rate[external] 未上报的端点："
                        + "、".join(endpoints_missing_external)
@@ -505,6 +515,8 @@ def main(argv=None):
 
     artifacts, truncated, skipped = collect_artifacts(out)
     notes = [item for item in (reason, extra_note) if item]
+    hit_backends = sorted({str(event.get("backend")) for event in hit_events(events).values()
+                           if event.get("backend")})
     if configs:
         notes.append("口径：target=%s model=%s input_len=%s output_len=%s data_num=%s "
                      "repeat_rate=%s prefix_num=%s dp=%s seed=%s dataset_type=%s"
@@ -515,6 +527,12 @@ def main(argv=None):
                         config.get("dataset_type")))
     else:
         missing.append("config（sidecar 里没有 config 事件：工具在写事件之前就退出了）")
+    if "sglang" in hit_backends:
+        notes.append("命中率来源：SGLang 计数器 sglang:cached_tokens_total / "
+                     "sglang:prompt_tokens_total 前后差分")
+    if "sglang_gauge" in hit_backends:
+        notes.append("命中率来源：SGLang sglang:cache_hit_rate gauge（最近一次 prefill 批次的命中率，"
+                     "非测量区间加权；服务暴露 cached_tokens_total 时会优先使用计数器差分）")
     if point_rows:
         notes.append("探测点：" + "，".join(
             "%s(%s,batch=%s,%d 项)" % (row["point"], row["phase"], row["concurrency"],
@@ -572,6 +590,9 @@ def main(argv=None):
                         for label, _row in endpoint_rows(event)})
     if endpoints:
         workload["metrics_endpoints"] = endpoints
+    if hit_backends:
+        workload["metrics_backend"] = (hit_backends[0] if len(hit_backends) == 1
+                                       else "mixed")
     # base_url 给**干净的服务地址**；target 里带的是 "(url) / host_ip" 这类寻址模式说明，
     # 那是给人看的，放 notes 就够了。
     workload["base_url"] = config.get("base_url") or config.get("target", "")
