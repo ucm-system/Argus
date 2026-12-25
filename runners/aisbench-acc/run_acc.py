@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import difflib
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -52,7 +54,7 @@ import argus_progress
 SCHEMA_VERSION = "2.0"
 
 # 运行期版本缺省值：与 runner.yaml.version / run.sh 的 AG_RUNNER_VERSION 缺省保持一致。
-RUNNER_VERSION = "3.0.3"
+RUNNER_VERSION = "3.1.0"
 
 # 模型配置模板。占位符沿用 ais_bench 官方示例的命名习惯（model_path_for_replace 等），
 # 用 str.replace 而不是 re.sub 替换——模型路径/URL 里出现 `\1` 这类序列时 re.sub 会当反向引用。
@@ -121,60 +123,157 @@ UNIT_SCORE = "score"
 # /mnt/private，原先 /data 下的内容位于卷内 dataset/ 子目录，即 /mnt/private/dataset。
 # 旧挂载（dataset 卷直接挂 /data）与 /benchmark 只作显式路径的兼容兜底，不再作为默认值。
 DEFAULT_DATASET_ROOT = "/mnt/private/dataset"
-DEFAULT_DATASETS_DIR = DEFAULT_DATASET_ROOT + "/aisbench_configs/datasets"
-LEGACY_DATASET_ROOTS = ("/data", "/benchmark")
+DEFAULT_DATASETS_ROOT = DEFAULT_DATASET_ROOT
 
 # ais_bench 可执行文件（镜像里由 entrypoint 装好）；参数 aisbench_cmd 可覆盖。
 DEFAULT_AISBENCH_CMD = "ais_bench"
-
-
-def infer_datasets_root(datasets_dir: str) -> str:
-    """从数据集**配置**目录推导 ``AIS_BENCH_DATASETS_CACHE``。
-
-    ais_bench 的 ``get_data_path`` 把配置里写的相对路径（``ais_bench/datasets/gsm8k``）
-    直接拼在这个根后面，所以根里**不能**再含 ``ais_bench/datasets`` 这两段：
-
-    * ``/mnt/private/dataset/ais_bench/datasets``     -> ``/mnt/private/dataset``
-    * ``/mnt/private/dataset/aisbench_configs/datasets`` -> ``/mnt/private/dataset``
-      （#298：配置与数据不同父）
-    * 旧挂载 ``/data/ais_bench/datasets`` / ``/data/aisbench_configs/datasets``
-      同样按上述规则推导（兼容显式传入的旧路径）
-    * ``/benchmark/ais_bench/datasets``               -> ``/benchmark``（旧平台）
-    * 其它布局                                        -> 上一级
-
-    推导错一次的代价是 ``Dataset path ... is not exist``，每个数据集都跑不出数，
-    所以这里对已知布局做精确剥离，而不是无脑取 dirname。
-    """
-    norm = datasets_dir.rstrip("/")
-    for suffix in ("/ais_bench/datasets", "ais_bench/datasets"):
-        if norm.endswith(suffix):
-            root = norm[: -len(suffix)]
-            return root or "/"
-    # chart 默认布局：配置在 <数据根>/aisbench_configs/datasets，数据在 <数据根>/ais_bench/datasets。
-    # 上一级是 <数据根>/aisbench_configs，拼出来会多一层；这里回到数据根（/mnt/private/dataset）。
-    if norm.endswith("/aisbench_configs/datasets"):
-        root = norm[: -len("/aisbench_configs/datasets")]
-        return root or "/"
-    parent = os.path.dirname(norm)
-    return parent or "/"
-
 
 # 数据集配置里相对路径的固定前缀：``path='ais_bench/datasets/<名字>'``。
 # ais_bench 的 get_data_path 会把它整个拼在 AIS_BENCH_DATASETS_CACHE 后面，Runner 改不了。
 _DATA_PATH_PREFIX = "ais_bench/datasets"
 
+# 内置 configs/datasets 中不是可评测配置的纯辅助模块。
+AUXILIARY_CONFIG_FILES = frozenset({
+    "bbh_free_form_sets_lib_prompt",
+    "bbh_multiple_choice_sets_lib_prompt",
+    "bbh_subset_settings",
+    "mmlu_pro_categories",
+})
+
+# 用户最终选定的 20 个数据集的默认代表配置（用于裸名时的错误建议与 README 示例）。
+CLASSIC_CONFIG_BY_DATASET = {
+    "aime2024": "aime2024_gen_0_shot_str",
+    "aime2025": "aime2025_gen_0_shot_chat_prompt",
+    "aime2026": "aime2026_gen_0_shot_str",
+    "ARC_c": "ARC_c_gen_0_shot_chat_prompt",
+    "ARC_e": "ARC_e_gen_0_shot_chat_prompt",
+    "ceval": "ceval_gen_0_shot_cot_chat_prompt",
+    "cmmlu": "cmmlu_gen_0_shot_cot_chat_prompt",
+    "gpqa": "gpqa_gen_0_shot_cot_chat_prompt",
+    "gsm8k": "gsm8k_gen_0_shot_cot_str",
+    "longbench": "longbench",
+    "LongBench": "longbench",
+    "longbenchv2": "longbenchv2_gen",
+    "LongBench-v2": "longbenchv2_gen",
+    "mmlu": "mmlu_gen_5_shot_chat_prompt",
+    "mmlu_pro": "mmlu_pro_gen_0_shot_str",
+    "aime26": "aime2026_gen_0_shot_str",
+    "needlebench_v2": "needlebench_v2_32k",
+    "SuperGLUE_BoolQ": "SuperGLUE_BoolQ_gen_0_shot_str",
+    "MMMU_Pro": "mmmu_pro_options10_gen",
+    "mmmu_pro": "mmmu_pro_options10_gen",
+    "MathVision": "mathvision_gen",
+    "mathvision": "mathvision_gen",
+    "Video-MME": "videomme_gen",
+    "videomme": "videomme_gen",
+    "DocVQA": "docvqa_gen",
+    "docvqa": "docvqa_gen",
+    "textvqa": "textvqa_gen_base64",
+}
+CLASSIC_DATASET_CONFIGS = tuple(CLASSIC_CONFIG_BY_DATASET.values())
+
+# 与 AISBench 内置配置目录同名顶层目录；多模态配置默认不执行，需 enable_multimodal=true。
+MULTIMODAL_DATASET_DIRS = frozenset({
+    "docvqa", "gedit", "hle", "infovqa", "mathvision", "mm_custom", "mmmu", "mmmu_pro",
+    "mmstar", "ocrbench_v2", "omnidocbench", "realworldqa", "refcoco", "refcoco_plus",
+    "refcocog", "textvqa", "videobench", "videomme", "vocalsound",
+})
+MULTIMODAL_CONFIG_PREFIXES = (
+    "docvqa_", "gedit_", "hle_", "infovqa_", "mathvision_", "mm_custom_", "mmmu_",
+    "mmstar_", "ocrbench_v2_", "omnidocbench_", "realworldqa_", "refcoco_", "refcoco_plus_",
+    "refcocog_", "textvqa_", "glm4v_textvqa_", "videobench_", "videomme_", "vocalsound_",
+)
+
+_BUILTIN_CONFIG_PATHS: dict[str, str] | None = None
+_BUILTIN_CONFIG_INDEX: dict[str, str] | None = None
+
+
+def _builtin_config_root() -> str:
+    """镜像中 ais-bench-benchmark 包自带的 datasets 配置目录（无需共享卷挂载）。"""
+    try:
+        spec = importlib.util.find_spec("ais_bench")
+    except (ImportError, ValueError, ModuleNotFoundError):
+        return ""
+    if not spec or not spec.submodule_search_locations:
+        return ""
+    root = os.path.join(list(spec.submodule_search_locations)[0],
+                        "benchmark", "configs", "datasets")
+    return root if os.path.isdir(root) else ""
+
+
+def builtin_config_paths() -> dict[str, str]:
+    """返回 {配置名: .py 文件路径}；按包安装位置缓存，不访问任何共享卷。"""
+    global _BUILTIN_CONFIG_PATHS
+    if _BUILTIN_CONFIG_PATHS is not None:
+        return _BUILTIN_CONFIG_PATHS
+    paths: dict[str, str] = {}
+    root = _builtin_config_root()
+    if root:
+        for dirpath, _dirs, files in os.walk(root):
+            for filename in files:
+                if not filename.endswith(".py"):
+                    continue
+                name = filename[:-3]
+                if name in AUXILIARY_CONFIG_FILES:
+                    continue
+                paths.setdefault(name, os.path.join(dirpath, filename))
+    _BUILTIN_CONFIG_PATHS = paths
+    return paths
+
+
+def builtin_config_index() -> dict[str, str]:
+    """返回 {配置名: 顶层数据集目录名}，用于错误提示与多模态分类。"""
+    global _BUILTIN_CONFIG_INDEX
+    if _BUILTIN_CONFIG_INDEX is not None:
+        return _BUILTIN_CONFIG_INDEX
+    root = _builtin_config_root()
+    index: dict[str, str] = {}
+    if root:
+        for name, path in builtin_config_paths().items():
+            rel = os.path.relpath(path, root)
+            index[name] = rel.split(os.sep)[0]
+    if not index:
+        # 本地离线测试环境可能没装 ais_bench；用钉死版本的目录快照兜底。
+        try:
+            import dataset_catalog
+            index = dict(dataset_catalog.BUILTIN_CONFIG_INDEX)
+        except ImportError:
+            pass
+    _BUILTIN_CONFIG_INDEX = index
+    return index
+
+
+def is_multimodal_dataset(name: str) -> bool:
+    top = builtin_config_index().get(name)
+    if top:
+        return top in MULTIMODAL_DATASET_DIRS
+    low = name.lower()
+    return low.startswith(MULTIMODAL_CONFIG_PREFIXES)
+
+
+def _dataset_config_suggestions(name: str) -> list[str]:
+    """给写错/写裸数据集名的用户返回几个真实可用的配置名。"""
+    index = builtin_config_index()
+    if not index:
+        return []
+    suggestions: list[str] = []
+    classic = CLASSIC_CONFIG_BY_DATASET.get(name)
+    if classic in index:
+        suggestions.append(classic)
+    for candidate in sorted(index):
+        if candidate == name or candidate in suggestions:
+            continue
+        if candidate.startswith(name + "_"):
+            suggestions.append(candidate)
+            if len(suggestions) >= 4:
+                break
+    if not suggestions:
+        suggestions = difflib.get_close_matches(name, sorted(index), n=4, cutoff=0.45)
+    return suggestions[:4]
+
 
 def _has_payload(path: str) -> bool:
-    """路径处是否**真有数据集内容**。
-
-    区分「目录存在」和「有数据」很关键：某些部署里
-    ``<root>/ais_bench/datasets/<名字>`` 是个只有配置文件（或干脆是空目录）的路径，
-    真实数据在旁边 ``<root>/<名字>``。只看 ``os.path.exists`` 会误判成已就绪，
-    然后 ais_bench 在读数据时抛 ``FileNotFoundError: .../train.jsonl``。
-
-    判定口径：目录里出现任何非配置后缀的文件（或非 ``__pycache__`` 子目录）即认为有数据；
-    路径本身是文件时，非 ``.py/.md/.txt`` 即认为有数据（``humaneval/xxx.jsonl`` 这类直接指文件）。
-    """
+    """路径处是否真有数据集内容（排除只放配置/空目录的情况）。"""
     if os.path.isfile(path):
         return not path.endswith((".py", ".md", ".txt"))
     if not os.path.isdir(path):
@@ -191,34 +290,24 @@ def _has_payload(path: str) -> bool:
     return False
 
 
-def data_subpath_for(datasets_dir: str, dataset: str) -> str:
-    """读出数据集配置里声明的相对数据路径（如 ``ais_bench/datasets/gsm8k``）。
-
-    **配置名不等于数据目录名**，这是最容易搞错的一点：
-    ``gsm8k_gen_0_shot_cot_str_perf`` 对应的数据目录是 ``gsm8k``，靠名字推不出来，
-    只能读配置里的 ``path=``。读不到（或配置里没写 path）时退回 ``<前缀>/<配置名>``，
-    与 ais_bench 自身的默认行为一致。
-    """
-    target = dataset + ".py"
-    for root, _dirs, files in os.walk(datasets_dir):
-        if target not in files:
-            continue
+def data_subpath_for(dataset: str) -> str:
+    """读出内置数据集配置里声明的相对数据路径（如 ``ais_bench/datasets/gsm8k``）。"""
+    path = builtin_config_paths().get(dataset)
+    if path:
         try:
-            with open(os.path.join(root, target), "r", encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+            hit = re.search(r"path\s*=\s*['\"]([^'\"]+)['\"]", text)
+            if hit:
+                return hit.group(1)
         except OSError:
-            break
-        hit = re.search(r"path\s*=\s*['\"]([^'\"]+)['\"]", text)
-        if hit:
-            return hit.group(1)
-        break
+            pass
     return os.path.join(_DATA_PATH_PREFIX, dataset)
 
 
 def _payload_candidates(root: str, rel: str) -> list:
     """给定 cache 根与配置声明的相对路径，列出该数据集真实数据可能出现的位置。"""
     out = [os.path.join(root, rel)]
-    # 平铺布局：数据直接放在根下，没有 ais_bench/datasets 这一层
     tail = rel
     for prefix in (_DATA_PATH_PREFIX + "/", _DATA_PATH_PREFIX):
         if tail.startswith(prefix):
@@ -230,82 +319,28 @@ def _payload_candidates(root: str, rel: str) -> list:
     return out
 
 
-def resolve_datasets_root(datasets_dir: str, datasets: list, explicit: str = "") -> str:
-    """确定 ``AIS_BENCH_DATASETS_CACHE``：先按推导值，数据不在位时再找平铺布局。
+def build_dataset_cache(output_dir: str, datasets_root: str, datasets: list) -> str:
+    """兼容平铺数据布局：把 ``<root>/<dataset>`` 映射到 ``<root>/ais_bench/datasets/<dataset>``。
 
-    正常情况下 ``infer_datasets_root`` 的推导就是对的（含 #298 的 chart 布局），
-    这里**优先尊重它**，不无谓地改动既有行为。
-
-    只有出现下面两种情况才重新挑根：
-
-    1. 推导根下 ``ais_bench/datasets/<path>`` 确实没有数据；
-    2. 而别的候选根（推导根的上级、默认数据根 ``/mnt/private/dataset``、旧挂载
-       ``/data``、``/benchmark``）下能按配置声明的
-       ``path=`` 或其平铺形式（``<root>/gsm8k``）找到真实数据。
-
-    都找不到就返回推导值——让 ais_bench 自己报 ``Dataset path ... is not exist``，
-    起码路径是可解释的，不会指向一个凭空编出来的目录。
-    """
-    if explicit:
-        return explicit
-
-    inferred = infer_datasets_root(datasets_dir)
-    if not datasets:
-        return inferred
-
-    subpaths = [data_subpath_for(datasets_dir, ds) for ds in datasets]
-
-    def covered(root: str) -> bool:
-        return all(
-            any(_has_payload(c) for c in _payload_candidates(root, sp))
-            for sp in subpaths
-        )
-
-    if covered(inferred):
-        return inferred
-
-    candidates = []
-    for cand in (
-        os.path.dirname(inferred.rstrip("/")) or "/",
-        DEFAULT_DATASET_ROOT,
-        *LEGACY_DATASET_ROOTS,
-    ):
-        if cand and cand not in candidates and cand != inferred:
-            candidates.append(cand)
-    for cand in candidates:
-        if covered(cand):
-            return cand
-    return inferred
-
-
-def build_dataset_cache(output_dir: str, datasets_root: str, datasets: list,
-                        config_datasets_dir: str = "") -> str:
-    """让 ``<root>/ais_bench/datasets/<path>`` 指向真实数据，返回最终 cache 根。
-
-    只为「平铺布局」补一层：数据在 ``<root>/gsm8k``，而配置要 ``ais_bench/datasets/gsm8k``。
-    源目录（如 ``/mnt/private/dataset``）通常对容器只读，改不了，所以把映射建在 Runner **可写**的
-    输出目录 ``<output_dir>/.datasets`` 下，再把这个目录当 cache 根返回。
-    已经对得上的布局原样返回，不产生任何链接、不写任何东西。
+    标准布局 ``<root>/ais_bench/datasets/...`` 直接返回原根，不写任何东西。
+    映射建在 Runner 可写输出目录下的 ``.datasets`` 中，不修改只读共享卷。
     """
     if not datasets:
         return datasets_root
-
     plan = []
     for ds in datasets:
-        rel = data_subpath_for(config_datasets_dir, ds)
+        rel = data_subpath_for(ds)
         if _has_payload(os.path.join(datasets_root, rel)):
-            continue                      # 已经在正确位置，无需映射
+            continue
         real = ""
         for cand in _payload_candidates(datasets_root, rel):
             if _has_payload(cand):
                 real = cand
                 break
-        if not real:
-            continue                      # 找不到就交给 ais_bench 报错，路径可解释
-        plan.append((rel, real))
+        if real:
+            plan.append((rel, real))
     if not plan:
         return datasets_root
-
     staging = os.path.join(output_dir, ".datasets")
     try:
         for rel, real in plan:
@@ -316,13 +351,10 @@ def build_dataset_cache(output_dir: str, datasets_root: str, datasets: list,
             if os.path.islink(dest) or (os.path.exists(dest) and not os.path.isdir(dest)):
                 os.unlink(dest)
             elif os.path.isdir(dest):
-                continue                  # 已有真实目录，不动
+                continue
             os.symlink(real, dest)
             log(f"数据集映射：{rel} -> {real}")
     except OSError as exc:
-        # 建链接失败（输出目录不可写、平台不支持 symlink 等）就退回原根：
-        # 映射只是为了让 ais_bench 找到平铺数据，不该因此让整次任务失败。
-        # 但要留痕，否则用户只会看到 Dataset path is not exist 而不知道根因。
         log(f"警告：数据集路径映射失败（{exc}）；退回 datasets_root={datasets_root}，"
             f"若 ais_bench 报 Dataset path is not exist，请检查该根下 "
             f"{_DATA_PATH_PREFIX}/<数据集路径> 是否就位")
@@ -510,11 +542,12 @@ class Target:
 
 # ---------------------------------------------------------------- 输入解析
 
-# 白名单与 runner.yaml.parameters 一一对应：多了就报「未声明字段」，从严拒绝。
+# 白名单与 runner.yaml.parameters 对应；datasets_dir 是兼容读取的废弃别名（不参与执行）。
 # 平台对未声明字段是**放行**的（§5.4），但 Runner 可以自行决定不允许——这里选择不允许，
 # 这样拼错字段名（max_outlen）会立刻报错，而不是静默取默认值跑一轮假测试。
 KNOWN_PARAMS = {
-    "datasets", "datasets_dir", "datasets_root", "max_out_len", "batch_size",
+    "datasets", "datasets_dir", "datasets_root", "enable_multimodal",
+    "max_out_len", "batch_size",
     "num_prompts", "num_warmups",
     "request_rate", "temperature", "ignore_eos", "summarizer", "merge_ds", "work_path",
     "output_dir", "run_timeout", "aisbench_cmd", "aisbench_extra_args", "no_stream",
@@ -619,20 +652,43 @@ def _normalize_record(row: dict, defaults: dict) -> dict:
         cleaned.append(name)
     if not cleaned:
         raise ParamError("datasets 不能为空数组")
-    merged["datasets"] = cleaned
 
-    merged["datasets_dir"] = as_text(merged.get("datasets_dir")) or DEFAULT_DATASETS_DIR
-    # datasets_root 缺省从 datasets_dir 推导：ais_bench 会在 root 后面拼
-    # `ais_bench/datasets/<名字>`，所以 root 必须**不含**这两段。
-    #   /mnt/private/dataset/aisbench_configs/datasets -> /mnt/private/dataset（chart 默认布局）
-    #   /mnt/private/dataset/ais_bench/datasets        -> /mnt/private/dataset
-    #   /benchmark/ais_bench/datasets                  -> /benchmark（旧平台）
-    #   /data/aisbench_configs/datasets                -> /data（旧挂载，兼容）
-    #   /data/my_configs/datasets                      -> /data/my_configs（按 generic 上一级）
-    merged["datasets_root"] = resolve_datasets_root(
-        merged["datasets_dir"], merged["datasets"],
-        as_text(merged.get("datasets_root")),
-    )
+    index = builtin_config_index()
+    if index:
+        invalid = [name for name in cleaned if name not in index]
+        if invalid:
+            hints = []
+            for name in invalid:
+                suggestions = _dataset_config_suggestions(name)
+                hints.append(f"{name} → {', '.join(suggestions)}" if suggestions else name)
+            raise ParamError(
+                "不支持的数据集配置名：" + ", ".join(invalid)
+                + "（datasets 必须填 AISBench 配置文件名去掉 .py，不能写数据集目录名）",
+                "建议改为：" + "；".join(hints)
+                + "。数据集清单、下载与子项说明见 README 的数据集章节",
+            )
+
+    enable_multimodal = as_bool(merged.get("enable_multimodal"), False)
+    multimodal = {name for name in cleaned if is_multimodal_dataset(name)}
+    active = [name for name in cleaned if name not in multimodal or enable_multimodal]
+    skipped = [name for name in cleaned if name in multimodal and not enable_multimodal]
+    if not active:
+        raise ParamError(
+            "所选数据集均为多模态数据集，但当前未开启多模态测试（enable_multimodal=false）："
+            + ", ".join(skipped),
+            "多模态数据集默认不执行；请在输入里显式设置 enable_multimodal=true，"
+            "或同时选择纯文本数据集",
+        )
+    merged["datasets"] = cleaned
+    merged["active_datasets"] = active
+    merged["skipped_datasets"] = skipped
+    merged["enable_multimodal"] = enable_multimodal
+
+    legacy_datasets_dir = as_text(merged.pop("datasets_dir", ""))
+    if legacy_datasets_dir:
+        log("提示：datasets_dir 已废弃并忽略；AISBench 数据集配置由镜像内置，"
+            "真实数据根请使用 datasets_root")
+    merged["datasets_root"] = as_text(merged.get("datasets_root")) or DEFAULT_DATASETS_ROOT
     merged["max_out_len"] = as_int(merged.get("max_out_len"), 1024)
     merged["batch_size"] = as_int(merged.get("batch_size"), 64)
     merged["num_prompts"] = as_int(merged.get("num_prompts"), 0)
@@ -662,8 +718,8 @@ def _normalize_record(row: dict, defaults: dict) -> dict:
         raise ParamError(f"temperature 必须在 [0, 2]，实际 {merged['temperature']}")
     if merged["run_timeout"] < 0:
         raise ParamError(f"run_timeout 必须 >= 0，实际 {merged['run_timeout']}")
-    if not os.path.isabs(merged["datasets_dir"]):
-        raise ParamError(f"datasets_dir 必须是绝对路径，实际 {merged['datasets_dir']}")
+    if not os.path.isabs(merged["datasets_root"]):
+        raise ParamError(f"datasets_root 必须是绝对路径，实际 {merged['datasets_root']}")
 
     # 精度测试的正确性护栏：ignore_eos=true 会把输出截断在 max_out_len，判分必然出错。
     if merged["ignore_eos"]:
@@ -717,67 +773,21 @@ def check_writable_dir(path: str, label: str) -> None:
         )
 
 
-def check_datasets_dir(datasets_dir: str, datasets: list) -> None:
-    """预检数据集配置目录：缺失时提前报错，而不是等 ais_bench 加载完权重才失败。"""
-    if not os.path.isdir(datasets_dir):
-        raise ParamError(
-            f"数据集配置目录不存在：{datasets_dir}（datasets_dir）",
-            detail="该目录应由 Execution Profile 的共享挂载提供。chart 默认把 argus-dataset 卷挂到 "
-                   "/mnt/private，原先 /data 下的内容位于 /mnt/private/dataset，配置通常在 "
-                   "/mnt/private/dataset/aisbench_configs/datasets；/benchmark 是镜像内空目录，"
-                   "只有旧平台布局才需要。若挂载点不同，请在输入文件里指定 datasets_dir",
-        )
-    configs = set()
-    for root, _dirs, files in os.walk(datasets_dir):
-        for name in files:
-            if name.endswith(".py"):
-                configs.add(os.path.splitext(name)[0])
-    if not configs:
-        raise ParamError(
-            f"数据集配置目录里没有任何 *.py 数据集配置：{datasets_dir}（datasets_dir）",
-            detail="目录存在但没有 .py；确认挂载的是配置目录（aisbench_configs/datasets），"
-                   "不是数据集数据目录（ais_bench/datasets）",
-        )
-    missing = [d for d in datasets if d not in configs]
-    if missing:
-        # 只警告不拒绝：ais_bench 自带的数据集配置（随 pip 包安装）不在这个目录里，
-        # 也可能是别名/子目录结构。真正的判定交给 ais_bench 自己。
-        hints = []
-        for name in missing:
-            # 裸名（gsm8k）-> 配置名（gsm8k_gen_0_shot_cot_str）是最常见的错误。
-            candidates = sorted(c for c in configs if c.startswith(name + "_"))[:3]
-            hints.append(f"{name}（配置名可能是 {', '.join(candidates)}）" if candidates else name)
-        log(f"警告：以下数据集名在 {datasets_dir} 里没有同名 *.py"
-            f"（必须写配置名，不是数据集目录名；裸名会报 UTILS-MATCH-001）："
-            f"{'; '.join(hints)}")
-    else:
-        log(f"数据集配置目录预检通过：{datasets_dir}（{len(configs)} 个 *.py）")
-
-
 def check_datasets_root(datasets_root: str) -> None:
-    """提示 datasets_root 推导可能不匹配真实数据布局（#298）。
-
-    ais_bench 会在 root 后拼 ``ais_bench/datasets``；配置目录与数据目录不同父时，
-    自动推导可能落到 ``<config-parent>/ais_bench/datasets``。这里不拦（部分配置写绝对
-    路径，仍可能跑通），只把候选根目录打出来，避免用户对着 "Dataset path ... is not
-    exist" 猜。
-    """
-    if not datasets_root:
-        return
+    """预检真实数据根：AISBench 配置里的相对 path 会拼在 <root>/ais_bench/datasets 下。"""
+    if not os.path.isdir(datasets_root):
+        raise ParamError(
+            f"datasets_root 不存在或不是目录：{datasets_root}",
+            detail="请把真实数据集按 ais_bench/datasets/<数据集路径> 放到共享卷，"
+                   "或在输入里用 datasets_root 指定该根目录；准备方式见 README 的数据集章节",
+        )
     expected = os.path.join(datasets_root, "ais_bench", "datasets")
-    if os.path.isdir(expected):
-        return
-    candidates = []
-    for cand in (
-        DEFAULT_DATASET_ROOT,
-        *LEGACY_DATASET_ROOTS,
-        os.path.dirname(datasets_root.rstrip("/")),
-    ):
-        if cand and cand not in candidates and os.path.isdir(os.path.join(cand, "ais_bench", "datasets")):
-            candidates.append(cand)
-    suffix = f"；可用的候选：{', '.join(candidates)}" if candidates else ""
-    log(f"警告：datasets_root={datasets_root} 下没有 ais_bench/datasets，"
-        f"ais_bench 可能报 Dataset path is not exist{suffix}")
+    if not os.path.isdir(expected):
+        raise ParamError(
+            f"datasets_root 下缺少 ais_bench/datasets 目录：{expected}",
+            detail="真实数据应放在 <datasets_root>/ais_bench/datasets/...（注意 ais_bench 有下划线）；"
+                   "默认 datasets_root=/mnt/private/dataset，准备方式见 README 的数据集准备章节",
+        )
 
 
 # ---------------------------------------------------------------- 模型配置生成
@@ -892,8 +902,8 @@ def run_with_timeout(cmd: list, log_path: str, timeout: int, stream: bool,
     # 真实数据根目录：ais_bench 的 get_data_path 用 AIS_BENCH_DATASETS_CACHE 作前缀，
     # 再拼数据集配置里写的相对路径（如 `ais_bench/datasets/gsm8k`）。不设它就会按
     # site-packages 里的默认位置找，必失败（FileExistsError: Dataset path ... is not exist）。
-    # 默认布局下数据在 /mnt/private/dataset/ais_bench/datasets，根是 /mnt/private/dataset
-    # （由 infer_datasets_root 从 datasets_dir 推导；data 与 configs 不同父时尤其别取上一级，见 #298）。
+    # 默认布局下数据在 /mnt/private/dataset/ais_bench/datasets，根是 datasets_root
+    # （默认 /mnt/private/dataset）。
     if cfg and cfg.get("datasets_root"):
         env["AIS_BENCH_DATASETS_CACHE"] = cfg["datasets_root"]
     # 统一走 Argus 进度适配器：子进程在 PTY 里运行，tqdm 的 CR/ANSI 由适配器
@@ -1174,6 +1184,10 @@ def _base_workload(cfg: dict) -> dict:
     return {
         "model_name": cfg.get("model_name", ""),
         "datasets": cfg.get("datasets", []),
+        "active_datasets": cfg.get("active_datasets", cfg.get("datasets", [])),
+        "skipped_datasets": cfg.get("skipped_datasets", []),
+        "datasets_root": cfg.get("datasets_root", ""),
+        "enable_multimodal": cfg.get("enable_multimodal", False),
         "max_out_len": cfg.get("max_out_len", 0),
         "batch_size": cfg.get("batch_size", 0),
         "request_rate": cfg.get("request_rate", 0),
@@ -1226,7 +1240,11 @@ def build_result(cfg, context: dict, outcomes: list, overall_status: str,
         notes.append(f"{dropped} 条指标因 (name,statistic,labels) 重复被丢弃")
 
     for outcome in outcomes:
-        if outcome["status"] != "succeeded":
+        if outcome["status"] == "skipped":
+            notes.append(
+                f"第 {outcome.get('group', 1)} 组数据集 {outcome['dataset']} 已跳过："
+                f"{outcome['reason']}")
+        elif outcome["status"] != "succeeded":
             notes.append(
                 f"第 {outcome.get('group', 1)} 组数据集 {outcome['dataset']} 未出数："
                 f"{outcome['reason']}")
@@ -1244,6 +1262,8 @@ def build_result(cfg, context: dict, outcomes: list, overall_status: str,
                 o for o in outcomes if int(o.get("group", 1)) == group
             ]
             group_ok = [o for o in group_outcomes if o["status"] == "succeeded"]
+            group_skipped = [o for o in group_outcomes if o["status"] == "skipped"]
+            group_failed = [o for o in group_outcomes if o["status"] == "failed"]
             summary = _base_workload(group_cfg)
             summary.update({
                 "group": group,
@@ -1253,6 +1273,8 @@ def build_result(cfg, context: dict, outcomes: list, overall_status: str,
                 "status": "succeeded" if group_ok else "failed",
                 "datasets_total": len(group_outcomes),
                 "datasets_succeeded": len(group_ok),
+                "datasets_skipped": len(group_skipped),
+                "datasets_failed": len(group_failed),
             })
             groups.append(summary)
         workload["group_count"] = len(cfgs)
@@ -1379,12 +1401,11 @@ def prepare_group_dirs(cfg: dict, acc_out: str, group_count: int) -> None:
     check_writable_dir(cfg["work_path"], "work_path")
     check_writable_dir(cfg["config_dir"], "模型配置目录")
     check_writable_dir(cfg["output_dir"], "output_dir")
-    check_datasets_dir(cfg["datasets_dir"], cfg["datasets"])
     check_datasets_root(cfg["datasets_root"])
     # 平铺布局兜底：数据在 <root>/gsm8k，而配置要 <root>/ais_bench/datasets/gsm8k 时，
     # 在可写输出目录里补这层映射（源目录通常只读，不做任何写入）。
     cache_root = build_dataset_cache(
-        group_base, cfg["datasets_root"], cfg["datasets"], cfg["datasets_dir"])
+        group_base, cfg["datasets_root"], cfg.get("active_datasets", cfg["datasets"]))
     if cache_root != cfg["datasets_root"]:
         log(f"第 {group} 组数据集路径映射：{cfg['datasets_root']} 下缺数据，改用 {cache_root}"
             f"（源目录只读，映射建在输出目录内）")
@@ -1398,7 +1419,7 @@ def run_group(cfg: dict, target: Target, log_path: str, group_base: str) -> list
     继续其余数据集；异常也不向上抛，避免阻断后续组。
     """
     group = int(cfg.get("group", 1))
-    datasets = cfg["datasets"]
+    datasets = cfg.get("active_datasets", cfg["datasets"])
     outcomes = []
     for index, dataset in enumerate(datasets, 1):
         dataset_dir = os.path.join(
@@ -1455,6 +1476,14 @@ def run_group(cfg: dict, target: Target, log_path: str, group_base: str) -> list
                 "sample_size": 0, "duration_s": time.time() - attempt_started,
                 "timed_out": False,
             })
+    for dataset in cfg.get("skipped_datasets") or []:
+        reason = "未开启多模态测试（enable_multimodal=false），已跳过"
+        log(f"[第 {group} 组] {dataset} 已跳过：{reason}")
+        outcomes.append({
+            "dataset": dataset, "group": group, "summarizer": cfg["summarizer"],
+            "status": "skipped", "reason": reason, "rows": [],
+            "sample_size": 0, "duration_s": 0.0, "timed_out": False,
+        })
     return outcomes
 
 
@@ -1493,6 +1522,8 @@ def main(argv: list) -> int:
 
     def fail(message: str, code: str, detail: str = "", retryable: bool = False) -> int:
         log(f"失败：{message}")
+        if detail:
+            log(f"细节：{detail}")
         cfg_stub = {
             "datasets": [], "max_out_len": 0, "batch_size": 0, "request_rate": 0,
             "summarizer": "", "model_name": os.environ.get("AG_SERVED_MODEL_NAME", ""),
@@ -1562,8 +1593,10 @@ def main(argv: list) -> int:
 
     log(f"目标服务：{target.text()}；模型：{model_name}；权重：{model_path}")
     for cfg in configs:
-        log(f"第 {cfg['group']}/{len(configs)} 组：数据集：{', '.join(cfg['datasets'])}；"
-            f"汇总器：{cfg['summarizer']}；max_out_len={cfg['max_out_len']} "
+        log(f"第 {cfg['group']}/{len(configs)} 组：active={', '.join(cfg.get('active_datasets', cfg['datasets']))}；"
+            f"enable_multimodal={cfg.get('enable_multimodal', False)}"
+            + (f"；skipped={', '.join(cfg['skipped_datasets'])}" if cfg.get("skipped_datasets") else "")
+            + f"；汇总器：{cfg['summarizer']}；max_out_len={cfg['max_out_len']} "
             f"batch_size={cfg['batch_size']}；输出：{cfg['output_dir']}")
 
     # ---- 4. 逐组、逐数据集评测（一组失败不中止后续组）
@@ -1579,6 +1612,7 @@ def main(argv: list) -> int:
 
     # ---- 5. 结论
     ok = [o for o in outcomes if o["status"] == "succeeded"]
+    failed = [o for o in outcomes if o["status"] == "failed"]
     overall = "succeeded" if ok else "failed"
     error = None
     if not ok:
@@ -1587,24 +1621,24 @@ def main(argv: list) -> int:
                      "message": "所有数据集均未产出精度分数（含超时）",
                      "detail": "；".join(
                          f"第 {o.get('group', 1)} 组 {o['dataset']}: {o['reason']}"
-                         for o in outcomes),
+                         for o in failed),
                      "retryable": False}
         else:
             error = {"code": CODE_RUNNER_NONZERO_EXIT,
                      "message": "ais_bench 未产出任何精度分数",
                      "detail": "；".join(
                          f"第 {o.get('group', 1)} 组 {o['dataset']}: {o['reason']}"
-                         for o in outcomes),
+                         for o in failed),
                      "retryable": False}
 
     notes = []
-    if len(ok) < len(outcomes):
-        notes.append(f"{len(outcomes) - len(ok)}/{len(outcomes)} 个数据集未出数")
+    if failed:
+        notes.append(f"{len(failed)}/{len(outcomes)} 个数据集未出数")
     failed_groups = []
     for cfg in configs:
         group = cfg["group"]
         group_outcomes = [o for o in outcomes if o.get("group") == group]
-        group_failed = [o for o in group_outcomes if o["status"] != "succeeded"]
+        group_failed = [o for o in group_outcomes if o["status"] == "failed"]
         if group_failed:
             failed_groups.append(
                 f"第 {group} 组（{len(group_failed)}/{len(group_outcomes)} 个数据集未出数）")
@@ -1620,7 +1654,7 @@ def main(argv: list) -> int:
         log(f"result.json 写入失败：{exc}")
         return EXIT_FAILED
 
-    log(f"完成：{len(ok)}/{len(outcomes)} 个数据集出数（{len(configs)} 组）；"
+    log(f"完成：{len(ok)}/{len(outcomes)} 个数据集出数（含 {sum(1 for o in outcomes if o['status'] == 'skipped')} 个跳过，{len(configs)} 组）；"
         f"产物目录 {output_dir}")
     return EXIT_OK if ok else EXIT_FAILED
 

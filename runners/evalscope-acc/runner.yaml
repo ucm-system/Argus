@@ -1,12 +1,12 @@
 name: evalscope-acc
-version: 1.0.1
-display_name: EvalScope 精度测试
+version: 1.1.0
+display_name: EvalScope 文本与多模态精度测试
 description: |
-  用 EvalScope（固定 1.16.0）对已在线的 OpenAI 兼容服务做精度评测，输出各数据集与子集的分数、样本数、原始预测和报告。只报告指标，不判定是否达标；阈值由下游根据 `metrics` 中的 `accuracy` 等分数自行判断。
+  用 EvalScope（固定 1.16.0）对已在线的 OpenAI 兼容服务做精度评测，支持文本与多模态数据集，输出各数据集与子集的分数、样本数、原始预测和报告。只报告指标，不判定是否达标。
 
-  输入为 JSONL：每个非空行是一条独立实验组，按出现顺序从 1 编号为 `group`；空白行与 `#` 开头的注释行跳过。每行必须包含 `datasets`（必填，数组，支持：`aime24`、`aime25`、`aime26`、`arc`、`arc_agi_2`、`ceval`、`cmath`、`cmmlu`、`general_fc`、`gpqa_diamond`、`gsm8k`、`longbench_v2`、`mmlu`），其余字段各自独立套默认值。也可以写挂载卷里的仓库目录名（`ai2_arc`、`arc-agi-2`、`GeneralFunctionCall-Test`、`LongBench-v2`），会自动归一为对应 benchmark。`dataset_base_path` 默认 `/mnt/private/dataset/evalscope`；`batch_size` 默认 8；`limit` 默认 0（全部样本，>0 时每个数据集/子集最多取 N 条，适合冒烟）；`ignore_errors` 默认 true（单条请求失败不中止其余样本）。`extra_info` 会原样记录在结果元数据中。示例：`{"datasets":["gsm8k"],"batch_size":8,"limit":0}`。
+  输入为 JSONL：每个非空行是一条独立实验组，必须包含 `datasets`（数组）。支持纯文本与多模态经典数据集（文本如 `gsm8k`、`mmlu`、`ceval`、`gpqa_diamond`、`longbench_v2`；多模态如 `cmmmu`、`mmmu_pro`、`docvqa` 等），完整数据集清单与目录别名见 README。多模态数据集默认不执行，必须显式设置 `enable_multimodal: true`；未开启时多模态项被跳过，若全部为多模态则报 VALIDATION_ERROR。可用 `dataset_subsets` 选择数据子项，`dataset_extra_params` 传递数据集专属选项（如 MMMU-Pro 的 `dataset_format`、OmniBench 的 `use_image`/`use_audio`）。其余参数见参数表与 README。
 
-  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`；鉴权用 Task secrets 的 `ENDPOINT_API_KEY`（可选，不提供时以无鉴权运行）。Runner 镜像已自包含 EvalScope 与全部运行依赖，运行期强制离线（HF/ModelScope/Transformers 离线开关），不会下载模型、分词器或数据集；数据必须已由共享存储挂载到 `dataset_base_path/<数据集目录>`。评测结果只写入 Task 产物，不写入共享数据集目录或外部数据库；产物写入 `AG_OUTPUT_DIR`：`result.json`、`result.csv`、`result.html`、`evaluation_summary.csv`、`logs/` 与 `evalscope_out/`（原始 reports、predictions、reviews、configs）。多行输入时每组产物隔离在 `evalscope_out/g<组>/`。`chinese_simpleqa` 因判分强依赖 LLM-as-judge，暂未纳入纯离线集合。
+  前置条件：平台注入 `AG_SERVED_URL`、`AG_SERVED_MODEL_NAME`，可选 secret `ENDPOINT_API_KEY` 用于鉴权。Runner 镜像已自包含 EvalScope 与全部运行依赖，运行期强制离线，不下载模型、分词器或数据集；数据必须已由共享存储挂载到 `dataset_base_path`（默认 `/mnt/private/dataset/evalscope`）。评测结果只写入 Task 产物：`result.json`、`result.csv`、`result.html`、`evaluation_summary.csv`、`logs/` 与 `evalscope_out/`（原始 reports、predictions、reviews、configs）；多行输入按组隔离在 `evalscope_out/g<组>/`。
 
 role: test
 
@@ -18,7 +18,7 @@ entry: ["/runner/run.sh"]
 input_format: jsonl
 
 # 镜像由 CI 构建产出（runner.yml，tag = 本文件 version）。平台与任何运行环境都不 build（§6.2）。
-image: ghcr.io/ucm-system/argus-runner-evalscope-acc:1.0.1
+image: ghcr.io/ucm-system/argus-runner-evalscope-acc:1.1.0
 
 resources:
   cpu: "4"
@@ -42,7 +42,7 @@ parameters:
     type: array
     required: true
     description: |
-      要评测的数据集名数组（每行必填、不能为空）。支持：aime24、aime25、aime26、arc、arc_agi_2、ceval、cmath、cmmlu、general_fc、gpqa_diamond、gsm8k、longbench_v2、mmlu；也接受挂载目录别名 ai2_arc、arc-agi-2、GeneralFunctionCall-Test、LongBench-v2。重复项会去重；不支持的名字会在开跑前以 VALIDATION_ERROR 拒绝。
+      要评测的数据集名数组（每行必填、不能为空）。纯文本如 gsm8k、mmlu、ceval；多模态如 cmmmu、mmmu_pro、docvqa（需 enable_multimodal=true）。完整 canonical 名、已收纳数据集与仓库别名见 README 数据集章节。重复项会去重；不支持的名字开跑前以 VALIDATION_ERROR 拒绝。
     example: ["gsm8k"]
 
   - name: dataset_base_path
@@ -67,11 +67,95 @@ parameters:
     description: 每个子集最多评测多少条样本（--limit）；0（默认）= 全部样本，>0 适合冒烟或快速验证。
     example: 0
 
+  - name: enable_multimodal
+    type: boolean
+    required: false
+    default: false
+    description: 多模态测试总开关。默认 false：即使 datasets 里选了多模态数据集也不会执行，只会在 notes 记录已跳过；若所选全部为多模态则开跑前报 VALIDATION_ERROR。设为 true 才真正运行 README 所列多模态数据集。
+    example: false
+
+  - name: dataset_subsets
+    type: object
+    required: false
+    default: '{}'
+    description: 按数据集选择要评测的子项（EvalScope 的 subset_list）。键是 datasets 中的数据集名（支持别名），值是子项名数组（也兼容逗号分隔字符串）；不写则评测该数据集全部子项。例：{"mmlu":["abstract_algebra","anatomy"],"ceval":["law","logic"],"seed_bench_2_plus":["chart","web"]}。子项名必须是该数据集真实存在的子项，否则开跑后会由 EvalScope 报错。
+    example: {"mmlu": ["abstract_algebra", "anatomy"]}
+
+  - name: dataset_extra_params
+    type: object
+    required: false
+    default: '{}'
+    description: 按数据集传递 EvalScope 专属选项（dataset_args.extra_params）。例：{"mmmu_pro":{"dataset_format":"vision"},"omni_bench":{"use_image":true,"use_audio":false}}。键必须是 datasets 中的数据集名，值必须是对象；未知选项由 EvalScope 校验。
+    example: {"mmmu_pro": {"dataset_format": "standard (4 options)"}}
+
   - name: ignore_errors
     type: boolean
     required: false
     default: true
     description: 是否为 EvalScope 传 --ignore-errors；true（默认）时单条请求失败继续其余样本，失败数记入 notes。
+    example: true
+
+  - name: seed
+    type: integer
+    required: false
+    default: 42
+    description: EvalScope 随机种子（--seed），影响数据/选项打乱等；必须为非负整数。
+    example: 42
+
+  - name: repeats
+    type: integer
+    required: false
+    default: 1
+    description: 每条样本重复评测次数（--repeats），用于 pass@k 等重复指标；必须 >=1。
+    example: 1
+
+  - name: temperature
+    type: number
+    required: false
+    default: 0.0
+    description: 生成温度（generation_config.temperature，0~2）；精度评测默认 0.0。
+    example: 0.0
+
+  - name: top_p
+    type: number
+    required: false
+    default: 1.0
+    description: nucleus 采样 top_p（generation_config.top_p，0 < top_p <= 1）；默认 1.0。
+    example: 1.0
+
+  - name: max_tokens
+    type: integer
+    required: false
+    default: 0
+    description: 最大输出 token 数（generation_config.max_tokens）；0（默认）= 不指定，由被测服务/模型决定；>0 时透传。
+    example: 0
+
+  - name: request_timeout
+    type: number
+    required: false
+    default: 0.0
+    description: 单次请求超时秒数（generation_config.timeout）；0（默认）= 不指定，使用 EvalScope/HTTP 客户端默认值。
+    example: 0.0
+
+  - name: retries
+    type: integer
+    required: false
+    default: 5
+    description: 单次请求失败后的重试次数（generation_config.retries）；默认 5，必须 >=0。
+    example: 5
+
+  - name: stream
+    type: boolean
+    required: false
+    default: false
+    description: 是否让被测服务以流式返回（generation_config.stream）；精度评测默认 false。
+    example: false
+
+  - name: collect_perf
+    type: boolean
+    required: false
+    default: true
+    description: 是否采集每次请求的时延/token 性能指标（EvalScope --collect-perf / --no-collect-perf）；默认 true，设为 false 时不采集。
     example: true
 
   - name: extra_info
@@ -89,4 +173,4 @@ env:
     description: "被测服务的 Bearer token，只经环境变量注入并以 EVALSCOPE_API_KEY 传给 EvalScope；不写进 argv、不落盘。不提供时以 EMPTY 占位（无鉴权）运行。"
 
 # placeholder 必须与 input_format 同格式（D-67）：jsonl = 单行完整 JSON 对象。
-placeholder: '{"datasets":["gsm8k"],"batch_size":8,"limit":0,"ignore_errors":true}'
+placeholder: '{"datasets":["gsm8k"],"batch_size":8,"limit":0,"ignore_errors":true,"enable_multimodal":false}'

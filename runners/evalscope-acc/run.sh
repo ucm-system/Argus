@@ -31,7 +31,7 @@ mkdir -p "${OUT}/logs" 2>/dev/null || {
 }
 
 # 版本由镜像构建期注入（AG_RUNNER_VERSION），缺省值与 runner.yaml.version 保持一致。
-export AG_RUNNER_VERSION="${AG_RUNNER_VERSION:-1.0.1}"
+export AG_RUNNER_VERSION="${AG_RUNNER_VERSION:-1.1.0}"
 export TZ="${TZ:-Asia/Shanghai}"
 export AG_OUTPUT_DIR="${OUT}"
 
