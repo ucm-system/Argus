@@ -828,6 +828,41 @@ func (a *app) cmdRunners(args []string) int {
 	return exitOK
 }
 
+// cmdRunnerReadme 读取 Runner 最新版本的 README.md 原文（Markdown，不渲染；内网 Agent 用）。
+// 默认 stdout 只写原文；版本 / 字节数标注到 stderr。--json 输出 {name, version, content} 信封。
+func (a *app) cmdRunnerReadme(args []string) int {
+	fs := flag.NewFlagSet("runner-readme", flag.ContinueOnError)
+	jsonOut := &a.jsonOut
+	fs.BoolVar(jsonOut, "json", a.jsonOut, "机器可读输出（JSON 信封）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return a.flagError(err)
+	}
+	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+		return a.usageError("runner-readme 需要且只接受一个 <name> 参数")
+	}
+	name := strings.TrimSpace(pos[0])
+	res, err := a.api.get(context.Background(), "/api/v1/runners/"+url.PathEscape(name)+"/readme", nil)
+	if err != nil {
+		return a.fail(err)
+	}
+	version := res.Header.Get("X-Runner-Version")
+	if *jsonOut {
+		writeJSONLine(a.stdout, map[string]any{"name": name, "version": version, "content": string(res.Body)})
+		return exitOK
+	}
+	if version != "" {
+		fmt.Fprintf(a.stderr, "argus runner-readme: %s@%s bytes=%d\n", name, version, len(res.Body))
+	}
+	if _, err := a.stdout.Write(res.Body); err != nil {
+		return a.fail(err)
+	}
+	if len(res.Body) == 0 || res.Body[len(res.Body)-1] != '\n' {
+		fmt.Fprintln(a.stdout)
+	}
+	return exitOK
+}
+
 func (a *app) cmdQueue(args []string) int {
 	fs := flag.NewFlagSet("queue", flag.ContinueOnError)
 	jsonOut := &a.jsonOut

@@ -300,6 +300,7 @@ func (s *Server) Handler() http.Handler {
 		// Runner 目录（只读；随镜像发布，无运行时注册，K-3）。
 		r.Get("/runners", s.handleListRunners)
 		r.Get("/runners/{name}", s.handleGetRunner)
+		r.Get("/runners/{name}/readme", s.handleGetRunnerReadme)
 		r.Get("/runners/{name}/versions/{version}", s.handleGetRunnerVersion)
 
 		r.Get("/profiles", s.handleListProfiles)

@@ -701,6 +701,10 @@ export interface RunnerWire extends RunnerDefinition {
   removed_at?: Timestamp | null
   registered_at?: Timestamp
   registered_by?: string
+  /** 该 Runner 版本是否自带非空 README.md（D-102）；false 时 readme_url 为 null */
+  has_readme?: boolean
+  /** README 原文端点（`GET /api/v1/runners/{name}/readme`，text/markdown）；没有 README 时为 null */
+  readme_url?: string | null
 }
 
 /**
@@ -736,6 +740,10 @@ export interface Runner {
   orphaned?: boolean
   source_file?: string
   registered_at?: Timestamp
+  /** 是否自带非空 README.md；false 时文档页不渲染、详情抽屉不给跳转链接（D-102） */
+  has_readme: boolean
+  /** README 原文端点；没有 README 时为 null */
+  readme_url?: string | null
   /** D-91：适用该 Runner 名 + 当前版本的已发布 Skill 摘要（最多 5 条；不含正文） */
   related_skills?: RunnerSkillRef[]
 }

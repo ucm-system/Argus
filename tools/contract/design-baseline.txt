@@ -30,5 +30,7 @@
 # 2026-12-18：Skill 库（D-91～D-101）新增 21 个设计端点：GET /skills/import 之外的
 # Skill 管理面 / 已发布面 / 版本 / 文件 / ZIP 端点，以及部署 YAML 草稿版本 PUT / DELETE；
 # 均已在 openapi 实现，白名单保持为空。
-design_endpoints=106
-sha256=3a757ef065b5c4ceb66136c40f992a5e88b4195f1833af7f367a60e421cfdf07
+# 2026-12-25：Runner README +1（GET /api/v1/runners/{name}/readme，07-api.md §5.3；
+# D-102），已在 openapi 实现，白名单保持为空。
+design_endpoints=107
+sha256=f448f23940f01112fd64e36469851bd95bd36ecd4701e7505490da602798c40d

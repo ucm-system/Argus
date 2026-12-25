@@ -383,6 +383,7 @@ func TestIT_RunnerRegistryUpsert(t *testing.T) {
 		Role: domain.RoleTest, OnFailure: domain.OnFailureContinue,
 		Entry: []byte(`["/runner/run.sh"]`), InputFormat: domain.InputFormatJSONL,
 		Image: "img:1", SourceFile: "x", ContentSHA: "sha-1", RegisteredBy: "it",
+		Readme: "# 用法\n",
 	}
 	created, err := reg.UpsertRunner(ctx, n)
 	if err != nil || !created {
@@ -402,12 +403,21 @@ func TestIT_RunnerRegistryUpsert(t *testing.T) {
 			t.Fatalf("err = %v, want RUNNER_VERSION_PINNED", err)
 		}
 	}
+	// README 是只读展示文档：同 content_sha 下改 README 允许并刷新（不要求升版本）。
+	n3 := *n
+	n3.Readme = "# 用法\n\n第二版\n"
+	if _, err := reg.UpsertRunner(ctx, &n3); err != nil {
+		t.Fatalf("更新 README: %v", err)
+	}
 	if err := reg.MarkRunnerOrphaned(ctx, n.Name, n.Version); err != nil {
 		t.Fatalf("MarkRunnerOrphaned: %v", err)
 	}
 	got, err := reg.GetRunner(ctx, n.Name, n.Version)
 	if err != nil || !got.Orphaned {
 		t.Fatalf("orphaned = %+v err=%v", got, err)
+	}
+	if got.Readme != "# 用法\n\n第二版\n" {
+		t.Fatalf("runner readme = %q", got.Readme)
 	}
 }
 

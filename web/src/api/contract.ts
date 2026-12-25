@@ -166,6 +166,8 @@ export interface Api {
   /* Runner 目录：只读（注册靠目录扫描，没有运行时管理端点） */
   listRunners(query?: RunnerListQuery): Promise<Runner[]>
   getRunner(name: string): Promise<Runner>
+  /** `GET /runners/{name}/readme`：Runner 最新版本自带的 README.md 原文（text/markdown）；没有 README → 404 */
+  getRunnerReadme(name: string): Promise<string>
 
   /**
    * `GET /tasks/{id}/manifest`（C-8.2）：提交原文 + 冻结解析快照。

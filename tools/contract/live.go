@@ -1499,6 +1499,9 @@ func (l *Live) checkRunnerRegistry(ctx context.Context) {
 	// getRunner 与 getRunnerVersion：注册表只读投影（附录 C）。
 	l.probeSchema(ctx, "getRunner", "/api/v1/runners/endpoint-probe", 200, "Runner")
 	l.probeSchema(ctx, "getRunnerVersion", "/api/v1/runners/endpoint-probe/versions/1.0.0", 200, "Runner")
+	// getRunnerReadme：仓库 / 镜像里的 endpoint-probe 自带 README；没有 README 的部署返回 404（Error 形状），
+	// 两种形态都在 spec 里声明（200 text/markdown 或 404 NOT_FOUND）。
+	l.probeOptional(ctx, "getRunnerReadme", "/api/v1/runners/endpoint-probe/readme", 200, "", 404, "text/markdown")
 
 	if status, _, raw, err := l.client.do(ctx, http.MethodGet, "/api/v1/clusters", nil, "", nil); err == nil && status == http.StatusOK {
 		var clusters struct {

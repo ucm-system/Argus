@@ -1,40 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronRight, ExternalLink, Terminal } from 'lucide-react'
+import { api } from '@/api'
 import { PageHeader } from '@/components/app/PageHeader'
 import { Card } from '@/components/ui/card'
 import { MarkdownView } from '@/components/ui/markdown-view'
 import { cn } from '@/lib/utils'
 import { SPEC_META } from '@/generated/spec-meta'
-
-/**
- * 文档正文排版：在 MarkdownView 的默认长文样式上覆盖一档更松的阅读节奏
- * （标题段前距、正文 28px 行高、表头更轻、行内代码与代码块更安静）。
- * 直接传给 MarkdownView（它内部用 cn 合并），所以不必改共享组件。
- */
-const DOC_PROSE = [
-  'max-h-none overflow-visible text-sm leading-7 text-fg-2',
-  '[&>*:first-child]:mt-0',
-  '[&_h1]:mb-2 [&_h1]:mt-8 [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:tracking-tight [&_h1]:text-fg',
-  '[&_h2]:mb-2 [&_h2]:mt-8 [&_h2]:text-lg [&_h2]:font-semibold [&_h2]:tracking-tight [&_h2]:text-fg',
-  '[&_h3]:mb-2 [&_h3]:mt-7 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:tracking-tight [&_h3]:text-fg',
-  '[&_p]:my-3 [&_p]:leading-7 [&_p]:text-fg-2',
-  '[&_ul]:my-3 [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:pl-5',
-  '[&_li]:my-1.5 [&_li]:leading-7 [&_li]:text-fg-2',
-  '[&_strong]:font-semibold [&_strong]:text-fg',
-  '[&_a]:text-primary-text [&_a]:underline [&_a]:decoration-primary/30 [&_a]:underline-offset-[3px] [&_a:hover]:decoration-primary',
-  '[&_code]:rounded-[5px] [&_code]:bg-surface-2 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-2xs [&_code]:text-fg',
-  '[&_pre]:my-4 [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-line [&_pre]:bg-surface-2 [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-6 [&_pre]:text-fg-2',
-  '[&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-inherit',
-  // 表格单独成为横向滚动容器：窄屏下长表格可以在表内横滚，不会被卡片的 overflow-hidden 裁掉
-  '[&_table]:my-4 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_table]:leading-6',
-  '[&_th]:border-b [&_th]:border-line [&_th]:px-2.5 [&_th]:py-2 [&_th]:text-left [&_th]:font-medium [&_th]:text-fg-3',
-  '[&_td]:border-b [&_td]:border-line-soft [&_td]:px-2.5 [&_td]:py-2.5 [&_td]:align-top [&_td]:text-fg-2',
-  // 窄屏表格不挤压列：单元格保持单行、表内横滚；宽屏再把单元格交还给正常换行
-  '[&_th]:whitespace-nowrap [&_td]:whitespace-nowrap lg:[&_th]:whitespace-normal lg:[&_td]:whitespace-normal',
-  '[&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-3 [&_blockquote]:text-fg-3',
-  '[&_hr]:my-5 [&_hr]:border-line',
-].join(' ')
+import { DOC_PROSE } from '@/lib/doc-prose'
+import { useAsync } from '@/hooks/useAsync'
 
 /**
  * 文档页（`/docs`）。
@@ -70,7 +44,7 @@ const SECTIONS: DocSection[] = [
 - **[openapi.yaml](/openapi.yaml)** — 完整接口定义（${SPEC_META.operations} 个操作，schema 2.0）；
 - **[GLOSSARY](https://github.com/ucm-system/argus/blob/main/GLOSSARY.md)** — 术语表（Task / Runner / Endpoint）。
 
-### MCP 工具一览（13 个 argus_* 工具，通过 stdio 连接）
+### MCP 工具一览（17 个 argus_* 工具，通过 stdio 连接）
 
 | 工具 | 对应 REST | 说明 |
 |---|---|---|
@@ -81,18 +55,22 @@ const SECTIONS: DocSection[] = [
 | \`argus_retry_task\` | \`POST /tasks/{task_id}/retry\` | 旧版兼容入口；需要再跑一次时，建议修改配置后提交新 Task |
 | \`argus_clean_task\` | \`POST /tasks/{task_id}/clean\`（\`?attempt=\`） | 清理一次执行遗留的服务资源；可以重复调用 |
 | \`argus_list_runners\` | \`GET /runners\` | 列出 Runner，可按角色或是否已退役筛选 |
+| \`argus_get_runner_readme\` | \`GET /runners/{name}/readme\` | 读取 Runner 最新版本的 README 原文（没有 README 时不存在） |
 | \`argus_get_report\` | \`GET /tasks/{task_id}/report[.md]\` | 获取 JSON 或 Markdown 报告 |
 | \`argus_get_logs\` | \`GET /tasks/{id}/attempts/{n}/runners/{seq}/logs\` | 读取 Runner 日志；返回文本和下一页偏移量。新集成请使用任务中的 Runner 日志接口 |
 | \`argus_list_artifacts\` | \`GET /tasks/{id}/artifacts\` 或 Runner 级 | 获取 Task 或单个 Runner 的产物列表 |
 | \`argus_get_file\` | \`GET /tasks/{id}/files?path=\` | 返回文件摘要（路径、大小、SHA-256、前 2 KB），不传输二进制内容 |
 | \`argus_queue_status\` | \`GET /queue-status\` | 查看平台并发名额、排队与队列状态 |
 | \`argus_list_profiles\` | \`GET /profiles\` | 列出执行环境（Profile）与挂载 |
+| \`argus_list_skills\` | \`GET /skills/published\` | 列出已发布的 Skill 指南 |
+| \`argus_get_skill\` | \`GET /skills/published/{slug}\` | 读取已发布 Skill 的目录与正文 |
+| \`argus_get_skill_file\` | \`GET /skills/published/{slug}/files?path=\` | 读取 Skill 包里的附加文件 |
 
 ### 用 Agent 跑一次评测
 
 \`\`\`text
 1. 选 Runner    argus_list_runners
-               → 查看输入格式、参数、示例与可产出的数据，确认能连成一条完整流程
+               → 查看输入格式、参数、示例、README 与可产出的数据，确认能连成一条完整流程
 2. 写 Manifest 顶层 task:；deploy 与 service 二选一；runners[] 可填写 1–200 个测试步骤
 3. 提交         先用 argus_submit_task { manifest, dry_run: true } 校验（不会创建 Task）
                → 按 issues[].path / line 修正后重试同一请求体
@@ -282,10 +260,26 @@ done
 
 export function DocsPage() {
   const [active, setActive] = useState(SECTIONS[0]?.id ?? '')
+  const runners = useAsync(() => api.listRunners(), [])
+  /** 只有自带 README 的 Runner 才出现在文档目录里（没有 README 就不渲染入口）。 */
+  const readmeRunners = useMemo(
+    () =>
+      (runners.data ?? [])
+        .filter((runner) => runner.has_readme)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [runners.data],
+  )
+  const links = useMemo(
+    () => [
+      ...SECTIONS.map((section) => ({ id: section.id, title: section.title })),
+      ...(readmeRunners.length > 0 ? [{ id: 'runner-readmes', title: 'Runner README' }] : []),
+    ],
+    [readmeRunners.length],
+  )
 
   // 滚动时点亮目录项（只是提示，不阻塞）
   useEffect(() => {
-    const nodes = SECTIONS.map((section) => document.getElementById(section.id)).filter(
+    const nodes = links.map((section) => document.getElementById(section.id)).filter(
       (node): node is HTMLElement => Boolean(node),
     )
     if (nodes.length === 0) return
@@ -298,12 +292,7 @@ export function DocsPage() {
     )
     for (const node of nodes) observer.observe(node)
     return () => observer.disconnect()
-  }, [])
-
-  const links = useMemo(
-    () => SECTIONS.map((section) => ({ id: section.id, title: section.title })),
-    [],
-  )
+  }, [links])
 
   return (
     <>
@@ -390,6 +379,50 @@ export function DocsPage() {
               </div>
             </Card>
           ))}
+
+          {/* Runner 自带 README 的站内入口：只有存在 README 时才渲染（D-102）。 */}
+          {readmeRunners.length > 0 ? (
+            <Card
+              id="runner-readmes"
+              className="scroll-mt-4"
+              data-testid="doc-section-runner-readmes"
+            >
+              <header className="flex items-baseline gap-3 border-b border-line-soft px-5 py-4 sm:px-6">
+                <span aria-hidden className="font-mono text-2xs tabular-nums text-fg-4">
+                  {String(SECTIONS.length + 1).padStart(2, '0')}
+                </span>
+                <h2 className="min-w-0 text-lg font-semibold leading-[26px] tracking-[-0.015em] text-fg">
+                  Runner README
+                </h2>
+              </header>
+              <div className="px-5 py-5 sm:px-6">
+                <p className="mb-2 text-sm leading-6 text-fg-3">
+                  各个 Runner 自带的使用说明，由平台站内渲染；内网环境也可以直接查阅。
+                </p>
+                <ul className="flex flex-col divide-y divide-line-soft">
+                  {readmeRunners.map((runner) => (
+                    <li key={runner.name}>
+                      <Link
+                        to={`/docs/runners/${encodeURIComponent(runner.name)}`}
+                        data-testid={`doc-runner-readme-${runner.name}`}
+                        className="group flex items-center gap-3 rounded-md py-2.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium leading-5 text-fg group-hover:text-primary-text group-hover:underline">
+                            {runner.display_name || runner.name}
+                          </span>
+                          <span className="block truncate font-mono text-2xs leading-4 text-fg-3">
+                            {runner.name}@{runner.version}
+                          </span>
+                        </span>
+                        <ChevronRight className="size-4 shrink-0 text-fg-3" aria-hidden />
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </Card>
+          ) : null}
         </div>
       </div>
     </>

@@ -25,6 +25,9 @@ const FileViewerDialog = lazy(() => import('@/pages/FileViewerDialog').then((m) 
 const AdminPage = lazy(() => import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })))
 const NotFoundPage = lazy(() => import('@/pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })))
 const DocsPage = lazy(() => import('@/pages/DocsPage').then((m) => ({ default: m.DocsPage })))
+const RunnerReadmePage = lazy(() =>
+  import('@/pages/RunnerReadmePage').then((m) => ({ default: m.RunnerReadmePage })),
+)
 const ApiPage = lazy(() => import('@/pages/ApiPage').then((m) => ({ default: m.ApiPage })))
 
 /**
@@ -105,6 +108,7 @@ export function App() {
             <Route path="admin" element={<AdminPage />} />
             {/* 文档与 API 参考（侧栏底部的两条入口） */}
             <Route path="docs" element={<DocsPage />} />
+            <Route path="docs/runners/:name" element={<RunnerReadmePage />} />
             <Route path="api" element={<ApiPage />} />
             {/* 旧链接兼容：Endpoints 页已改名为「集群与队列」 */}
             <Route path="endpoints" element={<Navigate to="/clusters" replace />} />

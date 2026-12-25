@@ -29,7 +29,7 @@ type Tool struct {
 // ToolCount 是 tools/list 的工具数（由静态清单推导，不双写；/meta 的 agent_caps 引用）。
 func ToolCount() int { return len(toolList()) }
 
-// toolList 返回 16 个工具的静态清单（agent-integration.md §5.3/§5.4，全部 task_id 化）。
+// toolList 返回 17 个工具的静态清单（agent-integration.md §5.3/§5.4，全部 task_id 化）。
 // inputSchema 是 JSON Schema 2020-12 的子集，additionalProperties=false：
 // 拼错的参数会被 -32602 拒绝，而不是被静默忽略。
 func toolList() []Tool {
@@ -83,11 +83,18 @@ func toolList() []Tool {
 		},
 		{
 			Name:        "argus_list_runners",
-			Description: "列出 Runner 目录（GET /api/v1/runners）。每项含 related_skills：适用该 Runner 名的已发布 Skill 摘要（slug / title / kind / summary / published_version，最多 5 条，不含正文；不按版本过滤）——提交前先看它，再用 argus_get_skill 读正文。parameters 是 jsonl 输入的结构校验 schema（类型 + required）；exports/consumes 是组合期校验依据；orphaned=true 可看到已从目录移除但历史 Task 仍引用的 Runner。",
+			Description: "列出 Runner 目录（GET /api/v1/runners）。每项含 related_skills：适用该 Runner 名的已发布 Skill 摘要（slug / title / kind / summary / published_version，最多 5 条，不含正文；不按版本过滤）——提交前先看它，再用 argus_get_skill 读正文。has_readme / readme_url 标明 Runner 是否自带 README.md；有 README 时用 argus_get_runner_readme 读取原文。parameters 是 jsonl 输入的结构校验 schema（类型 + required）；exports/consumes 是组合期校验依据；orphaned=true 可看到已从目录移除但历史 Task 仍引用的 Runner。",
 			InputSchema: schemaObject(map[string]any{
 				"role":     schemaEnum("按角色过滤", "test", "pre_check"),
 				"orphaned": schemaBoolean("是否包含已从目录移除的 Runner", false),
 			}),
+		},
+		{
+			Name:        "argus_get_runner_readme",
+			Description: "读取 Runner 最新版本自带的 README.md 原文（GET /api/v1/runners/{name}/readme，text/markdown）。先看 argus_list_runners 的 has_readme；没有 README 的 Runner 返回 404 NOT_FOUND（isError=true），不返回空文档。与 Web 文档页的站内渲染同源。",
+			InputSchema: schemaObject(map[string]any{
+				"name": schemaString("Runner 名称（runner.yaml.name，来自 argus_list_runners）"),
+			}, "name"),
 		},
 		{
 			Name:        "argus_get_report",
@@ -234,6 +241,8 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 		return s.toolCleanTask(ctx, args)
 	case "argus_list_runners":
 		return s.toolListRunners(ctx, args)
+	case "argus_get_runner_readme":
+		return s.toolGetRunnerReadme(ctx, args)
 	case "argus_get_report":
 		return s.toolGetReport(ctx, args)
 	case "argus_get_logs":
@@ -470,6 +479,25 @@ func (s *Server) toolListRunners(ctx context.Context, raw json.RawMessage) (any,
 		return restError(err), nil
 	}
 	return jsonBodyResult(res.Body)
+}
+
+// toolGetRunnerReadme 读取 Runner 最新版本的 README.md 原文（Markdown，不渲染）。
+func (s *Server) toolGetRunnerReadme(ctx context.Context, raw json.RawMessage) (any, *rpcError) {
+	var a struct {
+		Name string `json:"name"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, invalidParams("argus_get_runner_readme: " + err.Error())
+	}
+	name := strings.TrimSpace(a.Name)
+	if name == "" {
+		return nil, invalidParams("argus_get_runner_readme: name 不能为空")
+	}
+	res, err := s.client.Get(ctx, "/api/v1/runners/"+pathEscape(name)+"/readme", nil)
+	if err != nil {
+		return restError(err), nil
+	}
+	return textResult(string(res.Body)), nil
 }
 
 func (s *Server) toolGetReport(ctx context.Context, raw json.RawMessage) (any, *rpcError) {

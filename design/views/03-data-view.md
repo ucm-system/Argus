@@ -385,6 +385,7 @@ CREATE TABLE runners (                                       -- Runner 注册表
   consumes      jsonb NOT NULL DEFAULT '[]',                -- 需要的上游 key；组合期校验闭合
   env_decl      jsonb NOT NULL DEFAULT '{}',
   placeholder   text,                                       -- 与 input_format 同格式的合法片段（§5.4）
+  readme        text NOT NULL DEFAULT '',                  -- Runner 根目录 README.md 原文（可选、只读展示；不进 content_sha/注册校验；0022）
   source_file   text NOT NULL,
   content_sha   text NOT NULL,
   orphaned      boolean NOT NULL DEFAULT false,

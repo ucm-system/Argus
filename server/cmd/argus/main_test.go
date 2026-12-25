@@ -399,6 +399,35 @@ func TestRunnersJSON(t *testing.T) {
 	}
 }
 
+func TestRunnerReadme(t *testing.T) {
+	srv := newFakeControlPlane(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/runners/genet-deploy/readme" {
+			t.Errorf("路径 = %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("X-Runner-Version", "1.0.1")
+		_, _ = io.WriteString(w, "# genet-deploy\n\n用法\n")
+	})
+	code, stdout, stderr := runCLI(t, srv.URL, "runner-readme", "genet-deploy")
+	if code != exitOK {
+		t.Fatalf("退出码 = %d，stderr=%s", code, stderr)
+	}
+	if stdout != "# genet-deploy\n\n用法\n" {
+		t.Errorf("stdout = %q（应只写 Markdown 原文）", stdout)
+	}
+	if !strings.Contains(stderr, "genet-deploy@1.0.1") {
+		t.Errorf("stderr 应标注版本: %q", stderr)
+	}
+	code, stdout, _ = runCLI(t, srv.URL, "runner-readme", "genet-deploy", "--json")
+	if code != exitOK {
+		t.Fatalf("--json 退出码 = %d", code)
+	}
+	out := decodeJSON(t, stdout)
+	if out["name"] != "genet-deploy" || out["version"] != "1.0.1" || out["content"] != "# genet-deploy\n\n用法\n" {
+		t.Errorf("--json 输出 = %+v", out)
+	}
+}
+
 func TestQueueHuman(t *testing.T) {
 	srv := newFakeControlPlane(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"generated_at":"2026-11-05T01:00:00Z","slots":{"concurrency_max":20,"active":7,"available":13,"endpoints":[]},"waiting":{"total":2,"by_reason":{"slot_waiting":2}},"volcano":{"available":false,"detail":"scheduler_unavailable"}}`)

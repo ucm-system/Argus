@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Check, Copy } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { BookOpen, Check, Copy } from 'lucide-react'
 import { api } from '@/api'
 import type { RunnerParameter } from '@/api/types'
 import { RelatedSkills } from '@/components/app/RelatedSkills'
@@ -166,6 +167,21 @@ export function RunnerDrawer({
                 <MarkdownView compact source={detail.data.description} />
               </div>
             </details>
+          ) : null}
+
+          {/* D-102：README 是站内文档页的独立渲染；没有 README 时后端 has_readme=false，这里不渲染链接。 */}
+          {detail.data.has_readme ? (
+            <div className="flex items-center gap-1.5 text-xs">
+              <BookOpen className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+              <Link
+                to={`/docs/runners/${encodeURIComponent(detail.data.name)}`}
+                data-testid="runner-readme-link"
+                aria-label={`查看 ${detail.data.display_name || detail.data.name} 的 README`}
+                className="font-medium text-primary-text underline underline-offset-2 outline-none hover:text-primary focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                查看 README
+              </Link>
+            </div>
           ) : null}
 
           <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-xs">

@@ -31,6 +31,7 @@ func runnerToRecord(n *store.Runner) registry.Record {
 	rec := registry.Record{
 		ContentSHA: n.ContentSHA,
 		SourceFile: n.SourceFile,
+		Readme:     n.Readme,
 		Orphaned:   n.Orphaned,
 	}
 	rec.Spec.Name = n.Name
@@ -76,6 +77,7 @@ func recordToRunner(rec registry.Record) *store.Runner {
 		Image:        rec.Spec.Image,
 		SourceFile:   rec.SourceFile,
 		ContentSHA:   rec.ContentSHA,
+		Readme:       rec.Readme,
 		Orphaned:     rec.Orphaned,
 		RegisteredBy: "registry",
 	}

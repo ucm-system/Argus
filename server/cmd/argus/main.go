@@ -149,6 +149,8 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return a.cmdCancel(rest)
 	case "runners":
 		return a.cmdRunners(rest)
+	case "runner-readme":
+		return a.cmdRunnerReadme(rest)
 	case "retry":
 		return a.cmdRetry(rest)
 	case "clean":
@@ -368,6 +370,7 @@ func usage(w io.Writer) {
   retry --task-id <task_id>                    整 Task 重试（新 attempt 全量重跑含 fresh deploy）
   clean --task-id <task_id> [--attempt N]      泄漏重放（§9.3；幂等）
   runners [--role test|pre_check] [--orphaned] Runner 目录
+  runner-readme <name> [--json]                  Runner 最新版本的 README.md 原文（Markdown；没有 README 时失败）
   queue                                        队列与槽位（平台 + Volcano）
   profiles                                     Execution Profile 与挂载能力
   skills [--runner <name>] [--kind <k>] [--tag <t>] [--q <text>]

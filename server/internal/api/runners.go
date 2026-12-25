@@ -1,7 +1,10 @@
 package api
 
 import (
+	"io"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -63,6 +66,7 @@ func (s *Server) handleListRunners(w http.ResponseWriter, r *http.Request) {
 		}
 		dto := toRunnerDTO(row)
 		dto.Latest = latestByName[row.Name] == row.Version
+		dto.ReadmeURL = s.runnerReadmeURL(row)
 		dto.RelatedSkills = applicableRunnerSkills(publishedSkills, row.Name, runnerRelatedSkillsLimit)
 		out = append(out, dto)
 	}
@@ -85,6 +89,7 @@ func (s *Server) handleGetRunner(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := toRunnerDTO(row)
 	dto.Latest = true
+	dto.ReadmeURL = s.runnerReadmeURL(row)
 	dto.RelatedSkills = s.relatedSkillsForRunner(ctx, row.Name, row.Version)
 	writeJSON(w, http.StatusOK, dto)
 }
@@ -100,6 +105,7 @@ func (s *Server) handleGetRunnerVersion(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	dto := toRunnerDTO(row)
+	dto.ReadmeURL = s.runnerReadmeURL(row)
 	dto.RelatedSkills = s.relatedSkillsForRunner(ctx, row.Name, row.Version)
 	// 与 /runners 列表、/runners/{name} 共用同一判据：按语义化版本比较是否命中当前最新。
 	// 不能硬编码 false——最新版本详情也必须返回 latest:true（#349）。
@@ -107,4 +113,35 @@ func (s *Server) handleGetRunnerVersion(w http.ResponseWriter, r *http.Request) 
 		dto.Latest = latest.Version == row.Version
 	}
 	writeJSON(w, http.StatusOK, dto)
+}
+
+// handleGetRunnerReadme 是 GET /api/v1/runners/{name}/readme：最新版本自带的 README.md 原文。
+// 仅当注册行存有非空 README 时返回 text/markdown；没有 README 的 Runner 返回 404（不返回空文档），
+// 使 Agent / UI 都能用 has_readme / readme_url 判断「该 Runner 没有 README」而不是渲染空内容。
+func (s *Server) handleGetRunnerReadme(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	name := chi.URLParam(r, "name")
+	row, err := s.st.Runners.GetLatest(ctx, nil, name)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	if strings.TrimSpace(row.Readme) == "" {
+		fail(w, r, http.StatusNotFound, domain.CodeNotFound, "该 Runner 没有 README",
+			map[string]any{"runner": row.Name, "version": row.Version}, false)
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("X-Runner-Version", row.Version)
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, row.Readme)
+}
+
+// runnerReadmeURL 返回 Runner README 的 REST 路径；没有 README 时为 nil（与 has_readme 同源）。
+func (s *Server) runnerReadmeURL(n *store.Runner) *string {
+	if strings.TrimSpace(n.Readme) == "" {
+		return nil
+	}
+	u := s.cfg.APIPrefix + "/runners/" + url.PathEscape(n.Name) + "/readme"
+	return &u
 }
