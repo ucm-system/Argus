@@ -29,10 +29,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_RUNNER_DIR = HERE.parent
-ALL_DATASETS = [
+TEXT_DATASETS = [
     "aime24", "aime25", "aime26", "arc", "arc_agi_2", "ceval", "cmath",
     "cmmlu", "general_fc", "gpqa_diamond", "gsm8k", "longbench_v2", "mmlu",
 ]
+MULTIMODAL_DATASETS = [
+    "cmmmu", "mmmu_pro", "gsm8k_v", "omni_bench", "seed_bench_2_plus", "docvqa",
+]
+ALL_DATASETS = TEXT_DATASETS + MULTIMODAL_DATASETS
 
 
 class MockHandler(BaseHTTPRequestHandler):
@@ -154,6 +158,8 @@ def main(argv: list[str]) -> int:
             "batch_size": 8,
             "limit": args.limit,
             "ignore_errors": True,
+            "enable_multimodal": dataset in MULTIMODAL_DATASETS,
+            "collect_perf": False,
             "extra_info": "offline-validation",
         }, ensure_ascii=False) + "\n", encoding="utf-8")
         env = dict(os.environ)

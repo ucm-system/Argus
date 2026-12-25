@@ -59,6 +59,12 @@ mkdir -p "${DATA}/longbench_v2"; echo '[]' > "${DATA}/longbench_v2/data.json"
 mkdir -p "${DATA}/mmlu/abstract_algebra"
 mkdir -p "${DATA}/general_fc"
 echo '{}' > "${DATA}/general_fc/test.jsonl"
+mkdir -p "${DATA}/cmmmu/data"
+mkdir -p "${DATA}/mmmu_pro/standard (4 options)"
+mkdir -p "${DATA}/gsm8k_v"; echo 'dummy' > "${DATA}/gsm8k_v/dummy.tsv"
+mkdir -p "${DATA}/omni_bench/data"
+mkdir -p "${DATA}/seed_bench_2_plus/data"
+mkdir -p "${DATA}/docvqa/DocVQA"
 
 PARAMS="${TMPROOT}/single.jsonl"
 printf '{"datasets":["gsm8k","arc-agi-2"],"dataset_base_path":"%s","batch_size":2,"limit":1,"extra_info":"smoke-single","evalscope_cmd":"%s %s"}\n' \
@@ -112,6 +118,88 @@ check("result.csv header 带 group", rows and rows[0][0] == "group")
 sys.exit(0 if ok else 1)
 PY
 [ $? -eq 0 ] && pass "单记录 result/产物断言" || fail "单记录 result/产物断言"
+
+section "2b. 多模态开关 / 数据集子项 / 更多可配参数"
+PARAMS_MM_SKIP="${TMPROOT}/mm-skip.jsonl"
+printf '{"datasets":["gsm8k","cmmmu"],"dataset_base_path":"%s","batch_size":2,"limit":1,"evalscope_cmd":"%s %s"}\n' \
+  "${DATA}" "${PYTHON}" "${STUB}" > "${PARAMS_MM_SKIP}"
+OUT_MM_SKIP="${TMPROOT}/out-mm-skip"
+AG_OUTPUT_DIR="${OUT_MM_SKIP}" AG_SERVED_URL="http://127.0.0.1:18080/v1" AG_SERVED_MODEL_NAME="mock-model" \
+  bash "${RUNNER_DIR}/run.sh" --params-file "${PARAMS_MM_SKIP}" >"${TMPROOT}/run-mm-skip.log" 2>&1
+rc=$?
+[ "${rc}" -eq 0 ] && pass "默认关闭多模态：混合选择退出码 0" || { fail "多模态关闭退出码 ${rc}"; tail -30 "${TMPROOT}/run-mm-skip.log"; }
+"${PYTHON}" - "${OUT_MM_SKIP}" <<'PY'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1]); res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+debug = json.loads((out / "evalscope_out" / "stub-debug.json").read_text(encoding="utf-8"))
+ok = True
+def check(name, cond):
+    global ok
+    print(("  ok   " if cond else "  FAIL ") + name)
+    if not cond: ok = False
+check("status=succeeded", res.get("status") == "succeeded")
+check("evalscope 只收到文本数据集", debug.get("datasets") == ["gsm8k"])
+check("多模态项记为 skipped 且不产指标", res["workload"].get("skipped_datasets") == ["cmmmu"]
+      and {m["labels"]["dataset"] for m in res["metrics"]} == {"gsm8k"})
+check("notes 说明跳过原因", "已跳过" in res.get("notes", "") and "enable_multimodal=false" in res.get("notes", ""))
+check("未生成多模态原生报告", not (out / "evalscope_out" / "reports" / "mock-model" / "cmmmu.json").exists())
+sys.exit(0 if ok else 1)
+PY
+[ $? -eq 0 ] && pass "多模态关闭跳过断言" || fail "多模态关闭跳过断言"
+
+PARAMS_MM_ONLY="${TMPROOT}/mm-only.jsonl"
+printf '{"datasets":["cmmmu"],"dataset_base_path":"%s","evalscope_cmd":"%s %s"}\n' \
+  "${DATA}" "${PYTHON}" "${STUB}" > "${PARAMS_MM_ONLY}"
+OUT_MM_ONLY="${TMPROOT}/out-mm-only"
+AG_OUTPUT_DIR="${OUT_MM_ONLY}" AG_SERVED_URL="http://127.0.0.1:18080/v1" AG_SERVED_MODEL_NAME="mock-model" \
+  bash "${RUNNER_DIR}/run.sh" --params-file "${PARAMS_MM_ONLY}" >"${TMPROOT}/run-mm-only.log" 2>&1
+rc=$?
+[ "${rc}" -eq 2 ] && pass "仅多模态且未开启开关 → exit 2" || fail "仅多模态未开启退出码 ${rc}"
+"${PYTHON}" - "${OUT_MM_ONLY}" <<'PY'
+import json, sys
+from pathlib import Path
+res = json.loads((Path(sys.argv[1]) / "result.json").read_text(encoding="utf-8"))
+ok = (res.get("status") == "failed" and res.get("error", {}).get("code") == "VALIDATION_ERROR"
+      and "enable_multimodal" in res.get("error", {}).get("message", ""))
+if not ok: print("  FAIL 未得到 enable_multimodal VALIDATION_ERROR", res.get("error"))
+sys.exit(0 if ok else 1)
+PY
+[ $? -eq 0 ] && pass "仅多模态未开启预检断言" || fail "仅多模态未开启预检断言"
+
+PARAMS_MM_ON="${TMPROOT}/mm-on.jsonl"
+printf '{"datasets":["cmmmu"],"dataset_base_path":"%s","batch_size":3,"limit":2,"enable_multimodal":true,"dataset_subsets":{"cmmmu":["法律","医学"]},"dataset_extra_params":{"cmmmu":{"demo":true}},"seed":7,"repeats":2,"temperature":0.5,"top_p":0.8,"max_tokens":256,"request_timeout":12.5,"retries":2,"stream":true,"collect_perf":false,"evalscope_cmd":"%s %s"}\n' \
+  "${DATA}" "${PYTHON}" "${STUB}" > "${PARAMS_MM_ON}"
+OUT_MM_ON="${TMPROOT}/out-mm-on"
+AG_OUTPUT_DIR="${OUT_MM_ON}" AG_SERVED_URL="http://127.0.0.1:18080/v1" AG_SERVED_MODEL_NAME="mock-model" \
+  bash "${RUNNER_DIR}/run.sh" --params-file "${PARAMS_MM_ON}" >"${TMPROOT}/run-mm-on.log" 2>&1
+rc=$?
+[ "${rc}" -eq 0 ] && pass "显式开启多模态 + 可配参数退出码 0" || { fail "多模态开启退出码 ${rc}"; tail -30 "${TMPROOT}/run-mm-on.log"; }
+"${PYTHON}" - "${OUT_MM_ON}" <<'PY'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1]); res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+debug = json.loads((out / "evalscope_out" / "stub-debug.json").read_text(encoding="utf-8"))
+ok = True
+def check(name, cond):
+    global ok
+    print(("  ok   " if cond else "  FAIL ") + name)
+    if not cond: ok = False
+check("evalscope 收到多模态数据集", debug.get("datasets") == ["cmmmu"])
+args = debug.get("dataset_args", {}).get("cmmmu", {})
+check("dataset_subsets 变成 subset_list", args.get("subset_list") == ["法律", "医学"])
+check("dataset_extra_params 变成 extra_params", args.get("extra_params") == {"demo": True})
+gc = debug.get("generation_config", {})
+check("generation_config 写入", gc == {"temperature": 0.5, "top_p": 0.8, "retries": 2,
+                                         "stream": True, "max_tokens": 256, "timeout": 12.5})
+check("seed/repeats/collect_perf 写入", debug.get("seed") == 7 and debug.get("repeats") == 2
+      and debug.get("collect_perf") is False)
+check("workload 记录新参数", res["workload"].get("enable_multimodal") is True
+      and res["workload"].get("dataset_subsets") == {"cmmmu": ["法律", "医学"]}
+      and res["workload"].get("seed") == 7 and res["workload"].get("repeats") == 2)
+sys.exit(0 if ok else 1)
+PY
+[ $? -eq 0 ] && pass "多模态开启与参数断言" || fail "多模态开启与参数断言"
 
 section "3. 多行 JSONL 多组 + 隔离 + 失败继续"
 PARAMS2="${TMPROOT}/multi.jsonl"
