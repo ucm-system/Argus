@@ -133,6 +133,17 @@ src/
 - **外壳**：shadcn `dashboard-01` 骨架——侧栏 256（内层 240，可折叠成 icon rail，`Ctrl+B`，cookie 持久）+ 页头 56 + 主内容封顶 1380 居中；`<main id="main">` 是全页唯一 main。`tests/layout.spec.ts` 把这些坐标钉死。
 - **组件纪律**：业务组件只写语义类名（审计抓裸 hex / rgb / oklch）；`Badge` 只给状态（文字 + 图标 + 柔和底），普通元信息用 `Tag`；所有「详情」类轻操作一律 ghost 文字。
 
+### 云端少女装扮（默认开启）
+
+**外观统一收进用户信息下拉**：顶栏不再有独立「装扮」按钮。点右上用户信息后，除身份相关项外只有「主题」三选一（浅色 / 深色 / 跟随系统）与两个单行开关「背景」「看板娘」，没有说明句、脚注或数量徽章。主题与云端两开关正交、立即生效、不关菜单；沿用同一套 ↑↓ / Home / End / Enter / Space / Esc roving。偏好分别写本机 `localStorage['argus:cloud-appearance']` 与 `argus:theme`；关背景恢复原生底色、字标与排版，关看板娘只卸载动画。
+
+- **浅 / 深专用新原画**：`public/theme/argus-sky/` 只有 `bg-light.webp`（49,150 B）与 `bg-dark.webp`（40,752 B），均由用户新提供/优化的 1368×736 背景直接转码（中心留白，周围 Argus 字标/星球/云朵/夹板/印刷少女 + 机器人已缩小）；加上三段透明 WebM 合计约 1.02 MiB。桌面 `body::before` 单层 `100% 100%` 全不透明铺满，`html.dark` 换成深色专用图；不再拆层、不再有独立少女/轮廓层、径向蒙版或自动压暗浅色图。主区域透明，浅色卡片玻璃 alpha 0.60、侧栏 0.28；深色卡片 0.80、侧栏 0.46。开背景时隐藏原生侧栏字标，用原画里的 Argus 标志（头部 104px 让位）。
+- **窄屏上下裁切**：`(max-width:767px), (max-aspect-ratio:4/5)` 下用同一张图两次——`body::before` 取原图上半（贴 header 下沿，56px）、`body::after` 取原图下半（贴底），两段 `background-size:100% auto`、各高 `26.9vw`（原图一半高度），中间由 `<html>` 底色填充（浅蓝 / 夜蓝取原画中线色）。主题开启时主内容增加上内边距让出顶部装饰带；关背景或打印时切片隐藏。不再把宽幅原画纵向拉长盖住列表。
+- **看板娘**：`ArgusCloudPet` 三段 VP9-alpha 透明 WebM 叠放：待机循环、点击欢呼并冒泡、空闲约 16s 举镜查看，播完回待机；关闭即卸载视频与定时器。开背景时桌面端默认落到左侧栏留白（导航末项与底栏入口之间，视口高度档 1 / 0.86 / 0.72 / 0.58；折叠 icon rail 默认落位隐藏；<768px 左下 0.58），右下留给原画印刷少女；关背景回原生右下。
+- **拖动、气泡与让位**：鼠标/笔移到可见轮廓内且身下不是真控件时出现 `grab`，按住拖过 5px 生效；位置 `{x,y}` 存 `localStorage['argus:cloud-pet-position']`，刷新保持、窗口缩小夹回视口，拖后 300ms 吞掉原生 click 防误欢呼；触摸目前只点按不拖动。气泡头顶居中、不随 scaler 缩小且不越出视口。默认落位控件优先（「加载更多」等按钮/链接先响应），自定义位置后关闭控件优先以便再抓住她；轮廓外始终穿透。舞台是原生 `<button>`，聚焦后 Enter / Space 触发欢呼。
+- **深色看板娘**：不再加任何背景光晕/投影/底板，只对视频自身 `filter: brightness(.7) contrast(1.03) saturate(.8) hue-rotate(8deg)`，压暗降饱和后融入深色；浅色无滤镜保持原色。filter 不影响命中、拖动或透明抠像。
+- **实现位置**：`hooks/use-argus-appearance.tsx`、`components/app/ArgusAppearanceOptions.tsx`、`UserMenu.tsx`、`ArgusCloudPet.tsx`、`styles/argus-cloud.css`、`index.html` 的 pre-paint 脚本、`tests/argus-cloud-theme.spec.ts`。转码脚本、基准截图与验收记录见 [docs/research/argus-cloud-theme](../docs/research/argus-cloud-theme/README.md)。
+
 ### UI 规范审计（可当门禁）
 
 `node tests/ui-audit.mjs` 在真实渲染结果上量：字号标尺、裸色值、文本对比度（≥ 4.5:1）、焦点环、圆角 / 阴影 token、可点元素 ≥ 32px（< 24px 记 P0）；输出 6 页 × 3 视口截图与一份 P0/P1/P2 报告到 `.data/ui-audit/`。**有 P0 就退出码 1**。

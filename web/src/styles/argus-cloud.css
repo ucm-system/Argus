@@ -1,0 +1,441 @@
+/* =============================================================================
+   Argus 云端少女 · 浅/深专用背景 / 半透明材质 / 动态看板娘
+   -----------------------------------------------------------------------------
+   只在 html[data-argus-bg="on"] 时启用（默认开启，用户信息下拉里可关）。
+   关掉背景后所有令牌、侧栏字标与原生外观原样回来；动态看板娘是独立开关。
+   两张新背景（浅色 / 深色各一张，1368×736）本身中心留白、四周元素已缩小：左上 Argus
+   标志、右上星球、左下云朵/夹板、右下印刷少女 + 机器人。直接整图铺满，不裁切、不重绘、
+   不再抠多层或叠蒙版；文字区靠更轻的玻璃材质承托，深色直接使用专用暗色原画。
+   主内容列结构与路由不动，只为侧栏标志留出头部高度。
+   ----------------------------------------------------------------------------- */
+
+html[data-argus-bg='on'] {
+  background-color: oklch(0.97 0.016 246);
+
+  /* 页面底 / 卡片 / 浮层 */
+  --color-canvas: transparent;
+  --color-background: oklch(0.988 0.012 245 / 0.68);
+  --color-card: oklch(0.992 0.012 245 / 0.6);
+  --color-surface: oklch(0.992 0.012 245 / 0.6);
+  --color-card-foreground: oklch(0.245 0.045 258);
+  --color-popover: oklch(0.99 0.012 245 / 0.95);
+  --color-popover-foreground: oklch(0.245 0.045 258);
+  --color-muted: oklch(0.953 0.028 248 / 0.68);
+  --color-surface-2: oklch(0.953 0.028 248 / 0.68);
+  --color-surface-3: oklch(0.923 0.038 248 / 0.74);
+  --color-secondary: oklch(0.953 0.028 248 / 0.78);
+  --color-secondary-foreground: oklch(0.3 0.047 258);
+  --color-accent: oklch(0.94 0.04 248 / 0.78);
+  --color-accent-foreground: oklch(0.28 0.055 258);
+
+  /* 发丝线：在蓝白底上带一点冷蓝 */
+  --color-border: oklch(0.55 0.095 250 / 0.26);
+  --color-input: oklch(0.51 0.1 250 / 0.34);
+  --color-line: var(--color-border);
+  --color-line-soft: oklch(0.55 0.09 250 / 0.16);
+  --color-line-strong: oklch(0.48 0.105 252 / 0.38);
+
+  /* 墨字：比原生中性灰多一点夜蓝，仍保证在玻璃白面上高对比 */
+  --color-foreground: oklch(0.245 0.045 258);
+  --color-fg: var(--color-foreground);
+  --color-fg-2: oklch(0.365 0.047 258);
+  --color-fg-3: oklch(0.455 0.05 255);
+  --color-fg-4: oklch(0.63 0.055 252);
+  --color-muted-foreground: oklch(0.455 0.05 255);
+  --color-ink: oklch(0.235 0.05 258);
+  --color-ink-fg: oklch(0.985 0.008 248);
+
+  /* 行动与焦点：晴空蓝；弱底保持不透明到足以通过 4.5:1 的文本对比 */
+  --color-primary: oklch(0.548 0.212 255);
+  --color-primary-fg: oklch(0.985 0.006 248);
+  --color-primary-foreground: var(--color-primary-fg);
+  --color-primary-weak: oklch(0.94 0.045 250);
+  --color-primary-chip: oklch(0.892 0.07 248);
+  --color-primary-text: oklch(0.415 0.17 258);
+  --color-ring: var(--color-primary);
+  --color-info: var(--color-primary);
+  --color-info-weak: var(--color-primary-weak);
+  --color-info-chip: var(--color-primary-chip);
+  --color-info-text: var(--color-primary-text);
+
+  /* 侧栏：比卡片更透一点，让底图里的 Argus 标志与云朵透出来 */
+  --color-sidebar: oklch(0.975 0.024 245 / 0.28);
+  --color-sidebar-foreground: oklch(0.245 0.045 258);
+  --color-sidebar-primary: var(--color-primary);
+  --color-sidebar-primary-foreground: var(--color-primary-fg);
+  --color-sidebar-accent: oklch(0.94 0.05 248 / 0.88);
+  --color-sidebar-accent-foreground: oklch(0.415 0.17 258);
+  --color-sidebar-border: oklch(0.55 0.095 250 / 0.22);
+  --color-sidebar-ring: var(--color-primary);
+}
+
+/* 深色档：使用专门的深色原画（bg-dark.webp），玻璃面换成半透明夜蓝；所有标签提亮。 */
+html.dark[data-argus-bg='on'] {
+  background-color: oklch(0.184 0.03 266);
+  color-scheme: dark;
+
+  --color-canvas: transparent;
+  --color-background: oklch(0.195 0.035 255 / 0.74);
+  --color-card: oklch(0.225 0.035 255 / 0.8);
+  --color-surface: oklch(0.225 0.035 255 / 0.8);
+  --color-card-foreground: oklch(0.955 0.018 248);
+  --color-popover: oklch(0.235 0.036 255 / 0.96);
+  --color-popover-foreground: oklch(0.955 0.018 248);
+  --color-muted: oklch(0.275 0.038 255 / 0.72);
+  --color-surface-2: oklch(0.275 0.038 255 / 0.72);
+  --color-surface-3: oklch(0.32 0.042 255 / 0.76);
+  --color-secondary: oklch(0.285 0.04 255 / 0.78);
+  --color-secondary-foreground: oklch(0.955 0.018 248);
+  --color-accent: oklch(0.31 0.045 255 / 0.78);
+  --color-accent-foreground: oklch(0.955 0.018 248);
+
+  --color-border: oklch(0.84 0.055 250 / 0.2);
+  --color-input: oklch(0.86 0.05 250 / 0.26);
+  --color-line: var(--color-border);
+  --color-line-soft: oklch(0.85 0.05 250 / 0.1);
+  --color-line-strong: oklch(0.84 0.06 250 / 0.34);
+
+  --color-foreground: oklch(0.955 0.018 248);
+  --color-fg: var(--color-foreground);
+  --color-fg-2: oklch(0.845 0.028 250);
+  --color-fg-3: oklch(0.75 0.036 252);
+  --color-fg-4: oklch(0.6 0.045 252);
+  --color-muted-foreground: oklch(0.75 0.036 252);
+  --color-ink: oklch(0.92 0.02 250);
+  --color-ink-fg: oklch(0.16 0.03 255);
+
+  --color-primary: oklch(0.755 0.14 250);
+  --color-primary-fg: oklch(0.17 0.035 255);
+  --color-primary-foreground: var(--color-primary-fg);
+  --color-primary-weak: oklch(0.325 0.07 255 / 0.85);
+  --color-primary-chip: oklch(0.385 0.085 253 / 0.86);
+  --color-primary-text: oklch(0.86 0.085 248);
+  --color-ring: var(--color-primary);
+  --color-info: var(--color-primary);
+  --color-info-weak: var(--color-primary-weak);
+  --color-info-chip: var(--color-primary-chip);
+  --color-info-text: var(--color-primary-text);
+
+  --color-sidebar: oklch(0.21 0.038 255 / 0.46);
+  --color-sidebar-foreground: oklch(0.955 0.018 248);
+  --color-sidebar-primary: var(--color-primary);
+  --color-sidebar-primary-foreground: var(--color-primary-fg);
+  --color-sidebar-accent: oklch(0.34 0.075 253 / 0.78);
+  --color-sidebar-accent-foreground: oklch(0.89 0.08 248);
+  --color-sidebar-border: oklch(0.84 0.055 250 / 0.18);
+  --color-sidebar-ring: var(--color-primary);
+}
+
+/* ---------------------------------------------------------------------------
+   背景：单张专用原画铺满视口。浅色用 bg-light.webp，深色用 bg-dark.webp，原图 1368×736
+   （与原方案同宽高比），整图全不透明显示。中心在作画时已经留白，不再需要径向蒙版或 CSS
+   压暗；四周标志、星球、云/夹板、印刷少女也已在作画时缩小，只出现一次、不遮挡正文。
+   background-size:100% 100% 保住四角装饰；两档都使用同锚点，切主题不跳位。
+   --------------------------------------------------------------------------- */
+html[data-argus-bg='on'] body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-position: center top;
+  background-size: 100% 100%;
+  background-image: url('/theme/argus-sky/bg-light.webp');
+  opacity: 1;
+}
+
+html.dark[data-argus-bg='on'] body::before {
+  background-image: url('/theme/argus-sky/bg-dark.webp');
+}
+
+html[data-argus-bg='on'] #root {
+  position: relative;
+  z-index: 1;
+}
+
+/* 主区域透明，露出背景中心留白；文字区由更轻的玻璃卡片承托。顶部 sticky header 与其它
+   `bg-background` 控件仍沿用原来的不透明度。 */
+html[data-argus-bg='on'] [data-slot='sidebar-inset'] {
+  background-color: transparent;
+}
+
+/* 窄屏与竖屏：宽幅原画若跟着 100% 100% 铺满会被纵向拉长，右下印刷少女会盖住列表。
+   把原画上下截开、两段都按宽度等比：顶部贴 header 下沿用上半张（logo + 星球），底部贴
+   视口下沿用下半张（云/夹板 + 印刷少女/机器人），中间露出页面底色（取原画中线附近的
+   浅蓝 / 夜蓝）。两段各高 368/1368 视口宽；不再拉伸角色，也不会在中段重复出现装饰。
+   header 有 56px 高，顶部画面从它下沿开始，同时给主内容上内边距让出这段装饰带。 */
+@media (max-width: 767px), (max-aspect-ratio: 4 / 5) {
+  html[data-argus-bg='on'] {
+    background-color: oklch(0.966 0.015 248);
+  }
+
+  html.dark[data-argus-bg='on'] {
+    background-color: oklch(0.184 0.03 266);
+  }
+
+  html[data-argus-bg='on'] body::before,
+  html[data-argus-bg='on'] body::after {
+    content: '';
+    position: fixed;
+    left: 0;
+    right: 0;
+    z-index: 0;
+    height: 26.9vw;
+    pointer-events: none;
+    background-repeat: no-repeat;
+    background-size: 100% auto;
+    opacity: 1;
+  }
+
+  html[data-argus-bg='on'] body::before {
+    top: 3.5rem;
+    bottom: auto;
+    background-position: center top;
+  }
+
+  html[data-argus-bg='on'] body::after {
+    top: auto;
+    bottom: 0;
+    background-image: url('/theme/argus-sky/bg-light.webp');
+    background-position: center bottom;
+  }
+
+  html.dark[data-argus-bg='on'] body::before,
+  html.dark[data-argus-bg='on'] body::after {
+    background-image: url('/theme/argus-sky/bg-dark.webp');
+  }
+
+  html[data-argus-bg='on'] main#main > div {
+    padding-top: calc(1rem + 26.9vw);
+  }
+}
+
+@media (min-width: 769px) and (max-aspect-ratio: 4 / 5) {
+  html[data-argus-bg='on'] main#main > div {
+    padding-top: calc(1.75rem + 26.9vw);
+  }
+}
+
+/* 用背景自带的 Argus 机器人+字标替代侧栏原生字标；导航整体下沉，给标志留出呼吸位。
+   关闭背景时这些规则不生效，原字标与原始排版立即恢复。 */
+html[data-argus-bg='on'] [data-slot='sidebar-header'] {
+  height: 104px;
+  min-height: 104px;
+}
+
+html[data-argus-bg='on'] [data-testid='sidebar-brand'],
+html[data-argus-bg='on'] [data-testid='sidebar-brand-icon'] {
+  display: none;
+}
+
+html[data-argus-bg='on'] [data-slot='sidebar-inner'] {
+  background-color: var(--color-sidebar);
+}
+
+/* 折叠成 icon rail 时不再需要给背景标志让位。 */
+html[data-argus-bg='on'] [data-slot='sidebar'][data-collapsible='icon'] [data-slot='sidebar-header'] {
+  height: auto;
+  min-height: auto;
+}
+
+/* ---------------------------------------------------------------------------
+   动态看板娘（透明视频）：默认右下角；开插画背景时右下角让给新背景自带的印刷少女。
+   root 232×252 不缩放，负责定位与拖动坐标；内部的 scaler 才按
+   视口档位等比缩放，气泡不缩水、始终在头顶且在视口内。用户拖动后 root 用内联 left/top
+   覆盖这里的默认落位（data-custom="true"）。
+   --------------------------------------------------------------------------- */
+.argus-cloud-pet {
+  --argus-pet-scale: 1;
+  --argus-pet-bubble-bottom: 216px;
+  position: fixed;
+  right: 18px;
+  bottom: 6px;
+  z-index: 30;
+  width: 232px;
+  height: 252px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.argus-cloud-pet-scaler {
+  width: 232px;
+  height: 252px;
+  pointer-events: none;
+  transform: scale(var(--argus-pet-scale));
+  transform-origin: right bottom;
+}
+
+.argus-cloud-pet-stage {
+  position: relative;
+  display: block;
+  width: 232px;
+  height: 252px;
+  padding: 0;
+  border: 0;
+  border-radius: 24px;
+  background: transparent;
+  /* 由 ArgusCloudPet 在指针落到人物轮廓内、且她身下不是真控件时才打开命中（data-hit），
+     否则透明舞台会挡住右下角的按钮 / 链接。 */
+  cursor: default;
+  pointer-events: none;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.argus-cloud-pet-stage[data-hit='true'] {
+  cursor: grab;
+  pointer-events: auto;
+}
+
+.argus-cloud-pet[data-dragging='true'] .argus-cloud-pet-stage {
+  cursor: grabbing;
+}
+
+.argus-cloud-pet-stage:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: -8px;
+}
+
+.argus-cloud-pet-video {
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  width: 448px;
+  height: 252px;
+  max-width: none;
+  transform: translateX(-50%);
+  object-fit: contain;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease-out;
+}
+
+.argus-cloud-pet-video[data-active='true'] {
+  opacity: 1;
+}
+
+.argus-cloud-pet-bubble {
+  position: absolute;
+  left: 50%;
+  bottom: var(--argus-pet-bubble-bottom);
+  translate: -50% 0;
+  z-index: 1;
+  width: max-content;
+  max-width: 224px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 16px 16px 16px 4px;
+  background: var(--color-popover);
+  color: var(--color-fg);
+  box-shadow: var(--shadow-overlay);
+  font-size: 13.5px;
+  line-height: 20px;
+  text-align: left;
+  animation: argus-pet-bubble-in 150ms ease-out;
+}
+
+@keyframes argus-pet-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* 深色模式：视频本身透明已抠好，不在角色外面加任何光晕、阴影或底板（那会像没抠干净的
+   白边）。只调视频自身的色调：压暗、略降饱和、稍暖一点，保留五官与蓝白制服层次。
+   只在 html.dark 生效，浅色保持原色；命中区与拖动坐标不受 filter 影响。 */
+html.dark .argus-cloud-pet-video {
+  filter: brightness(0.7) contrast(1.03) saturate(0.8) hue-rotate(8deg);
+}
+
+@media (max-width: 640px) {
+  .argus-cloud-pet {
+    right: 2px;
+    bottom: 0;
+    --argus-pet-scale: 0.72;
+    --argus-pet-bubble-bottom: 157px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   开背景时动画看板娘的落位
+   右下角留给原画的印刷少女。动画看板娘在桌面端落在左侧栏「导航末项 ↔ 底部入口」之间的
+   留白，用 100vh 的公式让她的可见轮廓始终居中；视口变矮时逐档等比缩小，两套角色都能看全。
+   侧栏折叠成 icon rail 时没有这段留白，默认落位的动画先收起（用户手动拖到别处的不收）。
+   --------------------------------------------------------------------------- */
+@media (min-width: 768px) {
+  html[data-argus-bg='on'] .argus-cloud-pet {
+    right: auto;
+    left: 8px;
+    bottom: calc(50vh - 266px);
+  }
+
+  html[data-argus-bg='on'] .argus-cloud-pet-scaler {
+    transform-origin: center bottom;
+  }
+
+  html[data-argus-bg='on']
+    [data-slot='sidebar-wrapper']:has([data-slot='sidebar'][data-collapsible='icon'])
+    .argus-cloud-pet:not([data-custom='true']) {
+    display: none;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 879px) {
+  html[data-argus-bg='on'] .argus-cloud-pet {
+    bottom: calc(50vh - 251px);
+    --argus-pet-scale: 0.86;
+    --argus-pet-bubble-bottom: 186px;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 759px) {
+  html[data-argus-bg='on'] .argus-cloud-pet {
+    bottom: calc(50vh - 235px);
+    --argus-pet-scale: 0.72;
+    --argus-pet-bubble-bottom: 157px;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 709px) {
+  html[data-argus-bg='on'] .argus-cloud-pet {
+    bottom: calc(50vh - 220px);
+    --argus-pet-scale: 0.58;
+    --argus-pet-bubble-bottom: 127px;
+  }
+}
+
+/* 窄屏（<768）侧栏收进抽屉：印刷少女的缩小图层仍在右下，动画看板娘改停左下并缩到 0.58。 */
+@media (max-width: 767px) {
+  html[data-argus-bg='on'] .argus-cloud-pet {
+    right: auto;
+    left: 10px;
+    bottom: 4px;
+    --argus-pet-scale: 0.58;
+    --argus-pet-bubble-bottom: 127px;
+  }
+
+  html[data-argus-bg='on'] .argus-cloud-pet-scaler {
+    transform-origin: left bottom;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .argus-cloud-pet-video {
+    transition: none;
+  }
+}
+
+/* 打印 / 导出页面时不带看板娘与背景装饰，保证纸面干净。 */
+@media print {
+  html[data-argus-bg='on'] body::before,
+  html[data-argus-bg='on'] body::after,
+  .argus-cloud-pet {
+    display: none !important;
+  }
+}

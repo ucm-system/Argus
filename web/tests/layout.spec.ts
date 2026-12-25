@@ -230,7 +230,12 @@ test('Deploy 日志：pod 页签带参 + tail/offset 二选一 + next_offset 续
  *  - 品牌字标（侧栏顶部）与左栏导航项文字左边缘对齐（都是 24px 的节奏）。
  */
 test('页头没有竖分隔线，侧栏右边界=256，品牌与导航左边缘对齐', async ({ page }) => {
-  await page.addInitScript(() => window.localStorage.setItem('argus:mock-role', 'admin'))
+  // 云端装扮默认开启时会隐藏原生字标、改显背景插画自带的 Argus 标志，侧栏头部也加高到 104。
+  // 这条量化回归量的是**关闭背景后的原生外观**：字标仍与导航文字同在 x=24 的节奏上。
+  await page.addInitScript(() => {
+    window.localStorage.setItem('argus:mock-role', 'admin')
+    window.localStorage.setItem('argus:cloud-appearance', JSON.stringify({ background: false, mascot: true }))
+  })
 
   const measure = () =>
     page.evaluate(() => {

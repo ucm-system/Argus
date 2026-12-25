@@ -2,6 +2,7 @@ import { lazy } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { AppShell } from '@/components/app/AppShell'
 import { ToastProvider } from '@/components/ui/toast'
+import { ArgusAppearanceProvider } from '@/hooks/use-argus-appearance'
 
 /* 路由级拆包（design/impl/web-and-delivery.md §6：每个 route lazyRouteComponent） */
 const DashboardPage = lazy(() => import('@/pages/DashboardPage').then((m) => ({ default: m.DashboardPage })))
@@ -72,55 +73,57 @@ function TestersRedirect() {
 
 export function App() {
   return (
-    <ToastProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route element={<AppShell />}>
-            <Route index element={<DashboardPage />} />
-            {/*
-              v2（D-73）：Task 是一等对象，`/tasks/$taskId` 是详情路由；
-              概览仍承载全量 Task 表（D-62），`/tasks` 本身重定向回概览。
-            */}
-            <Route path="tasks" element={<RunsIndexRedirect />} />
-            {/* `/report` 旧链接重定向要排在 `/*` 前面，否则会被详情路由吞掉 */}
-            <Route path="tasks/:taskId/report" element={<ReportRedirect />} />
-            {/* 详情 + 文件弹窗合并成一条路由（#176）：`/tasks/:id` 与 `/tasks/:id/file` 渲染同一个
-                element，TaskDetailPage 在打开/关闭文件时**不卸载**——产物分组的展开态、滚动位置、
-                选中节点全部保留。此前是两条 <Route>，切换时 React 会卸载旧 element 再挂新的，
-                子元素同 key 也救不回来（不同父节点）。`/*` 让 `/file` 后缀落回这条路由。 */}
-            <Route path="tasks/:taskId/*" element={<TaskDetailRoute />} />
-            {/*
-              D-62：概览与运行列表合并 —— `/runs` 保留成兼容重定向，**query 原样带过去**：
-              /runs?status=failed&page=2 → /?status=failed&page=2；/runs/:id → /tasks/:id。
-            */}
-            <Route path="runs" element={<RunsIndexRedirect />} />
-            <Route path="runs/:runId" element={<RunDetailRedirect />} />
-            <Route path="runs/:runId/report" element={<RunDetailRedirect />} />
-            <Route path="submit" element={<SubmitPage />} />
-            <Route path="runners" element={<RunnersPage />} />
-            <Route path="deploy-yamls" element={<DeployYamlLibraryPage />} />
-        <Route path="skills" element={<SkillLibraryPage />} />
-        <Route path="skills/new" element={<SkillEditorPage />} />
-        <Route path="skills/:skillId/edit" element={<SkillEditorPage />} />
-            {/* D-73：Tester → Runner 术语更名，旧链接重定向 */}
-            <Route path="testers" element={<TestersRedirect />} />
-            <Route path="clusters" element={<ClustersPage />} />
-            <Route path="admin" element={<AdminPage />} />
-            {/* 文档与 API 参考（侧栏底部的两条入口） */}
-            <Route path="docs" element={<DocsPage />} />
-            <Route path="docs/runners/:name" element={<RunnerReadmePage />} />
-            <Route path="api" element={<ApiPage />} />
-            {/* 旧链接兼容：Endpoints 页已改名为「集群与队列」 */}
-            <Route path="endpoints" element={<Navigate to="/clusters" replace />} />
-            {/*
-              统一 404：`/404` 与所有未匹配路由（`*`）是**同一个组件**；
-              `/tasks/:id` 取到 404 时（见 TaskDetailPage）也复用它，只换上下文文案。
-            */}
-            <Route path="404" element={<NotFoundPage />} />
-            <Route path="*" element={<NotFoundPage />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </ToastProvider>
+    <ArgusAppearanceProvider>
+      <ToastProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route index element={<DashboardPage />} />
+              {/*
+                v2（D-73）：Task 是一等对象，`/tasks/$taskId` 是详情路由；
+                概览仍承载全量 Task 表（D-62），`/tasks` 本身重定向回概览。
+              */}
+              <Route path="tasks" element={<RunsIndexRedirect />} />
+              {/* `/report` 旧链接重定向要排在 `/*` 前面，否则会被详情路由吞掉 */}
+              <Route path="tasks/:taskId/report" element={<ReportRedirect />} />
+              {/* 详情 + 文件弹窗合并成一条路由（#176）：`/tasks/:id` 与 `/tasks/:id/file` 渲染同一个
+                  element，TaskDetailPage 在打开/关闭文件时**不卸载**——产物分组的展开态、滚动位置、
+                  选中节点全部保留。此前是两条 <Route>，切换时 React 会卸载旧 element 再挂新的，
+                  子元素同 key 也救不回来（不同父节点）。`/*` 让 `/file` 后缀落回这条路由。 */}
+              <Route path="tasks/:taskId/*" element={<TaskDetailRoute />} />
+              {/*
+                D-62：概览与运行列表合并 —— `/runs` 保留成兼容重定向，**query 原样带过去**：
+                /runs?status=failed&page=2 → /?status=failed&page=2；/runs/:id → /tasks/:id。
+              */}
+              <Route path="runs" element={<RunsIndexRedirect />} />
+              <Route path="runs/:runId" element={<RunDetailRedirect />} />
+              <Route path="runs/:runId/report" element={<RunDetailRedirect />} />
+              <Route path="submit" element={<SubmitPage />} />
+              <Route path="runners" element={<RunnersPage />} />
+              <Route path="deploy-yamls" element={<DeployYamlLibraryPage />} />
+              <Route path="skills" element={<SkillLibraryPage />} />
+              <Route path="skills/new" element={<SkillEditorPage />} />
+              <Route path="skills/:skillId/edit" element={<SkillEditorPage />} />
+              {/* D-73：Tester → Runner 术语更名，旧链接重定向 */}
+              <Route path="testers" element={<TestersRedirect />} />
+              <Route path="clusters" element={<ClustersPage />} />
+              <Route path="admin" element={<AdminPage />} />
+              {/* 文档与 API 参考（侧栏底部的两条入口） */}
+              <Route path="docs" element={<DocsPage />} />
+              <Route path="docs/runners/:name" element={<RunnerReadmePage />} />
+              <Route path="api" element={<ApiPage />} />
+              {/* 旧链接兼容：Endpoints 页已改名为「集群与队列」 */}
+              <Route path="endpoints" element={<Navigate to="/clusters" replace />} />
+              {/*
+                统一 404：`/404` 与所有未匹配路由（`*`）是**同一个组件**；
+                `/tasks/:id` 取到 404 时（见 TaskDetailPage）也复用它，只换上下文文案。
+              */}
+              <Route path="404" element={<NotFoundPage />} />
+              <Route path="*" element={<NotFoundPage />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </ToastProvider>
+    </ArgusAppearanceProvider>
   )
 }
