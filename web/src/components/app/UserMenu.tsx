@@ -4,6 +4,7 @@ import { api, USE_MOCK } from '@/api'
 import { toApiError } from '@/api/client'
 import { roleTone } from '@/api/auth'
 import { AccessTokenDialog } from '@/components/app/AccessTokenDialog'
+import { ArgusAppearanceOptions } from '@/components/app/ArgusAppearanceOptions'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -164,6 +165,7 @@ export function UserMenu() {
       <button
         ref={triggerRef}
         type="button"
+        data-testid="user-menu-trigger"
         onClick={() => setOpen((value) => !value)}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -190,10 +192,12 @@ export function UserMenu() {
           ref={menuRef}
           id={menuId}
           role="menu"
+          aria-label="账号与外观"
+          data-testid="user-menu"
           data-state={open ? 'open' : 'closed'}
           inert={!open}
           onKeyDown={onMenuKeyDown}
-          className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-md border border-line bg-surface p-1 shadow-overlay data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+          className="absolute right-0 top-full z-50 mt-1.5 w-72 max-w-[calc(100vw-1.5rem)] rounded-md border border-line bg-popover p-1 shadow-overlay data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
         >
           <div className="flex items-start gap-2 px-2 py-1.5">
             <GrotBotAvatar seed={avatarSeed} size={36} className="mt-0.5 shrink-0" />
@@ -256,9 +260,9 @@ export function UserMenu() {
             </MenuItem>
           )}
           <div className="my-1 h-px bg-line-soft" />
-          {/* 外观：选中项用对勾标记（不只靠颜色）；切换后菜单不关，方便来回比较 */}
-          <div role="group" aria-label="外观" className="flex flex-col">
-            <p className="px-2 py-1 text-2xs text-fg-3">外观</p>
+          {/* 主题：选中项用对勾标记（不只靠颜色）；切换后菜单不关，方便来回比较 */}
+          <div role="group" aria-label="主题" className="flex flex-col">
+            <p className="px-2 py-1 text-2xs text-fg-3">主题</p>
             {THEME_OPTIONS.map((option) => (
               <button
                 key={option.value}
@@ -277,6 +281,8 @@ export function UserMenu() {
               </button>
             ))}
           </div>
+          <div className="my-1 h-px bg-line-soft" />
+          <ArgusAppearanceOptions />
         </div>
       ) : null}
 
