@@ -1,0 +1,226 @@
+name: encode-cache
+version: 0.4.0
+display_name: 多模态 Encode Cache 性能测试
+description: |
+  用多模态数据集（图片 / 音频 / 文档图片 / 合成视频）测量 OpenAI 兼容推理服务（当前主要面向 vLLM）的 encode cache（多模态编码缓存）是否命中，以及命中带来的 TTFT 与吞吐提升。请求发送与单请求计时复用 EvalScope perf 1.16.0（OpenaiPlugin + AioHttpClient + BenchmarkData，MetricsAccumulator 产出 evalscope_* 标准汇总，和 ClawPerf 同款用法）；Runner 负责 warm/cold 配对与 ttft_speedup 等派生统计。
+
+  测量方法：每次请求都在媒体内容之前插入一个新的随机文本 nonce，强制 KV/prefix cache 从首 token 就 miss；随后对比已预热媒体（encode cache 预期命中）与同规格、内容略改的未见冷对照媒体（encode cache 必然 miss）。图片用 image_url，音频用 input_audio（PCM16 WAV），视频用 vLLM 的 video_url（data:video/jpeg;base64 帧序列）；冷对照保持分辨率/时长/帧数/采样率等编码成本一致，只改变内容。
+
+  输入为 JSONL，每行是一个独立实验组，空白行与 # 开头的注释行跳过。dataset 支持：cmmmu（默认，图片）、mmmu_pro（图片；用 dataset_format 选 standard (4 options) / standard (10 options) / vision）、docvqa（文档图片）、omni_bench（图片+音频；用 modalities 选择子集）、video（Runner 合成的 JPEG 帧视频，免外部视频依赖）。modalities 可选 image / audio / video，默认按数据集决定。mode=latency（默认）逐对测量 warm / cold 请求的 TTFT；mode=throughput 先预热媒体池，再在指定并发下循环请求，并与全新冷媒体流对比 QPS。每行都有默认值：dataset=cmmmu、mode=latency、concurrency=[1]、samples=16、rounds=1、requests=64、image_count=1、output_len=1、seed=42、request_timeout=120；可选 headers 为每个实验组的请求附加自定义 HTTP header（例如按 DP rank 路由），extra_info 原样记录在结果里。
+
+  前置条件：平台注入 AG_SERVED_URL、AG_SERVED_MODEL_NAME（独立运行可用 --url / --model_name 覆盖），可选 secret ENDPOINT_API_KEY 作为 Bearer token（不落日志与产物）；数据集由共享存储挂在 dataset_base_path（默认 /mnt/private/dataset/evalscope）下的 CMMMU / MMMU_Pro / DocVQA / OmniBench 目录（也兼容对应小写/仓库别名），也可直接给 .parquet / .arrow 文件；dataset=video 不需要数据集挂载。Runner 只读数据集，不写入源目录。产物写入 AG_OUTPUT_DIR：result.json（schema 2.0）、result.csv、result.html、logs/runner.log、raw/requests.jsonl（逐请求的 TTFT、媒体 hash、媒体类型与错误信息）与 raw/evalscope_metrics.json（EvalScope MetricsAccumulator 原始汇总）。TTFT 由 P50/P95 对比给出，result.json 还包含 ttft_reduction（ms）、ttft_speedup（倍）、ttft_reduction_percent、evalscope_* 平均值与吞吐，以及吞吐模式下的 request_throughput（req/s）与 throughput_gain_percent；指标均带 labels.group / labels.concurrency / labels.cache。
+
+role: test
+
+# 单个实验组失败不终止其他组；全部组失败才整体 failed。
+on_failure: continue
+
+entry: ["/runner/run.sh"]
+input_format: jsonl
+
+# 镜像由 CI 构建产出（tag = runner.yaml.version）。平台与任何运行环境都不 build。
+image: ghcr.io/ucm-system/argus-runner-encode-cache:0.4.0
+
+resources:
+  cpu: "2"
+  memory: "4Gi"
+  shm: "1Gi"
+  gpu: { resource: nvidia.com/gpu, count: 0 }
+
+# 必须独占该服务：测试直接观察 TTFT/QPS 与缓存命中状态，任何其他并发请求都会污染结果。
+concurrency:
+  endpoint_exclusive: true
+
+# 数据集来自平台共享挂载（/mnt/private/dataset），路径是输入参数，不写死 mounts。
+mounts: []
+
+exports: []
+# 被测服务地址、模型名由平台公共参数注入（§5.4.1）。
+consumes: [AG_SERVED_URL, AG_SERVED_MODEL_NAME]
+
+parameters:
+  - name: dataset
+    type: string
+    required: false
+    default: cmmmu
+    description: |
+      使用的多模态数据集，默认 cmmmu。可选：
+      - cmmmu：CMMMU 图片题（默认）；
+      - mmmu_pro：MMMU-Pro 图片题（配合 dataset_format）；
+      - docvqa：文档图片数据集（走 image_url，测文档图片的 encode cache）；
+      - omni_bench：图片 + 音频数据集（用 modalities 选择 image / audio / 同时两者）；
+      - video：Runner 合成的 JPEG 帧序列视频（不需要挂载数据集，参数见 video_frames / video_width / video_height / video_fps）。
+      也接受别名，如 lmms-lab/CMMMU、evalscope/MMMU_Pro、lmms-lab/DocVQA、m-a-p/OmniBench 等。
+    example: cmmmu
+
+  - name: dataset_base_path
+    type: string
+    required: false
+    default: /mnt/private/dataset/evalscope
+    description: |
+      数据集根目录（容器内绝对路径）。Runner 会在该目录下查找：
+      cmmmu -> CMMMU / cmmmu / lmms-lab/CMMMU；
+      mmmu_pro -> MMMU_Pro / mmmu_pro / evalscope/MMMU_Pro 等；
+      docvqa -> DocVQA / docvqa / lmms-lab/DocVQA；
+      omni_bench -> OmniBench / omni_bench / m-a-p/OmniBench。
+      也可以直接把 dataset_base_path 设成单个数据文件（.parquet / .arrow）路径。dataset=video 时忽略该字段。
+    example: /mnt/private/dataset/evalscope
+
+  - name: dataset_format
+    type: string
+    required: false
+    default: ""
+    description: |
+      仅 mmmu_pro 使用：选择 MMMU-Pro 的配置格式，可选 standard (4 options)（默认）、standard (10 options)、vision；
+      也接受 standard_10_options / standard4 / vision 等简化写法。其它数据集填写会被拒绝。
+    example: "standard (4 options)"
+
+  - name: modalities
+    type: array
+    required: false
+    default: "[]"
+    description: |
+      要发送的媒体模态数组，可选 image / audio / video；省略时按数据集默认：
+      cmmmu / mmmu_pro / docvqa -> [image]；omni_bench -> [image, audio]；video -> [video]。
+      omni_bench 可以只填 ["audio"] 单独测音频 encode cache，或只填 ["image"] 测图片。
+      所选模态必须是该数据集支持的；未知或跨数据集模态会在开跑前报 VALIDATION_ERROR。
+    example: ["audio"]
+
+  - name: mode
+    type: string
+    required: false
+    default: latency
+    description: |
+      测量模式，二选一：
+      - latency（默认）：逐对测 warm（encode cache 命中）与 cold（encode 未命中）的 TTFT，适合看单请求加速能力；
+      - throughput：先预热媒体池，再按 concurrency 并发发请求（每次仍用新 nonce 强制 KV miss），与全新冷媒体流对比 QPS 与 TTFT。
+    example: latency
+
+  - name: concurrency
+    type: array
+    required: false
+    default: "[1]"
+    description: |
+      并发列表。latency 模式必须写 [1]（一次只测一条请求）；throughput 模式可写阶梯，如 [1,2,4]，
+      每个值各测一轮，组内重复值会去重，跨组可重复。每个并发点都会用一组新的冷对照媒体。
+    example: [1]
+
+  - name: samples
+    type: integer
+    required: false
+    default: 16
+    description: |
+      选多少个目标样本作为目标池（同时决定每个 latency 测量轮的 warm/cold 配对数）。
+      必须大于等于 1，且不能超过数据集中满足 modalities + image_count 的样本数。默认 16。
+    example: 16
+
+  - name: rounds
+    type: integer
+    required: false
+    default: 1
+    description: |
+      latency 模式的测量轮数（每轮对每个目标样本各发一次 warm 与 cold 请求，各自使用新 nonce 与新冷媒体）。
+      throughput 模式不使用该参数。默认 1。
+    example: 1
+
+  - name: requests
+    type: integer
+    required: false
+    default: 64
+    description: |
+      throughput 模式每个并发点的请求数（warm 和 cold 各发 requests 条）；必须不小于 concurrency 的最大值。
+      latency 模式不使用该参数。默认 64。
+    example: 64
+
+  - name: image_count
+    type: integer
+    required: false
+    default: 1
+    description: |
+      每种所选模态每个样本包含的媒体项数量，默认 1（沿用字段名 image_count）：图片数据集是每个样本的图片数
+      （CMMMU 支持 1~5、MMMU-Pro 支持 1~7），OmniBench 的 image/audio 各 1，video 只能为 1。
+      Runner 会筛选每个所选模态媒体数恰好等于该值的样本。
+    example: 1
+
+  - name: video_frames
+    type: integer
+    required: false
+    default: 8
+    description: 仅 dataset=video 使用：合成视频的 JPEG 帧数，必须 >= 1。默认 8。
+    example: 8
+
+  - name: video_width
+    type: integer
+    required: false
+    default: 224
+    description: 仅 dataset=video 使用：单帧宽度（像素），必须 >= 16。默认 224。
+    example: 224
+
+  - name: video_height
+    type: integer
+    required: false
+    default: 224
+    description: 仅 dataset=video 使用：单帧高度（像素），必须 >= 16。默认 224。
+    example: 224
+
+  - name: video_fps
+    type: number
+    required: false
+    default: 1.0
+    description: 仅 dataset=video 使用：写入视频元数据的帧率（>0）。默认 1.0。
+    example: 1.0
+
+  - name: output_len
+    type: integer
+    required: false
+    default: 1
+    description: |
+      每条请求让模型生成多少 token（max_tokens）。默认 1，只看首 token 延迟；调大后 E2E 会包含解码时间，但 TTFT 不受影响。
+    example: 1
+
+  - name: seed
+    type: integer
+    required: false
+    default: 42
+    description: |
+      选择目标样本（或生成合成视频）的随机种子（相同 seed、数据集和 samples 会选到同一批样本）。nonce 每次请求都是随机生成的，不随 seed 重复。
+    example: 42
+
+  - name: request_timeout
+    type: number
+    required: false
+    default: 120
+    description: 单条推理请求的超时时间（秒），必须大于 0。默认 120。
+    example: 120
+
+  - name: headers
+    type: object
+    required: false
+    default: '{}'
+    description: |
+      附加到该实验组所有推理请求的自定义 HTTP header 对象，例如 {"X-data-parallel-rank":"0"}。
+      未写则不加；header 名必须是合法 HTTP 名称，值不能包含 CR/LF/NUL。
+    example: {"X-data-parallel-rank": "0"}
+
+  - name: extra_info
+    type: string
+    required: false
+    default: ""
+    description: 额外标识信息，原样记录在 result.json 的 workload 中，不参与测量。
+    example: ""
+
+# 运行期读取的环境变量（§12.4）：只声明，不绑定。凭据只走环境变量，不进参数文件、不进产物。
+env:
+  ENDPOINT_API_KEY:
+    required: false
+    secret: true
+    description: "被测服务的 Bearer token；不提供时按无鉴权运行。不会写入日志或产物。"
+
+# placeholder 必须与 input_format 同格式（D-67）：jsonl 每行一个完整 JSON 对象。
+placeholder: |
+  {"dataset":"cmmmu","mode":"latency","concurrency":[1],"samples":16,"rounds":1,"image_count":1,"output_len":1,"seed":42}
+  {"dataset":"mmmu_pro","dataset_format":"standard (4 options)","mode":"latency","concurrency":[1],"samples":16,"rounds":1,"image_count":1,"output_len":1,"seed":42}
+  {"dataset":"docvqa","mode":"latency","concurrency":[1],"samples":16,"rounds":1,"output_len":1,"seed":42}
+  {"dataset":"omni_bench","modalities":["audio"],"mode":"latency","concurrency":[1],"samples":16,"rounds":1,"output_len":1,"seed":42}
+  {"dataset":"video","mode":"latency","concurrency":[1],"samples":8,"video_frames":8,"video_width":224,"video_height":224,"output_len":1,"seed":42}
+  {"dataset":"cmmmu","mode":"throughput","concurrency":[1,2,4],"samples":16,"requests":64,"image_count":1,"output_len":1,"seed":42}
