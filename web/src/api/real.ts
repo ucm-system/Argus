@@ -18,6 +18,7 @@ import type {
   AuditQuery,
   BlockedStatus,
   CancelResult,
+  CleanReplayAccepted,
   Cluster,
   ClusterWrite,
   DashboardStats,
@@ -214,6 +215,13 @@ export const realApi: Api = {
 
   retryTask(id: string): Promise<TaskRetryAccepted> {
     return request<TaskRetryAccepted>(`/tasks/${encodeURIComponent(id)}/retry`, { method: 'POST' })
+  },
+
+  replayClean(id: string, opts: { attempt?: number; force?: boolean } = {}): Promise<CleanReplayAccepted> {
+    return request<CleanReplayAccepted>(`/tasks/${encodeURIComponent(id)}/clean`, {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    })
   },
 
   async listTaskAttempts(taskId: string): Promise<Attempt[]> {

@@ -10,7 +10,7 @@
 - 契约：[ARCHITECTURE.md](../../design/ARCHITECTURE.md) §5.8、§7.6、§9.1、§5.12；
   [execution.md §9](../../design/impl/execution.md)（§9.2 Genet 事实基线、§9.4 行为契约）
 
-当前版本：`1.0.8`（`runner.yaml.version` 与镜像 tag 同步；变更见 [CHANGELOG.md](CHANGELOG.md)）。
+当前版本：`1.0.9`（`runner.yaml.version` 与镜像 tag 同步；变更见 [CHANGELOG.md](CHANGELOG.md)）。
 
 ## 目录结构
 
@@ -32,9 +32,9 @@ genet-clean/
 | 通道 | 内容 |
 |---|---|
 | env（必需） | `AG_GENET_BASE_URL`、`GENET_API_KEY`（**必须与部署时同一把**——namespace 由 API Key 绑定，§9.2；Task 级 secrets 或平台默认绑定注入） |
-| env（来源） | `AG_DEPLOY_REF`（deploy 导出的 `namespace/releaseName`，`consumes` 声明） |
+| env（来源） | `AG_DEPLOY_REF`（deploy 导出的 `namespace/releaseName`，`consumes` 声明）；`AG_DEPLOY_RELEASE_NAME`（平台注入的权威 release 名，与 deploy 同一冻结值） |
 | env（可选） | `AG_CLEAN_VERIFY_TIMEOUT`（判干净总窗口秒，缺省 600）、`AG_CLEAN_POLL_INITIAL_INTERVAL=2`、`AG_CLEAN_POLL_MAX_INTERVAL=15`、`AG_DEPLOY_STATE_FILE`（deploy-state 副本路径） |
-| env（元信息） | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` |
+| env（元信息） | `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ`；`AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_SLUG` / `AG_TASK_USER_LABEL`（仅确定性派生兜底时用于拼接提交者片段） |
 | 输出目录 | `$AG_OUTPUT_DIR`：`logs/clean.log`、`raw/`（本 Runner 无 result/exports 义务，也不写 deploy-state.json） |
 
 ## 输入（JSONL，仅单条记录）
@@ -43,13 +43,16 @@ genet-clean/
 
 出现第二条有效记录时，平台在提交期拒绝；独立运行时 Runner 在任何 Genet 调用前以退出码 2 结束，并在 `logs/clean.log` 写入带 `VALIDATION_ERROR`、第二条记录的行号与「仅接受单条记录（input_cardinality: single）」的错误信息，不发起任何 DELETE/GET 请求。本 Runner 的 clean 契约不写 `result.json` / `deploy-state.json`，失败产物为日志。
 
-## releaseName 的三个来源（§9.4 第 1 条）
+## releaseName 的四个来源（§9.4 第 1 条）
 
 1. **`AG_DEPLOY_REF` 优先**：形态 `namespace/releaseName`，取最后一段；
 2. deploy-state.json 副本的 `.release_name`（`AG_DEPLOY_STATE_FILE` 或
    `/workspace/input/deploy-state.json`）；
-3. 都缺失 → **确定性兜底** `"arg-" + sha256("${AG_TASK_ID}:${AG_ATTEMPT}")[:12]`（D-44，
-   与 deploy 同式），**日志注明 fallback**——deploy 未导出即被取消/失败时（§9.6 重放）靠它。
+3. 平台注入的权威值 `AG_DEPLOY_RELEASE_NAME`（与 deploy 同一冻结名，deploy 被跳过时
+   没有 `AG_DEPLOY_REF` 导出，靠它命中带提交者片段的真实 release 名）；
+4. 都缺失 → **确定性兜底** `"arg-" + sha256("${AG_TASK_ID}:${AG_ATTEMPT}")[:12]`，
+   提交者非空时追加 `-<片段>`（`AG_TASK_USER_SLUG` 优先，回落 `AG_TASK_USER_LABEL`，
+   清洗并截 16；与 genet-deploy 同式，D-44），**日志注明 fallback**。
 
 形态校验 `^[a-z][a-z0-9-]{0,52}$`：不合法 → exit 2 拒绝执行（用错误对象 DELETE 会错杀
 无关资源；重放时修正输入即可）。
@@ -112,7 +115,8 @@ bash runners/genet-clean/tests/run_tests.sh
 （DELETE 200 → 验证 → exit 0）/ 删除后验证（延迟消失 → 循环重试 → exit 0）/ 判不干净
 （窗口用尽 → exit 1）/ 查询失败 ≠ 为空（pods 500 → exit 1，R9）/ AG_DEPLOY_REF 不合法
 （exit 2，未发请求）/ 多条有效记录（exit 2，日志带行号与 `input_cardinality: single`，未发请求）/
-空白与注释行混合的单条记录正常清理。指向真 genet-local 的联调用 `run-local.sh`。
+空白与注释行混合的单条记录正常清理 / 平台权威 release 名命中带提交者片段的 release /
+兜底带 slug 片段 / 兜底回落工号片段。指向真 genet-local 的联调用 `run-local.sh`。
 
 ## 部署注意
 
