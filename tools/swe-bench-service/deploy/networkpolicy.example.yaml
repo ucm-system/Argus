@@ -38,5 +38,10 @@ spec:
       ports:
         - { protocol: TCP, port: 443 }
         - { protocol: TCP, port: 6443 }
+    # 若启用 PostgreSQL state（SWEBENCH_DATABASE_URL，#441），追加对应出口：
+    # - to:
+    #     - ipBlock: { cidr: 0.0.0.0/0 }
+    #   ports:
+    #     - { protocol: TCP, port: 5432 }
 ---
 # 若要让 Prometheus（所在 namespace 带 kubernetes.io/metadata.name=monitoring）抓 /metrics，追加对应 ingress。
