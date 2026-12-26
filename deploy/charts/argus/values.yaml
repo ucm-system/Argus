@@ -22,7 +22,7 @@ image:
   # 发版不再回填 digest：values 按 tag 部署（release.yml 打 tag 时一次构建平台与全部
   # Runner 镜像）；digest 以 Release 镜像清单为准。个别要钉 digest 的部署，从对应版本的
   # Release 镜像清单取值填到 digest（_helpers.tpl digest 优先于 tag）。
-  tag: "0.20.0"
+  tag: "0.20.1"
   digest: ""
   pullPolicy: IfNotPresent
   pullSecrets: []
@@ -422,7 +422,7 @@ mockLlm:
     repository: ghcr.io/ucm-system/argus-mock-llm
     # 首个可用镜像随 v0.6.0 发版产生；在那之前的部署临时用上游镜像
     # ghcr.io/potterluo/gpt-zero:4.0.1，或本地 `build-push.ps1 -Component mockllm -Tag <tag>`。
-    tag: "0.20.0"
+    tag: "0.20.1"
     digest: ""
     pullPolicy: IfNotPresent
   # 容器监听端口（gpt-zero 缺省 8090；GPTZERO_PORT 可改但保持与这里一致）
@@ -462,17 +462,28 @@ sweBenchService:
   namespace: argus-swe
   image:
     repository: ghcr.io/ucm-system/argus-swe-bench-service
-    tag: "0.20.0"
+    tag: "0.20.1"
     digest: ""
     pullPolicy: IfNotPresent
   serviceTokenSecret:
     name: swe-bench-service-secret
     key: token
+  # 可选：PostgreSQL state（生产推荐；设计与 06/03 一致，避免 SQLite 放 PVC/NFS，#441）。
+  # existingSecret 指向 worker namespace 内已建好的 Secret（键名见 key，值为 postgres://... DSN），
+  # 渲染为 SWEBENCH_DATABASE_URL；DSN 含口令只走 Secret，不进 ConfigMap。
+  # 空 = 使用 SQLite（state.dataDir/state.sqlite3，state PVC 必须是本地盘/RWO 块存储）。
+  # 即使启用 PG，日志/报告仍写 state.dataDir/state PVC；推荐使用独立 PostgreSQL database/schema。
+  database:
+    existingSecret: ""
+    key: dsn
   dataset:
     existingClaim: ""          # 空 = 使用镜像内置 Verified parquet（6.3MB）；非空 = 挂载自定义数据集 PVC 到 mountPath
     fileName: swe-bench-verified.parquet
     mountPath: /data
   state:
+    # SQLite 模式必须是低延迟本地盘 / RWO 块存储（如 local-path、Ceph RBD、云盘）；不要用 NFS。
+    # SQLite state 放在 NFS 上会卡进 nfs_iocounter_wait，拖死服务并触发 liveness 重启（#441）。
+    # 启用上面的 database.existingSecret（PostgreSQL）后 state 只放日志/报告，仍建议本地盘/块存储。
     existingClaim: swe-bench-state
     dataDir: /var/lib/swebench-service
   resources:
@@ -518,3 +529,6 @@ sweBenchService:
   networkPolicy:
     enabled: false
     runnerNamespace: ""       # 默认 release namespace；Runner Pod label 为 argus.io/runner
+    # 仅当 database.existingSecret 非空时放行 PostgreSQL 出口（5432）
+    databasePort: 5432
+    databaseCIDR: ""          # 空 = 任意目的地（仅该端口）
