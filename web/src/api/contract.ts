@@ -9,6 +9,7 @@ import type {
   AuditQuery,
   BlockedStatus,
   CancelResult,
+  CleanReplayAccepted,
   Cluster,
   ClusterWrite,
   DashboardStats,
@@ -134,6 +135,8 @@ export interface Api {
   skipRunner(id: string, seq: number, query?: { attempt?: number }): Promise<SkipAccepted>
   /** 整 Task 重试 = 新 attempt 全量重跑含 fresh deploy（§7.8）；409 ATTEMPT_EXHAUSTED = 达上限 */
   retryTask(id: string): Promise<TaskRetryAccepted>
+  /** `POST /tasks/{id}/clean`：重放 service-clean（泄漏兜底；force=true 允许已有成功 clean 记录时再重放） */
+  replayClean(id: string, opts?: { attempt?: number; force?: boolean }): Promise<CleanReplayAccepted>
 
   /* attempt 与 runner 执行记录（Task 级缺省最新 attempt；attempt 级权威定位） */
   listTaskAttempts(taskId: string): Promise<Attempt[]>

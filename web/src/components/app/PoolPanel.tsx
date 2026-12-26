@@ -213,6 +213,7 @@ export function PoolPanel({ refreshKey = 0 }: { refreshKey?: number }) {
             onClose={() => setDrawer(null)}
             nodes={exclusivePoolNodes(pool.pool.nodes.items ?? [])}
             k8sAvailable={sources.k8s.available}
+            onMutated={reload}
           />
         </Suspense>
       ) : null}
