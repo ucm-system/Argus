@@ -1003,7 +1003,7 @@ Genet 是**部署模式**下服务部署与拆除的唯一职责方，其部署�
 
 **service-clean（role: clean，注册名 `genet-clean`）**
 
-1. 消费 `AG_DEPLOY_REF` 与 `deploy-state.json` 副本；
+1. 消费 `AG_DEPLOY_REF`、`deploy-state.json` 副本与平台注入的 `AG_DEPLOY_RELEASE_NAME`（deploy 被跳过时靠后者命中带提交者片段的真实 release 名）；
 2. 调 `DELETE /api/open/helm/releases/{name}`（**只能**走 Genet OpenAPI，直接 `helm uninstall` 会被 admission webhook 拒绝，D-54）；
 3. 判干净 = `GET 404` + pods 空（D-50/D-54）；幂等：已不存在 = 成功；
 4. finally 语义执行（§7.6）；失败记 `cleanup_failed` + `CLEANUP_FAILED`，不改变 Task 终态，进入 §9.3 重放清单。

@@ -661,7 +661,7 @@ deploy / clean 不可被用户引用或手动添加：`runners[].runner` 命中 
 取消 Task 时（C-6.1）：正在 RUNNING 的 service-deploy Job 被终止（`CANCELED`）→ 管道跳到 service-clean。clean 的输入兜底：
 
 - deploy 已导出 `AG_DEPLOY_REF` → 按导出拆除（幂等，`GET 404` = 成功）；
-- deploy 未导出（排队中被取消 / 调用失败）→ clean 用确定性 releaseName（`arg- + sha256(task_id:attempt_no)[:12]`）调 Genet DELETE，release 不存在即成功——"没有可泄漏的东西"。该兜底仅写进 runner 的实现契约（E-9.3），平台侧不感知 Genet。
+- deploy 未导出（排队中被取消 / 调用失败）→ clean 优先用平台注入的 `AG_DEPLOY_RELEASE_NAME`（与 deploy 同一冻结值，含提交者片段），缺失时才用确定性 releaseName（`arg- + sha256(task_id:attempt_no)[:12]`，提交者非空时追加 `-<slug/工号>` 片段，与 genet-deploy 同式）调 Genet DELETE，release 不存在即成功——"没有可泄漏的东西"。该兜底仅写进 runner 的实现契约（E-9.3），平台侧不感知 Genet。
 
 **C-5.3.5 失败归类与 Task 终态**
 

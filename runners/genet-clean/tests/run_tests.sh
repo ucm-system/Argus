@@ -11,6 +11,9 @@
 #                        （平台记 cleanup_failed，不改 Task 终态）
 #   C5 查询失败 ≠ 为空 ：release 已 404 但 pods 端点 500（R9）→ 不判成功 → exit 1
 #   C6 参数错误        ：AG_DEPLOY_REF 形态不合法 → exit 2（拒绝执行，防错杀）
+#   C9 平台权威 release 名：无 AG_DEPLOY_REF / deploy-state，AG_DEPLOY_RELEASE_NAME 命中带提交者片段的 release（issue #440）
+#   C10 兜底带提交者片段：全缺失 + AG_TASK_USER_SLUG → 兜底名带 slug 片段（与 genet-deploy 同式）
+#   C11 兜底工号片段    ：无 slug + AG_TASK_SUBMITTED_BY/AG_TASK_USER_LABEL → 兜底名带工号片段
 #
 # 运行方式（自动选择）：
 #   - native：宿主机有 bash+curl+jq → 直接跑 run.sh；
@@ -242,6 +245,48 @@ run_clean_with_params "${CASE}" "t-c8" $'\n# 前导注释\n   # 缩进注释\n{}
 check_eq "C8: exit=0" "0" "${RC}"
 check_eq "C8: DELETE 恰好 1 次" "1" "$(counter delete)"
 check_eq "C8: pods 端点确认 items==[]（查询成功）" "1" "$(counter get_pods)"
+stop_stub
+
+# ============== C9 平台权威 release 名（issue #440：deploy 被跳过）==============
+echo "-- C9 平台权威 release 名：无 AG_DEPLOY_REF / deploy-state + AG_DEPLOY_RELEASE_NAME → 删除带提交者片段的真实 release"
+CASE="c9"; RN="$(relname t-c9 1)-dev"
+start_stub "${CASE}" --preinstall "${RN}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_clean "${CASE}" "t-c9" "AG_DEPLOY_RELEASE_NAME=${RN}" "AG_CLEAN_VERIFY_TIMEOUT=30"; RC=$?
+check_eq "C9: exit=0" "0" "${RC}"
+check_contains "C9: 来源=AG_DEPLOY_RELEASE_NAME" "AG_DEPLOY_RELEASE_NAME" "$(cat "${RUN_OUT_DIR}/logs/clean.log" 2>/dev/null)"
+check_contains "C9: 日志含带片段的 releaseName" "${RN}" "$(cat "${RUN_OUT_DIR}/logs/clean.log" 2>/dev/null)"
+check_eq "C9: DELETE 恰好 1 次" "1" "$(counter delete)"
+check_eq "C9: stub 中 release 已消失" "0" \
+  "$(counters | "${PY}" -c 'import json,sys; print(len(json.load(sys.stdin)["releases"]))')"
+stop_stub
+
+# ============== C10 兜底带提交者片段（slug 优先）==============
+echo "-- C10 兜底带提交者片段：全缺失 + AG_TASK_USER_SLUG → arg-<hash>-<slug>"
+CASE="c10"; RN="$(relname t-c10 1)-duxiaolong6"
+start_stub "${CASE}" --preinstall "${RN}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_clean "${CASE}" "t-c10" "AG_TASK_SUBMITTED_BY=user:u1234567" "AG_TASK_USER_LABEL=u1234567" "AG_TASK_USER_SLUG=duxiaolong6" "AG_CLEAN_VERIFY_TIMEOUT=30"; RC=$?
+check_eq "C10: exit=0" "0" "${RC}"
+check_contains "C10: 日志注明 fallback" "fallback" "$(cat "${RUN_OUT_DIR}/logs/clean.log" 2>/dev/null)"
+check_contains "C10: 兜底 releaseName 带 slug 片段" "${RN}" "$(cat "${RUN_OUT_DIR}/logs/clean.log" 2>/dev/null)"
+check_eq "C10: DELETE 恰好 1 次" "1" "$(counter delete)"
+check_eq "C10: stub 中 release 已消失" "0" \
+  "$(counters | "${PY}" -c 'import json,sys; print(len(json.load(sys.stdin)["releases"]))')"
+stop_stub
+
+# ============== C11 兜底带工号片段（无 slug 回落 label）==============
+echo "-- C11 兜底工号片段：无 slug + AG_TASK_SUBMITTED_BY/AG_TASK_USER_LABEL → arg-<hash>-<label>"
+CASE="c11"; RN="$(relname t-c11 1)-u1234567"
+start_stub "${CASE}" --preinstall "${RN}"
+if [ "${MODE}" = "docker" ]; then BASE_URL="http://host.docker.internal:${STUB_PORT}"; else BASE_URL="http://127.0.0.1:${STUB_PORT}"; fi
+run_clean "${CASE}" "t-c11" "AG_TASK_SUBMITTED_BY=user:u1234567" "AG_TASK_USER_LABEL=u1234567" "AG_CLEAN_VERIFY_TIMEOUT=30"; RC=$?
+check_eq "C11: exit=0" "0" "${RC}"
+check_contains "C11: 日志注明 fallback" "fallback" "$(cat "${RUN_OUT_DIR}/logs/clean.log" 2>/dev/null)"
+check_contains "C11: 兜底 releaseName 带工号片段" "${RN}" "$(cat "${RUN_OUT_DIR}/logs/clean.log" 2>/dev/null)"
+check_eq "C11: DELETE 恰好 1 次" "1" "$(counter delete)"
+check_eq "C11: stub 中 release 已消失" "0" \
+  "$(counters | "${PY}" -c 'import json,sys; print(len(json.load(sys.stdin)["releases"]))')"
 stop_stub
 
 echo "== 结果：PASS=${PASS} FAIL=${FAIL} =="

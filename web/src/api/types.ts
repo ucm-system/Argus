@@ -1412,6 +1412,18 @@ export interface TaskRetryAccepted {
   status: 'queued'
 }
 
+/** `CleanReplayAccepted` schema：`POST /tasks/{id}/clean` 的 202 应答（重放 service-clean 的执行定位）。 */
+export interface CleanReplayAccepted {
+  task_id: string
+  attempt_no: number
+  runner: {
+    seq: number
+    name: string
+    runner_name: string
+    status: RunnerStatus
+  }
+}
+
 /* ================================================================ 查询参数 */
 
 export interface TaskListQuery {

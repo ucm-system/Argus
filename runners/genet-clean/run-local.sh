@@ -14,7 +14,8 @@
 #   AG_DEPLOY_REF=argus-svc/arg-9f3a1c2b7d40 \
 #   ./run-local.sh
 #
-# AG_DEPLOY_REF 缺失时 runner 按确定性兜底派生 releaseName（日志注明 fallback，§9.4）。
+# AG_DEPLOY_REF 缺失时 runner 依次尝试 deploy-state 副本、AG_DEPLOY_RELEASE_NAME、
+# 带提交者片段的确定性派生 releaseName（日志注明 fallback，§9.4）。
 # 可选：DEPLOY_STATE_FILE=<deploy-state.json 副本> 挂到 /workspace/input/deploy-state.json:ro。
 # 产物默认写到 ./.local/out（AG_OUTPUT_DIR 可覆盖）；本 Runner 产出 logs/clean.log 与 raw/。
 #
@@ -54,7 +55,7 @@ ENVARGS=(-e "AG_TASK_ID=${AG_TASK_ID:-local}" \
          -e "AG_GENET_BASE_URL=${AG_GENET_BASE_URL}" \
          -e "GENET_API_KEY=${GENET_API_KEY}")
 [ -n "${AG_DEPLOY_REF:-}" ] && ENVARGS+=(-e "AG_DEPLOY_REF=${AG_DEPLOY_REF}")
-for v in AG_CLEAN_VERIFY_TIMEOUT AG_CLEAN_POLL_INITIAL_INTERVAL AG_CLEAN_POLL_MAX_INTERVAL; do
+for v in AG_DEPLOY_RELEASE_NAME AG_TASK_SUBMITTED_BY AG_TASK_USER_SLUG AG_TASK_USER_LABEL AG_CLEAN_VERIFY_TIMEOUT AG_CLEAN_POLL_INITIAL_INTERVAL AG_CLEAN_POLL_MAX_INTERVAL; do
   [ -n "${!v:-}" ] && ENVARGS+=(-e "${v}=${!v}")
 done
 

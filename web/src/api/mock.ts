@@ -29,6 +29,7 @@ import type {
   BlockedItem,
   BlockedStatus,
   CancelResult,
+  CleanReplayAccepted,
   Cluster,
   ClusterWrite,
   DashboardStats,
@@ -1421,6 +1422,8 @@ interface MockState {
   skills: MockSkill[]
   secrets: AdminSecret[]
   audit: AuditEntry[]
+  /** 被管理员「取消部署」（重放 clean）后的服务名；mock 中从服务清单隐藏 */
+  removedServices: string[]
   timers: Map<string, ReturnType<typeof setInterval>>
 }
 
@@ -1444,6 +1447,7 @@ const state: MockState = {
   adminClusters: [],
   secrets: [],
   audit: [],
+  removedServices: [],
   timers: new Map(),
 }
 
@@ -3556,8 +3560,8 @@ function mockServices(): ServicesStatus {
               },
             ],
             scheduled: true,
-            owned_by: 'external',
-            task_id: '',
+            owned_by: 'argus',
+            task_id: 't-20261105-0006',
             blocked: null,
             attribution: 'none',
           },
@@ -3618,16 +3622,17 @@ function mockServices(): ServicesStatus {
             attribution: 'none',
           },
         ]
+  const visible = items.filter((s) => !state.removedServices.includes(s.name))
   return {
     generated_at: nowIso(),
     sources: observeSources(scenario),
-    items,
+    items: visible,
     summary: genetDown
       ? { total: -1, ready: -1, blocked: -1, unknown: -1 }
       : {
-          total: items.length,
-          ready: items.filter((s) => s.status === 'deployed').length,
-          blocked: items.filter((s) => s.blocked != null).length,
+          total: visible.length,
+          ready: visible.filter((s) => s.status === 'deployed').length,
+          blocked: visible.filter((s) => s.blocked != null).length,
           unknown: 0,
         },
   }
@@ -3998,6 +4003,61 @@ export const mockApi: Api = {
     auditLog('task.retry', 'task', task.id, { attempt_no: attemptNo })
     setTimeout(() => startLive(task.id), 600)
     return { task_id: task.id, attempt_no: attemptNo, status: 'queued' }
+  },
+
+  /** `POST /tasks/{id}/clean`：重放 service-clean（mock：把该 Task 名下的服务从清单隐藏）。 */
+  async replayClean(id: string, opts: { attempt?: number; force?: boolean } = {}): Promise<CleanReplayAccepted> {
+    await delay(160)
+    const task = findTask(id)
+    if (!isTerminalTask(task.status)) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: 'Task 仍在执行，不能重放清理',
+        retryable: false,
+        detail: { reason: 'task_running', task_id: id, status: task.status },
+      })
+    }
+    if (!task.deploy) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: 'Task 没有部署记录，不能重放清理',
+        retryable: false,
+        detail: { reason: 'no_deploy', task_id: id },
+      })
+    }
+    const attemptNo = taskAttemptOf(task, opts.attempt)
+    const runners = runnersOf(task, attemptNo)
+    const clean = runners.find((runner) => runner.role === 'clean')
+    if (!clean) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: '该 Task 没有可清理的部署资源',
+        retryable: false,
+        detail: { reason: 'nothing_to_clean', task_id: id, attempt_no: attemptNo },
+      })
+    }
+    if (clean.status === 'succeeded' && !opts.force) {
+      throw new ApiClientError(409, {
+        code: 'CONFLICT',
+        message: '清理已完成，如需再次清理请显式 force',
+        retryable: false,
+        detail: { reason: 'clean_already_verified', task_id: id, attempt_no: attemptNo },
+      })
+    }
+    for (const svc of mockServices().items) {
+      if (svc.task_id === id && !state.removedServices.includes(svc.name)) state.removedServices.push(svc.name)
+    }
+    auditLog('task.clean_replay', 'task', id, { attempt_no: attemptNo })
+    return {
+      task_id: id,
+      attempt_no: attemptNo,
+      runner: {
+        seq: Math.max(0, ...runners.map((runner) => runner.seq)) + 1,
+        name: 'service-clean-replay',
+        runner_name: clean.runner_name,
+        status: 'queued',
+      },
+    }
   },
 
   async listTaskAttempts(taskId: string): Promise<Attempt[]> {
