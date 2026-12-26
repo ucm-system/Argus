@@ -115,29 +115,49 @@ type runnerDef struct {
 	EnvDefaults map[string]string `json:"env_defaults"`
 }
 
-// runnerDefOf 从 Task 的 resolved 快照按 seq 取冻结渲染输入；缺失时回退空值
-// （历史 Task 的 resolved 可能没有该子结构）。
-func runnerDefOf(t *store.Task, seq int) runnerDef {
+// runnerDefFor 取执行记录的冻结渲染输入：按 seq 精确命中 tasks.resolved 的行；
+// 泄漏重放行（service-clean-replay 的 seq = maxSeq+1，不在提交期冻结的
+// resolved.runners[] 里，issue #446）回退到同角色 + 同 Runner 的原冻结行。
+// 仍只读冻结快照，不回查注册表；缺失时回退空值（历史 Task 可能没有该子结构）。
+func runnerDefFor(t *store.Task, rr *store.RunnerRun) runnerDef {
 	var doc struct {
 		Rows []runnerDefRow `json:"runners"`
 	}
 	_ = json.Unmarshal(t.Resolved, &doc)
 	for _, r := range doc.Rows {
-		if r.Seq == seq {
-			return runnerDef{
-				Entry:       r.Entry,
-				InputFormat: r.InputFormat,
-				Resources:   r.Resources,
-				Mounts:      r.Mounts,
-				EnvDefaults: r.EnvDefaults,
+		if r.Seq == rr.Seq {
+			return r.def()
+		}
+	}
+	if rr.Role == domain.RoleClean {
+		for _, r := range doc.Rows {
+			if r.Role == domain.RoleClean && r.Runner == rr.RunnerName {
+				return r.def()
+			}
+		}
+		for _, r := range doc.Rows {
+			if r.Role == domain.RoleClean {
+				return r.def()
 			}
 		}
 	}
 	return runnerDef{}
 }
 
+func (r runnerDefRow) def() runnerDef {
+	return runnerDef{
+		Entry:       r.Entry,
+		InputFormat: r.InputFormat,
+		Resources:   r.Resources,
+		Mounts:      r.Mounts,
+		EnvDefaults: r.EnvDefaults,
+	}
+}
+
 type runnerDefRow struct {
 	Seq         int                    `json:"seq"`
+	Runner      string                 `json:"runner,omitempty"`
+	Role        string                 `json:"role,omitempty"`
 	Entry       []string               `json:"entry,omitempty"`
 	InputFormat string                 `json:"input_format,omitempty"`
 	Resources   domain.ResourceRequest `json:"resources,omitempty"`
@@ -152,7 +172,7 @@ func (s *Scheduler) buildJobSpec(ctx context.Context, rr *store.RunnerRun, jobID
 	if err != nil {
 		return ports.JobSpec{}, err
 	}
-	def := runnerDefOf(t, k.Seq)
+	def := runnerDefFor(t, rr)
 
 	// 输入文件：attempts/<n>/input/<seq>/params.<ext>（每 runner 一个子目录、互不可见，E-Q8）。
 	inputFile := ""
@@ -337,7 +357,7 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 	if inputFile != "" {
 		// AG_PARAMS_FILE 必须是**容器内**路径（附录 B：/workspace/input/params.<ext>），
 		// inputFile 是 controller 侧 <storage-root>/...（挂载源），不能透传给 runner。
-		def := runnerDefOf(t, k.Seq)
+		def := runnerDefFor(t, rr)
 		format := firstNonEmpty(def.InputFormat, domain.InputFormatJSONL)
 		put(EnvParamsFile, "/workspace/input/"+domain.InputFileName(format))
 	}
@@ -375,7 +395,7 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 	}
 	// runner.yaml env default（所有角色）：Task env / 平台管理员默认已先 put，
 	// 这里只作为最低优先级的缺省值；例：swe-bench 的默认 service URL。
-	def := runnerDefOf(t, k.Seq)
+	def := runnerDefFor(t, rr)
 	for key, val := range def.EnvDefaults {
 		put(key, val)
 	}
