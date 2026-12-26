@@ -110,9 +110,11 @@ sweBenchService:
   createNamespace: true          # 集群已预建 argus-swe 时设 false（或 kubectl apply -f tools/swe-bench-service/deploy/namespace.yaml）
   namespace: argus-swe           # 不能等于 release namespace；实例 Pod 不进 argus 控制面 namespace
   dataset: {existingClaim: "", fileName: swe-bench-verified.parquet}
-  state: {existingClaim: swe-bench-state}
+  state: {existingClaim: swe-bench-state}   # SQLite 模式必须低延迟本地盘/RWO 块存储，不要用 NFS（#441）；PG 模式仍放日志/报告
   serviceTokenSecret: {name: swe-bench-service-secret, key: token}
-  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.20.0"}
+  # 可选（生产推荐）：PostgreSQL state；先在 argus-swe 建 Secret（键 dsn），空 = SQLite
+  database: {existingSecret: "", key: dsn}
+  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.20.1"}
   imagePrefix: "registry.dev.huawei.com/"
   worker:
     nodeSelector: {}
@@ -128,7 +130,7 @@ sweBenchService:
   `POST /api/v1/admin/secrets`，body `{"name":"SWE_BENCH_SERVICE_TOKEN","namespace":"<Runner namespace>","secret_name":"<Secret名>","key":"<key>"}`（平台只保存引用，不接收/保存 Secret 值）。之后平台在提交 Task 时按同名凭据引用自动绑定 token，用户无需 `task.secrets`/env。
 - 若管理员漏登记 token 引用，提交阶段会报 `SECRET_REQUIRED`（属于管理员配置缺失，不应由普通用户补填）；Chart 不创建/复制 Runner 侧 Secret，也不接收 Secret 值。
 
-RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap（ConfigMap verbs 含 `create/get/list/update/delete`；`list` 为真实 K8s 创建路径必需，见 #423）；不给 `argusd` 的 Role 添加任何权限。Runner 无 K8s 凭据；其内嵌性能代理只监听 Runner 容器回环地址，不挂 ServiceAccount token，也不作为独立 Deployment/Service 暴露。服务默认资源 requests `500m/512Mi`、limits `2 CPU/2Gi`（并发日志流与探针隔离，见 #419），可在 `sweBenchService.resources` 覆盖。高并发默认值：`maxConcurrentPods: 500`（全局实例 Pod 上限）、`maxParallelLimit: 500`（请求 `max_parallel` 硬上限）、`defaultMaxParallel: 4`（Runner/请求未指定 `max_parallel` 时真实同时启动 4 个实例 Job）；高并发性能测试在 Runner 输入显式设 `"max_parallel": N`（上限 500），同时确保 worker 节点可调度资源充足。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench` Runner（label `argus.io/runner=swe-bench`）访问服务及服务访问 DNS/K8s API；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
+RBAC 边界：`sweBenchService` 使用专用 ServiceAccount/Role，仅能在自己的 worker namespace 管理 Job/Pod/日志/ConfigMap（ConfigMap verbs 含 `create/get/list/update/delete`；`list` 为真实 K8s 创建路径必需，见 #423）；不给 `argusd` 的 Role 添加任何权限。Runner 无 K8s 凭据；其内嵌性能代理只监听 Runner 容器回环地址，不挂 ServiceAccount token，也不作为独立 Deployment/Service 暴露。服务默认资源 requests `500m/512Mi`、limits `2 CPU/2Gi`（并发日志流与探针隔离，见 #419），可在 `sweBenchService.resources` 覆盖。**state 存储要求（#441）**：默认 SQLite 模式下 `sweBenchService.state.existingClaim` 必须指向低延迟本地盘或 RWO 块存储（如 local-path、Ceph RBD、云盘），不要用 NFS；SQLite state 在 NFS 上会卡进 `nfs_iocounter_wait`（D 状态），把请求线程连同事件循环拖死。生产推荐改用 PostgreSQL state：`kubectl -n argus-swe create secret generic swe-bench-service-db --from-literal=dsn='postgres://...'`，再设置 `sweBenchService.database.existingSecret: swe-bench-service-db`（键名由 `database.key` 指定，默认 `dsn`）；Chart 通过 `SWEBENCH_DATABASE_URL` 注入（DSN 只走 Secret，不进 ConfigMap/日志），服务启动时自动幂等建表/索引，建议使用独立 database/schema。启用 PG 后日志/报告仍落在 `state.dataDir`（state PVC 保留）。若 `SWEBENCH_DATA_DIR` 位于 NFS/网络文件系统，服务启动会打 WARNING 并在 `/readyz` 返回 `state_filesystem` + `warnings`（PG 模式下提示日志/报告 IO 可能较慢）。**探针隔离（#441）**：`/readyz` 仍走主端口 8080 的独立线程池检查状态库；liveness 的 `/healthz` 由服务内独立线程监听 `health` 端口 8081（`SWEBENCH_HEALTH_PORT`），不经过 event loop、不碰 SQLite/NFS，避免一次存储抖动触发 kubelet SIGKILL 中断正在跑的评测。高并发默认值：`maxConcurrentPods: 500`（全局实例 Pod 上限）、`maxParallelLimit: 500`（请求 `max_parallel` 硬上限）、`defaultMaxParallel: 4`（Runner/请求未指定 `max_parallel` 时真实同时启动 4 个实例 Job）；高并发性能测试在 Runner 输入显式设 `"max_parallel": N`（上限 500），同时确保 worker 节点可调度资源充足。`sweBenchService.networkPolicy.enabled=true` 会对 worker namespace 默认 deny，只放行 `swe-bench` Runner（label `argus.io/runner=swe-bench`）访问服务及服务访问 DNS/K8s API；配置了 `database.existingSecret` 时还会放行 PostgreSQL 出口（`networkPolicy.databasePort` 默认 5432、`networkPolicy.databaseCIDR` 默认任意目的地）；需集群 CNI 支持 NetworkPolicy。chart **不创建** dataset/state PVC，卸载时 namespace 带 `helm.sh/resource-policy: keep`（若 `createNamespace=true`）不会删数据。
 
 ## 5. 升级 / 回滚
 

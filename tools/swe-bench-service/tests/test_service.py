@@ -2,22 +2,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
+import socket
 import sqlite3
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
+import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from swebench_service.app import create_app  # noqa: E402
@@ -25,6 +31,11 @@ from swebench_service.bundle import build_bundle, parse_entry_sentinel  # noqa: 
 from swebench_service.config import Settings  # noqa: E402
 from swebench_service.core import SweBenchCore  # noqa: E402
 from swebench_service.errors import ServiceError  # noqa: E402
+from swebench_service.health import (  # noqa: E402
+    LivenessServer,
+    filesystem_type_from_mounts,
+    is_network_filesystem,
+)
 from swebench_service.k8s_executor import KubernetesJobBackend  # noqa: E402
 from swebench_service.k8s_executor import (  # noqa: E402
     InstanceJobSpec,
@@ -38,7 +49,8 @@ from swebench_service.k8s_executor import (  # noqa: E402
     rewrite_image_ref,
 )
 from swebench_service.rollout import RolloutManager  # noqa: E402
-from swebench_service.store import Store  # noqa: E402
+from swebench_service import store as store_module  # noqa: E402
+from swebench_service.store import Store, pg_sql  # noqa: E402
 
 
 def make_instance(iid: str) -> dict:
@@ -215,6 +227,7 @@ class CoreTestBase(unittest.TestCase):
         self.settings.ensure_dirs()
         self.dataset = FakeDataset(self.ids)
         self.store = Store(Path(self.settings.data_dir) / "state.sqlite3")
+        self.addCleanup(self.store.close)
         self.backend = FakeBackend()
         self.grader = FakeGrader()
         self.clock = Clock()
@@ -578,6 +591,362 @@ class AsyncLogStreamTests(CoreTestBase):
         self.assertEqual(rows, [])
         self.assertLess(elapsed, 0.5, "ready read must not wait on journal_mode lock")
 
+    def test_concurrent_log_streams_do_not_block_event_loop_or_healthz(self) -> None:
+        # #441: logs/stream used to call validate_log_stream_target() (SQLite)
+        # synchronously on the event loop. A slow SQLite open on NFS then froze
+        # /healthz as well. Validation must run in a worker thread.
+        body = self.payload("eval-stream-loop", "demo__repo-1", "demo__repo-2", "demo__repo-3")
+        self.core.submit(body)
+        self.core.tick()
+        app = create_app(self.core, self.settings, start_worker=False)
+        hdr = {"Authorization": "Bearer test-token"}
+        orig_validate = self.core.validate_log_stream_target
+        validate_threads: list[int] = []
+        loop_threads: list[int] = []
+
+        def slow_validate(evaluation_id: str, instance_id: str) -> None:
+            validate_threads.append(threading.get_ident())
+            time.sleep(0.25)  # simulate a stalled SQLite open on NFS
+            orig_validate(evaluation_id, instance_id)
+
+        self.core.validate_log_stream_target = slow_validate  # type: ignore[method-assign]
+        self.addCleanup(setattr, self.core, "validate_log_stream_target", orig_validate)
+
+        async def run() -> tuple[list[httpx.Response], list[float]]:
+            loop_threads.append(threading.get_ident())
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                stop = False
+                latencies: list[float] = []
+
+                async def probe_healthz() -> None:
+                    while not stop:
+                        started = time.perf_counter()
+                        response = await client.get("/healthz")
+                        latencies.append(time.perf_counter() - started)
+                        assert response.status_code == 200
+                        await asyncio.sleep(0.01)
+
+                async def open_stream(instance_id: str) -> httpx.Response:
+                    return await client.get(
+                        f"/v1/evaluations/eval-stream-loop/instances/{instance_id}/logs/stream?follow=false",
+                        headers=hdr,
+                    )
+
+                probe = asyncio.create_task(probe_healthz())
+                try:
+                    responses = await asyncio.gather(
+                        *(
+                            open_stream(iid)
+                            for iid in ["demo__repo-1", "demo__repo-2", "demo__repo-3", "demo__repo-1"]
+                        )
+                    )
+                finally:
+                    stop = True
+                    await probe
+                return responses, latencies
+
+        responses, latencies = asyncio.run(run())
+        for response in responses:
+            self.assertEqual(response.status_code, 200, response.text)
+            events = [json.loads(line) for line in response.text.splitlines() if line.strip()]
+            self.assertEqual(events[0]["type"], "meta")
+            self.assertEqual(events[-1]["type"], "done")
+        self.assertTrue(validate_threads)
+        self.assertTrue(
+            set(validate_threads).isdisjoint(loop_threads),
+            "logs/stream validation ran on the event loop thread",
+        )
+        self.assertTrue(latencies)
+        self.assertLess(
+            max(latencies),
+            0.2,
+            f"/healthz stalled behind concurrent log streams: max={max(latencies):.3f}s",
+        )
+
+
+class _FakePgCursor:
+    """Translate PG placeholders back to SQLite to exercise the PG backend."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+        self._rows: list[dict] = []
+
+    @staticmethod
+    def _translate(sql: str, sample) -> str:
+        if isinstance(sample, dict):
+            return re.sub(r"%\(([A-Za-z_][A-Za-z0-9_]*)\)s", r":\1", sql)
+        if isinstance(sample, (list, tuple)):
+            return sql.replace("%s", "?")
+        return sql
+
+    def execute(self, sql: str, params=None):
+        if sql.strip().upper().startswith("SET "):
+            return self
+        if params is None and ";" in sql:
+            self._conn.executescript(sql)
+            return self
+        cursor = self._conn.execute(self._translate(sql, params), params or [])
+        self._rows = []
+        if cursor.description:
+            columns = [d[0] for d in cursor.description]
+            self._rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
+        return self
+
+    def executemany(self, sql: str, seq):
+        sample = seq[0] if seq else None
+        self._conn.executemany(self._translate(sql, sample), seq)
+        return self
+
+    def fetchone(self):
+        return self._rows.pop(0) if self._rows else None
+
+    def fetchall(self):
+        rows = self._rows
+        self._rows = []
+        return rows
+
+
+class _FakePgRaw:
+    def __init__(self):
+        self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+        self.closed = False
+
+    def cursor(self, cursor_factory=None):
+        return _FakePgCursor(self._conn)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self.closed = True
+        self._conn.close()
+
+
+class PostgresStoreTests(unittest.TestCase):
+    def test_pg_placeholder_translation(self) -> None:
+        self.assertEqual(
+            pg_sql("SELECT * FROM evaluations WHERE id=?", ("e1",)),
+            "SELECT * FROM evaluations WHERE id=%s",
+        )
+        self.assertEqual(
+            pg_sql(
+                "INSERT INTO evaluations (id, phase) VALUES (:id, :phase)",
+                {"id": "e1", "phase": "queued"},
+            ),
+            "INSERT INTO evaluations (id, phase) VALUES (%(id)s, %(phase)s)",
+        )
+
+    @unittest.skipIf(store_module.psycopg2 is None, "psycopg2 not installed")
+    def test_postgres_store_roundtrip_and_connection_reuse(self) -> None:
+        raws: list[_FakePgRaw] = []
+
+        def fake_connect(dsn: str, **kwargs):
+            raw = _FakePgRaw()
+            raws.append(raw)
+            return raw
+
+        with patch("swebench_service.store.psycopg2.connect", side_effect=fake_connect):
+            store = Store(database_url="postgresql://user:secret@db:5432/swebench")
+            self.addCleanup(store.close)
+            evaluation = {
+                "id": "eval-pg",
+                "request_hash": "hash",
+                "phase": "queued",
+                "dataset_name": "SWE-bench_Verified",
+                "dataset_revision": "rev",
+                "split": "test",
+                "max_parallel": 4,
+                "timeout_seconds": 1800,
+                "predictions_json": "{}",
+                "report_json": None,
+                "error": None,
+                "created_at": 1000.0,
+                "updated_at": 1000.0,
+                "started_at": None,
+                "finished_at": None,
+            }
+            instance = {
+                "evaluation_id": "eval-pg",
+                "instance_id": "demo__repo-1",
+                "seq": 1,
+                "state": "pending",
+                "outcome": None,
+                "failure_reason": None,
+                "job_name": None,
+                "configmap_name": None,
+                "pod_name": None,
+                "created_at": 1000.0,
+                "started_at": None,
+                "finished_at": None,
+                "duration_ms": None,
+                "queue_wait_ms": None,
+                "report_json": None,
+                "log_path": None,
+                "error": None,
+            }
+            store.create_evaluation(evaluation, [instance])
+            self.assertEqual(store.get_evaluation("eval-pg")["phase"], "queued")
+            self.assertEqual(store.get_evaluation("eval-pg")["max_parallel"], 4)
+            self.assertEqual(len(store.list_instances("eval-pg")), 1)
+            store.update_evaluation("eval-pg", phase="running")
+            store.update_instance("eval-pg", "demo__repo-1", state="running", attempts=1)
+            self.assertEqual(store.get_evaluation("eval-pg")["phase"], "running")
+            inst = store.get_instance("eval-pg", "demo__repo-1")
+            self.assertEqual(inst["state"], "running")
+            self.assertEqual(inst["attempts"], 1)
+            self.assertEqual(len(store.list_instances_by_state("running")), 1)
+            self.assertEqual(store.count_state("eval-pg", "running"), 1)
+            self.assertEqual(store.count_all_running(), 1)
+            self.assertEqual(len(store.list_evaluations()), 1)
+            # Sequential operations reuse the warm pooled PG connection.
+            self.assertEqual(len(raws), 1)
+            self.assertEqual(len(store._pool), 1)
+
+
+@unittest.skipUnless(
+    os.environ.get("SWEBENCH_TEST_DATABASE_URL"),
+    "set SWEBENCH_TEST_DATABASE_URL to a disposable PostgreSQL database",
+)
+class PostgresIntegrationTests(CoreTestBase):
+    """Real PostgreSQL roundtrip (run with SWEBENCH_TEST_DATABASE_URL)."""
+
+    def setUp(self):
+        if store_module.psycopg2 is None:
+            self.skipTest("psycopg2 not installed")
+        super().setUp()
+        self._pg_dsn = os.environ["SWEBENCH_TEST_DATABASE_URL"]
+        self.settings = replace(self.settings, database_url=self._pg_dsn)
+        self.store = Store(database_url=self._pg_dsn)
+        self.addCleanup(self.store.close)
+        with self.store._connect() as conn:
+            conn.execute("DELETE FROM instances")
+            conn.execute("DELETE FROM evaluations")
+        self.core = SweBenchCore(
+            self.settings, self.dataset, self.store, self.backend, self.grader, clock=self.clock
+        )
+
+    def test_service_api_lifecycle_on_postgres(self) -> None:
+        app = create_app(self.core, self.settings, start_worker=False)
+        client = TestClient(app)
+        hdr = {"Authorization": "Bearer test-token"}
+        body = self.payload("eval-pg-api", "demo__repo-1")
+        r = client.post("/v1/evaluations", json=body, headers=hdr)
+        self.assertEqual(r.status_code, 202, r.text)
+        self.core.tick()
+        job = next(iter(self.backend.jobs))
+        self.backend.finish(job, "succeeded", ok_log())
+        self.core.tick()
+        self.assertEqual(
+            client.get("/v1/evaluations/eval-pg-api", headers=hdr).json()["phase"], "succeeded"
+        )
+        report = client.get("/v1/evaluations/eval-pg-api/report", headers=hdr)
+        self.assertEqual(report.status_code, 200)
+        instances = client.get("/v1/evaluations/eval-pg-api/instances", headers=hdr).json()
+        self.assertEqual(instances["instances"][0]["outcome"], "resolved")
+        stream = client.get(
+            "/v1/evaluations/eval-pg-api/instances/demo__repo-1/logs/stream?follow=false",
+            headers=hdr,
+        )
+        self.assertEqual(stream.status_code, 200)
+        events = [json.loads(line) for line in stream.text.splitlines() if line.strip()]
+        self.assertEqual(events[0]["type"], "meta")
+        self.assertEqual(events[-1]["type"], "done")
+        ready = client.get("/readyz")
+        self.assertEqual(ready.status_code, 200, ready.text)
+        self.assertEqual(ready.json()["database"], "postgresql")
+
+    def test_postgres_store_concurrent_access(self) -> None:
+        self.core.submit(self.payload("eval-pg-conc", "demo__repo-1", "demo__repo-2"))
+        self.core.tick()
+        errors: list[Exception] = []
+
+        def worker(n: int) -> None:
+            try:
+                for i in range(10):
+                    self.store.update_instance("eval-pg-conc", "demo__repo-1", error=f"w{n}-{i}")
+                    self.store.get_instance("eval-pg-conc", "demo__repo-1")
+                    self.store.list_evaluations(timeout=5)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(n,)) for n in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+        self.assertEqual(errors, [])
+        inst = self.store.get_instance("eval-pg-conc", "demo__repo-1")
+        self.assertTrue(str(inst["error"]).startswith("w"))
+        self.assertEqual(self.store.count_state("eval-pg-conc", "running"), 2)
+
+
+class StorePoolTests(CoreTestBase):
+    def test_sequential_store_operations_reuse_warm_connection(self) -> None:
+        # #441: every Store op used to sqlite3.connect() on the NFS state file.
+        # A small connection pool keeps steady-state requests off that path.
+        original_connect = sqlite3.connect
+        calls = 0
+
+        def counting_connect(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original_connect(*args, **kwargs)
+
+        with patch("swebench_service.store.sqlite3.connect", side_effect=counting_connect):
+            for _ in range(10):
+                self.store.list_evaluations()
+                self.store.get_evaluation("missing")
+                self.store.list_instances("missing")
+        self.assertEqual(calls, 0, "sequential Store operations should reuse pooled connections")
+
+    def test_store_close_releases_idle_connections(self) -> None:
+        with self.store._pool_lock:
+            self.assertTrue(self.store._pool)
+            conn = self.store._pool[0]
+        self.store.close()
+        with self.assertRaises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+
+
+class LivenessServerTests(unittest.TestCase):
+    def test_liveness_serves_healthz_on_dedicated_thread_and_port(self) -> None:
+        server = LivenessServer("127.0.0.1", 0, "test-version")
+        server.start()
+        self.addCleanup(server.stop)
+        self.assertGreater(server.port, 0)
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.port}/healthz", timeout=2) as response:
+            self.assertEqual(response.status, 200)
+            body = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(
+            body, {"status": "ok", "service": "swe-bench-service", "version": "test-version"}
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"http://127.0.0.1:{server.port}/readyz", timeout=2)
+        self.assertEqual(ctx.exception.code, 404)
+
+    def test_filesystem_type_detection_flags_network_storage(self) -> None:
+        mounts = (
+            "overlay / overlay rw,relatime 0 0\n"
+            "/dev/sda1 /var/lib ext4 rw,relatime 0 0\n"
+            "192.168.3.6:/private/app/argus/data/swe-bench-state "
+            "/var/lib/swebench-service nfs4 rw,hard,noac,noatime 0 0\n"
+            "tmpfs /tmp tmpfs rw 0 0\n"
+            "server:/x /mnt/new\\040dir nfs rw 0 0\n"
+        )
+        self.assertEqual(filesystem_type_from_mounts(mounts, "/var/lib/swebench-service"), "nfs4")
+        self.assertEqual(filesystem_type_from_mounts(mounts, "/var/lib/swebench-service/logs"), "nfs4")
+        self.assertEqual(filesystem_type_from_mounts(mounts, "/var/lib/other"), "ext4")
+        self.assertEqual(filesystem_type_from_mounts(mounts, "/tmp/x"), "tmpfs")
+        self.assertEqual(filesystem_type_from_mounts(mounts, "/mnt/new dir/file"), "nfs")
+        self.assertTrue(is_network_filesystem("nfs4"))
+        self.assertTrue(is_network_filesystem("cifs"))
+        self.assertFalse(is_network_filesystem("ext4"))
+        self.assertFalse(is_network_filesystem(None))
+
 
 class RolloutGCTests(CoreTestBase):
     def setUp(self):
@@ -637,6 +1006,24 @@ class BundleAndRenderTests(unittest.TestCase):
             rule = text[idx:idx + 260]
             for verb in ("create", "get", "list", "update", "delete"):
                 self.assertIn(f'"{verb}"', rule, f"{template.name} configmaps RBAC 缺少 {verb}: {rule}")
+
+    def test_chart_and_manifest_liveness_use_dedicated_health_port(self) -> None:
+        # #441: liveness must not share uvicorn's event-loop port; chart and
+        # standalone manifest probe the dedicated health port 8081.
+        root = Path(__file__).resolve().parents[3]
+        chart = root / "deploy" / "charts" / "argus" / "templates" / "swe-bench-service.yaml"
+        manifest = root / "tools" / "swe-bench-service" / "deploy" / "deployment.yaml"
+        chart_text = chart.read_text(encoding="utf-8")
+        self.assertIn('SWEBENCH_HEALTH_PORT: "8081"', chart_text)
+        self.assertIn("name: health\n              containerPort: 8081", chart_text)
+        self.assertIn("port: health", chart_text)
+        self.assertIn("SWEBENCH_DATABASE_URL", chart_text)
+        self.assertIn("$s.database.existingSecret", chart_text)
+        self.assertIn("$s.networkPolicy.databasePort", chart_text)
+        manifest_text = manifest.read_text(encoding="utf-8")
+        self.assertIn("name: health\n              containerPort: 8081", manifest_text)
+        self.assertIn("{ path: /healthz, port: health }", manifest_text)
+        self.assertIn("SWEBENCH_DATABASE_URL", manifest_text)
 
     def test_parse_sentinel_merges_fields_across_lines(self):
         fields = parse_entry_sentinel(
@@ -849,6 +1236,52 @@ class AppApiTests(CoreTestBase):
             "/v1/evaluations/missing/instances/demo__repo-1/logs/stream", headers=hdr
         ).status_code, 404)
 
+    def test_readyz_reports_network_state_filesystem_warning(self) -> None:
+        # #441: SQLite state on NFS must be surfaced in startup logs and /readyz.
+        with patch("swebench_service.app.detect_filesystem_type", return_value="nfs4"):
+            with self.assertLogs("swebench_service", level="WARNING") as logs:
+                app = create_app(self.core, self.settings, start_worker=False)
+        self.assertTrue(any("nfs4" in line for line in logs.output))
+        client = TestClient(app)
+        r = client.get("/readyz")
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["state_filesystem"], "nfs4")
+        self.assertEqual(body["database"], "sqlite")
+        self.assertTrue(any("network filesystem" in w for w in body.get("warnings", [])))
+
+    def test_readyz_reports_postgresql_backend_and_network_warning(self) -> None:
+        settings = replace(self.settings, database_url="postgresql://u:p@db:5432/swebench")
+        with patch("swebench_service.app.detect_filesystem_type", return_value="nfs4"):
+            with self.assertLogs("swebench_service", level="WARNING") as logs:
+                app = create_app(self.core, settings, start_worker=False)
+        self.assertTrue(any("PostgreSQL" in line for line in logs.output))
+        r = TestClient(app).get("/readyz")
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["database"], "postgresql")
+        self.assertEqual(body["state_filesystem"], "nfs4")
+        self.assertTrue(any("log/report" in w for w in body.get("warnings", [])))
+
+    def test_lifespan_starts_dedicated_liveness_port(self) -> None:
+        # #441: liveness must not depend on uvicorn's event loop; lifespan
+        # starts a separate /healthz listener that kubelet probes.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        settings = replace(self.settings, health_port=port)
+        app = create_app(self.core, settings, start_worker=False)
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/healthz").status_code, 200)
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/healthz", timeout=2
+            ) as response:
+                self.assertEqual(response.status, 200)
+                body = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(body["status"], "ok")
+        with self.assertRaises(urllib.error.URLError):
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=0.5)
+
     def test_rollout_session_api_and_pod_exec(self):
         hdr = {"Authorization": "Bearer test-token"}
         body = {"rollout_id": "task:1:1:demo__repo-1", "instance_id": "demo__repo-1"}
@@ -984,12 +1417,14 @@ class ConfigTests(unittest.TestCase):
                     "SWEBENCH_IMAGE_PREFIX": "harbor.example.com/proxy/",
                     "SWEBENCH_MAX_CONCURRENT_PODS": "3",
                     "SWEBENCH_WORKER_NODE_SELECTOR": '{"kubernetes.io/hostname":"n1"}',
+                    "SWEBENCH_DATABASE_URL": "postgresql://u:p@db:5432/swebench",
                 }
             )
             s = Settings.from_env()
             self.assertEqual(s.image_prefix, "harbor.example.com/proxy/")
             self.assertEqual(s.max_concurrent_pods, 3)
             self.assertEqual(s.worker_node_selector, {"kubernetes.io/hostname": "n1"})
+            self.assertEqual(s.database_url, "postgresql://u:p@db:5432/swebench")
         finally:
             os.environ.clear()
             os.environ.update(old)
@@ -997,6 +1432,12 @@ class ConfigTests(unittest.TestCase):
             Settings(service_token="").validate()
         with self.assertRaises(Exception):
             Settings(service_token="x", default_max_parallel=99, max_parallel_limit=10).validate()
+        with self.assertRaises(Exception):
+            Settings(service_token="x", health_port=8080).validate()
+        with self.assertRaises(Exception):
+            Settings(service_token="x", database_url="sqlite:///tmp/x").validate()
+        with self.assertRaises(Exception):
+            Settings(service_token="x", database_url="mysql://u:p@db/x").validate()
 
 
 if __name__ == "__main__":

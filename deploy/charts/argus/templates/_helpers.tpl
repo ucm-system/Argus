@@ -250,5 +250,8 @@ fail at render time rather than creating a Pod that repeats restart errors.
 {{- if or (not .Values.sweBenchService.serviceTokenSecret.name) (not .Values.sweBenchService.serviceTokenSecret.key) }}
 {{- fail "sweBenchService.serviceTokenSecret.name/key 必须配置（API Bearer token 只走 Secret）" }}
 {{- end }}
+{{- if and .Values.sweBenchService.database.existingSecret (not .Values.sweBenchService.database.key) }}
+{{- fail "sweBenchService.database.key 不能为空（指向 Secret 中的 PostgreSQL DSN 键）" }}
+{{- end }}
 {{- end }}
 {{- end }}
