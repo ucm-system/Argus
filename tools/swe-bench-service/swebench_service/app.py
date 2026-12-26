@@ -23,6 +23,7 @@ from .core import SweBenchCore
 from .dataset import DatasetRegistry
 from .errors import ServiceError
 from .grader import Grader
+from .health import LivenessServer, detect_filesystem_type, is_network_filesystem
 from .k8s_executor import KubernetesJobBackend
 from .rollout import RolloutManager
 from .store import Store
@@ -35,6 +36,14 @@ def _error_response(exc: ServiceError) -> JSONResponse:
         status_code=exc.status_code,
         content={"error": {"code": exc.code, "message": exc.message, "detail": exc.detail}},
     )
+
+
+def _is_transient_db_error(exc: Exception) -> bool:
+    """SQLite busy/locked or PostgreSQL statement-timeout/lock contention."""
+    if isinstance(exc, sqlite3.OperationalError):
+        message = str(exc).lower()
+        return "lock" in message or "busy" in message
+    return type(exc).__name__ in {"QueryCanceled", "LockNotAvailable", "DeadlockDetected"}
 
 
 def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_worker: bool | None = None) -> FastAPI:
@@ -51,6 +60,28 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
     # Readiness has its own executor so it cannot queue behind slow K8s log
     # reads or synchronous API workers (#419). The check itself is bounded.
     ready_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="swebench-ready")
+    state_filesystem = detect_filesystem_type(settings.data_dir)
+    state_filesystem_is_network = is_network_filesystem(state_filesystem)
+    using_postgres = bool(settings.database_url)
+    if state_filesystem_is_network:
+        if using_postgres:
+            logger.warning(
+                "SWEBENCH_DATA_DIR=%s is on network filesystem %s; SQLite state is disabled "
+                "(using PostgreSQL via SWEBENCH_DATABASE_URL), but log/report file IO may still "
+                "be slow (#441). Prefer local disk or RWO block storage.",
+                settings.data_dir,
+                state_filesystem,
+            )
+        else:
+            logger.warning(
+                "SWEBENCH_DATA_DIR=%s is on network filesystem %s; SQLite state on "
+                "NFS/network storage can stall threads in nfs_iocounter_wait (#441). "
+                "Use local disk or RWO block storage for the state PVC, or configure "
+                "SWEBENCH_DATABASE_URL to use PostgreSQL.",
+                settings.data_dir,
+                state_filesystem,
+            )
+    logger.info("state store backend: %s", "postgresql" if using_postgres else "sqlite")
 
     def sweep_rollouts() -> None:
         try:
@@ -78,6 +109,13 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # #441: liveness is served from a dedicated thread/port so a blocked
+        # event loop or SQLite/NFS stall cannot make kubelet SIGKILL the pod.
+        liveness_server: LivenessServer | None = None
+        if settings.health_port > 0:
+            liveness_server = LivenessServer("0.0.0.0", settings.health_port, __version__)
+            liveness_server.start()
+            logger.info("dedicated liveness server listening on 0.0.0.0:%s", liveness_server.port)
         stop = threading.Event()
         thread: threading.Thread | None = None
         if start_worker:
@@ -91,6 +129,8 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
                 thread.join(timeout=5)
             log_executor.shutdown(wait=False, cancel_futures=True)
             ready_executor.shutdown(wait=False, cancel_futures=True)
+            if liveness_server is not None:
+                liveness_server.stop()
 
     app = FastAPI(
         title="swe-bench-service",
@@ -145,21 +185,32 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
             # The event loop is responsive; a transient busy DB must not make
             # K8s mark this pod unready during normal evaluation writes (#419).
             db_busy = True
-        except sqlite3.OperationalError as exc:
-            message = str(exc).lower()
-            if "lock" in message or "busy" in message:
+        except Exception as exc:  # noqa: BLE001
+            if _is_transient_db_error(exc):
                 db_busy = True
             else:
                 return JSONResponse(status_code=503, content={"status": "not_ready", "error": str(exc)})
-        except Exception as exc:  # noqa: BLE001
-            return JSONResponse(status_code=503, content={"status": "not_ready", "error": str(exc)})
         payload: dict[str, Any] = {
             "status": "ready",
             "version": __version__,
             "dataset": settings.dataset_name,
             "dataset_revision": settings.dataset_revision,
             "instances": len(core.dataset),
+            "database": "postgresql" if using_postgres else "sqlite",
         }
+        if state_filesystem:
+            payload["state_filesystem"] = state_filesystem
+        if state_filesystem_is_network:
+            if using_postgres:
+                payload["warnings"] = [
+                    f"state directory {settings.data_dir} is on network filesystem {state_filesystem}; "
+                    "log/report file IO may be slow"
+                ]
+            else:
+                payload["warnings"] = [
+                    f"state directory {settings.data_dir} is on network filesystem {state_filesystem}; "
+                    "use local disk or RWO block storage, or configure SWEBENCH_DATABASE_URL (#441)"
+                ]
         if db_busy:
             payload["db"] = "busy"
         return JSONResponse(payload)
@@ -220,7 +271,9 @@ def create_app(core: SweBenchCore, settings: Settings | None = None, *, start_wo
         attempt: int | None = None,
         _: None = Depends(require_auth),
         ) -> StreamingResponse:
-        core.validate_log_stream_target(evaluation_id, instance_id)
+        # #441: validation reads SQLite; never run it on uvicorn's event loop.
+        await asyncio.to_thread(core.validate_log_stream_target, evaluation_id, instance_id)
+
         async def ndjson():
             async for event in core.stream_instance_logs_async(
                 evaluation_id, instance_id, attempt=attempt, follow=follow, executor=log_executor
@@ -267,7 +320,10 @@ def create_app_from_env() -> FastAPI:
     dataset = DatasetRegistry(
         settings.dataset_path, settings.dataset_name, settings.dataset_revision
     )
-    store = Store(Path(settings.data_dir) / "state.sqlite3")
+    store = Store(
+        Path(settings.data_dir) / "state.sqlite3",
+        database_url=settings.database_url,
+    )
     backend = KubernetesJobBackend(settings)
     grader = Grader()
     core = SweBenchCore(settings, dataset, store, backend, grader)
