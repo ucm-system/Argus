@@ -121,6 +121,9 @@ bash runners/aisbench-prefix/tests/smoke.sh
 
 # evalscope-acc：离线 stub 冒烟；真实 EvalScope 逐数据集验证见其 README（容器内可断网运行）
 bash runners/evalscope-acc/tests/smoke.sh
+
+# encode-cache：离线 mock 服务（模拟 KV cache 与 encode cache）冒烟，依赖 requests/Pillow/pyarrow
+bash runners/encode-cache/tests/smoke.sh
 ```
 
 `aisbench-sla/tests/smoke.sh` 设计为在其 stub 镜像中执行，不要直接在宿主照搬上面命令；按其 README 的
