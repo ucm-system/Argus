@@ -10,8 +10,11 @@
 #        a. AG_DEPLOY_REF（deploy 导出；形态 "namespace/releaseName"，取最后一段）；
 #        b. AG_DEPLOY_STATE_FILE 或 /workspace/input/deploy-state.json 副本的 .release_name
 #           （execution §9.4 第 1 条：deploy-state 副本挂进 /workspace/input 或经 env 给路径）；
-#        c. 都缺失 → 确定性兜底 "arg-" + sha256("${AG_TASK_ID}:${AG_ATTEMPT}")[:12]
-#           （D-44，与 deploy 同式；**日志注明 fallback**）。
+#        c. AG_DEPLOY_RELEASE_NAME（平台注入的权威值，与 deploy 同一冻结名；deploy 被
+#           skip/canceled 未导出 AG_DEPLOY_REF 时靠它命中带提交者片段的真实 release 名）；
+#        d. 都缺失 → 确定性兜底 "arg-" + sha256("${AG_TASK_ID}:${AG_ATTEMPT}")[:12]，
+#           提交者非空时追加 "-<片段>"（AG_TASK_USER_SLUG 优先，回落 AG_TASK_USER_LABEL；
+#           与 genet-deploy 同式，D-44；**日志注明 fallback**）。
 #      releaseName 形态校验 ^[a-z][a-z0-9-]{0,52}$，不合法 → 退出码 2（乱删兜底名会错杀资源）。
 #   2. DELETE /api/open/helm/releases/{name}?keepHistory=false&force=true
 #      （只能走 Genet OpenAPI：直接 helm uninstall 会被 admission webhook 拒绝，D-54）；
@@ -33,7 +36,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.0.8"
+VERSION="1.0.9"
 OUT="${AG_OUTPUT_DIR:-/workspace/output}"
 mkdir -p "${OUT}/logs" "${OUT}/raw" 2>/dev/null || { echo "无法创建输出目录 ${OUT}" >&2; exit 2; }
 
@@ -106,7 +109,7 @@ if [ -n "${RAW_REF}" ]; then
   case "${RAW_REF}" in */*) NAMESPACE_HINT="${RAW_REF%%/*}" ;; esac
   REF="${RAW_REF##*/}"                     # "ns/name" 取最后一段；无斜杠时取整体
 else
-  # 兜底来源 2：deploy-state.json 副本（execution §9.4：挂进 /workspace/input 或经 env 给路径）
+  # 来源 2：deploy-state.json 副本（execution §9.4：挂进 /workspace/input 或经 env 给路径）
   STATE_COPY="${AG_DEPLOY_STATE_FILE:-}"
   [ -n "${STATE_COPY}" ] || STATE_COPY="/workspace/input/deploy-state.json"
   if [ -r "${STATE_COPY}" ]; then
@@ -116,15 +119,30 @@ else
       NAMESPACE_HINT="$(jq -r '(.namespace // "") | tostring' "${STATE_COPY}" 2>/dev/null || printf '')"
     fi
   fi
+  # 来源 3：平台注入的权威 release 名（与 deploy 同一冻结值；deploy 被跳过时没有 AG_DEPLOY_REF 导出）
+  if [ -z "${REF:-}" ] && [ -n "${AG_DEPLOY_RELEASE_NAME:-}" ]; then
+    REF="${AG_DEPLOY_RELEASE_NAME}"
+    REF_SOURCE="AG_DEPLOY_RELEASE_NAME"
+  fi
   if [ -z "${REF:-}" ]; then
-    # 兜底来源 3：确定性派生（与 deploy / domain.ReleaseName 同式；泄漏重放 §9.6 靠它）
+    # 来源 4：确定性派生（与 deploy / domain.ReleaseNameWithUser 同式；泄漏重放 §9.6 靠它）
     REF="arg-$(printf '%s' "${TASK_ID}:${ATTEMPT}" | sha256sum | cut -c1-12)"
+    USER_FRAG="${AG_TASK_USER_SLUG:-}"
+    if [ -z "${USER_FRAG}" ] && [ -n "${AG_TASK_SUBMITTED_BY:-}" ] && [ -n "${AG_TASK_USER_LABEL:-}" ]; then
+      USER_FRAG="$(printf '%s' "${AG_TASK_USER_LABEL:-}" | tr '._' '--' | sed -E 's/^[-]+//; s/[-]+$//')"
+      if [ -n "${USER_FRAG}" ]; then
+        USER_FRAG="$(printf '%s' "${USER_FRAG}" | cut -c1-16 | sed -E 's/[-]+$//')"
+      fi
+    fi
+    if [ -n "${USER_FRAG}" ]; then
+      REF="${REF}-${USER_FRAG}"
+    fi
     REF_SOURCE="fallback(deterministic D-44)"
-    log "AG_DEPLOY_REF 缺失且无 deploy-state 副本 → 使用确定性兜底 releaseName=${REF}（fallback，来源=${REF_SOURCE}）"
+    log "AG_DEPLOY_REF/AG_DEPLOY_RELEASE_NAME 缺失且无 deploy-state 副本 → 使用确定性兜底 releaseName=${REF}（fallback，来源=${REF_SOURCE}）"
   fi
 fi
 if ! printf '%s' "${REF}" | grep -Eq "${REL_PATTERN}"; then
-  finish 2 "releaseName 不合法：'${REF}'（来自 ${REF_SOURCE}）不匹配 ${REL_PATTERN}；拒绝执行（用兜底名 DELETE 会错杀无关资源；重放时修正 AG_DEPLOY_REF/deploy-state 副本即可，§9.6）"
+  finish 2 "releaseName 不合法：'${REF}'（来自 ${REF_SOURCE}）不匹配 ${REL_PATTERN}；拒绝执行（用兜底名 DELETE 会错杀无关资源；重放时修正 AG_DEPLOY_REF/AG_DEPLOY_RELEASE_NAME/deploy-state 副本即可，§9.6）"
 fi
 log "service-clean v${VERSION} 启动：task=${TASK_ID} attempt=${ATTEMPT} releaseName=${REF}（来源=${REF_SOURCE}${NAMESPACE_HINT:+, ns=${NAMESPACE_HINT}}）"
 

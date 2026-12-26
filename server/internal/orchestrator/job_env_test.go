@@ -107,3 +107,29 @@ func TestRenderRunnerEnvTaskIdentity(t *testing.T) {
 			env["AG_TASK_SUBMITTED_BY"], env["AG_TASK_USER_LABEL"])
 	}
 }
+
+// issue #440：release 名平台权威值对 deploy 与 clean 都注入——deploy 被跳过时
+// 没有 AG_DEPLOY_REF 导出，clean 必须用同一个冻结名（带提交者片段）拆除。
+func TestRenderRunnerEnvDeployReleaseNameForClean(t *testing.T) {
+	deployJSON, _ := json.Marshal(map[string]any{"release_name": "arg-abc123-def456-dev"})
+	tk := &store.Task{Deploy: deployJSON}
+	s := &Scheduler{}
+
+	for _, role := range []string{"deploy", "clean"} {
+		env, _, err := s.renderRunnerEnv(context.Background(), tk, &store.RunnerRun{Seq: 1, Role: role}, "")
+		if err != nil {
+			t.Fatalf("renderRunnerEnv(%s): %v", role, err)
+		}
+		if env["AG_DEPLOY_RELEASE_NAME"] != "arg-abc123-def456-dev" {
+			t.Fatalf("role=%s AG_DEPLOY_RELEASE_NAME = %q（应为平台冻结值）", role, env["AG_DEPLOY_RELEASE_NAME"])
+		}
+	}
+
+	env, _, err := s.renderRunnerEnv(context.Background(), tk, &store.RunnerRun{Seq: 1, Role: "test"}, "")
+	if err != nil {
+		t.Fatalf("renderRunnerEnv(test): %v", err)
+	}
+	if _, ok := env["AG_DEPLOY_RELEASE_NAME"]; ok {
+		t.Fatalf("role=test 不应注入 AG_DEPLOY_RELEASE_NAME: %q", env["AG_DEPLOY_RELEASE_NAME"])
+	}
+}

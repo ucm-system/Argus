@@ -601,6 +601,10 @@ Genet + K8s 双源只读快照与阻塞诊断（2026-12-01）。全部 **降级 
 - 服务详情抽屉保留「池节点资源占用」：汇总 chips、大页、匹配到的 Pod 明细表（节点 / Pod / 状态 /
   资源请求）。阻塞中、尚未调度的服务（如 `qwen3-32b-abc12`）不显示资源区；已运行服务（如
   `deepseek-c`、`glm`、`qwen3-32b-prod`）按实际池节点 Pod 汇总。
+- 管理员「取消部署」（issue #440）：服务详情抽屉底部对 `owned_by=argus` 且带 `task_id` 的服务显示
+  「取消部署」，确认后调用既有 `POST /tasks/{task_id}/clean`（`force=true`）重放 service-clean
+  （不新增 API；外部服务不显示入口）。Task 非终态时接口返回 409 `task_running`，弹窗提示先在
+  Task 详情取消 Task；清理完成前服务可能仍留在清单，刷新后消失。
 - 范围：**只展示 Genet Deploy 使用资源池的服务**（Helm release 的 Pod），不包含 Argus Task 的
   Runner Pod（它们没有 Genet release，属于执行器观测范围）。
 

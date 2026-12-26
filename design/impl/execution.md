@@ -59,7 +59,7 @@ type RunnerRunKey struct{ TaskID string; AttemptNo, Seq int } // 执行记录定
 | `image` | `containers[0].image` | 原样透传，不解析 tag/digest（§5.6） |
 | `command` | `containers[0].command` | **= `runner.yaml.entry`（exec form 数组）**，逐元素透传；显式写，不依赖镜像 ENTRYPOINT；平台**不追加任何动态 argv**（§5.2） |
 | `args` | 不渲染 | **恒为空数组（v2）**：业务输入走输入文件 + `AG_PARAMS_FILE`（D-66）；字段保留以维持结构稳定（附录 B） |
-| `env` | `containers[0].env` | 按 key 字典序合成（先到者胜）：`runners[].env`（runner 级，issue #246，优先于 task env）→ task `env` → 公共参数 `AG_SERVED_*`（C-8.5）→ 上游 exports → `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` + 任务身份 `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（工号，不可变）/ `AG_TASK_USER_EMAIL` / `AG_TASK_USER_SLUG`（邮箱原文/前缀 slug，issue #334；恒注入，AG_ 前缀是平台保留键，提交期拒绝 task/runner env 使用，不可抢注）+ `TZ`、`HOME=/tmp`、CWD=`/tmp`（issue #245）由执行层强制注入/覆写；role=deploy 另注入 `AG_DEPLOY_RELEASE_NAME`（平台权威 release 名，冻结自 tasks.deploy——genet-deploy 1.0.17 起优先用它，杜绝重试漂移，issue #334） |
+| `env` | `containers[0].env` | 按 key 字典序合成（先到者胜）：`runners[].env`（runner 级，issue #246，优先于 task env）→ task `env` → 公共参数 `AG_SERVED_*`（C-8.5）→ 上游 exports → `AG_TASK_ID` / `AG_ATTEMPT` / `AG_RUNNER_SEQ` / `AG_PARAMS_FILE` / `AG_OUTPUT_DIR` + 任务身份 `AG_TASK_SUBMITTED_BY` / `AG_TASK_USER_LABEL`（工号，不可变）/ `AG_TASK_USER_EMAIL` / `AG_TASK_USER_SLUG`（邮箱原文/前缀 slug，issue #334；恒注入，AG_ 前缀是平台保留键，提交期拒绝 task/runner env 使用，不可抢注）+ `TZ`、`HOME=/tmp`、CWD=`/tmp`（issue #245）由执行层强制注入/覆写；role=deploy 与 role=clean 都注入 `AG_DEPLOY_RELEASE_NAME`（平台权威 release 名，冻结自 tasks.deploy——genet-deploy 1.0.17 起、genet-clean 1.0.9 起优先用它，杜绝重试漂移；clean 靠同一冻结名在 deploy 被跳过时拆除带提交者片段的真实 release，issue #334/#440） |
 | `secret_env[]` | `valueFrom.secretKeyRef` | 按 control-plane 的 `secret_refs` 记录（C-2.3）映射到目标 namespace 的 Secret 名与 key；引用名不参与推导，未知引用在提交期就被拒绝。**Genet Open API Key 也走本通道**（注入 deploy/clean runner，D-72） |
 | `resources.cpu/memory/gpu` | `requests` + `limits` | cpu/memory 两者相等（Guaranteed QoS，`limits_scale` 默认 1.0）；`gpu.count: 0` 不渲染，扩展资源必须 requests==limits |
 | `resources.shm` | `emptyDir{medium: Memory, sizeLimit}` 挂 `/dev/shm` | **卷不是算力**：不进 requests/limits（docker `--shm-size` 语义，附录 C）。缺省不渲染（K8s 默认 64Mi）；quantity 非法 → 渲染期 `ErrSpecInvalid`（与 cpu/memory 同策略）。`/dev/shm` 属平台保留挂载点（D-63 ⑤ 同规则） |
@@ -481,8 +481,8 @@ control-plane 据此写 `artifacts(task_id, attempt_no, seq, path, size_bytes, s
 
 ### 9.4 service-clean 行为契约（finally 语义，§7.6 / §9.1）
 
-1. 消费 `AG_DEPLOY_REF`（exports）与 `deploy-state.json` 副本（挂进 `/workspace/input` 或经 env 给路径）；
-2. 调 `DELETE /api/open/helm/releases/{name}?keepHistory=false&force=true`——**只能**走 Genet OpenAPI，直接 `helm uninstall` 会被 admission webhook 拒绝（D-54）；`AG_DEPLOY_REF` 缺失（deploy 未导出即被取消/失败）时用确定性 releaseName 兜底，`GET 404` = 幂等成功；
+1. 消费 `AG_DEPLOY_REF`（exports）、`deploy-state.json` 副本（挂进 `/workspace/input` 或经 env 给路径）与平台注入的 `AG_DEPLOY_RELEASE_NAME`；releaseName 优先级：`AG_DEPLOY_REF` > deploy-state 副本 > `AG_DEPLOY_RELEASE_NAME` > 确定性兜底（保留前两者在前，避免重放旧 attempt 时被 task 当前 attempt 的权威名覆盖）；
+2. 调 `DELETE /api/open/helm/releases/{name}?keepHistory=false&force=true`——**只能**走 Genet OpenAPI，直接 `helm uninstall` 会被 admission webhook 拒绝（D-54）；上述来源都缺失（deploy 未导出即被取消/失败且平台无冻结名）时用确定性 releaseName 兜底：`arg-<sha256(task_id:attempt_no)[:12]>` + 提交者非空时的 `-<片段>`（`AG_TASK_USER_SLUG` 优先，回落 `AG_TASK_USER_LABEL`，与 genet-deploy 同式），`GET 404` = 幂等成功；
 3. **判干净 = `GET /releases/{name}` 404 且 `GET /releases/{name}/pods` 的 `items == []`**（两个条件同时满足、查询本身成功；DELETE 的 200 不算数，`R-G:218-221`）；
 4. 常规 DELETE → 5 分钟未确认 → `force=true` 重试 → 再确认 2 分钟；仍不干净退出 **1**（`CLEANUP_FAILED` 语义）；
 5. **finally**：成功 / 失败 / 取消 / 超时四条路径都会被排程执行（C-5.7）；资源不存在 = 成功；失败不改 Task 终态，进 §9.6 重放清单。

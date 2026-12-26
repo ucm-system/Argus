@@ -52,7 +52,8 @@ const (
 	EnvUserSlug      = "AG_TASK_USER_SLUG"
 	// EnvDeployReleaseName 是部署 release 名的**平台权威值**（冻结在 tasks.deploy，
 	// issue #334 建议路径 (a)）：runner 优先用它、缺失再回退自算公式——杜绝「平台冻结值
-	// ≠ runner 自算值」的重试漂移。仅 role=deploy 注入。
+	// ≠ runner 自算值」的重试漂移。role=deploy 与 role=clean 都注入（clean 用同一个
+	// 冻结值拆除，issue #440：deploy 被跳过时也能命中带提交者片段的真实 release 名）。
 	EnvDeployReleaseName = "AG_DEPLOY_RELEASE_NAME"
 )
 
@@ -391,8 +392,10 @@ func (s *Scheduler) renderRunnerEnv(ctx context.Context, t *store.Task, rr *stor
 	// 8. 部署 release 名的平台权威值（issue #334 建议路径 (a)）：冻结在 tasks.deploy
 	//    （assemble 时 ReleaseNameWithUser 派生）。genet-deploy 1.0.17 起优先用它、缺失
 	//    再回退自算公式——杜绝「平台冻结值 ≠ runner 自算值」的重试漂移（恢复场景 GET
-	//    与重试场景 POST 都按这个名找 release，权威值是唯一可靠锚点）。仅 role=deploy。
-	if rr.Role == domain.RoleDeploy && t.Deploy != nil {
+	//    与重试场景 POST 都按这个名找 release，权威值是唯一可靠锚点）。deploy 与 clean
+	//    都注入（issue #440）：deploy 被 skip/canceled 时没有 AG_DEPLOY_REF 导出，
+	//    clean 靠它拆除真实 release 名（带提交者片段），不再落到不带片段的兜底名。
+	if (rr.Role == domain.RoleDeploy || rr.Role == domain.RoleClean) && t.Deploy != nil {
 		var doc struct {
 			ReleaseName string `json:"release_name"`
 		}

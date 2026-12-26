@@ -1,10 +1,10 @@
 name: genet-clean
-version: 1.0.8
+version: 1.0.9
 display_name: 服务拆除（内置）
 description: |
   内置 clean Runner：消费部署阶段导出的 `AG_DEPLOY_REF`，调用 Genet OpenAPI 卸载对应的 Helm release（`DELETE /api/open/helm/releases/{name}?keepHistory=false&force=true`），并确认清理完成：release 查询返回 404，且对应 Pod 列表为空。资源已经不存在时按幂等成功处理。
 
-  输入仅接受单条 JSON 对象（一条非空记录；空白行与 `#` 开头的注释行会被跳过）；本 Runner 没有业务参数，通常提交空对象 `{}`。出现多条有效记录时，平台在提交期拒绝，独立运行时会报参数错误且不执行清理。必需环境变量：`AG_GENET_BASE_URL`（Genet OpenAPI 基地址，如 `http://genet-backend.genet.svc:8080`）与 `GENET_API_KEY`（Genet API Key，Task secrets；需与部署所用 Key 一致，命名空间由 Key 绑定）。`AG_DEPLOY_REF` 缺失时会尝试从 `/workspace/input/deploy-state.json`（或 `AG_DEPLOY_STATE_FILE` 指定路径）读取 release 信息，再退化为确定的 release 名称；可通过 `AG_CLEAN_VERIFY_TIMEOUT`（默认 600 秒）等环境变量调整验证窗口与轮询间隔。
+  输入仅接受单条 JSON 对象（一条非空记录；空白行与 `#` 开头的注释行会被跳过）；本 Runner 没有业务参数，通常提交空对象 `{}`。出现多条有效记录时，平台在提交期拒绝，独立运行时会报参数错误且不执行清理。必需环境变量：`AG_GENET_BASE_URL`（Genet OpenAPI 基地址，如 `http://genet-backend.genet.svc:8080`）与 `GENET_API_KEY`（Genet API Key，Task secrets；需与部署所用 Key 一致，命名空间由 Key 绑定）。`AG_DEPLOY_REF` 缺失时会依次尝试从 `/workspace/input/deploy-state.json`（或 `AG_DEPLOY_STATE_FILE` 指定路径）读取 release 信息、使用平台注入的 `AG_DEPLOY_RELEASE_NAME`，最后按任务与提交者推导 release 名称；可通过 `AG_CLEAN_VERIFY_TIMEOUT`（默认 600 秒）等环境变量调整验证窗口与轮询间隔。
 
   清理成功（资源已不存在同样算成功）时退出 0；验证超时或调用失败时退出 1，平台标记 `cleanup_failed`。该 Runner 的角色为 `clean`，由部署 Runner 自动排程，在成功、失败、取消和超时路径都会执行。
 
@@ -17,7 +17,7 @@ input_cardinality: single       # 仅接受单条有效记录；多条在提交�
 
 # 镜像由 CI 构建产出（build/Dockerfile 与 README 构建节；§6.2）。平台不 build、不解析形态（§5.6）。
 # 本地联调 tag：argus-service-clean:dev（见 run-local.sh）。
-image: ghcr.io/ucm-system/argus-runner-genet-clean:1.0.8
+image: ghcr.io/ucm-system/argus-runner-genet-clean:1.0.9
 
 resources:
   cpu: "1"                      # 只调 Genet OpenAPI 查询/删除，不消耗加速卡
@@ -39,7 +39,8 @@ parameters: []
 
 # placeholder 必须与 input_format 同格式（D-67）：无业务参数 → 空对象单行。
 # releaseName 来源优先级：AG_DEPLOY_REF（deploy 导出）> /workspace/input/deploy-state.json 副本
-# > 确定性兜底 "arg-"+sha256("${AG_TASK_ID}:${AG_ATTEMPT}")[:12]（日志注明 fallback）。
+# > AG_DEPLOY_RELEASE_NAME（平台注入的权威值）> 确定性派生 "arg-"+sha256("${AG_TASK_ID}:${AG_ATTEMPT}")[:12]
+#   + 提交者片段（AG_TASK_USER_SLUG 优先，回落 AG_TASK_USER_LABEL；日志注明 fallback）。
 placeholder: '{}' 
 
 # 运行期读取的环境变量（§12.4）。GENET_API_KEY 走 Task 级 secrets（§12.2 / D-72）。

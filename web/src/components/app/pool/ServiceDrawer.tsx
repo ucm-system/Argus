@@ -1,11 +1,16 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
-import { api } from '@/api'
+import { api, toApiError } from '@/api'
 import type { ApiErrorBody, PGItem, PoolStatus, ServiceDetail } from '@/api/types'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
 import { Drawer } from '@/components/ui/drawer'
 import { Banner, LoadingBlock } from '@/components/ui/states'
 import { Table, TableWrap, TBody, TD, TH, THead, TR } from '@/components/ui/table'
+import { useToast } from '@/components/ui/toast'
+import { useIdentity } from '@/hooks/useIdentity'
+import { hasRole } from '@/lib/roles'
 import { formatClock, truncate } from '@/lib/utils'
 import { BlockedReasonRow } from './BlockedReason'
 import { ServiceUsageDetail } from './ServiceUsage'
@@ -18,22 +23,49 @@ import { ServiceUsageDetail } from './ServiceUsage'
 /** CodeMirror 体积大，只在这个抽屉的「Genet 原始 JSON」里用到；展开时才加载。 */
 const RawJsonViewer = lazy(() => import('@/components/app/RawJsonViewer'))
 
+function cancelDeployError(error: ApiErrorBody): string {
+  const reason = (error.detail as { reason?: string } | null | undefined)?.reason
+  switch (reason) {
+    case 'task_running':
+      return '任务仍在运行：请先在 Task 详情页取消 Task，再回来清理服务。'
+    case 'no_deploy':
+      return '该任务没有部署记录，无法取消部署。'
+    case 'nothing_to_clean':
+      return '该任务没有可清理的部署资源。'
+    case 'clean_replay_in_progress':
+      return '已有清理正在执行，请稍后再试。'
+    case 'clean_already_verified':
+      return '清理已完成；如需再次清理请重试。'
+    default:
+      return error.message
+  }
+}
+
 export function ServiceDrawer({
   name,
   onClose,
   nodes,
   k8sAvailable,
+  onMutated,
 }: {
   name: string
   onClose: () => void
   nodes: NonNullable<PoolStatus['pool']['nodes']['items']>
   k8sAvailable: boolean
+  onMutated?: () => void
 }) {
+  const { auth } = useIdentity()
+  const toast = useToast()
   const [detail, setDetail] = useState<ServiceDetail | null>(null)
   const [error, setError] = useState<ApiErrorBody | null>(null)
   const [loading, setLoading] = useState(true)
   /** 「Genet 原始 JSON」是否展开：展开才挂 lazy 的 CodeMirror */
   const [rawOpen, setRawOpen] = useState(false)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState<ApiErrorBody | null>(null)
+
+  const canCancelDeploy = Boolean(detail && hasRole(auth, 'admin') && detail.owned_by === 'argus' && detail.task_id)
 
   useEffect(() => {
     let alive = true
@@ -60,14 +92,51 @@ export function ServiceDrawer({
     }
   }, [name])
 
+  const confirmCancelDeploy = async () => {
+    if (!detail?.task_id) return
+    setCancelling(true)
+    setCancelError(null)
+    try {
+      await api.replayClean(detail.task_id, { force: true })
+      setConfirmOpen(false)
+      toast({
+        title: '已提交取消部署请求',
+        description: '清理在后台执行，完成后服务会从列表中消失。',
+        tone: 'ok',
+      })
+      onMutated?.()
+      onClose()
+    } catch (err) {
+      setCancelError(toApiError(err))
+    } finally {
+      setCancelling(false)
+    }
+  }
+
   return (
-    <Drawer
-      open
-      onClose={onClose}
-      size="lg"
-      title={<span className="font-mono">{name}</span>}
-      description={detail ? `${detail.namespace} · ${detail.status || '—'} · ${detail.model || ''}` : undefined}
-    >
+    <>
+      <Drawer
+        open
+        onClose={onClose}
+        size="lg"
+        title={<span className="font-mono">{name}</span>}
+        description={detail ? `${detail.namespace} · ${detail.status || '—'} · ${detail.model || ''}` : undefined}
+        footer={
+          canCancelDeploy ? (
+            <Button
+              variant="dangerOutline"
+              size="sm"
+              data-testid="service-cancel-deploy"
+              onClick={() => {
+                setCancelError(null)
+                setConfirmOpen(true)
+              }}
+            >
+              取消部署
+            </Button>
+          ) : undefined
+        }
+      >
       {loading ? <LoadingBlock /> : null}
       {!loading && error ? (
         <Banner tone="err" role="alert" title={error.code === 'NOT_FOUND' ? '服务不存在' : '详情加载失败'}>
@@ -197,6 +266,43 @@ export function ServiceDrawer({
           ) : null}
         </div>
       ) : null}
-    </Drawer>
+      </Drawer>
+      <Dialog
+        open={confirmOpen}
+        onClose={() => {
+          if (!cancelling) setConfirmOpen(false)
+        }}
+        title={`取消部署 ${name}？`}
+        description="将重新执行该服务的清理步骤，卸载 Helm release 并释放资源。"
+        dismissible={!cancelling}
+        footer={
+          <>
+            <Button onClick={() => setConfirmOpen(false)} disabled={cancelling}>
+              不取消
+            </Button>
+            <Button
+              variant="danger"
+              loading={cancelling}
+              data-testid="confirm-cancel-deploy"
+              onClick={() => void confirmCancelDeploy()}
+            >
+              确认取消部署
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-2 text-xs leading-5 text-fg-2">
+          <p>
+            关联 Task：<span className="font-mono">{detail?.task_id ?? '—'}</span>
+          </p>
+          <p>仅已结束的 Task 可以清理；如果任务仍在运行，请先在 Task 详情页取消 Task。</p>
+          {cancelError ? (
+            <Banner tone="err" role="alert" title="取消部署失败">
+              {cancelDeployError(cancelError)}
+            </Banner>
+          ) : null}
+        </div>
+      </Dialog>
+    </>
   )
 }
