@@ -107,6 +107,9 @@ class Settings:
     max_patch_bytes: int = 8 * 1024 * 1024
     background_worker: bool = True
     kubeconfig: str = ""
+    health_port: int = 8081
+    # 可选：PostgreSQL DSN（postgres://...）；空 = 使用 SQLite（SWEBENCH_DATA_DIR/state.sqlite3）。
+    database_url: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -144,6 +147,8 @@ class Settings:
             max_patch_bytes=_env_int("SWEBENCH_MAX_PATCH_BYTES", cls.max_patch_bytes, 1, 16 * 1024 * 1024),
             background_worker=_env_bool("SWEBENCH_BACKGROUND_WORKER", True),
             kubeconfig=_env("SWEBENCH_KUBECONFIG", ""),
+            health_port=_env_int("SWEBENCH_HEALTH_PORT", cls.health_port, 0, 65535),
+            database_url=_env("SWEBENCH_DATABASE_URL"),
         )
         settings.validate()
         return settings
@@ -151,6 +156,14 @@ class Settings:
     def validate(self) -> None:
         if not self.service_token:
             raise ConfigError("SWEBENCH_SERVICE_TOKEN 不能为空（服务 API 必须开启 Bearer 鉴权）")
+        if self.health_port == 8080:
+            raise ConfigError("SWEBENCH_HEALTH_PORT 不能与主 HTTP 端口 8080 相同（0 表示禁用独立 liveness 端口）")
+        if self.database_url:
+            lowered = self.database_url.lower()
+            if lowered.startswith("sqlite"):
+                raise ConfigError("SWEBENCH_DATABASE_URL 只支持 PostgreSQL DSN（postgres://... 或 libpq 参数串）")
+            if "://" in lowered and not lowered.startswith(("postgres://", "postgresql://")):
+                raise ConfigError("SWEBENCH_DATABASE_URL 必须是 PostgreSQL DSN（postgres://...）")
         if not self.dataset_name:
             raise ConfigError("SWEBENCH_DATASET_NAME 不能为空")
         if not self.dataset_revision:

@@ -1,6 +1,7 @@
 fastapi==0.136.3
 uvicorn==0.48.0
 kubernetes==29.0.0
+psycopg2-binary==2.9.9
 docker==7.2.0
 ghapi<2
 modal<1

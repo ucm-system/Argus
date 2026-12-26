@@ -29,11 +29,13 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: service
-          image: ghcr.io/ucm-system/argus-swe-bench-service:0.19.7
+          image: ghcr.io/ucm-system/argus-swe-bench-service:0.20.1
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
               containerPort: 8080
+            - name: health
+              containerPort: 8081
           envFrom:
             - configMapRef:
                 name: swe-bench-service-config
@@ -41,6 +43,11 @@ spec:
             - name: SWEBENCH_SERVICE_TOKEN
               valueFrom:
                 secretKeyRef: { name: swe-bench-service-secret, key: token }
+            # 可选（生产推荐）：PostgreSQL state；创建 swe-bench-service-db 后取消注释。
+            # 不启用时使用 SQLite（state PVC 必须是本地盘/RWO 块存储，不要用 NFS）。
+            # - name: SWEBENCH_DATABASE_URL
+            #   valueFrom:
+            #     secretKeyRef: { name: swe-bench-service-db, key: dsn }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -49,7 +56,7 @@ spec:
             requests: { cpu: "200m", memory: "256Mi" }
             limits: { cpu: "1", memory: "1Gi" }
           livenessProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet: { path: /healthz, port: health }
             initialDelaySeconds: 5
             periodSeconds: 15
           readinessProbe:

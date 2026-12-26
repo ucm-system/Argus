@@ -1,4 +1,7 @@
 # 示例：生产请换成集群实际 StorageClass；默认数据集已内置镜像，这里只保留 state PVC。
+# 默认 SQLite 模式下 state PVC 必须是低延迟本地盘或 RWO 块存储（如 local-path / Ceph RBD / 云盘），
+# 不要用 NFS：SQLite state 放在 NFS 上会卡进 nfs_iocounter_wait，拖死服务（#441）。
+# 生产推荐启用 PostgreSQL state（SWEBENCH_DATABASE_URL）；PG 模式下该 PVC 只放日志/报告，仍建议本地盘/块存储。
 # 若要用自定义数据集覆盖内置 parquet，可额外创建 dataset PVC 并通过 chart values 挂载。
 apiVersion: v1
 kind: PersistentVolumeClaim

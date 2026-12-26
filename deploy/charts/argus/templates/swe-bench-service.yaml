@@ -104,6 +104,7 @@ data:
   SWEBENCH_BUNDLE_MAX_BYTES: {{ int64 $s.bundleMaxBytes | toString | quote }}
   SWEBENCH_MAX_PATCH_BYTES: {{ int64 $s.maxPatchBytes | toString | quote }}
   SWEBENCH_BACKGROUND_WORKER: {{ ternary "true" "false" $s.backgroundWorker | quote }}
+  SWEBENCH_HEALTH_PORT: "8081"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -151,6 +152,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            # #441: liveness is served by a dedicated thread/port (no event
+            # loop, no SQLite/NFS) so a storage stall cannot SIGKILL the pod.
+            - name: health
+              containerPort: 8081
           envFrom:
             - configMapRef:
                 name: swe-bench-service-config
@@ -160,6 +165,14 @@ spec:
                 secretKeyRef:
                   name: {{ $s.serviceTokenSecret.name }}
                   key: {{ $s.serviceTokenSecret.key }}
+            {{- if $s.database.existingSecret }}
+            # #441: optional PostgreSQL state; DSN is only read from a Secret.
+            - name: SWEBENCH_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.database.existingSecret }}
+                  key: {{ $s.database.key }}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -170,7 +183,7 @@ spec:
           livenessProbe:
             httpGet:
               path: /healthz
-              port: http
+              port: health
             initialDelaySeconds: 5
             periodSeconds: 15
             timeoutSeconds: 5
@@ -276,5 +289,19 @@ spec:
           port: 443
         - protocol: TCP
           port: 6443
+    {{- if $s.database.existingSecret }}
+    # PostgreSQL for SWEBENCH_DATABASE_URL state (#441)
+    - to:
+        {{- if $s.networkPolicy.databaseCIDR }}
+        - ipBlock:
+            cidr: {{ $s.networkPolicy.databaseCIDR }}
+        {{- else }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $s.networkPolicy.databasePort }}
+    {{- end }}
 {{- end }}
 {{- end }}

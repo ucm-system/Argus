@@ -2,7 +2,7 @@
 
 独立 SWE-bench 评测执行服务。它持有 Kubernetes API 凭据，按实例创建 Job/Pod、把补丁与测试脚本放进实例 Pod、读取日志并用上游 SWE-bench parser 判分。Argus 侧只通过单一 `swe-bench` Runner（内嵌评测阶段）调用它的 HTTP API；Runner 与实例 Pod 都不持有 K8s 凭据。
 
-> 这是可跑通的 PoC，不是生产成品：状态用 SQLite（单副本），bundle 用每实例 ConfigMap（≤900000 字节），暂不支持结构化的多副本选主、对象存储 bundle、Harbor 凭据注入或自动镜像同步。设计背景见 [`docs/research/swe-bench-service-design.md`](../../docs/research/swe-bench-service-design.md)。
+> 这是可跑通的 PoC，不是生产成品：状态支持 PostgreSQL（`SWEBENCH_DATABASE_URL`，生产推荐）或 SQLite（默认，需本地盘/RWO 块存储，单副本）；bundle 用每实例 ConfigMap（≤900000 字节），暂不支持结构化的多副本选主、对象存储 bundle、Harbor 凭据注入或自动镜像同步。设计背景见 [`docs/research/swe-bench-service-design.md`](../../docs/research/swe-bench-service-design.md)。
 >
 > **能力边界：** 服务负责 K8s 上的 rollout Pod exec 与评测 Job 调度/判分，不记录 LLM API 的 TTFT/TPOT。解题阶段的 LLM 请求性能观测由 `swe-bench` Runner **内嵌的性能代理**完成（仅监听 Runner 回环，不单独部署）；设计与 EvalScope/ClawPerf 复用判断见 [`docs/research/swe-bench-llm-perf-proxy.md`](../../docs/research/swe-bench-llm-perf-proxy.md)。
 
@@ -36,6 +36,8 @@ export PYTHONPATH="$PWD/tools/swe-bench-service:/path/to/pinned/swe-bench-src"
 export SWEBENCH_DATASET_PATH=/path/to/test-00000-of-00001.parquet
 export SWEBENCH_SERVICE_TOKEN=dev-token
 export SWEBENCH_DATA_DIR=$PWD/.local/swebench-service
+# 可选：PostgreSQL state（生产推荐；不设则用 $SWEBENCH_DATA_DIR/state.sqlite3）
+# export SWEBENCH_DATABASE_URL=postgres://user:pass@pg:5432/swebench?sslmode=require
 export SWEBENCH_NAMESPACE=argus-swe
 python -m uvicorn swebench_service.app:create_app_from_env --factory \
   --host 127.0.0.1 --port 18080
@@ -59,6 +61,13 @@ curl -s -X POST http://127.0.0.1:18080/v1/evaluations \
 PYTHONPATH=tools/swe-bench-service python -m unittest discover -s tools/swe-bench-service/tests -p 'test_*.py' -v
 ```
 
+真实 PostgreSQL 集成测试（需指向一次性测试库；不设 `SWEBENCH_TEST_DATABASE_URL` 时自动 skip）：
+
+```bash
+SWEBENCH_TEST_DATABASE_URL=postgresql://user:pass@127.0.0.1:5432/swebench_test \
+  PYTHONPATH=tools/swe-bench-service python -m unittest discover -s tools/swe-bench-service/tests -p 'test_*.py' -v
+```
+
 真实/合成数据集集成测试需安装上游 `swebench`（开发机设置 `PYTHONPATH=<SWE-bench clone>`）。
 
 ## 3. 在集群中部署
@@ -67,13 +76,16 @@ PYTHONPATH=tools/swe-bench-service python -m unittest discover -s tools/swe-benc
 # 1) 准备命名空间/权限/默认配置
 kubectl apply -f deploy/namespace.yaml -f deploy/rbac.yaml -f deploy/configmap.yaml
 kubectl -n argus-swe create secret generic swe-bench-service-secret --from-literal=token="$(openssl rand -hex 24)"
-# 2) 准备 state PVC（示例见 deploy/pvc.example.yaml）；dataset 已内置镜像，无需 dataset PVC
-# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.19.7）
-docker build -t swe-bench-service:0.19.7 tools/swe-bench-service
+# 可选（生产推荐）：PostgreSQL state，在 argus-swe 建 Secret（键名 dsn），并给独立 database/schema
+# kubectl -n argus-swe create secret generic swe-bench-service-db --from-literal=dsn='postgres://user:pass@pg:5432/swebench?sslmode=require'
+# 然后在 deployment.yaml 的 env 中启用 SWEBENCH_DATABASE_URL secretKeyRef（模板已注释示例）；不启用则用 SQLite
+# 2) 准备 state PVC（示例见 deploy/pvc.example.yaml；默认 SQLite 必须是本地盘/RWO 块存储，不要用 NFS；PG 模式仍放日志/报告）；dataset 已内置镜像，无需 dataset PVC
+# 3) 构建/推送服务镜像（或使用 release 构建的 ghcr.io/ucm-system/argus-swe-bench-service:0.20.1）
+docker build -t swe-bench-service:0.20.1 tools/swe-bench-service
 kubectl -n argus-swe apply -f deploy/deployment.yaml -f deploy/service.yaml
 ```
 
-`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.19.7`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
+`deploy/deployment.yaml` 默认镜像 `ghcr.io/ucm-system/argus-swe-bench-service:0.20.1`，生产改为内网镜像 digest；默认 `replicas: 1` + `Recreate`（SQLite 单写者；PG 模式仍建议单副本，尚无多副本选主）。`deploy/networkpolicy.example.yaml` 是需按目标 CNI 调整的参考策略，默认不放入 kustomization。
 
 ### 3.1 作为 Argus chart 可选内置组件
 
@@ -82,7 +94,8 @@ Argus chart 已支持 `sweBenchService.enabled`（默认 `false`）：模板 [`d
 注意：
 
 - `sweBenchService.namespace` 必须独立于 Argus release namespace；chart 在 `createNamespace=true` 时创建 Namespace 并加 `helm.sh/resource-policy: keep`，已有 namespace 请设为 `false` 并预创建。
-- state PVC 与 API token Secret 由部署方预置；dataset 默认使用镜像内置 parquet，`sweBenchService.dataset.existingClaim` 非空时才挂载自定义数据集 PVC。chart 不创建 PVC、不写明文 token。
+- state PVC 与 API token Secret 由部署方预置；dataset 默认使用镜像内置 parquet，`sweBenchService.dataset.existingClaim` 非空时才挂载自定义数据集 PVC。chart 不创建 PVC、不写明文 token。**state PVC 必须是低延迟本地盘或 RWO 块存储，不要用 NFS**（SQLite 模式）：SQLite state 在 NFS 上会卡进 `nfs_iocounter_wait`（D 状态），拖死请求线程与事件循环（#441）；服务启动时若检测到 `SWEBENCH_DATA_DIR` 位于 NFS/网络文件系统，会在日志打 WARNING 并在 `/readyz` 返回 `state_filesystem` + `warnings`。
+- **PostgreSQL state（生产推荐，#441）**：管理员在 worker namespace 预置 Secret（如 `swe-bench-service-db`，键 `dsn`，值为 PostgreSQL DSN），配置 `sweBenchService.database.existingSecret`/`key` 后 chart 注入 `SWEBENCH_DATABASE_URL`；DSN 含口令只走 Secret。服务启动时幂等创建 `evaluations`/`instances` 表与索引，连接池最多保留 16 条空闲连接，`/readyz` 的 `database` 字段显示 `postgresql`。请使用独立 database/schema（避免与其他服务表名冲突）。即使启用 PG，日志/报告仍写 `state.dataDir`（state PVC 保留）；`networkPolicy.enabled=true` 且配置 PG Secret 时，chart 自动放行 `networkPolicy.databasePort`（默认 5432）/`networkPolicy.databaseCIDR`。
 - 实例 Pod 的镜像拉取由 kubelet 在 worker 节点执行，离线环境要先把 500 个实例镜像和 2 个交付镜像（service、Runner）同步到内网 Harbor；worker 可用 `worker.nodeSelector` / `worker.tolerations` / `worker.runtimeClass` 与 `worker.ephemeralStorage*` 控制调度/资源。
 - 当前服务只记录评测执行；LLM API 的 TTFT/TPOT 由 `swe-bench` Runner 内嵌的性能代理（[`perf_proxy` 源码](../../tools/swe-bench-perf-proxy/README.md)）记录，不单独部署；Runner 将 `AG_SERVED_URL` 指向真实模型网关。
 - 使用单一 Runner [`swe-bench`](../../runners/swe-bench/README.md)（mini-swe-agent + perf proxy + 内嵌评测）：在同一 Runner 内先解题产出 `predictions.jsonl`，随后自动调用 `swe-bench-service` 完成官方测试/判分，性能与质量指标写入同一份 `result.json`。
@@ -113,7 +126,9 @@ dataset 中的
 | `SWEBENCH_SERVICE_TOKEN` | 无（必填） | Bearer token；空值启动失败 |
 | `SWEBENCH_NAMESPACE` | `argus-swe` | 服务与实例 Job/Pod 所在 namespace |
 | `SWEBENCH_KUBECONFIG` | 空 | host 运行时的 kubeconfig 路径；集群内留空使用 in-cluster |
-| `SWEBENCH_DATA_DIR` | `/var/lib/swebench-service` | SQLite、日志、报告写入目录（需可写） |
+| `SWEBENCH_DATA_DIR` | `/var/lib/swebench-service` | SQLite（SQLite 模式）、日志、报告写入目录（需可写；SQLite 模式必须低延迟本地盘/RWO 块存储，不要用 NFS；PG 模式仍放日志/报告） |
+| `SWEBENCH_HEALTH_PORT` | `8081` | 独立 liveness `/healthz` 监听端口（独立线程，不经过 event loop/SQLite/NFS；`0`=禁用，仅保留主端口 8080 的 `/healthz`；不能为 8080） |
+| `SWEBENCH_DATABASE_URL` | 空 | 可选 PostgreSQL DSN（`postgres://...`/`postgresql://...` 或 libpq 参数串）；设置后使用 PostgreSQL state（生产推荐，需 `psycopg2-binary`，镜像已包含）并自动建表/索引；空 = SQLite `$SWEBENCH_DATA_DIR/state.sqlite3`。请在 PG 中使用独立 database/schema；DSN 只通过 Secret 注入，不写入 ConfigMap/日志 |
 
 ### 4.2 镜像与实例 Pod
 
@@ -158,14 +173,14 @@ dataset 中的
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /healthz`、`GET /readyz` | 存活/就绪（就绪检查状态库可达） |
+| `GET /healthz`、`GET /readyz` | 存活/就绪（就绪检查状态库可达）。主端口 8080 保留 `/healthz` 兼容；Chart 与独立 manifest 的 liveness 探针指向独立线程端口 8081（`SWEBENCH_HEALTH_PORT`，不经过 event loop、不碰 SQLite/NFS，#441）；`/readyz` 附带 `database`（`sqlite`/`postgresql`）与 `state_filesystem`，NFS/网络存储时带 `warnings` |
 | `GET /metrics` | Prometheus 文本：`swebench_evaluations_total`、`swebench_instances_total`、`swebench_instances_in_flight`、`swebench_jobs_created_total`、`swebench_jobs_cleaned_total`、`swebench_reconcile_errors_total`、`swebench_service_requests_total` 等 |
 | `POST /v1/evaluations` | 创建/幂等返回评测。`Idempotency-Key` 若给出必须等于 body `evaluation_id`。返回 202 及当前视图 |
 | `GET /v1/evaluations/{id}` | 阶段、计数、时间戳；`phase ∈ queued/running/succeeded/failed/canceled` |
 | `GET /v1/evaluations/{id}/instances` | 实例摘要：`outcome`、`failure_reason`、`attempts`、耗时、`has_log/has_report` |
 | `GET /v1/evaluations/{id}/report` | 终态成功后返回官方风格聚合报告；未完成 409 |
 | `GET /v1/evaluations/{id}/instances/{instance_id}/logs` | 实例日志文本；不存在 404 |
-| `GET /v1/evaluations/{id}/instances/{instance_id}/logs/stream?follow=true&attempt=N` | 实时日志 NDJSON 事件流：`meta`（attempt/state/pod）→ 增量 `log` → `heartbeat` → `done`（outcome/failure_reason/reason）。按 `(evaluation_id, instance_id, attempt)` 隔离，重试时旧 attempt 流以 `attempt_changed` 结束；需 Bearer。异步流的状态查询、日志读取全部在独立 4 线程池中执行、等待用 `asyncio.sleep`；`/readyz` 走独立 2 线程探针池 + 3s 有界等待（SQLite busy_timeout 1s）；若检查遇 SQLite 短暂 busy/超时则返回 **200 + `db=busy`**（最佳努力，避免评测写锁期间探针 503 抖动，#419），仅真实故障返回 503；`/healthz` 不依赖数据库。**SQLite WAL 只在 Store 初始化时设置一次**，不再每个连接执行 `PRAGMA journal_mode=WAL`（该 PRAGMA 会与 reconciler 写锁竞争并阻塞 event loop，导致真实 K8s 探针超时；#419）。Chart 探针超时 5s、failureThreshold 6 |
+| `GET /v1/evaluations/{id}/instances/{instance_id}/logs/stream?follow=true&attempt=N` | 实时日志 NDJSON 事件流：`meta`（attempt/state/pod）→ 增量 `log` → `heartbeat` → `done`（outcome/failure_reason/reason）。按 `(evaluation_id, instance_id, attempt)` 隔离，重试时旧 attempt 流以 `attempt_changed` 结束；需 Bearer。异步流的状态查询、日志读取全部在独立 4 线程池中执行、等待用 `asyncio.sleep`；入口的 `validate_log_stream_target` 校验也通过 `asyncio.to_thread` 离到 worker 线程（#441）；`/readyz` 走独立 2 线程探针池 + 3s 有界等待（SQLite busy_timeout 1s）；若检查遇 SQLite 短暂 busy/超时则返回 **200 + `db=busy`**（最佳努力，避免评测写锁期间探针 503 抖动，#419），仅真实故障返回 503；`/healthz` 不依赖数据库。**SQLite WAL 只在 Store 初始化时设置一次**，不再每个连接执行 `PRAGMA journal_mode=WAL`（该 PRAGMA 会与 reconciler 写锁竞争并阻塞 event loop，导致真实 K8s 探针超时；#419）；Store 维护最多 16 条长期 SQLite 连接复用（空闲池，并发超出时临时新建），不再每请求 `sqlite3.connect`，避免 NFS 上反复 open 卡进 `nfs_iocounter_wait`（#441）。Chart 探针超时 5s、failureThreshold 6；并发日志流回归同时断言 `/healthz` 延迟保持毫秒级 |
 
 **残留 rollout Pod GC（#425）**：后台 worker 启动时及每个 GC 周期（`SWEBENCH_GC_INTERVAL_SECONDS`，默认 60s）按标签 `app.kubernetes.io/managed-by=swe-bench-service,swebench.io/role=rollout` 列出 Pod；本进程活跃且最近有操作的 session 保留，超过 stale TTL（`max(1800s, SWEBENCH_MAX_TIMEOUT_SECONDS + 300s)`，默认约 2h5m）的会话/未知 Pod 删除；DELETE 失败/服务重启后也会重试补偿。需 Role 具备 pods list/delete（现有权限已包含）。
 

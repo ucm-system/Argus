@@ -7,7 +7,7 @@ python:3.11-slim-bookworm
 # [B] Deliverable images built from this repository (not third-party pullable images).
 #     Build them in CI/online, then push to Harbor; replace harbor.internal with your Harbor host/project.
 #     tools/swe-bench-service/Dockerfile
-#       -> harbor.internal/ucm-system/argus-swe-bench-service:0.19.7
+#       -> harbor.internal/ucm-system/argus-swe-bench-service:0.20.1
 #     runners/swe-bench/build/Dockerfile (context: repository root)
 #       -> harbor.internal/ucm-system/argus-runner-swe-bench:0.5.7
 #
@@ -15,4 +15,5 @@ python:3.11-slim-bookworm
 # quay.io/podman/stable:latest
 #
 # No additional database/Prometheus/Redis/nginx/busybox image is required by this feature.
+# PostgreSQL state (SWEBENCH_DATABASE_URL) is an optional external dependency and is not bundled by the chart.
 # The 500 SWE-bench Verified instance images are in verified-images.source.txt / .target.txt.
