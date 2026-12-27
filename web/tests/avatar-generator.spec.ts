@@ -61,7 +61,8 @@ test('头像库：32 种形状、27,776 个组合、无棕色、同用户稳定'
       sampleExpressions: expressions.size,
       sampleSignatures: signatures.size,
       stable: JSON.stringify(mod.avatarStyleFor('Dev', day)) === JSON.stringify(mod.avatarStyleFor('dev', day)),
-      devColor: mod.avatarStyleFor('dev', day).bodyColor,
+      // 页面头像按“今天”轮换；固定 day 只用于上面的组合统计，这里取组件同一默认日期。
+      devColor: mod.avatarStyleFor('dev').bodyColor,
     }
   })
   expect(info.count).toBeGreaterThanOrEqual(10000)
