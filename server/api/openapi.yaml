@@ -798,7 +798,7 @@ paths:
 
         请求体可选：`attempt` 缺省取最后一个 attempt；`force=true` 允许在已有成功 clean 记录时再次重放。
 
-        行为：在该 attempt 内追加一条 `name=service-clean-replay` 的 runner 执行记录（新 `seq`，位于原管道之后），状态从 `pending` 开始；Job 幂等键由 `(task_id, attempt_no, seq)` 派生，重复执行不会产生第二个 Job；重放失败不改变 Task 终态，只记录 `cleanup_failed` 事件，之后仍可再次重放。写审计 `clean_replay`。
+        行为：在该 attempt 内追加一条 `name=service-clean-replay`（同一 attempt 重复重放时为 `service-clean-replay-2`、`-3`…）的 runner 执行记录（新 `seq`，位于原管道之后），状态从 `pending` 开始；Job 幂等键由 `(task_id, attempt_no, seq)` 派生，重复执行不会产生第二个 Job；重放失败不改变 Task 终态，只记录 `cleanup_failed` 事件，之后仍可再次重放。写审计 `clean_replay`。
       tags: [tasks]
       parameters:
         - $ref: '#/components/parameters/TaskId'
@@ -6707,10 +6707,10 @@ components:
               description: 在该 attempt 内追加的新 seq（位于原管道 seq 之后）
             name:
               type: string
-              description: 恒 `service-clean-replay`（与原管道内的 `service-clean` 区分，满足 Task 内 name 唯一）
+              description: '`service-clean-replay`（同一 attempt 重复重放时为 `service-clean-replay-2`、`-3`…，与原管道内的 clean 行区分，满足 Task 内 name 唯一）'
             runner_name:
               type: string
-              description: 恒 `service-clean`（内置 Runner）
+              description: 原 clean 执行记录的 runner 名（内置 clean Runner，如 `genet-clean`）
             status:
               $ref: '#/components/schemas/RunnerStatus'
 

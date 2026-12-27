@@ -1,29 +1,31 @@
 package api
 
-// issue #446：0.20.1 的 clean 泄漏重放在真实 executor 上必然失败——
-// ReplayClean 追加的 service-clean-replay 行 seq=maxSeq+1，不在提交期冻结的
-// resolved.runners[] 里；buildJobSpec 按 seq 查不到 runner 定义 → Command 为空，
-// 真实 executor 拒绝（command (runner entry) is empty），重放行立即 failed。
+// issue #446 / #449：clean 泄漏重放的真实编排回归——
+// #446：service-clean-replay 的 seq=maxSeq+1 不在提交期冻结的 resolved.runners[] 中，
+// 必须回退原 clean 行的冻结 runner 定义（否则 Command 为空）。
+// #449：重放行的 input_ref 必须与 executor 按 artifactName/seq 推导的 input subPath
+// 一致（否则 invalid storage path）；同一 Task 重复重放必须使用唯一执行名，不能撞
+// task_runners_name_uq 变成 500。
 //
-// 本用例用真 PG + 真编排层 + 校验 Command 的假 executor 走完整流程：
-// 终态 Task → POST /tasks/{id}/clean {force:true} → 重放行能创建 Job 且为 running。
+// 本用例用真 PG + 真编排层 + 调用真实 executor.RenderWithWarnings 校验 JobSpec 的
+// 假 executor 走完整流程。
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"sync"
 	"testing"
 
 	"github.com/ucm-system/testplane/server/internal/domain"
+	"github.com/ucm-system/testplane/server/internal/executor"
 	"github.com/ucm-system/testplane/server/internal/orchestrator"
 	"github.com/ucm-system/testplane/server/internal/ports"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
 
-// commandValidatingExecutor 模拟真实 K8s executor 的 JobSpec 校验（command 为空即拒绝），
-// 同时记录每次 Submit 的 spec，供断言重放行拿回了原 clean 的冻结渲染输入。
+// commandValidatingExecutor 调用真实 executor 的 JobSpec 渲染校验（command 为空、
+// 存储路径与推导不一致等都会被拒），同时记录每次 Submit 的 spec。
 type commandValidatingExecutor struct {
 	stubExecutor
 	mu    sync.Mutex
@@ -31,8 +33,8 @@ type commandValidatingExecutor struct {
 }
 
 func (e *commandValidatingExecutor) Submit(ctx context.Context, spec ports.JobSpec) (ports.JobHandle, error) {
-	if len(spec.Command) == 0 {
-		return ports.JobHandle{}, fmt.Errorf("executor: invalid job spec: command (runner entry) is empty")
+	if _, _, err := executor.RenderWithWarnings(spec); err != nil {
+		return ports.JobHandle{}, err
 	}
 	e.mu.Lock()
 	e.specs = append(e.specs, spec)
@@ -49,6 +51,16 @@ func (e *commandValidatingExecutor) specForSeq(seq int) (ports.JobSpec, bool) {
 		}
 	}
 	return ports.JobSpec{}, false
+}
+
+func replayRows(runs []store.RunnerRun) []store.RunnerRun {
+	var out []store.RunnerRun
+	for i := range runs {
+		if runs[i].Role == domain.RoleClean && runs[i].Name != runs[i].RunnerName {
+			out = append(out, runs[i])
+		}
+	}
+	return out
 }
 
 func TestIT_CleanReplayBuildsValidJobSpec(t *testing.T) {
@@ -113,14 +125,13 @@ func TestIT_CleanReplayBuildsValidJobSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListByAttempt: %v", err)
 	}
-	var replay *store.RunnerRun
-	for i := range runs {
-		if runs[i].Name == "service-clean-replay" {
-			replay = &runs[i]
-		}
+	replays := replayRows(runs)
+	if len(replays) != 1 {
+		t.Fatalf("第一次重放后应有 1 条 replay 行: %+v", runs)
 	}
-	if replay == nil {
-		t.Fatalf("未找到 service-clean-replay 行: %+v", runs)
+	replay := replays[0]
+	if replay.Name != "service-clean-replay" {
+		t.Fatalf("首次重放名 = %q，应为 service-clean-replay", replay.Name)
 	}
 	if replay.Status != string(domain.RunnerRunning) {
 		errMsg := ""
@@ -133,7 +144,7 @@ func TestIT_CleanReplayBuildsValidJobSpec(t *testing.T) {
 
 	spec, ok := exec.specForSeq(replay.Seq)
 	if !ok {
-		t.Fatalf("executor 未收到 seq=%d 的 JobSpec（Submit 可能因空 command 被拒）", replay.Seq)
+		t.Fatalf("executor 未收到 seq=%d 的 JobSpec（Submit 可能被真实渲染校验拒绝）", replay.Seq)
 	}
 	if len(spec.Command) == 0 || spec.Command[0] != "/runner/clean-custom.sh" {
 		t.Fatalf("重放 JobSpec.Command = %v，应回退到原 clean 行的冻结 entry", spec.Command)
@@ -144,5 +155,42 @@ func TestIT_CleanReplayBuildsValidJobSpec(t *testing.T) {
 	if got := spec.Env["AG_DEPLOY_RELEASE_NAME"]; got != deployDoc.ReleaseName {
 		t.Fatalf("重放 JobSpec AG_DEPLOY_RELEASE_NAME = %q，应为 tasks.deploy.release_name %q",
 			got, deployDoc.ReleaseName)
+	}
+	// #449：input_ref 必须与 executor 按 artifactName 推导的 InputSubPath 一致。
+	inSub, err := executor.InputSubPath(spec.TaskID, spec.AttemptNo, spec.Seq, spec.ArtifactName)
+	if err != nil {
+		t.Fatalf("InputSubPath: %v", err)
+	}
+	if want := "/" + inSub; len(spec.InputDir) < len(want) || spec.InputDir[len(spec.InputDir)-len(want):] != want {
+		t.Fatalf("重放 InputDir = %q，应以 /%s 结尾（issue #449）", spec.InputDir, inSub)
+	}
+
+	// 结束第一次重放，再次 force 重放：必须换唯一执行名（service-clean-replay-2），
+	// 不能撞 task_runners_name_uq 返回 500（issue #449）。
+	if err := orch.JobFinished(ctx, collectOutcome(replay.JobID, 0)); err != nil {
+		t.Fatalf("JobFinished(replay#1): %v", err)
+	}
+	rec = srv.do(t, http.MethodPost, "/api/v1/tasks/"+taskID+"/clean", `{"force": true}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("第二次 clean 重放应 202: %d %s", rec.Code, rec.Body.String())
+	}
+	runs, err = st.RunnerRuns.ListByAttempt(ctx, nil, taskID, 1)
+	if err != nil {
+		t.Fatalf("ListByAttempt(2): %v", err)
+	}
+	replays = replayRows(runs)
+	if len(replays) != 2 {
+		t.Fatalf("第二次重放后应有 2 条 replay 行: %+v", runs)
+	}
+	second := replays[1]
+	if second.Name != "service-clean-replay-2" || second.Seq != replay.Seq+1 {
+		t.Fatalf("第二次重放 = name %q seq %d，应为 service-clean-replay-2 seq %d",
+			second.Name, second.Seq, replay.Seq+1)
+	}
+	if second.Status != string(domain.RunnerRunning) {
+		t.Fatalf("第二次重放 status=%s（error=%s），应为 running", second.Status, string(second.Error))
+	}
+	if _, ok := exec.specForSeq(second.Seq); !ok {
+		t.Fatalf("executor 未收到第二次重放 seq=%d 的 JobSpec", second.Seq)
 	}
 }

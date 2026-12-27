@@ -353,6 +353,9 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// IsUniqueViolation 暴露唯一键冲突判定（编排层把并发重放冲突映射为 409）。
+func IsUniqueViolation(err error) bool { return isUniqueViolation(err) }
+
 // isForeignKeyViolation 判断是否是外键冲突（SQLSTATE 23503）。
 func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError

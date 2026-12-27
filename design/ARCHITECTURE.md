@@ -1020,7 +1020,7 @@ Genet 是**部署模式**下服务部署与拆除的唯一职责方，其部署�
 > **裁决（v2 新增）：** 平台崩溃 / 节点丢失导致 clean 未被调度时，靠**重放**兜底，不引入平台侧 GC 机制。
 
 - exports 与 `deploy-state.json` 按 attempt 落库落盘，信息不丢；
-- 提供 `argus clean --task <id> [--attempt <n>]`：用落档的导出**重新拉起一次内置 service-clean Job**。平台仍是哑平台，只是重放一个 Job。REST 形态：`POST /api/v1/tasks/{id}/clean`（body 可选 `attempt`/`force`，缺省最后一个 attempt；重放执行记录名 `service-clean-replay` 追加在该 attempt 尾部；失败不改 Task 终态，只发 `cleanup_failed` 事件）；
+- 提供 `argus clean --task <id> [--attempt <n>]`：用落档的导出**重新拉起一次内置 service-clean Job**。平台仍是哑平台，只是重放一个 Job。REST 形态：`POST /api/v1/tasks/{id}/clean`（body 可选 `attempt`/`force`，缺省最后一个 attempt；重放执行记录名 `service-clean-replay`（同一 attempt 重复重放为 `service-clean-replay-2`、`-3`…）追加在该 attempt 尾部；失败不改 Task 终态，只发 `cleanup_failed` 事件）；
 - v1.5：周期扫描"已终态、含部署、无 clean 成功记录"的 attempt，自动重放并告警；
 - **对账扫描的边界（消歧）**：扫描只负责**发现与记录**泄漏（事件 + 日志 + 重放清单），**不执行任何删除**；被测服务资源的删除动作唯一入口是 service-clean（直接执行或经重放拉起）。平台周期回收的只有**自身的 runner Job 对象**（§6.3，按 `argus.io/*` 标签识别，绝不触碰 Genet 管理的服务资源）——两类"清理"语义不同，后者不是 GC 部署资源；
 - **硬规则**：任何组件不得对 Genet 管理的资源设置指向 runner Job 的 K8s ownerReferences——Job 回收的级联删除会杀掉活着的被测服务。**runner 进程生命周期 ≠ 资源使用生命周期**（§8.1 原则）：deploy runner 在服务 ready 时退出，服务必须存活到 clean 完成或重放完成。

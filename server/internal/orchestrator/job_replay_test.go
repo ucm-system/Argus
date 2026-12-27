@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/store"
 )
@@ -74,5 +75,34 @@ func TestRunnerDefForCleanReplayFallsBackToOriginalCleanRow(t *testing.T) {
 	}
 	if env["AG_CLEAN_VERIFY_TIMEOUT"] != "42" {
 		t.Fatalf("replay env 缺原 clean 的 env_defaults: %v", env)
+	}
+}
+
+// issue #449：重复重放必须换唯一执行名，且重放行的 input_ref 必须与 executor
+// 按 artifactName/seq 推导的 input subPath 一致。
+func TestCleanReplayNamingAndInputRef(t *testing.T) {
+	if got := nextCleanReplayName(nil); got != "service-clean-replay" {
+		t.Fatalf("first replay name = %q", got)
+	}
+	used := []store.RunnerRun{
+		{Name: "genet-deploy"}, {Name: "genet-clean"}, {Name: "service-clean-replay"},
+	}
+	if got := nextCleanReplayName(used); got != "service-clean-replay-2" {
+		t.Fatalf("second replay name = %q", got)
+	}
+	used = append(used, store.RunnerRun{Name: "service-clean-replay-2"})
+	if got := nextCleanReplayName(used); got != "service-clean-replay-3" {
+		t.Fatalf("third replay name = %q", got)
+	}
+
+	if got, want := replayInputRef(1, 5, "input/genet-clean-8ab97b/", "service-clean-replay-2"),
+		artifactpath.InputDir("service-clean-replay-2")+"/"; got != want {
+		t.Fatalf("readable layout input_ref = %q, want %q", got, want)
+	}
+	if got := replayInputRef(1, 5, "attempts/1/input/3/", "service-clean-replay"); got != "attempts/1/input/5/" {
+		t.Fatalf("legacy attempt=1 input_ref = %q", got)
+	}
+	if got := replayInputRef(2, 4, "attempts/2/input/3/", "service-clean-replay"); got != "attempts/2/input/4/" {
+		t.Fatalf("attempt=2 input_ref = %q", got)
 	}
 }

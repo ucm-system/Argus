@@ -1470,10 +1470,14 @@ const (
 	ReplayReasonNothingToClean = "nothing_to_clean"
 )
 
+// cleanReplayBaseName 是重放执行记录的基础名；同一 attempt 重复重放时为
+// service-clean-replay-2、-3…（task_runners 有 UNIQUE (task_id, attempt_no, name)，issue #449）。
+const cleanReplayBaseName = "service-clean-replay"
+
 // ReplayCleanResult 是泄漏重放的受理结果。
 type ReplayCleanResult struct {
 	Key        domain.RunnerKey
-	Name       string // 恒 service-clean-replay
+	Name       string // service-clean-replay（重复重放为 -2/-3…）
 	RunnerName string // 原 clean 执行记录的 runner 名（内置 clean Runner，如 genet-clean）
 	Status     domain.RunnerStatus
 	Accepted   bool
@@ -1489,8 +1493,46 @@ func (e *ErrCleanReplayConflict) Error() string {
 	return "orchestrator: clean replay conflict: " + e.Reason
 }
 
+// isCleanReplayRow 识别泄漏重放行：重放行复制原 clean 后改用 service-clean-replay
+// （重复重放为 -2/-3…），与注入的原 clean 行（Name == RunnerName）区分。
+func isCleanReplayRow(rr *store.RunnerRun) bool {
+	if rr.Role != domain.RoleClean {
+		return false
+	}
+	return rr.Name == cleanReplayBaseName || strings.HasPrefix(rr.Name, cleanReplayBaseName+"-")
+}
+
+// nextCleanReplayName 为本次重放选择 Task 内唯一的执行名：首次 service-clean-replay，
+// 之后 service-clean-replay-2 / -3…（task_runners 的 name 唯一约束，issue #449）。
+func nextCleanReplayName(runs []store.RunnerRun) string {
+	used := make(map[string]bool, len(runs))
+	for i := range runs {
+		used[runs[i].Name] = true
+	}
+	if !used[cleanReplayBaseName] {
+		return cleanReplayBaseName
+	}
+	for n := 2; ; n++ {
+		cand := fmt.Sprintf("%s-%d", cleanReplayBaseName, n)
+		if !used[cand] {
+			return cand
+		}
+	}
+}
+
+// replayInputRef 生成与 executor 推导一致的 input_ref（issue #449）：
+// 新可读布局（attempt=1 且原 clean 的 input_ref 以 input/ 开头）使用新重放名的
+// input 目录（executor 按 artifactName 推导 input/<RunnerSegment(name)>）；
+// 旧布局或后续 attempt 使用 attempts/<n>/input/<seq>/（executor 按 seq 推导）。
+func replayInputRef(attemptNo, seq int, originalRef, replayName string) string {
+	if attemptNo == 1 && strings.HasPrefix(originalRef, "input/") {
+		return artifactpath.InputDir(replayName) + "/"
+	}
+	return fmt.Sprintf("attempts/%d/input/%d/", attemptNo, seq)
+}
+
 // ReplayClean 重放 clean（泄漏兜底）：用冻结快照在该 attempt 内追加一条
-// `service-clean-replay` 执行记录并立即调度执行。重放失败不改 Task 终态。
+// `service-clean-replay`（重复重放为 -2/-3…）执行记录并立即调度执行。重放失败不改 Task 终态。
 // clean 配对由 deploy runner 的 clean_runner 声明决定（deploy/clean 解耦）：
 // 该 attempt 没有 clean 角色行 = 没有可拆除对象，409 nothing_to_clean。
 func (s *Scheduler) ReplayClean(ctx context.Context, taskID string, attemptNo int, force bool, actor, role string) (*ReplayCleanResult, error) {
@@ -1513,7 +1555,8 @@ func (s *Scheduler) ReplayClean(ctx context.Context, taskID string, attemptNo in
 	if err != nil {
 		return nil, err
 	}
-	var deployRow, cleanRow, replayRow *store.RunnerRun
+	var deployRow, cleanRow *store.RunnerRun
+	replayInProgress := false
 	maxSeq := 0
 	for i := range runs {
 		rr := &runs[i]
@@ -1521,9 +1564,11 @@ func (s *Scheduler) ReplayClean(ctx context.Context, taskID string, attemptNo in
 			maxSeq = rr.Seq
 		}
 		switch {
-		case rr.Name == "service-clean-replay":
+		case isCleanReplayRow(rr):
 			// 重放行：Name ≠ RunnerName、Role 也是 clean——必须在 clean 判定前截获。
-			replayRow = rr
+			if !domain.RunnerStatus(rr.Status).IsTerminal() {
+				replayInProgress = true
+			}
 		case rr.Role == domain.RoleDeploy:
 			deployRow = rr
 		case rr.Role == domain.RoleClean:
@@ -1544,18 +1589,20 @@ func (s *Scheduler) ReplayClean(ctx context.Context, taskID string, attemptNo in
 		return nil, &ErrCleanReplayConflict{Reason: ReplayReasonCleanAlreadyVerified,
 			Detail: map[string]any{"reason": ReplayReasonCleanAlreadyVerified, "task_id": taskID, "attempt_no": attemptNo}}
 	}
-	if replayRow != nil && !domain.RunnerStatus(replayRow.Status).IsTerminal() {
+	if replayInProgress {
 		return nil, &ErrCleanReplayConflict{Reason: ReplayReasonReplayInProgress,
 			Detail: map[string]any{"reason": ReplayReasonReplayInProgress, "task_id": taskID, "attempt_no": attemptNo}}
 	}
 
 	// 追加执行记录：复用原 clean 的冻结快照（runner/镜像/profile/输入/超时/on_failure）。
 	k := domain.RunnerKey{TaskID: taskID, AttemptNo: attemptNo, Seq: maxSeq + 1}
+	replayName := nextCleanReplayName(runs)
 	row := *cleanRow
 	row.TaskID = taskID
 	row.AttemptNo = attemptNo
 	row.Seq = k.Seq
-	row.Name = "service-clean-replay"
+	row.Name = replayName
+	row.InputRef = replayInputRef(attemptNo, k.Seq, cleanRow.InputRef, replayName)
 	row.Status = string(domain.RunnerPending)
 	row.StatusReason = nil
 	row.WaitingReason = nil
@@ -1588,6 +1635,12 @@ func (s *Scheduler) ReplayClean(ctx context.Context, taskID string, attemptNo in
 		})
 	})
 	if err != nil {
+		// 并发重放竞态：两次请求可能选中同一个 seq/name，唯一约束（23505）按
+		// 进行中冲突返回 409，而不是把未包装的 store 错误暴露成 500（issue #449）。
+		if store.IsUniqueViolation(err) {
+			return nil, &ErrCleanReplayConflict{Reason: ReplayReasonReplayInProgress,
+				Detail: map[string]any{"reason": ReplayReasonReplayInProgress, "task_id": taskID, "attempt_no": attemptNo}}
+		}
 		return nil, err
 	}
 

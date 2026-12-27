@@ -77,7 +77,7 @@ erDiagram
 | 列 | 类型 | 空 | 写时机 | 语义 / 规则 |
 |---|---|---|---|---|
 | `task_id` / `attempt_no` / `seq` | text / int / int | 否 | 创建（attempt 启动时按 resolved 全量生成） | 主键三元组；`seq` 从 1 递增（含注入的 service-deploy / precheck / service-clean） |
-| `name` | text | 否 | 创建 | Task 内唯一（用户 `runners[].name`，未填时按注册表 Runner 名派生默认行名——重名追加序号、避开注入行保留名，D-78；注入的为 `service-deploy` / `precheck` / `service-clean`；clean 重放追加的行为 `service-clean-replay`，§9.3）；报告/UI 展示用 |
+| `name` | text | 否 | 创建 | Task 内唯一（用户 `runners[].name`，未填时按注册表 Runner 名派生默认行名——重名追加序号、避开注入行保留名，D-78；注入的为 `service-deploy` / `precheck` / `service-clean`；clean 重放追加的行为 `service-clean-replay`，同一 attempt 重复重放为 `service-clean-replay-2`、`-3`…，§9.3）；报告/UI 展示用 |
 | `runner_name` / `runner_version` | text | 否 | 创建 | **冻结快照**（`name@version`）；注册表变化不影响它（§5.7） |
 | `role` | text | 否 | 创建 | `test` / `pre_check` / `deploy` / `clean`（deploy/clean 仅内置） |
 | `image_ref` | text | 否 | 创建 | 冻结的镜像引用（原样来自 runner.yaml，平台不解析 tag/digest，§5.6） |
