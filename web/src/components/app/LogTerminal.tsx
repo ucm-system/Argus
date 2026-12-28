@@ -19,16 +19,40 @@ function isPlain(style: AnsiStyle): boolean {
   return style.fg === null && style.bg === null && !style.bold && !style.italic && !style.underline
 }
 
+/** 大小写不敏感高亮匹配词；无匹配或空串直接返回原文，不新增多余节点。 */
+function renderHighlighted(text: string, highlight?: string): ReactNode {
+  if (!highlight) return text
+  const needle = highlight.toLowerCase()
+  const lower = text.toLowerCase()
+  let index = lower.indexOf(needle)
+  if (index === -1) return text
+  const parts: ReactNode[] = []
+  let cursor = 0
+  let key = 0
+  while (index !== -1) {
+    if (index > cursor) parts.push(text.slice(cursor, index))
+    parts.push(
+      <mark key={key++} className="log-match">
+        {text.slice(index, index + highlight.length)}
+      </mark>,
+    )
+    cursor = index + highlight.length
+    index = lower.indexOf(needle, cursor)
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor))
+  return parts
+}
+
 /** 画 ANSI 样式段；纯默认样式的段直接输出文本，避免给长日志每行都套 span。 */
-export function AnsiText({ segments }: { segments: readonly AnsiSegment[] }) {
+export function AnsiText({ segments, highlight }: { segments: readonly AnsiSegment[]; highlight?: string }) {
   if (segments.length === 0) return null
   const only = segments.length === 1 ? segments[0] : undefined
-  if (only && isPlain(only.style)) return <>{only.text}</>
+  if (only && isPlain(only.style)) return <>{renderHighlighted(only.text, highlight)}</>
   return (
     <>
       {segments.map((segment, index) =>
         isPlain(segment.style) ? (
-          <span key={index}>{segment.text}</span>
+          <span key={index}>{renderHighlighted(segment.text, highlight)}</span>
         ) : (
           <span
             key={index}
@@ -41,7 +65,7 @@ export function AnsiText({ segments }: { segments: readonly AnsiSegment[] }) {
             )}
             style={ansiStyleToCss(segment.style)}
           >
-            {segment.text}
+            {renderHighlighted(segment.text, highlight)}
           </span>
         ),
       )}
@@ -49,8 +73,8 @@ export function AnsiText({ segments }: { segments: readonly AnsiSegment[] }) {
   )
 }
 
-export function AnsiLineContent({ line }: { line: AnsiLine }) {
-  return <AnsiText segments={line.segments} />
+export function AnsiLineContent({ line, highlight }: { line: AnsiLine; highlight?: string }) {
+  return <AnsiText segments={line.segments} highlight={highlight} />
 }
 
 /**
@@ -77,7 +101,9 @@ export function LogTerminalFrame({
   )
 }
 
-/** 日志行外壳：可选行号 + 自动换行 / 横向滚动开关。 */
+export type LogRowTone = 'error' | 'warn' | 'ok'
+
+/** 日志行外壳：可选行号（带右侧细分隔线）+ 自动换行 / 横向滚动开关 + 柔和级别微底色与行 hover。 */
 export function LogLineRow({
   showLineNumbers,
   wrap,
@@ -86,6 +112,7 @@ export function LogLineRow({
   lineNumberTestId,
   testId,
   markerTone,
+  rowTone,
   progress = false,
   className,
   contentClassName,
@@ -98,6 +125,7 @@ export function LogLineRow({
   lineNumberTestId?: string
   testId?: string
   markerTone?: string | null
+  rowTone?: LogRowTone
   progress?: boolean
   className?: string
   contentClassName?: string
@@ -108,14 +136,20 @@ export function LogLineRow({
       data-testid={testId}
       data-marker-tone={markerTone ?? undefined}
       data-log-progress={progress ? 'tqdm' : undefined}
-      className={cn('flex', wrap ? 'w-full' : 'w-max min-w-full', className)}
+      className={cn(
+        'flex rounded-[3px] px-1.5 -mx-1.5 transition-colors duration-75 hover:bg-terminal-fg/[0.045]',
+        wrap ? 'w-full' : 'w-max min-w-full',
+        rowTone === 'error' && 'border-l-2 border-log-error/80 bg-[color-mix(in_oklab,var(--log-error)_10%,transparent)] pl-2',
+        rowTone === 'warn' && 'border-l-2 border-log-warn/80 bg-[color-mix(in_oklab,var(--log-warn)_9%,transparent)] pl-2',
+        className,
+      )}
     >
       {showLineNumbers ? (
         <span
           aria-hidden="true"
           data-testid={lineNumberTestId}
-          className="log-line-no sticky left-0 z-[1] shrink-0 select-none bg-terminal pr-3 text-right tabular-nums"
-          style={{ width: `${Math.max(2, lineNumberWidthCh)}ch` }}
+          className="log-line-no sticky left-0 z-[1] mr-3 shrink-0 select-none border-r border-terminal-fg/10 bg-terminal pr-2.5 text-right tabular-nums"
+          style={{ width: `${Math.max(2, lineNumberWidthCh) + 1}ch` }}
         >
           {lineNumber}
         </span>

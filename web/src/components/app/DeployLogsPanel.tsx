@@ -4,7 +4,7 @@ import { api, isApiClientError } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Deploy, DeployLogEntry, DeployLogPod, DeployLogs, DeployPod } from '@/api/types'
 import { LogToolbar } from '@/components/app/LogToolbar'
-import { LogReaderControls, useLogFilterShortcut } from '@/components/app/LogReaderControls'
+import { LogReaderControls, useLogFilterShortcut, type LogLevelFilter } from '@/components/app/LogReaderControls'
 import { AnsiLineContent, LogLineRow, LogNewLinesButton, LogTerminalFrame } from '@/components/app/LogTerminal'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -40,11 +40,19 @@ import { cn } from '@/lib/utils'
  * 切 Pod / 切页签 / 卸载都会清掉。
  */
 
+function lineLevel(line: string): 'error' | 'warn' | 'ok' | null {
+  if (/\b(ERROR|FATAL|panic|OOMKilled)\b/i.test(line)) return 'error'
+  if (/\b(WARN|WARNING|restart|timeout|retry)\b/i.test(line)) return 'warn'
+  if (/\b(ready|listening|succeeded|recovered)\b/i.test(line)) return 'ok'
+  return null
+}
+
 /** 深色终端里按行着色：错误红、告警/重启琥珀、成功绿，时间戳稍亮。 */
 function lineClass(line: string): string {
-  if (/\b(ERROR|FATAL|panic|OOMKilled)\b/i.test(line)) return 'text-log-error'
-  if (/\b(WARN|WARNING|restart|timeout|retry)\b/i.test(line)) return 'text-log-warn'
-  if (/\b(ready|listening|succeeded|recovered)\b/i.test(line)) return 'text-log-ok'
+  const level = lineLevel(line)
+  if (level === 'error') return 'text-log-error'
+  if (level === 'warn') return 'text-log-warn'
+  if (level === 'ok') return 'text-log-ok'
   if (/^\d{2}:\d{2}:\d{2}/.test(line)) return 'text-log-time'
   return 'text-log-muted'
 }
@@ -68,21 +76,25 @@ function LogBlock({
   rows,
   prefs,
   lineNumberWidthCh,
+  highlight,
 }: {
   rows: DeployLogRow[]
   prefs: LogViewPrefs
   lineNumberWidthCh: number
+  highlight?: string
 }) {
   return (
     <div>
       {rows.map(({ line, index, lineNumber }) => {
         // 与 LogViewer 同一套语义：标记行是分隔条，不是正文；内容原样保留。
         const markerTone = logMarkerTone(line.plain)
+        const level = markerTone ? null : lineLevel(line.plain)
         return (
           <LogLineRow
             key={index}
             testId={markerTone ? 'log-marker' : 'deploy-log-line'}
             markerTone={markerTone}
+            rowTone={level === 'error' || level === 'warn' ? level : undefined}
             progress={isTqdmProgressLine(line.plain)}
             showLineNumbers={prefs.lineNumbers}
             lineNumber={lineNumber}
@@ -102,7 +114,7 @@ function LogBlock({
               markerTone === 'neutral' && 'text-log-muted',
             ) : undefined}
           >
-            <AnsiLineContent line={line} />
+            <AnsiLineContent line={line} highlight={highlight} />
           </LogLineRow>
         )
       })}
@@ -351,8 +363,9 @@ export function DeployLogsPanel({
   const [downloadError, setDownloadError] = useState<ApiErrorBody | null>(null)
   /** 展开为大窗（#203）：在固定视口弹窗里看，日志在窗内独立滚动，不把整页撑长 */
   const [expanded, setExpanded] = useState(false)
-  /** 终端筛选（大小写不敏感）与共享阅读偏好；筛选只影响展示，下载始终走原始落盘文件。 */
+  /** 终端筛选（大小写不敏感）、级别快筛与共享阅读偏好；筛选只影响展示，下载始终走原始落盘文件。 */
   const [filter, setFilter] = useState('')
+  const [levelFilter, setLevelFilter] = useState<LogLevelFilter>('all')
   const filterRef = useRef<HTMLInputElement>(null)
   const [prefs] = useLogViewPrefs()
   /**
@@ -461,22 +474,39 @@ export function DeployLogsPanel({
   }, [data?.entries])
   const lineCount = data?.entries.reduce((sum, entry) => sum + entry.line_count, 0) ?? 0
   const totalLines = parsedEntries.reduce((sum, item) => sum + item.lines.length, 0)
+  const levelCounts = useMemo(() => {
+    let errorCount = 0
+    let warnCount = 0
+    for (const { lines } of parsedEntries) {
+      for (const line of lines) {
+        if (logMarkerTone(line.plain)) continue
+        const level = lineLevel(line.plain)
+        if (level === 'error') errorCount += 1
+        else if (level === 'warn') warnCount += 1
+      }
+    }
+    return { error: errorCount, warn: warnCount }
+  }, [parsedEntries])
   const hasFilter = filter !== ''
   const query = filter.toLowerCase()
   const visibleEntries = useMemo(() => {
     return parsedEntries.flatMap(({ entry, lines }) => {
       const rows: DeployLogRow[] = lines.flatMap((line, index) => {
+        if (levelFilter !== 'all') {
+          if (logMarkerTone(line.plain)) return []
+          if (lineLevel(line.plain) !== levelFilter) return []
+        }
         if (hasFilter && !line.plain.toLowerCase().includes(query)) return []
         return [{ line, index, lineNumber: entry.offset + index + 1 }]
       })
       return rows.length > 0 ? [{ entry, rows }] : []
     })
-  }, [parsedEntries, hasFilter, query])
+  }, [parsedEntries, levelFilter, hasFilter, query])
   const visibleCount = visibleEntries.reduce((sum, item) => sum + item.rows.length, 0)
   const lineNumberWidthCh = Math.max(2, String(totalLines).length)
-  // 新日志到达 / 筛选 / 偏好变化时，跟随中的终端重新贴底；暂停时不动视口。
+  // 新日志到达 / 筛选 / 级别 / 偏好变化时，跟随中的终端重新贴底；暂停时不动视口。
   const follow = useFollowScroll(
-    `${lineCount}\u0000${totalLines}\u0000${filter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}`,
+    `${lineCount}\u0000${totalLines}\u0000${filter}\u0000${levelFilter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}`,
     lineCount > 0,
     appended,
   )
@@ -938,161 +968,167 @@ export function DeployLogsPanel({
         </label>
       </div>
 
-      <LogToolbar
-        testIdPrefix="deploy-log"
-        source={{ label: logFileName }}
-        live={live && lineCount > 0 && !tailLatest}
-        ended={!live}
-        lastUpdatedAt={lastUpdatedAt}
-        appended={appended}
-        following={live && lineCount > 0 && !tailLatest ? follow.following : undefined}
-        onPause={() => follow.setFollowing(false)}
-        onResume={follow.resume}
-        expanded={expanded}
-        onToggleExpand={expanded ? closeDialog : () => setExpanded(true)}
-      >
-        <span className="mr-1 text-xs tabular-nums text-fg-3">
-          {lineCount} 行{data.truncated ? ' · 还有更多' : ''}
-        </span>
-        <Button
-          size="sm"
-          variant="secondary"
-          data-testid="download-deploy-log"
-          icon={<Download className="size-3.5" aria-hidden />}
-          loading={downloading}
-          onClick={() => void downloadDeployLog()}
-          title="下载该 Pod 的日志文件"
-        >
-          下载 .log
-        </Button>
-      </LogToolbar>
-
-      <LogReaderControls
-        testIdPrefix="deploy-log"
-        query={filter}
-        onQueryChange={setFilter}
-        total={totalLines}
-        visible={visibleCount}
-        inputRef={filterRef}
-      />
-
-      <LogTerminalFrame
-        prefs={prefs}
-        className={cn('relative overflow-hidden rounded-md', expanded && 'flex min-h-0 flex-1 flex-col')}
-      >
-        <div
-          ref={attachScroller}
-          onScroll={follow.onScroll}
-          data-testid="deploy-log-scroller"
-          className={cn(
-            'overflow-auto px-3 py-2 pb-3 transition-opacity',
-            expanded ? 'min-h-0 flex-1' : 'max-h-[24rem]',
-            switching && 'opacity-60',
-          )}
-        >
-          {data.entries.length === 0 && pendingPodNotice ? (
-            <div className="py-6 text-center font-mono text-xs text-log-muted" data-testid="deploy-log-empty-entries">
-              <p className="text-terminal-fg">{pendingPodNotice.title}</p>
-              <p className="mt-1">{pendingPodNotice.description}</p>
-              {data.message || (wait?.diagnostics.length ?? 0) > 0 ? (
-                <details className="mt-2 text-left">
-                  <summary className="cursor-pointer text-log-muted hover:text-terminal-fg">查看诊断信息</summary>
-                  <div className="mt-1 whitespace-pre-wrap break-all text-2xs">
-                    {wait?.diagnostics.map((row) => (
-                      <p key={`${row.label}-${row.value}`}>{row.label}：{row.value}</p>
-                    ))}
-                    {data.message ? <p>日志接口说明：{data.message}</p> : null}
-                  </div>
-                </details>
-              ) : null}
-            </div>
-          ) : data.entries.length === 0 ? (
-            // 服务端给了原因（日志尚未落盘等）就原样转述，别只留一句"没有日志行"让人猜；
-            // 已经用横幅说明过的（采集器错误 / Task 已结束）这里不再重复。
-            <p className="py-6 text-center font-mono text-xs text-log-muted" data-testid="deploy-log-empty-entries">
-              {data.message && !collectorNotice ? `（${data.message}）` : '（没有可显示的日志行）'}
-            </p>
-          ) : hasFilter && visibleCount === 0 ? (
-            <div
-              data-testid="deploy-log-filter-empty"
-              role="status"
-              className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-log-muted"
-            >
-              <p className="break-all">没有匹配“{filter}”的日志行</p>
-              <button
-                type="button"
-                data-testid="deploy-log-filter-empty-clear"
-                onClick={() => {
-                  setFilter('')
-                  filterRef.current?.focus()
-                }}
-                className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-xs font-medium text-fg-2 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
-              >
-                清空筛选
-              </button>
-            </div>
-          ) : (
-            visibleEntries.map(({ entry, rows }, index) => {
-              const previous = index > 0 ? visibleEntries[index - 1]?.entry : null
-              // 只有换 Pod/容器、或 offset 不连续（真有缺口）才分隔；连续 chunk 已在 appendEntries 合并。
-              const discontinuous =
-                previous != null &&
-                (previous.pod !== entry.pod ||
-                  (previous.container ?? '') !== (entry.container ?? '') ||
-                  previous.offset + previous.line_count !== entry.offset)
-              return (
-                <div key={`${entry.pod}-${entry.container ?? ''}-${entry.offset}`}>
-                  {discontinuous ? (
-                    <p className="mb-1 font-mono text-2xs text-log-muted" data-testid="deploy-log-segment-header">
-                      ── {podLabel(entry.pod)}{entry.container ? ` · ${entry.container}` : ''} · 从第 {entry.offset} 行 ──
-                    </p>
-                  ) : null}
-                  <LogBlock rows={rows} prefs={prefs} lineNumberWidthCh={lineNumberWidthCh} />
-                </div>
-              )
-            })
-          )}
-          {/* 事实缺口：显式插一条，不假装连续（与终端里的标记行同一种分隔样式，不再套虚线框） */}
-          {hasFilter && totalLines > 0 && visibleCount === 0 ? null : gaps.map((gap, index) => (
-            <p
-              key={`${gap.pod}-${gap.container ?? ''}-${gap.from}-${gap.to}-${index}`}
-              className="my-1 flex items-center gap-3 text-center font-mono text-xs text-log-warn"
-              data-testid="deploy-log-gap"
-            >
-              <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
-              <span>
-                ⚠ 此处不连续：{gap.reason}（{formatGapTime(gap.from)} → {formatGapTime(gap.to)}，Pod {podLabel(gap.pod)}
-                {gap.container ? ` · 容器 ${gap.container}` : ''}）
-              </span>
-              <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
-            </p>
-          ))}
-        </div>
-
-        {data.truncated ? (
-          <div className="flex items-center justify-end gap-2 border-t border-terminal-fg/10 px-3 py-2">
-            {moreError ? <span className="mr-auto text-xs text-log-error">{moreError}</span> : null}
+      <div className={cn('flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xs', expanded && 'min-h-0 flex-1')}>
+        <div className="flex flex-col gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2.5">
+          <LogToolbar
+            testIdPrefix="deploy-log"
+            source={{ label: logFileName }}
+            live={live && lineCount > 0 && !tailLatest}
+            ended={!live}
+            lastUpdatedAt={lastUpdatedAt}
+            appended={appended}
+            following={live && lineCount > 0 && !tailLatest ? follow.following : undefined}
+            onPause={() => follow.setFollowing(false)}
+            onResume={follow.resume}
+            expanded={expanded}
+            onToggleExpand={expanded ? closeDialog : () => setExpanded(true)}
+          >
+            <span className="mr-1 text-xs tabular-nums text-fg-3">
+              {lineCount} 行{data.truncated ? ' · 还有更多' : ''}
+            </span>
             <Button
               size="sm"
-              variant="ghost"
-              data-testid="deploy-log-load-more"
-              className="text-log-time hover:bg-terminal-fg/10 hover:text-terminal-fg"
-              loading={loadingMore}
-              onClick={() => void loadMore()}
+              variant="secondary"
+              data-testid="download-deploy-log"
+              icon={<Download className="size-3.5" aria-hidden />}
+              loading={downloading}
+              onClick={() => void downloadDeployLog()}
+              title="下载该 Pod 的日志文件"
             >
-              加载更多 <ChevronDown className="size-3" aria-hidden />
+              下载 .log
             </Button>
-          </div>
-        ) : null}
-        {follow.unread > 0 ? (
-          <LogNewLinesButton
-            count={follow.unread}
-            onResume={follow.resume}
-            testId="deploy-log-new-logs"
-            className={data.truncated ? 'bottom-14' : undefined}
+          </LogToolbar>
+
+          <LogReaderControls
+            testIdPrefix="deploy-log"
+            query={filter}
+            onQueryChange={setFilter}
+            total={totalLines}
+            visible={visibleCount}
+            levelFilter={levelFilter}
+            onLevelFilterChange={setLevelFilter}
+            levelCounts={levelCounts}
+            inputRef={filterRef}
           />
-        ) : null}
-      </LogTerminalFrame>
+        </div>
+
+        <LogTerminalFrame
+          prefs={prefs}
+          className={cn('relative overflow-hidden', expanded && 'flex min-h-0 flex-1 flex-col')}
+        >
+          <div
+            ref={attachScroller}
+            onScroll={follow.onScroll}
+            data-testid="deploy-log-scroller"
+            className={cn(
+              'overflow-auto px-3 py-2 pb-3 transition-opacity',
+              expanded ? 'min-h-0 flex-1' : 'max-h-[24rem]',
+              switching && 'opacity-60',
+            )}
+          >
+            {data.entries.length === 0 && pendingPodNotice ? (
+              <div className="py-6 text-center font-mono text-xs text-log-muted" data-testid="deploy-log-empty-entries">
+                <p className="text-terminal-fg">{pendingPodNotice.title}</p>
+                <p className="mt-1">{pendingPodNotice.description}</p>
+                {data.message || (wait?.diagnostics.length ?? 0) > 0 ? (
+                  <details className="mt-2 text-left">
+                    <summary className="cursor-pointer text-log-muted hover:text-terminal-fg">查看诊断信息</summary>
+                    <div className="mt-1 whitespace-pre-wrap break-all text-2xs">
+                      {wait?.diagnostics.map((row) => (
+                        <p key={`${row.label}-${row.value}`}>{row.label}：{row.value}</p>
+                      ))}
+                      {data.message ? <p>日志接口说明：{data.message}</p> : null}
+                    </div>
+                  </details>
+                ) : null}
+              </div>
+            ) : data.entries.length === 0 ? (
+              <p className="py-6 text-center font-mono text-xs text-log-muted" data-testid="deploy-log-empty-entries">
+                {data.message && !collectorNotice ? `（${data.message}）` : '（没有可显示的日志行）'}
+              </p>
+            ) : (hasFilter || levelFilter !== 'all') && visibleCount === 0 ? (
+              <div
+                data-testid="deploy-log-filter-empty"
+                role="status"
+                className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-log-muted"
+              >
+                <p className="break-all">
+                  {hasFilter ? `没有匹配“${filter}”的日志行` : '当前级别筛选下没有日志行'}
+                </p>
+                <button
+                  type="button"
+                  data-testid="deploy-log-filter-empty-clear"
+                  onClick={() => {
+                    setFilter('')
+                    setLevelFilter('all')
+                    filterRef.current?.focus()
+                  }}
+                  className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-xs font-medium text-fg-2 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                  清空筛选
+                </button>
+              </div>
+            ) : (
+              visibleEntries.map(({ entry, rows }, index) => {
+                const previous = index > 0 ? visibleEntries[index - 1]?.entry : null
+                const discontinuous =
+                  previous != null &&
+                  (previous.pod !== entry.pod ||
+                    (previous.container ?? '') !== (entry.container ?? '') ||
+                    previous.offset + previous.line_count !== entry.offset)
+                return (
+                  <div key={`${entry.pod}-${entry.container ?? ''}-${entry.offset}`}>
+                    {discontinuous ? (
+                      <p className="mb-1 font-mono text-2xs text-log-muted" data-testid="deploy-log-segment-header">
+                        ── {podLabel(entry.pod)}{entry.container ? ` · ${entry.container}` : ''} · 从第 {entry.offset} 行 ──
+                      </p>
+                    ) : null}
+                    <LogBlock rows={rows} prefs={prefs} lineNumberWidthCh={lineNumberWidthCh} highlight={filter} />
+                  </div>
+                )
+              })
+            )}
+            {(hasFilter || levelFilter !== 'all') && totalLines > 0 && visibleCount === 0 ? null : gaps.map((gap, index) => (
+              <p
+                key={`${gap.pod}-${gap.container ?? ''}-${gap.from}-${gap.to}-${index}`}
+                className="my-1 flex items-center gap-3 text-center font-mono text-xs text-log-warn"
+                data-testid="deploy-log-gap"
+              >
+                <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
+                <span>
+                  ⚠ 此处不连续：{gap.reason}（{formatGapTime(gap.from)} → {formatGapTime(gap.to)}，Pod {podLabel(gap.pod)}
+                  {gap.container ? ` · 容器 ${gap.container}` : ''}）
+                </span>
+                <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
+              </p>
+            ))}
+          </div>
+
+          {data.truncated ? (
+            <div className="flex items-center justify-end gap-2 border-t border-terminal-fg/10 px-3 py-2">
+              {moreError ? <span className="mr-auto text-xs text-log-error">{moreError}</span> : null}
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="deploy-log-load-more"
+                className="text-log-time hover:bg-terminal-fg/10 hover:text-terminal-fg"
+                loading={loadingMore}
+                onClick={() => void loadMore()}
+              >
+                加载更多 <ChevronDown className="size-3" aria-hidden />
+              </Button>
+            </div>
+          ) : null}
+          {follow.unread > 0 ? (
+            <LogNewLinesButton
+              count={follow.unread}
+              onResume={follow.resume}
+              testId="deploy-log-new-logs"
+              className={data.truncated ? 'bottom-14' : undefined}
+            />
+          ) : null}
+        </LogTerminalFrame>
+      </div>
     </div>
   )
 

@@ -125,24 +125,38 @@ function ProgressCell({ task }: { task: Task }) {
       </span>
     )
   }
-  // 细条按状态语义染色：蓝=进行中、绿=成功、红=失败、琥珀=暂不可用、灰=取消
-  const tone =
-    task.status === 'succeeded'
-      ? 'bg-success'
-      : task.status === 'failed'
-        ? 'bg-danger'
-        : task.status === 'service_unavailable'
-          ? 'bg-warn'
-          : task.status === 'canceled'
-            ? 'bg-fg-3'
-            : 'bg-primary'
+  const succeeded = counts?.succeeded ?? 0
+  const failed = counts?.failed ?? 0
+  const mutedEnded = (counts?.skipped ?? 0) + (counts?.canceled ?? 0)
+  const runningSlice = task.status === 'running' || task.status === 'cancelling' ? Math.max(0, total - ended) : 0
+  const segments = [
+    { key: 'succeeded', count: succeeded, className: 'bg-success' },
+    { key: 'failed', count: failed, className: task.status === 'service_unavailable' ? 'bg-warn' : 'bg-danger' },
+    { key: 'muted', count: mutedEnded, className: 'bg-fg-4/75' },
+    { key: 'active', count: runningSlice > 0 ? Math.min(1, runningSlice) : 0, className: 'bg-primary' },
+  ].filter((segment) => segment.count > 0)
+
   return (
-    <div className="flex items-center gap-2" data-testid={`task-progress-${task.id}`}>
+    <div
+      className="flex items-center gap-2"
+      data-testid={`task-progress-${task.id}`}
+      title={`已结束 ${ended}/${total}（成功 ${succeeded}${failed > 0 ? ` · 失败 ${failed}` : ''}${mutedEnded > 0 ? ` · 跳过/取消 ${mutedEnded}` : ''}）`}
+    >
       <span className="font-mono text-xs font-medium tabular-nums text-fg">
         {ended}/{total}
       </span>
-      <div className="h-1.5 w-16 overflow-hidden rounded-full bg-surface-3" aria-hidden>
-        <div className={cn('h-full rounded-full transition-[width] duration-150 ease-out', tone)} style={{ width: `${percent}%` }} />
+      <div className="flex h-2 w-20 overflow-hidden rounded-full bg-surface-3 gap-px" aria-hidden>
+        {segments.length > 0 ? (
+          segments.map((segment) => (
+            <div
+              key={segment.key}
+              className={cn('h-full first:rounded-l-full last:rounded-r-full transition-[width] duration-150 ease-out', segment.className)}
+              style={{ width: `${(segment.count / total) * 100}%` }}
+            />
+          ))
+        ) : (
+          <div className="h-full rounded-full bg-primary transition-[width] duration-150 ease-out" style={{ width: `${percent}%` }} />
+        )}
       </div>
     </div>
   )
@@ -385,7 +399,17 @@ export function TasksTable({ refreshKey = 0 }: { refreshKey?: number } = {}) {
   )
 
   const emptyNode = (
-    <div className="flex flex-col items-center gap-2 py-6" data-testid="tasks-empty">
+    <div className="flex flex-col items-center gap-2 py-8" data-testid="tasks-empty">
+      <img
+        src={anyFilter ? '/illustrations/empty-search.webp' : '/illustrations/empty-ready.webp'}
+        alt=""
+        aria-hidden
+        width={96}
+        height={96}
+        decoding="async"
+        draggable={false}
+        className="mb-1 size-24 select-none object-contain"
+      />
       {effectiveSearch ? (
         <>
           <span className="text-sm font-medium text-fg-2">没有匹配「{effectiveSearch}」的 Task</span>

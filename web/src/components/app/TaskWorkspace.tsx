@@ -19,7 +19,7 @@ import { Tabs, tabPanelProps } from '@/components/ui/tabs'
 import { useAsync } from '@/hooks/useAsync'
 import { useInterval } from '@/hooks/useInterval'
 import { describeDeployWait } from '@/lib/deploy-wait'
-import { isTerminalTask } from '@/lib/status'
+import { isTerminalTask, runnerStatusMeta } from '@/lib/status'
 import { errorCopy } from '@/lib/error-copy'
 import { cn, formatDuration } from '@/lib/utils'
 
@@ -102,6 +102,14 @@ function summaryOf(task: TaskDetail, failed: RunnerExecution | null, active: Run
       '修改配置后可以重新提交，原任务记录保留',
     ]),
   }
+}
+
+function stepSegmentClass(status: string): string {
+  if (status === 'succeeded') return 'bg-success'
+  if (status === 'failed') return 'bg-danger'
+  if (status === 'running' || status === 'preparing') return 'bg-primary motion-safe:progress-shimmer'
+  if (status === 'skipped' || status === 'canceled') return 'bg-fg-4/70'
+  return 'bg-surface-3'
 }
 
 export function TaskWorkspace({
@@ -230,6 +238,38 @@ export function TaskWorkspace({
               {(task.runner_counts?.skipped ?? 0) > 0 ? ` · 跳过 ${task.runner_counts?.skipped}` : ''}
               {(task.runner_counts?.canceled ?? 0) > 0 ? ` · 取消 ${task.runner_counts?.canceled}` : ''}
             </p>
+            {task.runners.length > 0 && !(waitIsCurrent && deployWait) ? (
+              <div
+                data-testid="task-step-progress"
+                role="group"
+                aria-label="步骤执行进度"
+                className="mt-1.5 flex max-w-xl items-center gap-1"
+              >
+                {task.runners.map((item) => {
+                  const statusLabel = runnerStatusMeta(item.status).label
+                  const current = item.seq === selectedSeq
+                  return (
+                    <button
+                      key={item.seq}
+                      type="button"
+                      onClick={() => onSelectRunner(item.seq)}
+                      title={`${item.name} · ${statusLabel} · ${runnerDuration(item)}`}
+                      aria-label={`切换到步骤 ${item.name}（${statusLabel}）`}
+                      className="group flex h-8 min-w-0 flex-1 items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-surface"
+                    >
+                      <span
+                        aria-hidden
+                        className={cn(
+                          'block h-2 w-full rounded-full transition-[opacity,box-shadow] duration-150 group-hover:opacity-90',
+                          stepSegmentClass(item.status),
+                          current && 'ring-2 ring-ring/65 ring-offset-1 ring-offset-surface',
+                        )}
+                      />
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
             {(task.error ?? failed?.error) ? (
               <details className="mt-2">
                 <summary className="flex min-h-8 w-fit cursor-pointer items-center text-xs text-fg-3 hover:text-fg-2">查看诊断信息</summary>
@@ -248,7 +288,7 @@ export function TaskWorkspace({
       {downloadError ? <ErrorState error={downloadError} compact /> : null}
       {downloadNotice ? <p role="status" className="text-xs text-fg-3">{downloadNotice}</p> : null}
 
-      <section className="grid min-w-0 overflow-hidden rounded-lg border border-line bg-surface shadow-xs lg:grid-cols-[240px_minmax(0,1fr)]" data-testid="task-result-panel">
+      <section data-argus-glass="card" className="grid min-w-0 overflow-hidden rounded-xl border border-line bg-surface shadow-xs lg:grid-cols-[240px_minmax(0,1fr)]" data-testid="task-result-panel">
         <aside className="min-w-0 border-b border-line-soft bg-surface-2/40 p-3 lg:border-b-0 lg:border-r">
           <div className="flex items-center justify-between px-2 pb-3"><h2 className="text-sm font-semibold">步骤</h2><span className="text-xs text-fg-3">{task.runners.length} 个</span></div>
           <Input aria-label="筛选步骤" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="筛选名称或状态" className="mb-3 bg-surface" />
@@ -312,7 +352,7 @@ export function TaskWorkspace({
         </div>
       </section>
 
-      <details className="group rounded-lg border border-line bg-surface px-5 py-4" data-testid="task-events-panel">
+      <details data-argus-glass="card" className="group rounded-xl border border-line bg-surface px-5 py-4 shadow-xs" data-testid="task-events-panel">
         {/* summary 的可点高度：≥32px（ui-audit 的可点元素下限），文字基线仍与标题一致 */}
         <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
           <ChevronRight className="size-4 shrink-0 text-fg-3 transition-transform group-open:rotate-90" aria-hidden />

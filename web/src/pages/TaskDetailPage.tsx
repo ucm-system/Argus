@@ -173,7 +173,7 @@ export function TaskDetailPage() {
 
   return (
     <>
-      <div className="sticky top-0 z-20 -mx-7 -mt-7 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line-soft bg-background px-7 py-3 max-[768px]:-mx-4 max-[768px]:-mt-4 max-[768px]:px-4">
+      <div data-argus-glass="bar" className="sticky top-0 z-20 -mx-7 -mt-7 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line-soft bg-background px-7 py-2.5 max-[768px]:-mx-4 max-[768px]:-mt-4 max-[768px]:px-4">
         <Link to="/" className="inline-flex h-8 shrink-0 items-center gap-1 text-xs text-fg-3 hover:text-fg"><ArrowLeft className="size-3.5" aria-hidden />概览</Link>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
           {/* h2：全页唯一的 h1 是面包屑的当前页名（这里是 Task 名，语义上更具体） */}

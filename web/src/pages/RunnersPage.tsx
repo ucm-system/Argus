@@ -173,6 +173,7 @@ export function RunnersPage() {
              已有数据时刷新失败仍显示空态 */
           runners.error && !runners.data ? null : (
           <EmptyState
+            illustration={query || roleFilter !== 'all' ? 'search' : 'ready'}
             title={query ? `没有匹配「${query}」的 Runner` : roleFilter === 'all' ? '目录里还没有 Runner' : `没有${RUNNER_ROLE_LABEL[roleFilter]}角色的 Runner`}
             description={
               roleFilter === 'all'

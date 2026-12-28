@@ -49,7 +49,10 @@ export function SiteHeader() {
   const { title } = titleFor(pathname)
   const commandMenu = useCommandMenu()
   return (
-    <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b border-line-soft bg-background px-3 sm:gap-2.5 sm:px-4">
+    <header
+      data-argus-glass="header"
+      className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b border-line-soft bg-background px-3 sm:gap-2.5 sm:px-4"
+    >
       <SidebarTrigger className="-ml-0.5" />
       <nav aria-label="面包屑" className="min-w-0 flex-1">
         <ol className="flex min-w-0 items-center gap-1.5 text-sm">

@@ -46,16 +46,16 @@ export function NotFoundPage({
     <section aria-labelledby="not-found-title" data-testid="not-found" className="min-w-0">
       <Card className="px-6 py-8 sm:px-10 sm:py-10">
         <div className="mx-auto flex max-w-lg flex-col items-center gap-6 text-center">
-          {/* 主视觉：左 */}
+          {/* 主视觉：同画风蓝白小机器人望远镜寻路插画 */}
           <img
-            src="/argus-assistant.webp"
+            src="/illustrations/empty-search.webp"
             alt=""
             aria-hidden
-            width={760}
-            height={760}
+            width={640}
+            height={640}
             decoding="async"
             data-testid="not-found-art"
-            className="w-full max-w-[16rem] shrink-0 select-none sm:max-w-[20rem]"
+            className="w-full max-w-[14rem] shrink-0 select-none sm:max-w-[17rem]"
           />
 
           {/* 动作在下；标题可见（视觉上由图承担主视觉，但标题不藏）。h2：全页唯一的 h1 是面包屑的当前页名 */}

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react'
-import { AlertTriangle, LayoutGrid, ListFilter, Rows3, Search, SlidersHorizontal, X } from 'lucide-react'
+import { AlertTriangle, LayoutGrid, Rows3, Search, SlidersHorizontal, X } from 'lucide-react'
 import type { PoolStatus, ServicesStatus } from '@/api/types'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -40,13 +40,13 @@ const NodeMatrix = lazy(() => import('./NodeMatrix').then((m) => ({ default: m.N
 
 function NodeEmptyState({
   testId,
-  icon,
+  illustration,
   title,
   description,
   action,
 }: {
   testId: string
-  icon?: ReactNode
+  illustration: 'ready' | 'search' | 'waiting'
   title: string
   description?: ReactNode
   action?: ReactNode
@@ -55,11 +55,18 @@ function NodeEmptyState({
     <div
       data-testid={testId}
       role="status"
-      className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line bg-surface-2/25 px-6 py-10 text-center"
+      className="flex flex-col items-center justify-center gap-2 rounded-xl border border-line-soft bg-surface-2/35 px-6 py-10 text-center"
     >
-      <span className="grid size-10 place-items-center rounded-full bg-surface-3 text-fg-3" aria-hidden>
-        {icon ?? <Search className="size-4" />}
-      </span>
+      <img
+        src={`/illustrations/empty-${illustration}.webp`}
+        alt=""
+        aria-hidden
+        width={80}
+        height={80}
+        decoding="async"
+        draggable={false}
+        className="mb-1 size-20 select-none object-contain"
+      />
       <p className="text-sm font-medium text-fg-2">{title}</p>
       {description ? <p className="max-w-md text-xs leading-5 text-fg-3">{description}</p> : null}
       {action ? <div className="mt-1">{action}</div> : null}
@@ -98,7 +105,7 @@ export function NodePoolSection({ pool, svcs }: NodePoolSectionProps) {
     content = (
       <NodeEmptyState
         testId="pool-nodes-k8s-down"
-        icon={<X className="size-4" />}
+        illustration="waiting"
         title="集群观测不可达，节点数据暂不可用"
         description="恢复后自动刷新。"
       />
@@ -108,14 +115,14 @@ export function NodePoolSection({ pool, svcs }: NodePoolSectionProps) {
       p.nodes.total === 0 ? (
         <NodeEmptyState
           testId="pool-nodes-empty"
-          icon={<LayoutGrid className="size-4" />}
+          illustration="ready"
           title="池内没有可用节点"
           description={`节点选择规则「${p.nodes.selector || '自动识别'}」没有匹配到节点。`}
         />
       ) : (
         <NodeEmptyState
           testId="pool-nodes-no-detail"
-          icon={<LayoutGrid className="size-4" />}
+          illustration="waiting"
           title="节点明细不可用"
           description={`池内登记了 ${p.nodes.total} 个节点。`}
         />
@@ -124,7 +131,7 @@ export function NodePoolSection({ pool, svcs }: NodePoolSectionProps) {
     content = (
       <NodeEmptyState
         testId="pool-nodes-no-exclusive"
-        icon={<LayoutGrid className="size-4" />}
+        illustration="ready"
         title="没有独占池节点"
         description="当前池登记的节点都不是独占池节点。"
       />
@@ -133,7 +140,7 @@ export function NodePoolSection({ pool, svcs }: NodePoolSectionProps) {
     content = (
       <NodeEmptyState
         testId="pool-nodes-filter-empty"
-        icon={<ListFilter className="size-4" />}
+        illustration="search"
         title="没有符合筛选条件的节点"
         description={`在 ${nodes.length} 个节点中没有匹配项。`}
         action={

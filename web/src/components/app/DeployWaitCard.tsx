@@ -37,8 +37,17 @@ function queueStateText(wait: DeployWaitView): string {
 }
 
 function StepNumber({ state }: { state: 'current' | 'reached' | 'unknown' }) {
-  if (state === 'reached') return <Check className="size-3 text-fg-3" aria-hidden />
-  return null
+  if (state === 'reached') {
+    return (
+      <span className="grid size-3.5 shrink-0 place-items-center rounded-full bg-success-chip text-success-text" aria-hidden>
+        <Check className="size-2.5" strokeWidth={2.5} />
+      </span>
+    )
+  }
+  if (state === 'current') {
+    return <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden />
+  }
+  return <span className="size-2 shrink-0 rounded-full border border-line-strong" aria-hidden />
 }
 
 export interface DeployWaitCardProps {
@@ -131,7 +140,7 @@ export function DeployWaitCard({
       className={cn(
         'min-w-0',
         variant === 'full'
-          ? 'flex flex-col gap-4 rounded-lg border border-line-soft bg-surface-2/30 px-4 py-3.5'
+          ? 'flex flex-col gap-4 rounded-xl border border-line-soft bg-surface-2/35 px-4 py-4'
           : 'flex flex-col gap-2.5',
         className,
       )}
@@ -174,7 +183,7 @@ export function DeployWaitCard({
               当前阶段：{currentStepLabel ?? '暂未确认'}
             </span>
           </div>
-          <ol aria-label="调度阶段（只高亮当前已知阶段）" className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-1">
+          <ol aria-label="调度阶段（只高亮当前已知阶段）" className="mt-2 flex flex-wrap items-center gap-x-1 gap-y-1.5">
             {wait.steps.map((step, index) => (
               <li
                 key={step.key}
@@ -183,13 +192,21 @@ export function DeployWaitCard({
                 aria-current={step.state === 'current' ? 'step' : undefined}
                 className="flex items-center gap-1"
               >
-                {index > 0 ? <span className="h-px w-2.5 shrink-0 bg-line-strong sm:w-4" aria-hidden /> : null}
+                {index > 0 ? (
+                  <span
+                    className={cn(
+                      'h-0.5 w-3 shrink-0 rounded-full sm:w-5',
+                      step.state === 'reached' || step.state === 'current' ? 'bg-primary/50' : 'bg-line-strong/70',
+                    )}
+                    aria-hidden
+                  />
+                ) : null}
                 <span
                   title={step.state === 'unknown' ? '流程顺序，当前快照尚未确认这一步' : undefined}
                   className={cn(
-                    'inline-flex items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-0.5 text-2xs leading-4',
+                    'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-2xs leading-4',
                     step.state === 'current'
-                      ? 'bg-primary-weak font-medium text-primary-text'
+                      ? 'border border-primary/25 bg-primary-weak font-medium text-primary-text'
                       : step.state === 'reached'
                         ? 'text-fg-2'
                         : 'text-fg-3',
@@ -208,7 +225,7 @@ export function DeployWaitCard({
         data-testid="deploy-wait-queue"
         className={cn(
           'min-w-0',
-          variant === 'full' && 'rounded-md border border-line-soft bg-surface-2/50 px-3.5 py-3',
+          variant === 'full' && 'border-t border-line-soft pt-3.5',
         )}
       >
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">

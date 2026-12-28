@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
-import { Search, Settings2, X } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Search, Settings2, X } from 'lucide-react'
 import { buttonClassName } from '@/components/ui/button'
 import { Input, Select } from '@/components/ui/input'
 import {
@@ -12,10 +12,13 @@ import {
 } from '@/lib/log-view-prefs'
 import { cn } from '@/lib/utils'
 
+export type LogLevelFilter = 'all' | 'error' | 'warn'
+
 /**
- * 日志工作台的筛选 + 阅读设置（Runner 日志 / 服务 Pod 日志 / 产物文本预览共用）。
+ * 日志工作台的筛选 + 级别快筛 + 阅读设置（Runner 日志 / 服务 Pod 日志 / 产物文本预览共用）。
  *
  * - 筛选只在展示层生效：不影响复制全文，更不影响「下载原始 .log」；
+ * - 只有真实出现 ERROR / WARN 行时才展示对应级别快筛胶囊（0 条时不占位）；
  * - 设置区是行内展开的控制区（不套 Portal）：嵌在展开大窗的焦点陷阱里也能用键盘操作；
  * - 所有控件都有中文 aria-label，测试钩子用稳定的共享 testid。
  */
@@ -25,6 +28,9 @@ export function LogReaderControls({
   onQueryChange,
   total,
   visible,
+  levelFilter = 'all',
+  onLevelFilterChange,
+  levelCounts,
   inputRef,
   className,
 }: {
@@ -33,6 +39,9 @@ export function LogReaderControls({
   onQueryChange: (value: string) => void
   total: number
   visible: number
+  levelFilter?: LogLevelFilter
+  onLevelFilterChange?: (level: LogLevelFilter) => void
+  levelCounts?: { error: number; warn: number }
   inputRef?: RefObject<HTMLInputElement | null>
   className?: string
 }) {
@@ -48,6 +57,8 @@ export function LogReaderControls({
   }, [prefs.fontSize])
 
   const settingsButtonClass = buttonClassName({ size: 'sm', variant: 'secondary' })
+  const errorCount = levelCounts?.error ?? 0
+  const warnCount = levelCounts?.warn ?? 0
 
   return (
     <div className={cn('flex flex-col gap-2', className)}>
@@ -90,6 +101,45 @@ export function LogReaderControls({
           ) : null}
         </div>
 
+        {onLevelFilterChange && (errorCount > 0 || warnCount > 0) ? (
+          <div className="flex items-center gap-1.5" role="group" aria-label="按日志级别快筛">
+            {errorCount > 0 ? (
+              <button
+                type="button"
+                aria-pressed={levelFilter === 'error'}
+                data-testid={`${testIdPrefix}-level-error`}
+                onClick={() => onLevelFilterChange(levelFilter === 'error' ? 'all' : 'error')}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-2xs font-medium tabular-nums outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/60',
+                  levelFilter === 'error'
+                    ? 'border-danger/40 bg-danger-chip text-danger-text'
+                    : 'border-line bg-surface text-danger-text hover:border-danger/30 hover:bg-danger-weak',
+                )}
+              >
+                <AlertCircle className="size-3 shrink-0" aria-hidden />
+                错误 {errorCount}
+              </button>
+            ) : null}
+            {warnCount > 0 ? (
+              <button
+                type="button"
+                aria-pressed={levelFilter === 'warn'}
+                data-testid={`${testIdPrefix}-level-warn`}
+                onClick={() => onLevelFilterChange(levelFilter === 'warn' ? 'all' : 'warn')}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-2xs font-medium tabular-nums outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/60',
+                  levelFilter === 'warn'
+                    ? 'border-warn/40 bg-warn-chip text-warn-text'
+                    : 'border-line bg-surface text-warn-text hover:border-warn/30 hover:bg-warn-weak',
+                )}
+              >
+                <AlertTriangle className="size-3 shrink-0" aria-hidden />
+                告警 {warnCount}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         <span
           data-testid={`${testIdPrefix}-filter-count`}
           role="status"
@@ -127,7 +177,7 @@ export function LogReaderControls({
             setSettingsOpen(false)
             settingsButtonRef.current?.focus()
           }}
-          className="flex flex-col gap-3 rounded-md border border-line bg-surface p-3 shadow-xs"
+          className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-3 shadow-xs"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-fg">阅读设置</span>

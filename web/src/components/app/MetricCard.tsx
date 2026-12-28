@@ -98,7 +98,7 @@ export function MetricCard({
   )
 
   const rootClass = cn(
-    'group flex min-w-0 flex-col rounded-xl border border-line bg-surface p-4 text-left shadow-xs transition-colors duration-150 sm:p-5',
+    'group flex min-w-0 flex-col rounded-xl border border-line bg-surface p-4 text-left shadow-xs transition-[border-color,background-color,box-shadow] duration-150 sm:p-5',
     to &&
       'outline-none hover:border-line-strong hover:bg-surface-2/40 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 active:bg-surface-2/70',
     className,
@@ -106,13 +106,13 @@ export function MetricCard({
 
   if (to) {
     return (
-      <Link to={to} data-testid={testId} className={rootClass}>
+      <Link to={to} data-testid={testId} data-argus-glass="card" className={rootClass}>
         {body}
       </Link>
     )
   }
   return (
-    <div data-testid={testId} className={rootClass}>
+    <div data-testid={testId} data-argus-glass="card" className={rootClass}>
       {body}
     </div>
   )

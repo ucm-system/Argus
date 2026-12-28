@@ -405,7 +405,7 @@
   }
   ::-webkit-scrollbar-thumb {
     background: var(--color-line-strong);
-    border-radius: 50%;
+    border-radius: 9999px;
     border: 2px solid transparent;
     background-clip: content-box;
   }
@@ -468,6 +468,28 @@
   }
   50% {
     opacity: 0.35;
+  }
+}
+
+@keyframes progress-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@utility progress-shimmer {
+  position: relative;
+  overflow: hidden;
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 45%;
+    background: linear-gradient(90deg, transparent, oklch(1 0 0 / 0.34), transparent);
+    animation: progress-shimmer 1.8s ease-in-out infinite;
   }
 }
 
@@ -666,4 +688,19 @@ details:not([open])::details-content {
 
 .log-terminal .log-line-no {
   color: var(--log-line-number);
+}
+
+.log-terminal ::-webkit-scrollbar-thumb {
+  background-color: color-mix(in oklab, var(--log-muted) 42%, transparent);
+}
+
+.log-terminal ::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in oklab, var(--log-muted) 68%, transparent);
+}
+
+.log-terminal mark.log-match {
+  background-color: color-mix(in oklab, var(--log-warn) 34%, transparent);
+  color: var(--log-fg);
+  border-radius: 2px;
+  padding: 0 1px;
 }

@@ -31,9 +31,9 @@ function UsageBar({ used, total }: { used: number; total: number }) {
   const ratio = total > 0 ? Math.min(1, used / total) : 0
   const tone = ratio >= 1 ? 'bg-danger' : ratio >= 0.75 ? 'bg-warn' : 'bg-success'
   return (
-    <span className="flex min-w-[7rem] items-center gap-2">
-      <span className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-surface-3">
-        <span className={`absolute inset-y-0 left-0 rounded-full ${tone}`} style={{ width: `${ratio * 100}%` }} />
+    <span className="flex min-w-[8rem] items-center gap-2">
+      <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-surface-3">
+        <span className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-200 ease-out ${tone}`} style={{ width: `${ratio * 100}%` }} />
       </span>
       <span className="w-14 shrink-0 text-right font-mono text-xs tabular-nums text-fg-2">
         {used}/{total}
@@ -145,7 +145,7 @@ export function ClustersPage() {
         ) : clusters.length === 0 ? (
           /* 首次加载就失败（完全没有数据）时上面已经有 ErrorState：别再谎报「还没有登记集群」。
              已有数据（哪怕是空的）时刷新失败仍要显示空态——否则一次轮询失败会让空态凭空消失。 */
-          data.error && !data.data ? null : <EmptyState title="还没有登记集群" description="由 admin 登记后显示。" />
+          data.error && !data.data ? null : <EmptyState illustration="ready" title="还没有登记集群" description="由 admin 登记后显示。" />
         ) : (
           <TableWrap>
             <Table>

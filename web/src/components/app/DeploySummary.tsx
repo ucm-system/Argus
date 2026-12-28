@@ -478,9 +478,6 @@ export function DeploySummary({ task, runner, version = 0, onViewLogs }: DeployS
         </div>
       ) : (
         <div className={cn('border-l-[3px] pl-3', TONE_BAR[outcome.tone])} data-testid="deploy-summary-conclusion">
-          <p className="mb-1 text-2xs text-fg-3" data-testid="deploy-summary-eyebrow">
-            {runner.role === 'clean' ? '清理摘要' : '部署摘要'}
-          </p>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <h3 className="text-base font-semibold" data-testid="deploy-summary-title">{outcome.title}</h3>
             <RunnerStatusBadge status={runner.status} />

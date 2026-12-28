@@ -21,6 +21,7 @@ export interface CardHeaderProps {
 export function Card({ className, ...rest }: HTMLAttributes<HTMLElement>) {
   return (
     <section
+      data-argus-glass="card"
       className={cn('min-w-0 overflow-hidden rounded-xl border border-line bg-surface text-fg shadow-xs', className)}
       {...rest}
     />

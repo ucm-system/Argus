@@ -162,12 +162,22 @@ export function ServiceSection({
       </div>
 
       {items.length === 0 || emptyText ? (
-        <p
+        <div
           data-testid="pool-services-empty"
-          className="rounded-lg border border-dashed border-line bg-surface-2/25 px-4 py-8 text-center text-xs leading-5 text-fg-3"
+          className="flex flex-col items-center justify-center gap-2 rounded-xl border border-line-soft bg-surface-2/35 px-4 py-8 text-center text-xs leading-5 text-fg-3"
         >
-          {emptyText}
-        </p>
+          <img
+            src={genetDown || !svcs ? '/illustrations/empty-waiting.webp' : '/illustrations/empty-ready.webp'}
+            alt=""
+            aria-hidden
+            width={72}
+            height={72}
+            decoding="async"
+            draggable={false}
+            className="size-[72px] select-none object-contain"
+          />
+          <p>{emptyText}</p>
+        </div>
       ) : (
         <div data-testid="pool-service-grid" className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           {items.map((service) => (

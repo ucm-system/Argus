@@ -1,9 +1,11 @@
+import { Check } from 'lucide-react'
 import type { RunnerProgress } from '@/api/types'
 import { cn } from '@/lib/utils'
 
 /**
  * runner 侧 tqdm 的当前进度（来自独立进度快照，不是从 stdout 日志猜出来的）。
- * 原生进度条负责一眼可读，下面的 rows 保留 AISBench 双行进度条里的统计原文。
+ * 原生进度条负责一眼可读（运行中带柔和流光、完成后切成功绿），下面的 rows 保留
+ * AISBench 双行进度条里的统计原文。
  */
 export function RunnerProgressCard({
   progress,
@@ -17,26 +19,39 @@ export function RunnerProgressCard({
   return (
     <section
       data-testid="runner-progress-card"
+      data-argus-glass="card"
       aria-label="当前进度"
-      className={cn('rounded-xl border border-border bg-surface px-4 py-3', className)}
+      className={cn('rounded-xl border border-border bg-surface px-4 py-3.5 shadow-xs', className)}
     >
       <div className="flex min-w-0 items-center gap-2">
-        <span
-          aria-hidden
-          className={cn(
-            'size-1.5 shrink-0 rounded-full',
-            progress.done ? 'bg-success' : 'animate-pulse bg-primary',
-          )}
-        />
+        {progress.done ? (
+          <span
+            aria-hidden
+            className="grid size-4 shrink-0 place-items-center rounded-full bg-success-chip text-success-text"
+          >
+            <Check className="size-2.5" strokeWidth={2.5} />
+          </span>
+        ) : (
+          <span aria-hidden className="live-dot shrink-0" />
+        )}
         <span data-testid="runner-progress-label" className="truncate text-xs font-medium text-fg">
           {label}
         </span>
         {progress.done ? (
-          <span data-testid="runner-progress-done" className="rounded-full bg-surface-2 px-2 py-0.5 text-2xs text-fg-3">
+          <span
+            data-testid="runner-progress-done"
+            className="rounded-full bg-success-weak px-2 py-0.5 text-2xs font-medium text-success-text"
+          >
             已结束
           </span>
         ) : null}
-        <span data-testid="runner-progress-percent" className="ml-auto font-mono text-xs tabular-nums text-fg-2">
+        <span
+          data-testid="runner-progress-percent"
+          className={cn(
+            'ml-auto font-mono text-sm font-semibold tabular-nums',
+            progress.done ? 'text-success-text' : 'text-primary-text',
+          )}
+        >
           {percent}%
         </span>
       </div>
@@ -46,25 +61,30 @@ export function RunnerProgressCard({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
-        className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-surface-2"
+        className="mt-2.5 h-2 overflow-hidden rounded-full bg-surface-3"
       >
         <div
           data-testid="runner-progress-fill"
-          className="h-full rounded-full bg-primary transition-[width] duration-200 ease-out"
+          className={cn(
+            'h-full rounded-full transition-[width,background-color] duration-200 ease-out',
+            progress.done ? 'bg-success' : 'bg-primary motion-safe:progress-shimmer',
+          )}
           style={{ width: `${percent}%` }}
         />
       </div>
-      <div
-        data-testid="runner-progress-rows"
-        aria-live="off"
-        className="mt-2.5 max-h-16 overflow-x-auto overflow-y-hidden whitespace-pre font-mono text-2xs leading-5 text-fg-3"
-      >
-        {progress.rows.map((row, index) => (
-          <div key={index} data-testid="runner-progress-row" className="min-w-max">
-            {row}
-          </div>
-        ))}
-      </div>
+      {progress.rows.length > 0 ? (
+        <div
+          data-testid="runner-progress-rows"
+          aria-live="off"
+          className="mt-2.5 max-h-16 overflow-x-auto overflow-y-hidden whitespace-pre rounded-lg border border-line-soft bg-surface-2/60 px-3 py-1.5 font-mono text-2xs leading-5 text-fg-2"
+        >
+          {progress.rows.map((row, index) => (
+            <div key={index} data-testid="runner-progress-row" className="min-w-max">
+              {row}
+            </div>
+          ))}
+        </div>
+      ) : null}
     </section>
   )
 }

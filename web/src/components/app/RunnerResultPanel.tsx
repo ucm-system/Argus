@@ -89,7 +89,10 @@ function JsonResult({ taskId, seq }: { taskId: string; seq: number }) {
           </p>
         </>
       ) : (
-        <EmptyState title={query ? '没有匹配的指标' : '该 Runner 没有上报指标'} />
+        <EmptyState
+          illustration={query ? 'search' : 'default'}
+          title={query ? '没有匹配的指标' : '该 Runner 没有上报指标'}
+        />
       )}
       {result.data?.notes ? (
         <details className="group">
@@ -200,6 +203,7 @@ export function RunnerResultPanel({
   if (available.length === 0) {
     return (
       <EmptyState
+        illustration={runner.status === 'running' || runner.status === 'preparing' ? 'waiting' : 'default'}
         title={runner.status === 'running' ? '结果尚未生成' : '没有结果文件'}
         description="已产出的其它文件仍可在「文件」中查看。"
       />

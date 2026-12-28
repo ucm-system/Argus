@@ -8,15 +8,33 @@ import { Button } from './button'
 
 /* ---------------------------------------------------------------- 空态 */
 
+export type EmptyIllustration = 'default' | 'ready' | 'search' | 'waiting'
+
+const EMPTY_ILLUSTRATION_SRC: Record<EmptyIllustration, string> = {
+  default: '/argus-assistant.webp',
+  ready: '/illustrations/empty-ready.webp',
+  search: '/illustrations/empty-search.webp',
+  waiting: '/illustrations/empty-waiting.webp',
+}
+
 export interface EmptyStateProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title'> {
   title: ReactNode
   description?: ReactNode
   action?: ReactNode
   icon?: ReactNode
+  illustration?: EmptyIllustration
   className?: string
 }
 
-export function EmptyState({ title, description, action, icon, className, ...rest }: EmptyStateProps) {
+export function EmptyState({
+  title,
+  description,
+  action,
+  icon,
+  illustration = 'default',
+  className,
+  ...rest
+}: EmptyStateProps) {
   return (
     <div className={cn('flex flex-col items-center justify-center gap-2 px-6 py-12 text-center', className)} {...rest}>
       {icon ? (
@@ -27,7 +45,16 @@ export function EmptyState({ title, description, action, icon, className, ...res
           {icon}
         </span>
       ) : (
-        <img src="/argus-assistant.webp" alt="" aria-hidden className="mb-1 size-20 select-none object-contain" draggable={false} />
+        <img
+          src={EMPTY_ILLUSTRATION_SRC[illustration]}
+          alt=""
+          aria-hidden
+          width={96}
+          height={96}
+          decoding="async"
+          className="mb-1 size-24 select-none object-contain"
+          draggable={false}
+        />
       )}
       <p className="text-sm font-medium text-fg-2">{title}</p>
       {description ? <p className="max-w-md text-xs leading-[19px] text-fg-3">{description}</p> : null}

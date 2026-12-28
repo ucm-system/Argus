@@ -5,7 +5,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
 import { LogToolbar } from '@/components/app/LogToolbar'
-import { LogReaderControls, useLogFilterShortcut } from '@/components/app/LogReaderControls'
+import { LogReaderControls, useLogFilterShortcut, type LogLevelFilter } from '@/components/app/LogReaderControls'
 import { AnsiLineContent, AnsiText, LogLineRow, LogNewLinesButton, LogTerminalFrame } from '@/components/app/LogTerminal'
 import type { ApiErrorBody } from '@/api/types'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
@@ -21,7 +21,7 @@ export function isLogNotReady(error: ApiErrorBody | null | undefined): boolean {
   return error?.code === 'NOT_FOUND' && reason === 'log_not_ready'
 }
 
-type LineKind = 'plain' | 'time' | 'error' | 'restart' | 'gap' | 'ok'
+type LineKind = 'plain' | 'time' | 'error' | 'warn' | 'restart' | 'gap' | 'ok'
 
 const TIME_RE = /^(\[?\d{1,2}:\d{2}(?::\d{2})?\]?)\s*/
 
@@ -29,6 +29,7 @@ function classify(line: string): LineKind {
   if (/^---\s*\[container restarted/.test(line)) return 'restart'
   if (/^---\s*\[log gap:/.test(line)) return 'gap'
   if (/ERROR|Traceback|OOMKilled|error=|FAILED/.test(line)) return 'error'
+  if (/\b(WARN|WARNING)\b/i.test(line)) return 'warn'
   if (/结论：status=succeeded|accuracy=/.test(line)) return 'ok'
   if (TIME_RE.test(line)) return 'time'
   return 'plain'
@@ -38,6 +39,7 @@ const LINE_CLASS: Record<LineKind, string> = {
   plain: 'text-log-time',
   time: 'text-log-time',
   error: 'text-log-error',
+  warn: 'text-log-warn',
   restart: 'text-log-warn',
   gap: 'text-log-error',
   ok: 'text-log-ok',
@@ -112,24 +114,41 @@ export function LogViewer({
   const toast = useToast()
   const [prefs] = useLogViewPrefs()
   const [filter, setFilter] = useState('')
+  const [levelFilter, setLevelFilter] = useState<LogLevelFilter>('all')
   const filterRef = useRef<HTMLInputElement>(null)
   const parsed = useMemo(() => parseAnsiLines(text), [text])
   const lines = parsed.lines
   const foldedRevisions = useMemo(() => countFoldedRevisions(text), [text])
-  // 筛选 / 字号 / 换行 / 行号变化或新日志到达时，跟随中的面板都重新贴底；暂停时不动视口。
+  const classifiedLines = useMemo(
+    () => lines.map((line, index) => ({ line, index, kind: classify(line.plain), markerTone: logMarkerTone(line.plain) })),
+    [lines],
+  )
+  const levelCounts = useMemo(() => {
+    let errorCount = 0
+    let warnCount = 0
+    for (const item of classifiedLines) {
+      if (item.markerTone) continue
+      if (item.kind === 'error' || item.kind === 'gap') errorCount += 1
+      else if (item.kind === 'warn' || item.kind === 'restart') warnCount += 1
+    }
+    return { error: errorCount, warn: warnCount }
+  }, [classifiedLines])
+  // 筛选 / 级别 / 字号 / 换行 / 行号变化或新日志到达时，跟随中的面板都重新贴底；暂停时不动视口。
   const follow = useFollowScroll(
-    `${filter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}\u0000${text}`,
+    `${filter}\u0000${levelFilter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}\u0000${text}`,
     lines.length > 0,
     appended,
   )
   const hasFilter = filter !== ''
   const query = filter.toLowerCase()
   const visibleLines = useMemo(() => {
-    if (!hasFilter) return lines.map((line, index) => ({ line, index }))
-    return lines.flatMap((line, index) =>
-      line.plain.toLowerCase().includes(query) ? [{ line, index }] : [],
-    )
-  }, [lines, hasFilter, query])
+    return classifiedLines.filter(({ line, kind, markerTone }) => {
+      if (levelFilter === 'error' && (markerTone || (kind !== 'error' && kind !== 'gap'))) return false
+      if (levelFilter === 'warn' && (markerTone || (kind !== 'warn' && kind !== 'restart'))) return false
+      if (hasFilter && !line.plain.toLowerCase().includes(query)) return false
+      return true
+    })
+  }, [classifiedLines, levelFilter, hasFilter, query])
   const totalLines = lines.length
   const visibleCount = visibleLines.length
   const lineNumberWidthCh = Math.max(2, String(totalLines).length)
@@ -182,32 +201,6 @@ export function LogViewer({
       data-log-panel=""
       className={cn('flex min-w-0 flex-col gap-2', (stretch || dialogOpen) && 'min-h-0 flex-1', className)}
     >
-      <LogToolbar
-        testIdPrefix={testIdPrefix}
-        source={source}
-        live={live}
-        ended={ended}
-        endedLabel={endedLabel}
-        coverage={coverage}
-        lastUpdatedAt={lastUpdatedAt}
-        appended={appended}
-        following={live && lines.length > 0 ? follow.following : undefined}
-        onPause={() => follow.setFollowing(false)}
-        onResume={follow.resume}
-        onCopy={text ? () => void copyAll() : undefined}
-        expanded={expanded}
-        onToggleExpand={stretch ? undefined : dialogOpen ? closeDialog : () => setExpanded(true)}
-      />
-
-      <LogReaderControls
-        testIdPrefix={testIdPrefix}
-        query={filter}
-        onQueryChange={setFilter}
-        total={totalLines}
-        visible={visibleCount}
-        inputRef={filterRef}
-      />
-
       {truncated ? (
         <Banner
           tone="warn"
@@ -226,42 +219,58 @@ export function LogViewer({
       ) : null}
 
       {error && lines.length === 0 ? (
-        notReady ? (
-          // #D：Pod 还没起来 / 还没写日志。是「等」不是「错」——黄色、带轮询提示与 Pod 定位信息，
-          // 不给「重试」按钮（useLogTail 自己会按拍重拉；点了也只是提前一拍）
-          <div data-testid={`${testIdPrefix}-pending`} role="status" className={cn(dialogOpen && 'min-h-0 flex-1 overflow-auto')}>
-            <Banner tone="warn" title={pending?.title ?? '等待 Pod 就绪，暂无日志'}>
-              <span className="block">
-                Pod 尚未就绪或还没有写入日志，面板会自动刷新。
-              </span>
-              {pending?.lines?.length ? (
-                <dl className="mt-2 grid gap-x-6 gap-y-1 font-mono text-2xs sm:grid-cols-2">
-                  {pending.lines.map((line) => {
-                    const [k, ...rest] = line.split('=')
-                    return (
-                      <div key={line} className="flex gap-2">
-                        <dt className="shrink-0 text-fg-3">{k}</dt>
-                        <dd className="min-w-0 break-all text-fg">{rest.join('=')}</dd>
-                      </div>
-                    )
-                  })}
-                </dl>
-              ) : null}
-              {pending?.events?.length ? (
-                <ul className="mt-2 space-y-0.5 text-2xs text-fg-2" data-testid={`${testIdPrefix}-pending-events`}>
-                  {pending.events.map((e) => (
-                    <li key={e} className="break-all">
-                      <span className="text-fg-3" aria-hidden>· </span>
-                      {e}
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </Banner>
-          </div>
-        ) : (
-          <ErrorState error={error} onRetry={onRetry} compact />
-        )
+        <>
+          <LogToolbar
+            testIdPrefix={testIdPrefix}
+            source={source}
+            live={live}
+            ended={ended}
+            endedLabel={endedLabel}
+            coverage={coverage}
+            lastUpdatedAt={lastUpdatedAt}
+            appended={appended}
+            following={live && lines.length > 0 ? follow.following : undefined}
+            onPause={() => follow.setFollowing(false)}
+            onResume={follow.resume}
+            onCopy={text ? () => void copyAll() : undefined}
+            expanded={expanded}
+            onToggleExpand={stretch ? undefined : dialogOpen ? closeDialog : () => setExpanded(true)}
+          />
+          {notReady ? (
+            <div data-testid={`${testIdPrefix}-pending`} role="status" className={cn(dialogOpen && 'min-h-0 flex-1 overflow-auto')}>
+              <Banner tone="warn" title={pending?.title ?? '等待 Pod 就绪，暂无日志'}>
+                <span className="block">
+                  Pod 尚未就绪或还没有写入日志，面板会自动刷新。
+                </span>
+                {pending?.lines?.length ? (
+                  <dl className="mt-2 grid gap-x-6 gap-y-1 font-mono text-2xs sm:grid-cols-2">
+                    {pending.lines.map((line) => {
+                      const [k, ...rest] = line.split('=')
+                      return (
+                        <div key={line} className="flex gap-2">
+                          <dt className="shrink-0 text-fg-3">{k}</dt>
+                          <dd className="min-w-0 break-all text-fg">{rest.join('=')}</dd>
+                        </div>
+                      )
+                    })}
+                  </dl>
+                ) : null}
+                {pending?.events?.length ? (
+                  <ul className="mt-2 space-y-0.5 text-2xs text-fg-2" data-testid={`${testIdPrefix}-pending-events`}>
+                    {pending.events.map((e) => (
+                      <li key={e} className="break-all">
+                        <span className="text-fg-3" aria-hidden>· </span>
+                        {e}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </Banner>
+            </div>
+          ) : (
+            <ErrorState error={error} onRetry={onRetry} compact />
+          )}
+        </>
       ) : (
         <>
           {error ? (
@@ -269,131 +278,167 @@ export function LogViewer({
               {error.code}：{error.message}（已收到的日志保留，稍后自动重试）
             </p>
           ) : null}
-          <LogTerminalFrame
-            prefs={prefs}
+          <div
             className={cn(
-              'relative min-w-0 overflow-hidden rounded-md',
-              (stretch || dialogOpen) && 'flex min-h-0 flex-1 flex-col',
+              'flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xs',
+              (stretch || dialogOpen) && 'min-h-0 flex-1',
             )}
           >
-            {loading && lines.length === 0 ? (
-              <div className="flex flex-col gap-2 p-4">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <Skeleton key={i} className="h-3 bg-terminal-fg/10" />
-                ))}
-              </div>
-            ) : lines.length === 0 ? (
-              <p className="px-4 py-6 text-center text-xs text-log-muted">还没有日志</p>
-            ) : visibleCount === 0 ? (
-              <div
-                data-testid={`${testIdPrefix}-filter-empty`}
-                role="status"
-                className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-log-muted"
-              >
-                <p className="break-all">没有匹配“{filter}”的日志行</p>
-                <button
-                  type="button"
-                  data-testid={`${testIdPrefix}-filter-empty-clear`}
-                  onClick={() => {
-                    setFilter('')
-                    filterRef.current?.focus()
-                  }}
-                  className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-xs font-medium text-fg-2 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            <div className="flex flex-col gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2.5">
+              <LogToolbar
+                testIdPrefix={testIdPrefix}
+                source={source}
+                live={live}
+                ended={ended}
+                endedLabel={endedLabel}
+                coverage={coverage}
+                lastUpdatedAt={lastUpdatedAt}
+                appended={appended}
+                following={live && lines.length > 0 ? follow.following : undefined}
+                onPause={() => follow.setFollowing(false)}
+                onResume={follow.resume}
+                onCopy={text ? () => void copyAll() : undefined}
+                expanded={expanded}
+                onToggleExpand={stretch ? undefined : dialogOpen ? closeDialog : () => setExpanded(true)}
+              />
+
+              <LogReaderControls
+                testIdPrefix={testIdPrefix}
+                query={filter}
+                onQueryChange={setFilter}
+                total={totalLines}
+                visible={visibleCount}
+                levelFilter={levelFilter}
+                onLevelFilterChange={setLevelFilter}
+                levelCounts={levelCounts}
+                inputRef={filterRef}
+              />
+            </div>
+
+            <LogTerminalFrame
+              prefs={prefs}
+              className={cn(
+                'relative min-w-0 overflow-hidden',
+                (stretch || dialogOpen) && 'flex min-h-0 flex-1 flex-col',
+              )}
+            >
+              {loading && lines.length === 0 ? (
+                <div className="flex flex-col gap-2 p-4">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <Skeleton key={i} className="h-3 bg-terminal-fg/10" />
+                  ))}
+                </div>
+              ) : lines.length === 0 ? (
+                <p className="px-4 py-6 text-center text-xs text-log-muted">还没有日志</p>
+              ) : visibleCount === 0 ? (
+                <div
+                  data-testid={`${testIdPrefix}-filter-empty`}
+                  role="status"
+                  className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-log-muted"
                 >
-                  清空筛选
-                </button>
-              </div>
-            ) : (
-              <div
-                ref={attachScroller}
-                onScroll={follow.onScroll}
-                data-testid={`${testIdPrefix}-scroller`}
-                className={cn(
-                  'overflow-auto px-4 py-3',
-                  stretch || dialogOpen
-                    ? 'min-h-0 flex-1'
-                    : live
-                      ? 'max-h-[28rem]'
-                      : 'max-h-[36rem]',
-                )}
-                role="log"
-                aria-live="off"
-              >
-                {visibleLines.map(({ line, index }) => {
-                  // 平台标记行（restart / gap / terminated / collection stopped）：分隔样式，
-                  // 行内容原样输出（用户要复制去搜）。不染底、不加框——一条黄字 + 两侧发丝线够了，
-                  // 染底圆角条在黑底上像一张不可点的告警卡。
-                  const markerTone = logMarkerTone(line.plain)
-                  const lineNumber = index + 1
-                  const lineNumberTestId = `${testIdPrefix}-line-no`
-                  if (markerTone) {
+                  <p className="break-all">
+                    {hasFilter ? `没有匹配“${filter}”的日志行` : '当前级别筛选下没有日志行'}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid={`${testIdPrefix}-filter-empty-clear`}
+                    onClick={() => {
+                      setFilter('')
+                      setLevelFilter('all')
+                      filterRef.current?.focus()
+                    }}
+                    className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-xs font-medium text-fg-2 outline-none transition-colors hover:bg-line-soft hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  >
+                    清空筛选
+                  </button>
+                </div>
+              ) : (
+                <div
+                  ref={attachScroller}
+                  onScroll={follow.onScroll}
+                  data-testid={`${testIdPrefix}-scroller`}
+                  className={cn(
+                    'overflow-auto px-4 py-3',
+                    stretch || dialogOpen
+                      ? 'min-h-0 flex-1'
+                      : live
+                        ? 'max-h-[28rem]'
+                        : 'max-h-[36rem]',
+                  )}
+                  role="log"
+                  aria-live="off"
+                >
+                  {visibleLines.map(({ line, index, kind, markerTone }) => {
+                    const lineNumber = index + 1
+                    const lineNumberTestId = `${testIdPrefix}-line-no`
+                    if (markerTone) {
+                      return (
+                        <LogLineRow
+                          key={index}
+                          testId="log-marker"
+                          markerTone={markerTone}
+                          showLineNumbers={prefs.lineNumbers}
+                          lineNumber={lineNumber}
+                          lineNumberTestId={lineNumberTestId}
+                          lineNumberWidthCh={lineNumberWidthCh}
+                          wrap
+                          className={cn(
+                            'my-1 text-center',
+                            markerTone === 'warn' && 'text-log-warn',
+                            markerTone === 'danger' && 'text-log-error',
+                            markerTone === 'neutral' && 'text-log-muted',
+                          )}
+                          contentClassName="flex min-w-0 flex-1 items-center gap-3 text-center"
+                        >
+                          <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
+                          <span className="whitespace-pre-wrap break-all">
+                            <AnsiLineContent line={line} highlight={filter} />
+                          </span>
+                          <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
+                        </LogLineRow>
+                      )
+                    }
+                    const match = TIME_RE.exec(line.plain)
+                    const progress = isTqdmProgressLine(line.plain)
+                    const rowTone = kind === 'error' || kind === 'gap' ? 'error' : kind === 'warn' || kind === 'restart' ? 'warn' : undefined
                     return (
                       <LogLineRow
                         key={index}
-                        testId="log-marker"
-                        markerTone={markerTone}
+                        testId={`${testIdPrefix}-line`}
+                        progress={progress}
+                        rowTone={rowTone}
                         showLineNumbers={prefs.lineNumbers}
                         lineNumber={lineNumber}
                         lineNumberTestId={lineNumberTestId}
                         lineNumberWidthCh={lineNumberWidthCh}
-                        wrap
+                        wrap={prefs.wrap}
                         className={cn(
-                          'my-1 text-center',
-                          markerTone === 'warn' && 'text-log-warn',
-                          markerTone === 'danger' && 'text-log-error',
-                          markerTone === 'neutral' && 'text-log-muted',
+                          LINE_CLASS[kind],
+                          progress && 'text-log-ok',
                         )}
-                        contentClassName="flex min-w-0 flex-1 items-center gap-3 text-center"
                       >
-                        <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
-                        <span className="whitespace-pre-wrap break-all">
-                          <AnsiLineContent line={line} />
-                        </span>
-                        <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
+                        {match ? (
+                          <>
+                            <span className="mr-2 text-log-muted">{match[0].trim()}</span>
+                            <AnsiText segments={sliceAnsiSegments(line.segments, match[0].length)} highlight={filter} />
+                          </>
+                        ) : (
+                          <AnsiLineContent line={line} highlight={filter} />
+                        )}
                       </LogLineRow>
                     )
-                  }
-                  const kind = classify(line.plain)
-                  const match = TIME_RE.exec(line.plain)
-                  const progress = isTqdmProgressLine(line.plain)
-                  return (
-                    <LogLineRow
-                      key={index}
-                      testId={`${testIdPrefix}-line`}
-                      progress={progress}
-                      showLineNumbers={prefs.lineNumbers}
-                      lineNumber={lineNumber}
-                      lineNumberTestId={lineNumberTestId}
-                      lineNumberWidthCh={lineNumberWidthCh}
-                      wrap={prefs.wrap}
-                      className={cn(
-                        LINE_CLASS[kind],
-                        progress && 'text-log-ok',
-                        kind === 'restart' && 'border-l-[3px] border-warn pl-2',
-                        kind === 'gap' && 'border-l-[3px] border-danger pl-2',
-                      )}
-                    >
-                      {match ? (
-                        <>
-                          <span className="text-log-muted">{match[0].trim()}</span>
-                          <AnsiText segments={sliceAnsiSegments(line.segments, match[0].length)} />
-                        </>
-                      ) : (
-                        <AnsiLineContent line={line} />
-                      )}
-                    </LogLineRow>
-                  )
-                })}
-              </div>
-            )}
-            {follow.unread > 0 ? (
-              <LogNewLinesButton
-                count={follow.unread}
-                onResume={follow.resume}
-                testId={`${testIdPrefix}-new-logs`}
-              />
-            ) : null}
-          </LogTerminalFrame>
+                  })}
+                </div>
+              )}
+              {follow.unread > 0 ? (
+                <LogNewLinesButton
+                  count={follow.unread}
+                  onResume={follow.resume}
+                  testId={`${testIdPrefix}-new-logs`}
+                />
+              ) : null}
+            </LogTerminalFrame>
+          </div>
           {foldedRevisions > 0 ? (
             <p data-testid={`${testIdPrefix}-folded`} className="text-2xs leading-4 text-fg-3">
               已折叠 {foldedRevisions} 次进度刷新（\r）；下载仍是原始文件。
