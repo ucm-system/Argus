@@ -5,3 +5,6 @@ playwright-report/
 
 # 由 scripts/sync-spec.mjs 从 server/api/openapi.yaml 生成（不入库）
 src/generated/
+
+# 由 scripts/sync-pets.mjs 从 web/pets/*.zip 解压生成（不入库）
+public/pets/

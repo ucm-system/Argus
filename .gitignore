@@ -90,6 +90,7 @@ dist/
 *.tgz
 *.whl
 *.zip
+!web/pets/*.zip
 
 # ---------- Go（控制面 / Executor 若用 Go） ----------
 *.exe

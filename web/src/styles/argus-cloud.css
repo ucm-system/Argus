@@ -189,26 +189,26 @@ html[data-argus-bg='on'] [data-argus-glass='card'] {
 }
 
 /* ---------------------------------------------------------------------------
-   动态看板娘（透明视频）：统一落位右下角（背景不再带静态人物，彻底避免双角色冲突）。
-   root 232×252 不缩放，负责定位与拖动坐标；内部的 scaler 按视口档位等比缩放，
+   Codex-Pet 看板娘（精灵图 Canvas）：统一落位右下角，支持拖动与切换预置宠物。
+   root 192×208 不缩放，负责定位与拖动坐标；内部的 scaler 按视口档位等比缩放，
    气泡不缩水、始终在头顶且在视口内。用户拖动后 root 用内联 left/top 覆盖默认落位。
    --------------------------------------------------------------------------- */
 .argus-cloud-pet {
   --argus-pet-scale: 1;
-  --argus-pet-bubble-bottom: 216px;
+  --argus-pet-bubble-bottom: 196px;
   position: fixed;
   right: 18px;
-  bottom: 6px;
+  bottom: 10px;
   z-index: 30;
-  width: 232px;
-  height: 252px;
+  width: 192px;
+  height: 208px;
   pointer-events: none;
   user-select: none;
 }
 
 .argus-cloud-pet-scaler {
-  width: 232px;
-  height: 252px;
+  width: 192px;
+  height: 208px;
   pointer-events: none;
   transform: scale(var(--argus-pet-scale));
   transform-origin: right bottom;
@@ -217,11 +217,11 @@ html[data-argus-bg='on'] [data-argus-glass='card'] {
 .argus-cloud-pet-stage {
   position: relative;
   display: block;
-  width: 232px;
-  height: 252px;
+  width: 192px;
+  height: 208px;
   padding: 0;
   border: 0;
-  border-radius: 24px;
+  border-radius: 20px;
   background: transparent;
   cursor: default;
   pointer-events: none;
@@ -243,22 +243,15 @@ html[data-argus-bg='on'] [data-argus-glass='card'] {
   outline-offset: -8px;
 }
 
-.argus-cloud-pet-video {
-  position: absolute;
-  left: 50%;
-  bottom: -4px;
-  width: 448px;
-  height: 252px;
-  max-width: none;
-  transform: translateX(-50%);
-  object-fit: contain;
-  opacity: 0;
+.argus-cloud-pet-canvas {
+  display: block;
+  width: 192px;
+  height: 208px;
   pointer-events: none;
-  transition: opacity 140ms ease-out;
 }
 
-.argus-cloud-pet-video[data-active='true'] {
-  opacity: 1;
+.argus-cloud-pet-canvas[data-pixelated='true'] {
+  image-rendering: pixelated;
 }
 
 .argus-cloud-pet-bubble {
@@ -292,23 +285,23 @@ html[data-argus-bg='on'] [data-argus-glass='card'] {
   }
 }
 
-/* 深色模式：只调视频自身色调，不在角色外加光晕或底板。 */
-html.dark .argus-cloud-pet-video {
-  filter: brightness(0.7) contrast(1.03) saturate(0.8) hue-rotate(8deg);
+/* 深色模式：仅轻度调暗精灵自身，不在角色外加光晕或底板。 */
+html.dark .argus-cloud-pet-canvas {
+  filter: brightness(0.86) contrast(1.03) saturate(0.92);
 }
 
 @media (max-width: 640px) {
   .argus-cloud-pet {
-    right: 2px;
-    bottom: 0;
+    right: 6px;
+    bottom: 6px;
     --argus-pet-scale: 0.72;
-    --argus-pet-bubble-bottom: 157px;
+    --argus-pet-bubble-bottom: 146px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .argus-cloud-pet-video {
-    transition: none;
+  .argus-cloud-pet-bubble {
+    animation: none;
   }
 }
 

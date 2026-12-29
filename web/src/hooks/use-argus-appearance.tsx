@@ -23,16 +23,20 @@ import {
 export interface ArgusAppearance {
   background: boolean
   mascot: boolean
+  petId: string
 }
 
 export interface ArgusAppearanceApi extends ArgusAppearance {
   setBackground: (on: boolean) => void
   setMascot: (on: boolean) => void
+  setPetId: (id: string) => void
 }
 
 export const APPEARANCE_STORAGE_KEY = 'argus:cloud-appearance'
 
-export const DEFAULT_APPEARANCE: ArgusAppearance = { background: true, mascot: true }
+export const DEFAULT_PET_ID = 'argus-chan'
+
+export const DEFAULT_APPEARANCE: ArgusAppearance = { background: true, mascot: true, petId: DEFAULT_PET_ID }
 
 /** 解析持久化偏好：缺省 / 损坏 / 非布尔值都回落到默认开启。 */
 export function parseAppearance(raw: string | null): ArgusAppearance {
@@ -44,6 +48,7 @@ export function parseAppearance(raw: string | null): ArgusAppearance {
     return {
       background: typeof record.background === 'boolean' ? record.background : true,
       mascot: typeof record.mascot === 'boolean' ? record.mascot : true,
+      petId: typeof record.petId === 'string' && record.petId.trim() ? record.petId.trim() : DEFAULT_PET_ID,
     }
   } catch {
     return DEFAULT_APPEARANCE
@@ -90,9 +95,10 @@ export function ArgusAppearanceProvider({ children }: { children: ReactNode }) {
 
   const setBackground = useCallback((on: boolean) => update({ background: on }), [update])
   const setMascot = useCallback((on: boolean) => update({ mascot: on }), [update])
+  const setPetId = useCallback((id: string) => update({ petId: id }), [update])
   const value = useMemo<ArgusAppearanceApi>(
-    () => ({ ...appearance, setBackground, setMascot }),
-    [appearance, setBackground, setMascot],
+    () => ({ ...appearance, setBackground, setMascot, setPetId }),
+    [appearance, setBackground, setMascot, setPetId],
   )
 
   return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>

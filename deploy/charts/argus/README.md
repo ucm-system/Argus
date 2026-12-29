@@ -114,7 +114,7 @@ sweBenchService:
   serviceTokenSecret: {name: swe-bench-service-secret, key: token}
   # 可选（生产推荐）：PostgreSQL state；先在 argus-swe 建 Secret（键 dsn），空 = SQLite
   database: {existingSecret: "", key: dsn}
-  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.20.5"}
+  image: {repository: ghcr.io/ucm-system/argus-swe-bench-service, tag: "0.21.0"}
   imagePrefix: "registry.example.internal/"
   worker:
     nodeSelector: {}

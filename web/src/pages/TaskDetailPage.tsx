@@ -20,6 +20,7 @@ import { useUserNames } from '@/hooks/useUserNames'
 import { useTaskEvents } from '@/hooks/useTaskEvents'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { isTerminalTask } from '@/lib/status'
+import { setPetTaskMood, type PetTaskMood } from '@/lib/codex-pet'
 import { cn, formatDateTime, formatDuration, runDuration } from '@/lib/utils'
 
 const VIEWS: WorkspaceView[] = ['result', 'logs', 'files', 'info']
@@ -74,6 +75,21 @@ export function TaskDetailPage() {
     if (!task.data) return
     setLive(!isTerminalTask(task.data.status))
   }, [task.data])
+
+  // 仅在 Task 详情页同步看板娘状态；离开详情页（卸载）立即清空，列表页不绑定。
+  useEffect(() => {
+    const s = detail?.status
+    let mood: PetTaskMood | null = null
+    if (s === 'running') mood = 'running'
+    else if (s === 'submitted' || s === 'queued') mood = 'waiting'
+    else if (s === 'failed' || s === 'service_unavailable') mood = 'failed'
+    else if (s === 'succeeded') mood = 'success'
+    setPetTaskMood(mood)
+  }, [detail?.status])
+
+  useEffect(() => {
+    return () => setPetTaskMood(null)
+  }, [])
 
   const runners = detail?.runners ?? []
   const legacySeq = /^runner:(\d+)$/.exec(searchParams.get('node') ?? '')?.[1]

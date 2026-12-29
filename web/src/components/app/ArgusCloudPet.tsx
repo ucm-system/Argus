@@ -1,43 +1,73 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { useArgusAppearance } from '@/hooks/use-argus-appearance'
+import {
+  CODEX_PET_ROW_SPECS,
+  getPetTaskMood,
+  loadCodexPetCatalog,
+  resolvePet,
+  subscribePetTaskMood,
+  type CodexPetManifest,
+  type CodexPetRowState,
+  type PetTaskMood,
+} from '@/lib/codex-pet'
 
 /**
- * 透明动画看板娘（开背景时停在左侧栏留白让出原画印刷少女，关背景时回右下角）。
- * 参考 MirrorX 的 BlogPet 接入方式：
- *  - 素材是 VP9-alpha 透明视频（与站点同源，来自 `public/theme/argus-sky/`）；
- *  - 三段素材同尺寸、同站位，切换只换透明度，不跳位；
- *  - 待机循环、点击回应、空闲约 16 秒表演一次举镜查看；卸载时暂停视频、清掉定时器。
+ * Codex-Pet 精灵图看板娘运行时（统一落位右下角，支持拖动与切换预置宠物）。
  *
- * 本站的轻量运行时比 MirrorX 原版简单（没有抛掷物理 / 睡觉 / 吃白饭）：默认 `argus-idle.webm`
- * 循环；点她播 `argus-cheer.webm` 并冒一句招呼；待机约 16 秒后播一次 `argus-inspect.webm`
- * （举镜查看）再回待机。按住她可以拖到任意位置（存本机 `argus:cloud-pet-position`），
- * 气泡在头顶居中，始终留在视口里。
+ * 互动与状态绑定：
+ *  - 默认 `idle`（row 0）循环；
+ *  - 点击轮换：`cheer`（waving row 3）→ `jump`（row 4）→ `waiting`（row 6）→ `inspect`（review row 8）；
+ *  - 拖动按方向播 `running-right`（row 1）/ `running-left`（row 2）；
+ *  - 空闲约 16 秒自动轮换：`inspect`（review row 8）→ `waiting`（row 6）→ `patrol`（running row 7）→ `jump`（row 4）；
+ *  - 在 Task 详情页时响应当前任务状态（`running` / `waiting` 循环，`failed` / `success` 单次提醒）。
  */
 
-type ClipId = 'idle' | 'cheer' | 'inspect'
+type ClipId =
+  | 'idle'
+  | 'cheer'
+  | 'jump'
+  | 'inspect'
+  | 'working'
+  | 'waiting'
+  | 'failed'
+  | 'drag-left'
+  | 'drag-right'
 
-const CLIPS: ReadonlyArray<{ id: ClipId; src: string; loop: boolean; label: string }> = [
-  { id: 'idle', src: '/theme/argus-sky/argus-idle.webm', loop: true, label: '待机 · 举镜眨眼' },
-  { id: 'cheer', src: '/theme/argus-sky/argus-cheer.webm', loop: false, label: '开心欢呼' },
-  { id: 'inspect', src: '/theme/argus-sky/argus-inspect.webm', loop: false, label: '举镜查看' },
+const CLIP_TO_ROW: Record<ClipId, CodexPetRowState> = {
+  idle: 'idle',
+  cheer: 'waving',
+  jump: 'jumping',
+  inspect: 'review',
+  working: 'review',
+  waiting: 'waiting',
+  failed: 'failed',
+  'drag-left': 'running-left',
+  'drag-right': 'running-right',
+}
+
+/** 仅允许单次播放的动作播完回 idle；循环动作在待机轮换里限时长自动收尾。 */
+const IDLE_ROTATION: ReadonlyArray<{ clip: ClipId; durationMs?: number; argusText: string; otherText: (name: string) => string }> = [
+  { clip: 'inspect', argusText: '让我用放大镜看看……', otherText: (n) => `${n} 正在巡检…` },
+  { clip: 'waiting', durationMs: 3_200, argusText: '检查一下各项进度～', otherText: (n) => `${n} 正在观察…` },
+  { clip: 'jump', argusText: '活动一下筋骨！', otherText: (n) => `${n} 开心跳了一下～` },
 ]
 
-const IDLE_BEFORE_INSPECT_MS = 16_000
+const CLICK_SEQUENCE: ReadonlyArray<{ clip: ClipId; durationMs?: number; argusText: string; otherText: (name: string) => string }> = [
+  { clip: 'cheer', argusText: '好耶！今天也要顺顺利利～', otherText: (n) => `${n} 向你挥了挥手～` },
+  { clip: 'jump', argusText: '嘿咻！充满干劲！', otherText: (n) => `${n} 高兴地蹦起来啦～` },
+  { clip: 'waiting', durationMs: 2_800, argusText: '让我仔细看看～', otherText: (n) => `${n} 正认真盯着屏幕～` },
+  { clip: 'inspect', argusText: '正在记录测试笔记……', otherText: (n) => `${n} 正在努力工作中…` },
+]
+
+const IDLE_BEFORE_ACTION_MS = 16_000
 const BUBBLE_MS = 3_200
 const DRAG_THRESHOLD = 5
-/** 与 `.argus-cloud-pet` 的 CSS 尺寸一致：拖动坐标用这个框夹在视口里。 */
-const PET_WIDTH = 232
-const PET_HEIGHT = 252
-/** 拖动后的自定义位置（视口像素，root 左上角）。只在用户真的拖动并松手后写入。 */
+const PET_WIDTH = 192
+const PET_HEIGHT = 208
 const PET_POSITION_STORAGE_KEY = 'argus:cloud-pet-position'
 
 type PetPosition = { x: number; y: number }
 
-/**
- * 看板娘身下的元素如果是这些“真控件”之一，默认点击一律交给控件：
- * 悬浮装饰不能挡住「加载更多」、链接、输入框之类的操作。用户把看板娘拖到自定义位置后，
- * 由用户自己决定她盖在哪——此时关闭这层让位，保证还能抓住她再拖走。
- */
 const CONTROL_SELECTOR = [
   'a[href]',
   'button',
@@ -65,7 +95,6 @@ function clampPosition(position: PetPosition): PetPosition {
   return { x: Math.min(Math.max(position.x, 0), maxX), y: Math.min(Math.max(position.y, 0), maxY) }
 }
 
-/** 读取拖动定位：损坏 / 非数字 / 越界都安全回落到默认落位（返回 null 表示没存过）。 */
 function readStoredPosition(): PetPosition | null {
   try {
     const raw = window.localStorage.getItem(PET_POSITION_STORAGE_KEY)
@@ -88,20 +117,69 @@ function storePosition(position: PetPosition): void {
   }
 }
 
-function PetStage() {
+function detectActiveColumnsByRow(
+  img: HTMLImageElement,
+  columns: number,
+  rows: number,
+  cellW: number,
+  cellH: number,
+): number[][] {
+  const fallback = Array.from({ length: columns }, (_, idx) => idx)
+  try {
+    const probe = document.createElement('canvas')
+    const scale = 0.25
+    const sw = Math.max(1, Math.round(cellW * scale))
+    const sh = Math.max(1, Math.round(cellH * scale))
+    probe.width = sw
+    probe.height = sh
+    const ctx = probe.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return Array.from({ length: rows }, () => fallback)
+
+    const result: number[][] = []
+    for (let r = 0; r < rows; r += 1) {
+      const cols: number[] = []
+      for (let c = 0; c < columns; c += 1) {
+        ctx.clearRect(0, 0, sw, sh)
+        ctx.drawImage(img, c * cellW, r * cellH, cellW, cellH, 0, 0, sw, sh)
+        const data = ctx.getImageData(0, 0, sw, sh).data
+        let nonEmpty = 0
+        for (let i = 3; i < data.length; i += 4) {
+          if ((data[i] ?? 0) > 20) {
+            nonEmpty += 1
+            if (nonEmpty >= 8) break
+          }
+        }
+        if (nonEmpty >= 8) cols.push(c)
+      }
+      result.push(cols.length > 0 ? cols : [0])
+    }
+    return result
+  } catch {
+    return Array.from({ length: rows }, () => fallback)
+  }
+}
+
+function PetStage({ pet }: { pet: CodexPetManifest }) {
   const [clip, setClip] = useState<ClipId>('idle')
+  const [taskMood, setTaskMood] = useState<PetTaskMood | null>(getPetTaskMood)
   const [bubble, setBubble] = useState('')
   const [customPos, setCustomPos] = useState<PetPosition | null>(readStoredPosition)
   const [dragging, setDragging] = useState(false)
+  const [loadedImg, setLoadedImg] = useState<HTMLImageElement | null>(null)
+  const activeColsRef = useRef<number[][]>([])
   const rootRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLButtonElement>(null)
-  const idleRef = useRef<HTMLVideoElement>(null)
-  const cheerRef = useRef<HTMLVideoElement>(null)
-  const inspectRef = useRef<HTMLVideoElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
   const bubbleTimer = useRef<number | undefined>(undefined)
+  const actionReturnTimer = useRef<number | undefined>(undefined)
+  const idleIdxRef = useRef(0)
+  const clickIdxRef = useRef(0)
   const customRef = useRef(customPos)
   customRef.current = customPos
   const draggingRef = useRef(false)
+  const clipRef = useRef(clip)
+  clipRef.current = clip
+  const frameResetRef = useRef(0)
   const dragRef = useRef<{
     pointerId: number
     startX: number
@@ -111,16 +189,15 @@ function PetStage() {
     previous: PetPosition | null
     moved: boolean
     last: PetPosition | null
+    lastClientX: number
   } | null>(null)
-  /** 拖动结束后的 pointerup 会紧跟一个原生 click：在这个时间点之前忽略它，别把拖拽当点击。 */
   const suppressClickUntil = useRef(0)
-  /** 命中检测 effect 里给出的重算函数：拖动结束后用最终指针位置同步一次 hover 状态。 */
   const recalcHitRef = useRef<((x: number, y: number) => void) | null>(null)
 
-  const videoFor = useCallback((id: ClipId): HTMLVideoElement | null => {
-    if (id === 'idle') return idleRef.current
-    if (id === 'cheer') return cheerRef.current
-    return inspectRef.current
+  const restClipForMood = useCallback((mood: PetTaskMood | null): ClipId => {
+    if (mood === 'running') return 'working'
+    if (mood === 'waiting') return 'waiting'
+    return 'idle'
   }, [])
 
   const say = useCallback((text: string) => {
@@ -129,41 +206,161 @@ function PetStage() {
     bubbleTimer.current = window.setTimeout(() => setBubble(''), BUBBLE_MS)
   }, [])
 
-  // 一次只播一段：切到某段时把其余段暂停并归零；播完的 ended 只处理前台非循环段。
+  const clearActionReturn = useCallback(() => {
+    window.clearTimeout(actionReturnTimer.current)
+    actionReturnTimer.current = undefined
+  }, [])
+
+  // 订阅 Task 详情页状态（列表页为 null）
   useEffect(() => {
-    for (const item of CLIPS) {
-      const video = videoFor(item.id)
-      if (!video) continue
-      if (item.id === clip) {
-        if (!item.loop) video.currentTime = 0
-        void video.play().catch(() => {
-          /* 自动播放被策略拦住时保留首帧，用户点击会再次触发 */
-        })
-      } else {
-        video.pause()
-        video.currentTime = 0
-      }
+    return subscribePetTaskMood((mood) => setTaskMood(mood))
+  }, [])
+
+  // Task 状态变化时触发对应动作/表情
+  useEffect(() => {
+    if (draggingRef.current) return
+    clearActionReturn()
+    if (taskMood === 'running') {
+      setClip('working')
+    } else if (taskMood === 'waiting') {
+      setClip('waiting')
+    } else if (taskMood === 'failed') {
+      setClip('failed')
+      say(pet.id === 'argus-chan' ? '发现异常，快来看看～' : `${pet.displayName} 发现任务失败了…`)
+    } else if (taskMood === 'success') {
+      setClip('jump')
+      say(pet.id === 'argus-chan' ? '太棒啦！任务完成～' : `${pet.displayName} 庆祝任务成功～`)
+    } else {
+      setClip('idle')
     }
-  }, [clip, videoFor])
+  }, [taskMood, pet.id, pet.displayName, say, clearActionReturn])
+
+  // 加载精灵图并在离屏画布分析每行有效帧
+  useEffect(() => {
+    let cancelled = false
+    setLoadedImg(null)
+    activeColsRef.current = []
+    const img = new Image()
+    img.decoding = 'async'
+    img.onload = () => {
+      if (cancelled) return
+      const cellW = img.naturalWidth / pet.columns
+      const cellH = img.naturalHeight / pet.rows
+      activeColsRef.current = detectActiveColumnsByRow(img, pet.columns, pet.rows, cellW, cellH)
+      setLoadedImg(img)
+    }
+    img.src = pet.spritesheetUrl
+    return () => {
+      cancelled = true
+    }
+  }, [pet.spritesheetUrl, pet.columns, pet.rows])
+
+  useEffect(() => {
+    setClip(restClipForMood(getPetTaskMood()))
+    frameResetRef.current = performance.now()
+  }, [pet.id, restClipForMood])
+
+  // Canvas 动画循环
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !loadedImg) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const targetW = Math.round(PET_WIDTH * dpr)
+    const targetH = Math.round(PET_HEIGHT * dpr)
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW
+      canvas.height = targetH
+    }
+
+    const cellW = loadedImg.naturalWidth / pet.columns
+    const cellH = loadedImg.naturalHeight / pet.rows
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    const drawFrame = (row: number, col: number) => {
+      ctx.clearRect(0, 0, targetW, targetH)
+      ctx.imageSmoothingEnabled = !pet.pixelated
+      ctx.imageSmoothingQuality = pet.pixelated ? 'low' : 'high'
+      const safeRow = Math.min(Math.max(row, 0), pet.rows - 1)
+      const safeCol = Math.min(Math.max(col, 0), pet.columns - 1)
+      ctx.drawImage(
+        loadedImg,
+        safeCol * cellW,
+        safeRow * cellH,
+        cellW,
+        cellH,
+        0,
+        0,
+        targetW,
+        targetH,
+      )
+    }
+
+    const rowState = CLIP_TO_ROW[clip]
+    const spec = CODEX_PET_ROW_SPECS[rowState]
+    const shouldLoop = clip === 'working' ? true : spec.loop
+    const activeCols = activeColsRef.current[spec.row] ?? Array.from({ length: spec.frames }, (_, i) => i)
+    const frameCount = activeCols.length
+
+    if (reducedMotion || frameCount <= 1) {
+      drawFrame(spec.row, activeCols[0] ?? 0)
+      return
+    }
+
+    let rafId = 0
+    let lastDrawnIdx = -1
+    const startedAt = performance.now()
+    frameResetRef.current = startedAt
+    const frameDurationMs = 1000 / spec.fps
+
+    const tick = (now: number) => {
+      const elapsed = Math.max(0, now - frameResetRef.current)
+      const rawIdx = Math.floor(elapsed / frameDurationMs)
+
+      if (!shouldLoop && rawIdx >= frameCount) {
+        if (clipRef.current === clip) setClip(restClipForMood(getPetTaskMood()))
+        return
+      }
+
+      const idx = rawIdx % frameCount
+      if (idx !== lastDrawnIdx) {
+        lastDrawnIdx = idx
+        drawFrame(spec.row, activeCols[idx] ?? 0)
+      }
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    rafId = window.requestAnimationFrame(tick)
+    return () => window.cancelAnimationFrame(rafId)
+  }, [loadedImg, clip, pet.columns, pet.rows, pet.pixelated, pet.id, restClipForMood])
 
   useEffect(() => {
     return () => {
       window.clearTimeout(bubbleTimer.current)
-      for (const item of CLIPS) videoFor(item.id)?.pause()
+      clearActionReturn()
     }
-  }, [videoFor])
+  }, [clearActionReturn])
 
-  // 空闲一段时间后自己去举镜查看一次，随后自动回待机。
+  // 空闲轮换（仅在无 Task 进行态驱动时启用）
   useEffect(() => {
-    if (clip !== 'idle') return
+    if (clip !== 'idle' || taskMood === 'running' || taskMood === 'waiting') return
     const timer = window.setTimeout(() => {
-      setClip('inspect')
-      say('让我用放大镜看看……')
-    }, IDLE_BEFORE_INSPECT_MS)
+      const item = IDLE_ROTATION[idleIdxRef.current % IDLE_ROTATION.length]!
+      idleIdxRef.current += 1
+      clearActionReturn()
+      setClip(item.clip)
+      say(pet.id === 'argus-chan' ? item.argusText : item.otherText(pet.displayName))
+      if (item.durationMs) {
+        actionReturnTimer.current = window.setTimeout(() => {
+          setClip(restClipForMood(getPetTaskMood()))
+        }, item.durationMs)
+      }
+    }, IDLE_BEFORE_ACTION_MS)
     return () => window.clearTimeout(timer)
-  }, [clip, say])
+  }, [clip, taskMood, say, pet.id, pet.displayName, clearActionReturn, restClipForMood])
 
-  // 视口变化时把拖到的位置拉回可见范围（root 是 232×252 的固定盒子）。
   useEffect(() => {
     if (!customPos) return
     const onResize = () => {
@@ -179,15 +376,6 @@ function PetStage() {
     return () => window.removeEventListener('resize', onResize)
   }, [customPos])
 
-  /**
-   * 透明的舞台矩形比人物可见轮廓大得多，右下角又常是页面主操作所在的位置。舞台默认
-   * `pointer-events: none`，只有指针真的落在人物轮廓内、且她身下不是上面那些控件时，
-   * 才把舞台恢复成可交互（`data-hit="true"`）——此时悬停有 grab / pointer 光标，点击由
-   * 舞台自己接住。触摸没有 hover / pointermove，由 document 的 click 捕获兜底做同样的判定。
-   *
-   * 角色轮廓按舞台比例给出的椭圆是保守近似：它只决定“这里算不算点到了她”，宁可让紧贴
-   * 轮廓外的点击穿透回页面；真正的控件永远先于默认落位的装饰响应。
-   */
   useEffect(() => {
     const stage = stageRef.current
     const root = rootRef.current
@@ -209,10 +397,9 @@ function PetStage() {
       if (rect.width === 0 || rect.height === 0) return false
       const nx = (x - rect.left) / rect.width
       const ny = (y - rect.top) / rect.height
-      return ((nx - 0.5) / 0.28) ** 2 + ((ny - 0.57) / 0.42) ** 2 <= 1
+      return ((nx - 0.5) / 0.4) ** 2 + ((ny - 0.54) / 0.44) ** 2 <= 1
     }
 
-    // 指针在角色上方时 event.target 是舞台自己：排除舞台子树，才能看到“身下”是谁。
     const elementUnder = (x: number, y: number) =>
       document.elementsFromPoint(x, y).find((element) => !root.contains(element)) ?? null
 
@@ -225,7 +412,6 @@ function PetStage() {
         setHot(false)
         return
       }
-      // 自定义落位是用户自己摆的：不再因为身下有控件就把她变得抓不住。
       const controlUnder = !customRef.current && Boolean(elementUnder(x, y)?.closest(CONTROL_SELECTOR))
       setHot(!controlUnder)
     }
@@ -244,12 +430,9 @@ function PetStage() {
       if (!event.relatedTarget && !draggingRef.current) setHot(false)
     }
     const onClickCapture = (event: MouseEvent) => {
-      // 键盘激活（detail === 0）和舞台自己命中的点击走按钮原生 onClick；这里只兜底
-      // “舞台是穿透的、指针却落在人物轮廓上”的情况（触摸 / 尚未触发 hover 状态的点击）。
       if (event.button !== 0 || event.detail === 0) return
       const insideRoot = event.target instanceof Node && root.contains(event.target)
       if (performance.now() < suppressClickUntil.current) {
-        // 拖拽松手后紧跟的 click 不该被当成点击，也不该误触身下的控件。
         if (!insideRoot) {
           event.preventDefault()
           event.stopPropagation()
@@ -279,25 +462,26 @@ function PetStage() {
     }
   }, [])
 
+  // 点击切换动作
   const greet = () => {
-    // 拖拽结束后的原生 click 被吞掉；键盘激活 / 正常点击不受影响。
     if (performance.now() < suppressClickUntil.current) return
-    const active = clip === 'cheer'
-    if (active) {
-      // 连续点击同一条：从头再欢呼一次。
-      const video = videoFor('cheer')
-      if (video) {
-        video.currentTime = 0
-        void video.play().catch(() => {})
-      }
+    const item = CLICK_SEQUENCE[clickIdxRef.current % CLICK_SEQUENCE.length]!
+    clickIdxRef.current += 1
+    clearActionReturn()
+    if (clip === item.clip) {
+      frameResetRef.current = performance.now()
     } else {
-      setClip('cheer')
+      setClip(item.clip)
     }
-    say('好耶！今天也要顺顺利利～')
+    say(pet.id === 'argus-chan' ? item.argusText : item.otherText(pet.displayName))
+    if (item.durationMs) {
+      actionReturnTimer.current = window.setTimeout(() => {
+        setClip(restClipForMood(getPetTaskMood()))
+      }, item.durationMs)
+    }
   }
 
   const startDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    // 鼠标 / 触控笔拖动；触摸请用下方说明的普通点击回应（移动端没有 hover 命中态）。
     if (event.button !== 0 || event.pointerType === 'touch') return
     const root = rootRef.current
     if (!root) return
@@ -311,11 +495,12 @@ function PetStage() {
       previous: customRef.current,
       moved: false,
       last: null,
+      lastClientX: event.clientX,
     }
     try {
       event.currentTarget.setPointerCapture(event.pointerId)
     } catch {
-      /* 某些合成事件没有活动 pointer：退化成普通点击即可 */
+      /* 某些合成事件没有活动 pointer */
     }
   }
 
@@ -328,7 +513,13 @@ function PetStage() {
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return
       drag.moved = true
       draggingRef.current = true
+      clearActionReturn()
       setDragging(true)
+    }
+    const moveDx = event.clientX - drag.lastClientX
+    drag.lastClientX = event.clientX
+    if (Math.abs(moveDx) > 1) {
+      setClip(moveDx > 0 ? 'drag-right' : 'drag-left')
     }
     const next = clampPosition({ x: drag.originX + dx, y: drag.originY + dy })
     drag.last = next
@@ -355,6 +546,7 @@ function PetStage() {
       return
     }
     suppressClickUntil.current = performance.now() + 300
+    setClip(restClipForMood(getPetTaskMood()))
     if (cancelled) {
       customRef.current = drag.previous
       setCustomPos(drag.previous)
@@ -372,6 +564,7 @@ function PetStage() {
       ref={rootRef}
       className="argus-cloud-pet"
       data-testid="argus-cloud-pet-root"
+      data-pet-id={pet.id}
       data-clip={clip}
       data-custom={customPos ? 'true' : 'false'}
       data-dragging={dragging ? 'true' : undefined}
@@ -382,15 +575,15 @@ function PetStage() {
           {bubble}
         </div>
       ) : null}
-      {/* 缩放只作用在角色本体上：气泡保持正常字号，并跟着根容器（拖动坐标）移动。 */}
       <div className="argus-cloud-pet-scaler">
         <button
           ref={stageRef}
           type="button"
           data-testid="argus-cloud-pet"
           data-clip={clip}
-          aria-label="Argus 娘：点我打个招呼，按住可以拖动位置"
-          title="点我打招呼 · 按住拖动位置"
+          data-pet-id={pet.id}
+          aria-label={`${pet.displayName}：点我切换互动，按住可以拖动位置`}
+          title={`${pet.displayName} · 点我互动 · 按住拖动`}
           onClick={greet}
           onPointerDown={startDrag}
           onPointerMove={moveDrag}
@@ -398,34 +591,36 @@ function PetStage() {
           onPointerCancel={(event) => finishDrag(event, true)}
           className="argus-cloud-pet-stage"
         >
-          {CLIPS.map((item) => (
-            <video
-              key={item.id}
-              ref={item.id === 'idle' ? idleRef : item.id === 'cheer' ? cheerRef : inspectRef}
-              src={item.src}
-              data-argus-clip={item.id}
-              data-active={clip === item.id ? 'true' : 'false'}
-              aria-label={item.label}
-              muted
-              loop={item.loop}
-              playsInline
-              preload="auto"
-              disablePictureInPicture
-              disableRemotePlayback
-              onEnded={() => {
-                if (item.id !== 'idle' && clip === item.id) setClip('idle')
-              }}
-              className="argus-cloud-pet-video"
-            />
-          ))}
+          <canvas
+            ref={canvasRef}
+            width={PET_WIDTH}
+            height={PET_HEIGHT}
+            data-pixelated={pet.pixelated ? 'true' : 'false'}
+            className="argus-cloud-pet-canvas"
+          />
         </button>
       </div>
     </div>
   )
 }
 
-/** 装扮开关关闭时不挂载（视频停播、定时器/气泡清掉），重新打开从待机开始。 */
+/** 装扮开关关闭时不挂载；开启后按 `/pets/index.json` 读取预置宠物包并渲染当前选中的宠物。 */
 export function ArgusCloudPet() {
-  const { mascot } = useArgusAppearance()
-  return mascot ? <PetStage /> : null
+  const { mascot, petId } = useArgusAppearance()
+  const [activePet, setActivePet] = useState<CodexPetManifest | null>(null)
+
+  useEffect(() => {
+    if (!mascot) return
+    let cancelled = false
+    void loadCodexPetCatalog().then((catalog) => {
+      if (cancelled) return
+      setActivePet(resolvePet(catalog, petId))
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [mascot, petId])
+
+  if (!mascot || !activePet) return null
+  return <PetStage pet={activePet} />
 }
