@@ -85,6 +85,7 @@ PLATFORMS=linux/amd64,linux/arm64  PUSHED=True
 | `-Push` | 关 | 不传 = 只构建（PR 校验用） |
 | `-NoCache` | 关 | `--no-cache` |
 | `-KindCluster` | 空 | 构建完成后导入该 kind 集群（仅单架构）；**同时额外打 `:kind-local`**（`values-kind.yaml` 默认值，装的时候一条命令即可） |
+| `-GoProxy` | 空（官方源） | `server` 镜像的 Go module 代理；内网构建指到可达的镜像 |
 
 ## web 镜像的运行时行为
 
@@ -184,6 +185,7 @@ tag 取该目录 `runner.yaml.version`，与平台版本两套号）。CI 的 ru
 | `server` 构建报 `BUILD_CHECK_FAIL: TARGETARCH=…, elf e_machine=…` | 交叉编译的 `GOARCH` 没生效（见上文坑 1） |
 | `kind load docker-image` 报找不到镜像 | 这不是 "load 失败"，是 Docker Desktop + containerd + manifest list；用 `-KindCluster`（走 save→cp→ctr import） |
 | 推送 403/denied | GHCR：token 缺 `write:packages`；CCR：没 `docker login` |
+| `server` 构建卡在 `go mod download`，或报 `TLS handshake timeout` | 公网 Go 代理不可达。用 `-GoProxy <内网 Go module 镜像>`（等价于 `--build-arg GOPROXY=…`）；构建机已有模块缓存时也可以在可达网络先 `go mod download` 一次再做镜像 |
 
 ## Runner 发版流程约束（重要）
 

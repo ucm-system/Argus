@@ -34,12 +34,23 @@ export default defineConfig(({ mode }) => {
     },
   })
 
+  // 与 src/api/client.ts 的 USE_MOCK 同口径：只有显式 `VITE_USE_MOCK=1` 才打包 mock 数据源。
+  const useMock = String(env.VITE_USE_MOCK ?? process.env.VITE_USE_MOCK ?? '0') === '1'
+
   return {
     plugins: [react(), tailwindcss()],
     resolve: {
-      alias: {
-        '@': fileURLToPath(new URL('./src', import.meta.url)),
-      },
+      alias: [
+        // api/index.ts 与 api/sse.ts 静态 import `./mock`；非 mock 构建把它换成空壳，
+        // 否则整套 mock 状态机会留在生产包里（2026-12 审计 P3-01）。
+        {
+          find: /^\.\/mock$/,
+          replacement: fileURLToPath(
+            new URL(useMock ? './src/api/mock.ts' : './src/api/mock-stub.ts', import.meta.url),
+          ),
+        },
+        { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
+      ],
     },
     server: {
       host: '127.0.0.1',
@@ -59,6 +70,23 @@ export default defineConfig(({ mode }) => {
       target: 'chrome110',
       outDir: 'dist',
       sourcemap: false,
+      rollupOptions: {
+        output: {
+          // 第三方库按组拆成独立 chunk（2026-12 审计 P3-06）：主 chunk 此前 745 kB，去掉 mock 后
+          // 仍 520 kB。只拆纯第三方分组（框架 / UI 组件），应用代码与它们的依赖方向单一，不会
+          // 造成 chunk 间的循环初始化；按需加载的页面（markdown、编辑器）保持各自的动态 chunk。
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined
+            if (/[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) {
+              return 'react-vendor'
+            }
+            if (/[\\/]node_modules[\\/](@radix-ui|lucide-react|sonner|@tanstack)[\\/]/.test(id)) {
+              return 'ui-vendor'
+            }
+            return undefined
+          },
+        },
+      },
     },
   }
 })

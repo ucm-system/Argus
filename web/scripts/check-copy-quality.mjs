@@ -22,8 +22,10 @@ const here = dirname(fileURLToPath(import.meta.url))
 const webRoot = resolve(here, '..')
 const srcRoot = join(webRoot, 'src')
 
-/** mock 数据是测试夹具，不是界面文案；真实文案以 src 中组件为准。 */
+/** mock 数据是测试夹具，不是界面文案；真实文案以 src 中组件为准。
+ *  mock.ts 只剩聚合入口，夹具体现在 src/api/mock/ 目录下（core 与各域 handler）。 */
 const FIXTURE_FILES = new Set(['src/api/mock.ts'])
+const FIXTURE_DIRS = ['src/api/mock/']
 
 const RULES = [
   { id: 'decision-id', label: '内部决策编号 D-xx', re: /\bD-\d+\b/ },
@@ -169,7 +171,7 @@ const args = new Set(process.argv.slice(2))
 const outputJson = args.has('--json')
 const files = collectFiles(srcRoot).filter((file) => {
   const rel = pathOf(file)
-  if (FIXTURE_FILES.has(rel)) return false
+  if (FIXTURE_FILES.has(rel) || FIXTURE_DIRS.some((dir) => rel.startsWith(dir))) return false
   return true
 })
 

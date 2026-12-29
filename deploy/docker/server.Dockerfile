@@ -32,6 +32,9 @@
 
 ARG GO_VERSION=1.25
 ARG RUNTIME_BASE=alpine:3.20
+# Go module 代理：默认官方源；内网构建用 `--build-arg GOPROXY=<内网镜像>` 指到可达的代理
+# （审计实测过公网代理 TLS handshake timeout 把整个 server 镜像构建拖死）。
+ARG GOPROXY=https://proxy.golang.org,direct
 
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
@@ -82,6 +85,10 @@ ARG TARGETARCH
 
 # git：Go 模块走 vcs 时要它；ca-certificates：拉依赖可能走 https
 RUN apk add --no-cache git ca-certificates
+
+# 全局 ARG 要在阶段内重新声明才可见。
+ARG GOPROXY
+ENV GOPROXY=${GOPROXY}
 
 WORKDIR /src/server
 

@@ -49,6 +49,10 @@
 .PARAMETER KindCluster
     额外的 kind 集群名：构建完成后把镜像导入该集群（本地验证用）。
 
+.PARAMETER GoProxy
+    server 镜像的 Go module 代理（默认官方源）。内网构建时指到可达的镜像；
+    公网代理 TLS 超时会让 go mod download 卡死，这是最常见的构建失败原因。
+
 .EXAMPLE
     pwsh deploy/docker/build-push.ps1 -Push
 
@@ -74,7 +78,8 @@ param(
     [string]$Platforms = 'linux/amd64',
     [switch]$Push,
     [switch]$NoCache,
-    [string]$KindCluster = ''
+    [string]$KindCluster = '',
+    [string]$GoProxy = ''
 )
 
 Set-StrictMode -Version Latest
@@ -203,6 +208,7 @@ Write-Info "tag        : $RefTag"
 Write-Info "sha tag    : $RefSha"
 Write-Info "push       : $([bool]$Push)"
 Write-Info "no-cache   : $([bool]$NoCache)"
+if ($GoProxy) { Write-Info "go proxy   : $GoProxy" }
 
 if ($multiArch -and -not $Push) {
     throw '多架构构建必须带 -Push：buildx 无法把 manifest list 载入本地 docker（kind 用单架构）。'
@@ -213,6 +219,8 @@ if ($multiArch -and $KindCluster) {
 
 $commonArgs = @('--file', $Dockerfile)
 if ($NoCache) { $commonArgs += '--no-cache' }
+# Go module 代理（只有 server 镜像用到；内网构建指到可达的镜像，见 README 排障表）。
+if ($GoProxy) { $commonArgs += @('--build-arg', "GOPROXY=$GoProxy") }
 
 # ---- 构建 ----------------------------------------------------------------
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
