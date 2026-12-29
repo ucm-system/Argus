@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -53,6 +54,9 @@ type TaskFilter struct {
 	Query  string
 	Cursor string
 	Limit  int
+	// OldestFirst 把默认的"最新优先"翻成最早提交优先：调度推进（queued / submitted Task 的
+	// 开始）必须与候选查询同口径（submitted_at 升序），否则同一批里新任务会插到老任务前面。
+	OldestFirst bool
 }
 
 // taskFilterConds 把 TaskFilter 的状态 / 提交人 / Runner / 关键字过滤编译成 WHERE 片段与参数。
@@ -106,7 +110,11 @@ func (r *TaskRepo) List(ctx context.Context, tx pgx.Tx, f TaskFilter) ([]Task, s
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	q += fmt.Sprintf(" ORDER BY t.submitted_at DESC, t.id DESC LIMIT $%d", len(args))
+	order := "t.submitted_at DESC, t.id DESC"
+	if f.OldestFirst {
+		order = "t.submitted_at ASC, t.id ASC"
+	}
+	q += fmt.Sprintf(" ORDER BY "+order+" LIMIT $%d", len(args))
 
 	rows, err := r.s.db(tx).Query(ctx, q, args...)
 	if err != nil {
@@ -434,6 +442,65 @@ func (r *TaskRepo) FindTaskIDByReleaseName(ctx context.Context, tx pgx.Tx, relea
 // 排除已写过 cleanup_required 事件（task 级 state_changed + payload.reason）的
 // (task, attempt)，扫描可周期重跑而不重复告警。**只读出口**：不自动重放 clean
 // （§14.2 P1），重放只走 POST /tasks/{id}/clean。
+// ListMissingReports 返回已终态但没有 report.written 事件的 Task（按 finished_at 升序，最多 limit 个）：
+// 报告生成是 fire-and-forget，写盘失败后此前没有任何补建路径（2026-12 审计 P2-02）。
+func (r *TaskRepo) ListMissingReports(ctx context.Context, tx pgx.Tx, limit int) ([]string, error) {
+	limit = normalizeLimit(limit)
+	rows, err := r.s.db(tx).Query(ctx, `
+		SELECT t.id
+		  FROM tasks t
+		 WHERE t.status = ANY($1::text[])
+		   AND NOT EXISTS (
+		        SELECT 1 FROM state_events e
+		         WHERE e.task_id = t.id AND e.type = $2)
+		 ORDER BY t.finished_at NULLS LAST
+		 LIMIT $3`, domain.TerminalTaskStatusStrings(), domain.EventReportWritten, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: tasks missing report: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: scan task missing report: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ListRetentionCandidates 返回保留期清理的候选：**已终态**、finished_at 早于 before、且尚未写过
+// retention_purged 事件的 Task（按 finished_at 升序，最多 limit 个）。非终态 Task 永不入选——
+// 目录还在被写入（web-and-delivery §11，2026-12 审计 P1-05）。
+func (r *TaskRepo) ListRetentionCandidates(ctx context.Context, tx pgx.Tx, before time.Time, limit int) ([]string, error) {
+	limit = normalizeLimit(limit)
+	rows, err := r.s.db(tx).Query(ctx, `
+		SELECT t.id
+		  FROM tasks t
+		 WHERE t.status = ANY($1::text[])
+		   AND t.finished_at IS NOT NULL
+		   AND t.finished_at < $2
+		   AND NOT EXISTS (
+		        SELECT 1 FROM state_events e
+		         WHERE e.task_id = t.id AND e.type = $3)
+		 ORDER BY t.finished_at
+		 LIMIT $4`, domain.TerminalTaskStatusStrings(), before, domain.EventRetentionPurged, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: retention candidates: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: scan retention candidate: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func (r *TaskRepo) ListCleanupRequired(ctx context.Context, tx pgx.Tx, limit int) ([]CleanupRequiredTask, error) {
 	rows, err := r.s.db(tx).Query(ctx, `
 		SELECT t.id, t.current_attempt, COALESCE(t.deploy->>'release_name', '')

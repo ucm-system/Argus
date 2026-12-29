@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/ucm-system/testplane/server/internal/store"
+	"github.com/ucm-system/testplane/server/internal/taskfs"
 )
 
 // Runner progress side channel（调研 docs/research/tqdm-streaming 后的实现）：
@@ -67,7 +67,14 @@ func (s *Server) serveRunnerProgress(w http.ResponseWriter, rr *store.RunnerRun)
 		RunnerSeq: rr.Seq,
 	}
 	path := filepath.Join(s.runnerDirForRun(rr), runnerProgressFilename)
-	if progress, ok := readRunnerProgress(path); ok {
+	// 进度文件由 Runner 写入：经 taskfs 读取，不跟随逃逸出 Task 目录的 symlink（P1-01）。
+	tfs, err := s.taskFS(rr.TaskID)
+	if err != nil {
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
+	defer func() { _ = tfs.Close() }()
+	if progress, ok := readRunnerProgress(tfs, path); ok {
 		response.Progress = progress
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -76,8 +83,8 @@ func (s *Server) serveRunnerProgress(w http.ResponseWriter, rr *store.RunnerRun)
 // readRunnerProgress 读取并收窄 runner 写的进度文件。文件缺失、损坏、超限或
 // 字段不合规都按「暂无进度」处理（best effort 的 UI 遥测，不把 runner 输出当可信
 // API，也不让坏文件拖垮日志面板）。
-func readRunnerProgress(path string) (*RunnerProgress, bool) {
-	f, err := os.Open(path)
+func readRunnerProgress(tfs *taskfs.FS, path string) (*RunnerProgress, bool) {
+	f, _, err := tfs.Open(path)
 	if err != nil {
 		return nil, false
 	}

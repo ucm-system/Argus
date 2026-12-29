@@ -1034,7 +1034,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 | `AG_ARTIFACT_MAX_BYTES` | `10GiB` | 单 attempt 产物配额 |
 | `AG_RUNNER_TMP_SIZE_LIMIT` | `20Gi` | Runner `/tmp` emptyDir 上限（D-86；K8s quantity，非法值渲染期拒绝；chart 顶层的 `tmpSizeLimit` 只作用于控制面 Pod 的 `/tmp`，与此无关） |
 | `AG_LOG_SEGMENT_MAX_BYTES` | `200MiB` | 日志分段阈值 |
-| `AG_LOG_TAIL_LINES` | `2000` | 默认日志尾部行数 |
+| ~~`AG_LOG_TAIL_LINES`~~ | - | **已移除（2026-12 审计 P3-04）**：从未接线；Runner 日志首屏与翻页统一走 `?offset=&limit=`，没有服务端默认尾部行数 |
 | `AG_RECONCILE_INTERVAL` | `30s` | 对账周期（E-4.2） |
 | `AG_EXECUTOR_NAMESPACE` | `argus` | Job 与 PVC 所在 namespace（E-2） |
 | `AG_RUNNERS_DIR` | `/app/runners` | 注册表扫描来源（镜像内；含内置 service-deploy / service-clean / endpoint-probe；启动时扫描一次，K-3） |
@@ -1046,7 +1046,7 @@ runner Job 的 env 由**同一套注入通道**合成（附录 B v2：env 全 `A
 | `AG_PAT_MAX_TTL_DAYS` | `90` | PAT 最长有效期（D-83）：`POST /api/v1/tokens` 的 `expires_in_days` clamp 到 `[1, 本值]`，缺省 = 本值 |
 | `AG_AUTH_MODE` | `oidc` | `dev` 仅在 dev 允许（web-and-delivery §14 红线） |
 | ~~`AG_GENET_BASE_URL` / `_TOKEN_FILE`~~ | - | **随 v2 移出平台配置**（D-70）：Genet OpenAPI 地址与 Open API Key 下沉为 service-deploy / service-clean runner 的运行配置，经 Task 级 `secret_env` 注入；genet-local 地址同样经 env 传给 runner（本地联调） |
-| `AG_CLUSTERS_DIR` / `_DEFAULT_CLUSTER` | `/etc/argus/clusters` / 空 | 多集群 kubeconfig 目录（K-4） |
+| `AG_CLUSTERS_DIR` / `_DEFAULT_CLUSTER` | - | **预留，当前无消费方**（K-4 多集群未实现；argusd 不读取，设置后不生效，2026-12 审计 P3-04） |
 | `AG_K8S_IN_CLUSTER` | `true` | 集群内运行；false 时用 kubeconfig |
 | `AG_METRICS_ENABLED` | `true` | `/metrics` |
 

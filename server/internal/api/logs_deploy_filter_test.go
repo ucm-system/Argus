@@ -13,7 +13,19 @@ import (
 	"github.com/ucm-system/testplane/server/internal/config"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/store"
+	"github.com/ucm-system/testplane/server/internal/taskfs"
 )
+
+// taskFSForLogTest 打开该 Runner 所属 Task 目录的安全访问句柄（日志读取全部经 taskfs）。
+func taskFSForLogTest(t *testing.T, root string, rr *store.RunnerRun) *taskfs.FS {
+	t.Helper()
+	tfs, err := taskfs.Open(root, rr.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tfs.Close() })
+	return tfs
+}
 
 func appendRunnerLogForTest(t *testing.T, dir, name, body string) {
 	t.Helper()
@@ -59,6 +71,7 @@ func TestRunnerLogsPickDeployOnlyOwnLog(t *testing.T) {
 	root := t.TempDir()
 	rr := deployRunnerRunForLogTest("t-20261216-PICK", string(domain.RunnerRunning))
 	dir := runnerLogsDirForTest(t, root, rr)
+	tfs := taskFSForLogTest(t, root, rr)
 
 	// 故意同时覆盖排在 deploy.log 之前、之后以及多容器/滚段的 Pod 日志名。
 	for _, name := range []string{
@@ -72,7 +85,7 @@ func TestRunnerLogsPickDeployOnlyOwnLog(t *testing.T) {
 
 	assertOnly := func(t *testing.T, want string) {
 		t.Helper()
-		got := pickLogFiles(dir, "stdout", rr)
+		got := pickLogFiles(tfs, dir, "stdout", rr)
 		if want == "" {
 			if len(got) != 0 {
 				t.Fatalf("pickLogFiles = %v, want none（不得回退 Pod 日志）", got)
@@ -109,11 +122,11 @@ func TestRunnerLogsPickDeployOnlyOwnLog(t *testing.T) {
 	assertOnly(t, "")
 
 	// stderr 只认 stderr.log，与 stdout/deploy/Pod 日志无关。
-	if got := pickLogFiles(dir, "stderr", rr); len(got) != 0 {
+	if got := pickLogFiles(tfs, dir, "stderr", rr); len(got) != 0 {
 		t.Fatalf("stderr 缺失时 pickLogFiles = %v, want none", got)
 	}
 	writeRunnerLogForTest(t, dir, "stderr.log", "runner stderr line\n")
-	if got := pickLogFiles(dir, "stderr", rr); len(got) != 1 || filepath.Base(got[0]) != "stderr.log" {
+	if got := pickLogFiles(tfs, dir, "stderr", rr); len(got) != 1 || filepath.Base(got[0]) != "stderr.log" {
 		t.Fatalf("stderr pickLogFiles = %v, want only stderr.log", got)
 	}
 }
@@ -398,4 +411,15 @@ func TestRunnerLogsNonDeployRolesStillFallbackToOwnLogs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// taskFSForDirTest 把 dir 本身当作 Task 目录打开安全访问句柄（纯文件系统单测用）。
+func taskFSForDirTest(t *testing.T, dir string) *taskfs.FS {
+	t.Helper()
+	tfs, err := taskfs.Open(filepath.Dir(dir), filepath.Base(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tfs.Close() })
+	return tfs
 }

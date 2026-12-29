@@ -26,6 +26,16 @@ check("默认 datasets_root 是 /mnt/private/dataset",
 check("默认真实数据前缀是 ais_bench/datasets",
       run_acc._DATA_PATH_PREFIX == "ais_bench/datasets")
 
+# 以下断言校验的是镜像内置 ais_bench 包里的数据集配置；没有装 ais_bench（如 CI 只装轻量依赖）时
+# run_acc 走的是回退路径，这些断言没有意义。此时明确跳过，而不是报失败或静默通过。
+try:
+    import ais_bench.benchmark  # noqa: F401
+except ImportError:
+    print("  SKIP ais_bench 未安装：内置配置相关断言需在 Runner 镜像内执行")
+    if fails:
+        sys.exit(1)
+    sys.exit(0)
+
 index = run_acc.builtin_config_index()
 check("能发现镜像内置 datasets 配置", len(index) > 200, f"实际 {len(index)} 个")
 for name in ("gsm8k_gen_0_shot_cot_str", "mmlu_gen_5_shot_chat_prompt",

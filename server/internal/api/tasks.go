@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/store"
+	"github.com/ucm-system/testplane/server/internal/taskfs"
 )
 
 // Task 端点族（openapi /api/v1/tasks*）：列表 / facets / 详情 / 取消 / 重试 /
@@ -571,6 +573,7 @@ func (s *Server) handleTaskReportMarkdown(w http.ResponseWriter, r *http.Request
 }
 
 // serveTaskFile 从 <storage-root>/<task_id>/<name> 读文件；不存在按 07 §5.1 返回 404+Retry-After。
+// 报告文件由控制面生成，但与 Runner 输出同盘：同样经 taskfs 打开，并禁止类型嗅探。
 func (s *Server) serveTaskFile(w http.ResponseWriter, r *http.Request, name string) {
 	taskID, ok := safePathComponent(chi.URLParam(r, "task_id"))
 	if !ok {
@@ -581,24 +584,32 @@ func (s *Server) serveTaskFile(w http.ResponseWriter, r *http.Request, name stri
 		s.failErr(w, r, err)
 		return
 	}
-	path := filepath.Join(s.cfg.StorageRoot, taskID, name)
-	f, err := os.Open(path)
+	notReady := func() {
+		w.Header().Set("Retry-After", "3")
+		fail(w, r, http.StatusNotFound, domain.CodeNotFound,
+			"报告尚未生成", map[string]any{"task_id": taskID, "file": name}, true)
+	}
+	tfs, err := s.taskFS(taskID)
 	if err != nil {
-		if os.IsNotExist(err) {
-			w.Header().Set("Retry-After", "3")
-			fail(w, r, http.StatusNotFound, domain.CodeNotFound,
-				"报告尚未生成", map[string]any{"task_id": taskID, "file": name}, true)
+		if errors.Is(err, fs.ErrNotExist) {
+			notReady()
+			return
+		}
+		s.failErr(w, r, err)
+		return
+	}
+	defer func() { _ = tfs.Close() }()
+	f, st, err := tfs.Open(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, taskfs.ErrNotRegular) {
+			notReady()
 			return
 		}
 		s.failErr(w, r, err)
 		return
 	}
 	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if strings.HasSuffix(name, ".md") {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	} else {
@@ -799,6 +810,13 @@ func (s *Server) copyAttemptInputs(taskID string, fromAttempt, toAttempt int) {
 	if err != nil {
 		return
 	}
+	// input/ 对 Runner 可见，params.* 可能已被换成 symlink：复制必须经 taskfs 读，
+	// 否则重试会把 Task 目录之外的控制面文件内容抄进新 attempt 的输入里（P1-01）。
+	tfs, err := s.taskFS(taskID)
+	if err != nil {
+		return
+	}
+	defer func() { _ = tfs.Close() }()
 	for _, rr := range runs {
 		if rr.InputRef == "" {
 			continue
@@ -809,7 +827,7 @@ func (s *Server) copyAttemptInputs(taskID string, fromAttempt, toAttempt int) {
 			continue
 		}
 		for _, src := range srcs {
-			raw, rerr := os.ReadFile(src)
+			raw, rerr := tfs.ReadFile(src)
 			if rerr != nil {
 				continue
 			}

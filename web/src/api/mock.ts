@@ -147,6 +147,9 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
+/** 事件历史单页上限（与真实服务端 / 契约一致：单次 ≤1000 条）。 */
+const EVENT_HISTORY_PAGE = 1000
+
 function delay(ms = 180): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -4576,7 +4579,19 @@ export const mockApi: Api = {
 
   async getEventsHistory(taskId: string, sinceSeq = 0): Promise<TaskEvent[]> {
     await delay(60)
-    return clone((state.events[taskId] ?? []).filter((e) => e.seq > sinceSeq))
+    // 与真实服务端同一分页规则（单页 1000 条 + next_cursor/has_more），否则 mock 下永远测不到翻页
+    //（2026-12 审计 P2-07）。
+    const all = clone((state.events[taskId] ?? []).filter((e) => e.seq > sinceSeq).sort((a, b) => a.seq - b.seq))
+    const out: TaskEvent[] = []
+    let cursor = sinceSeq
+    for (let page = 0; page < 50; page++) {
+      const items = all.filter((e) => e.seq > cursor).slice(0, EVENT_HISTORY_PAGE)
+      out.push(...items)
+      const last = items[items.length - 1]
+      if (items.length < EVENT_HISTORY_PAGE || !last || last.seq <= cursor) break
+      cursor = last.seq
+    }
+    return out
   },
 
   async listRunners(query: RunnerListQuery = {}): Promise<Runner[]> {

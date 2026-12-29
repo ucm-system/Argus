@@ -120,16 +120,11 @@ type Config struct {
 	ArtifactMaxBytes int64
 	// LogSegmentMaxBytes 是日志分段阈值（AG_LOG_SEGMENT_MAX_BYTES，默认 200MiB）。
 	LogSegmentMaxBytes int64
-	// LogTailLines 是默认日志尾部行数（AG_LOG_TAIL_LINES，默认 2000）。
-	LogTailLines int
 	// ReconcileInterval 是对账周期（AG_RECONCILE_INTERVAL，默认 30s，C-3.5）。
 	ReconcileInterval time.Duration
 	// Kubeconfig 透传给 executor（AG_KUBECONFIG），平台本身不读。
+	// 集群内/外开关 AG_K8S_IN_CLUSTER 由 internal/k8s 直接读取（k8s.EnvInCluster），这里不再镜像一份。
 	Kubeconfig string
-	// K8sInCluster 是集群内运行开关（AG_K8S_IN_CLUSTER，默认 true；false 时用 kubeconfig）。
-	K8sInCluster bool
-	// ClustersDir 是多集群 kubeconfig 目录（AG_CLUSTERS_DIR）。
-	ClustersDir string
 	// MetricsEnabled 是 /metrics 开关（AG_METRICS_ENABLED，默认 true）。
 	MetricsEnabled bool
 	// LogLevel 见上；Volcano 队列快照（C-4.8）：
@@ -213,6 +208,13 @@ type Config struct {
 	SSEHeartbeat time.Duration
 	// SSEReplayWindow 是 SSE 回放窗口（AG_SSE_REPLAY_HOURS，默认 24h）。
 	SSEReplayWindow time.Duration
+	// SSEMaxConnectionsPerTask / SSEMaxConnectionsPerUser 是 SSE 并发连接上限（07 §9：每 Task 5、
+	// 每用户 20；AG_SSE_MAX_CONN_PER_TASK / AG_SSE_MAX_CONN_PER_USER），超限 429 RESOURCE_EXHAUSTED。
+	SSEMaxConnectionsPerTask int
+	SSEMaxConnectionsPerUser int
+	// SSEIdleTimeout 是 SSE 连接无事件的最长空闲（AG_SSE_IDLE_SECONDS，默认 60s）：到点服务端
+	// 主动释放，客户端带 Last-Event-ID 重连（07 §7）。心跳 ping 不算事件。
+	SSEIdleTimeout time.Duration
 	// AuthMode 是鉴权模式（AG_AUTH_MODE）：dev | oidc | oauth2（07 §2）。
 	AuthMode string
 	// Env 是部署环境（AG_ENV，默认 dev）：用于"dev 鉴权用在非本地就打警告"。
@@ -286,11 +288,8 @@ func Load() (*Config, error) {
 		ResultMaxBytes:           100 << 20,
 		ArtifactMaxBytes:         10 << 30,
 		LogSegmentMaxBytes:       200 << 20,
-		LogTailLines:             2000,
 		ReconcileInterval:        30 * time.Second,
 		Kubeconfig:               env("AG_KUBECONFIG", ""),
-		K8sInCluster:             envBool("AG_K8S_IN_CLUSTER", true),
-		ClustersDir:              env("AG_CLUSTERS_DIR", "/etc/argus/clusters"),
 		MetricsEnabled:           envBool("AG_METRICS_ENABLED", true),
 		VolcanoEnabled:           envBool("AG_VOLCANO_ENABLED", true),
 		VolcanoTTL:               15 * time.Second,
@@ -306,6 +305,9 @@ func Load() (*Config, error) {
 		DBMaxConns:               20,
 		SSEHeartbeat:             15 * time.Second,
 		SSEReplayWindow:          24 * time.Hour,
+		SSEMaxConnectionsPerTask: 5,
+		SSEMaxConnectionsPerUser: 20,
+		SSEIdleTimeout:           60 * time.Second,
 		AuthMode:                 strings.ToLower(env("AG_AUTH_MODE", "dev")),
 		Env:                      strings.ToLower(env("AG_ENV", "dev")),
 		OIDCIssuer:               strings.TrimRight(env("AG_OIDC_ISSUER", ""), "/"),
@@ -483,9 +485,6 @@ func Load() (*Config, error) {
 	if c.PATMaxTTLDays, err = envInt("AG_PAT_MAX_TTL_DAYS", "", c.PATMaxTTLDays); err != nil {
 		return nil, err
 	}
-	if c.LogTailLines, err = envInt("AG_LOG_TAIL_LINES", "", c.LogTailLines); err != nil {
-		return nil, err
-	}
 	if c.DeployTimeout, err = envDuration("AG_DEPLOY_TIMEOUT", "", c.DeployTimeout); err != nil {
 		return nil, err
 	}
@@ -508,6 +507,15 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if c.SSEReplayWindow, err = envDurationHours("AG_SSE_REPLAY_HOURS", 24*time.Hour); err != nil {
+		return nil, err
+	}
+	if c.SSEMaxConnectionsPerTask, err = envInt("AG_SSE_MAX_CONN_PER_TASK", "", 5); err != nil {
+		return nil, err
+	}
+	if c.SSEMaxConnectionsPerUser, err = envInt("AG_SSE_MAX_CONN_PER_USER", "", 20); err != nil {
+		return nil, err
+	}
+	if c.SSEIdleTimeout, err = envDuration("AG_SSE_IDLE_SECONDS", "", 60*time.Second); err != nil {
 		return nil, err
 	}
 	if raw := strings.TrimSpace(os.Getenv("AG_RUNNER_ENV_DEFAULTS_JSON")); raw != "" {

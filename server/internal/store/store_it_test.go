@@ -618,7 +618,7 @@ func TestIT_SkipRunner_Manual(t *testing.T) {
 // candidateSeqs 取该 Task 当前命中的调度候选 seq（Candidates 已按 seq 升序）。
 func candidateSeqs(t *testing.T, s *Store, taskID string) []int {
 	t.Helper()
-	cands, err := s.RunnerRuns.Candidates(context.Background(), nil, 50)
+	cands, err := s.RunnerRuns.Candidates(context.Background(), nil, 50, nil)
 	if err != nil {
 		t.Fatalf("Candidates: %v", err)
 	}
@@ -724,7 +724,8 @@ func TestIT_CandidatesDuringCancel(t *testing.T) {
 		t.Fatalf("clean 完成后 Task = %s，want canceled", st)
 	}
 
-	// 5. 终态 Task 下的 clean 重放行（ReplayClean 追加的 service-clean-replay）不由 Candidates 命中。
+	// 5. 终态 Task 下的 clean 重放行（ReplayClean 追加的 service-clean-replay）必须由 Candidates 命中：
+	//    重放只在 API 调用里即时推进一次，抢不到额度 / 崩溃后要靠常规调度接管（2026-12 审计 P1-04）。
 	k5 := domain.RunnerKey{TaskID: task.ID, AttemptNo: 1, Seq: 5}
 	replay := &RunnerRun{TaskID: task.ID, AttemptNo: 1, Seq: 5, Name: "service-clean-replay",
 		RunnerName: "service-clean", RunnerVersion: "1.0.0", Role: domain.RoleClean,
@@ -734,8 +735,15 @@ func TestIT_CandidatesDuringCancel(t *testing.T) {
 	if err := s.RunnerRuns.Insert(ctx, nil, replay); err != nil {
 		t.Fatalf("insert replay: %v", err)
 	}
+	if got := candidateSeqs(t, s, task.ID); len(got) != 1 || got[0] != 5 {
+		t.Fatalf("终态 Task 下 queued 的重放行应是候选，得到 %v", got)
+	}
+	// 终态 Task 下名字不是重放行的 queued clean（状态机到不了的脏数据）不派发：
+	// 候选对终态 Task 只放行重放行。
+	forceRunnerStatus(t, s, k5, string(domain.RunnerSucceeded))
+	forceRunnerStatus(t, s, k4, string(domain.RunnerQueued))
 	if got := candidateSeqs(t, s, task.ID); len(got) != 0 {
-		t.Fatalf("终态 Task 的重放行不应被 Candidates 命中，得到 %v", got)
+		t.Fatalf("终态 Task 下非重放的 queued 行不应被 Candidates 命中，得到 %v", got)
 	}
 }
 

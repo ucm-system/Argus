@@ -900,8 +900,12 @@ class EndToEndSearchTests(unittest.TestCase):
     timeout = float(os.environ.get("SLA_E2E_TIMEOUT", "900"))
 
     # -- shared runner -----------------------------------------------------
-    def _run_search(self, extra_env=None, tag="run"):
-        """Run the CLI once against mock + stub and load its artifacts."""
+    def _run_search(self, extra_env=None, tag="run", expect_rc=0):
+        """Run the CLI once against mock + stub and load its artifacts.
+
+        expect_rc is the process exit code the search must end with (0 unless the
+        scenario is expected to be unevaluable / no-feasible-concurrency).
+        """
         parser, error = core_parser()
         if parser is None:
             self.skipTest(f"core not usable yet - {error}")
@@ -959,8 +963,8 @@ class EndToEndSearchTests(unittest.TestCase):
         print(f"\n[e2e:{tag}] search finished in {elapsed:.1f}s rc={proc.returncode} "
               f"logs: {tmp}")
 
-        self.assertEqual(proc.returncode, 0,
-                         f"search failed rc={proc.returncode}\n"
+        self.assertEqual(proc.returncode, expect_rc,
+                         f"search ended rc={proc.returncode}, expected {expect_rc}\n"
                          f"--- stdout tail ---\n{(proc.stdout or '')[-2000:]}\n"
                          f"--- stderr tail ---\n{(proc.stderr or '')[-3000:]}\n"
                          f"--- mock log tail ---\n{server.tail(1500)}")
@@ -1058,19 +1062,30 @@ class EndToEndSearchTests(unittest.TestCase):
                                    "no probe above the boundary was ever run")
 
     def test_failing_point_is_recorded_without_crashing(self):
-        """A point whose ais_bench run exits non-zero must fail the point, not the search."""
-        run = self._run_search(tag="failpoint", extra_env={"STUB_FAIL_AT": "16"})
+        """A point whose ais_bench run exits non-zero is recorded as unevaluable.
+
+        The process crash of one point is not evidence that its concurrency
+        violates the SLA (issue #284), so the search must not narrow the boundary
+        on top of it, must keep the last confirmed passing concurrency and must
+        end as `unevaluable` (exit 3) with the point written to the CSV - not as
+        a succeeded boundary and not as a crash of the search itself.
+        """
+        run = self._run_search(tag="failpoint", extra_env={"STUB_FAIL_AT": "16"}, expect_rc=3)
         summary, rows = run.summary, run.rows
+        self.assertEqual(_pick(summary, "status"), "unevaluable",
+                         f"status: {sorted(summary.items())[:40]}")
         max_ok = _pick(summary, "max_ok_concurrency", "max_ok_conc")
         self.assertIsNotNone(max_ok, f"summary has no max_ok_concurrency: {sorted(summary)[:40]}")
-        self.assertEqual(int(max_ok), EXPECTED_MAX_OK,
-                         "a hard-failing point at concurrency 16 must not change the "
-                         "SLA boundary, which the model puts at 12")
+        self.assertEqual(int(max_ok), 8,
+                         "the crashed point at concurrency 16 is not an SLA verdict; the "
+                         "search must report the last confirmed passing concurrency (8), "
+                         "not extrapolate the boundary the model puts at 12")
 
         concurrency_col = next((c for c in rows[0] if "concurrency" in c.lower()), None)
         self.assertIsNotNone(concurrency_col, f"no concurrency column in {list(rows[0])}")
         failing = [r for r in rows if _to_float(r.get(concurrency_col)) == 16.0]
         self.assertTrue(failing, "concurrency 16 was never probed")
+        self.assertEqual(len(failing), 1, f"concurrency 16 must be probed exactly once: {failing}")
         verdict_col = "verdict" if "verdict" in rows[0] else None
         if verdict_col:
             self.assertNotEqual(str(failing[0].get(verdict_col)).strip().upper(), "PASS",
@@ -1078,6 +1093,17 @@ class EndToEndSearchTests(unittest.TestCase):
         else:
             self.assertIn("-1", json.dumps(failing[0]),
                           f"failing point shows no missing-data marker: {failing[0]}")
+        if "failure_kind" in rows[0]:
+            self.assertEqual(str(failing[0].get("failure_kind")), "unevaluable",
+                             f"crashed point must be classified unevaluable, not sla: {failing[0]}")
+            self.assertIn("exit=1", str(failing[0].get("unevaluable_reason")),
+                          f"crashed point must name the process exit: {failing[0]}")
+
+        # 不可判定不是「阈值与能力矛盾」：结论里不能引导放宽 SLA。
+        note = str(_pick(summary, "note", "conclusion") or "") + (run.proc.stdout or "")
+        self.assertIn("无法判定", note)
+        for advice in ("请放宽 SLA", "放宽 SLA 约束", "阈值与服务实际能力矛盾"):
+            self.assertNotIn(advice, note, f"unevaluable result must not advise relaxing the SLA: {advice}")
 
 
 if __name__ == "__main__":

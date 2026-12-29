@@ -13,7 +13,7 @@ Argus 把“部署或接入服务 → 严格串行的 Runner 管道 → 报告�
 | Runner Registry | 启动与周期扫描 `runner.yaml`，版本内容钉死；输入支持 JSONL、YAML、text | `server/internal/registry/` |
 | Kubernetes 执行 | Job 渲染、Execution Profile、共享挂载、日志与产物采集、失败观测 | `server/internal/executor/` |
 | Web 控制台 | 提交、列表、详情、报告、日志、文件与管理面；Runner 输入支持紧凑结构化编辑和展开原文编辑 | `web/` |
-| Agent 接口 | REST + SSE、`argus` CLI、13 个 MCP 工具；PAT 机器凭据与统一 RBAC | `server/cmd/argus/`、`server/internal/mcp/` |
+| Agent 接口 | REST + SSE、`argus` CLI、17 个 MCP 工具；PAT 机器凭据与统一 RBAC | `server/cmd/argus/`、`server/internal/mcp/` |
 | 结果工作区 | `result.json/html/csv` 三选一、Runner 日志、产物清单、单文件与 zip bundle 下载 | `server/internal/report/` |
 | 部署与交付 | Helm 是受支持的生产部署形态；kustomize 清单用于本地 kind 调试 | `deploy/` |
 

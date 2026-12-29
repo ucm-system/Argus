@@ -10,7 +10,7 @@ import (
 )
 
 // 对账（C-3.5「重启恢复与对账」）需要的只读/幂等操作：
-// 活跃执行记录集合、活跃 attempt、僵尸租约清理。
+// 活跃执行记录集合、僵尸租约清理（活跃 attempt 由 ListActiveRunnerRuns 的键推导）。
 
 // ListActiveRunnerRuns 返回 status ∈ {preparing, running} 的执行记录（对账输入集合）。
 func (s *Store) ListActiveRunnerRuns(ctx context.Context, tx pgx.Tx, limit int) ([]RunnerRun, error) {
@@ -22,27 +22,6 @@ func (s *Store) ListActiveRunnerRuns(ctx context.Context, tx pgx.Tx, limit int) 
 		return nil, fmt.Errorf("store: list active task_runners: %w", err)
 	}
 	return collectRunnerRuns(rows)
-}
-
-// ListActiveAttemptKeys 返回全部活跃 attempt（对账：重启恢复先读库，02 §4）。
-func (s *Store) ListActiveAttemptKeys(ctx context.Context, tx pgx.Tx, limit int) ([]domain.RunnerKey, error) {
-	limit = normalizeLimit(limit)
-	rows, err := s.db(tx).Query(ctx, `
-		SELECT task_id, attempt_no FROM task_attempts WHERE status = 'running'
-		 ORDER BY task_id, attempt_no LIMIT $1`, limit)
-	if err != nil {
-		return nil, fmt.Errorf("store: list active attempts: %w", err)
-	}
-	defer rows.Close()
-	var out []domain.RunnerKey
-	for rows.Next() {
-		var k domain.RunnerKey
-		if err := rows.Scan(&k.TaskID, &k.AttemptNo); err != nil {
-			return nil, fmt.Errorf("store: scan active attempt: %w", err)
-		}
-		out = append(out, k)
-	}
-	return out, rows.Err()
 }
 
 // ListStaleLeases 返回"执行记录已终态（或已不存在）但租约还在"的三元组（僵尸租约清理）。

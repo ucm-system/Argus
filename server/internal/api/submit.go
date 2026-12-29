@@ -52,31 +52,47 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	taskID := store.NewTaskID(s.now())
-	pipeline, err := s.assemble.Assemble(ctx, m, taskID, Actor(ctx), Email(ctx), s.clock)
-	if err != nil {
-		// 校验失败只附加 related_skills 摘要（发现性提示，不改变校验判定）；其它错误原样映射。
-		s.failErrWithSkillHints(w, r, err, manifestRunnerSkillSubjects(m))
-		return
-	}
-
-	if r.URL.Query().Get("dry_run") == "true" {
-		writeJSON(w, http.StatusOK, dryRunResult(pipeline))
-		return
-	}
-
-	created, runners, err := s.st.SubmitTask(ctx, store.SubmitParams{
-		Task:    pipeline.Task,
-		Runners: pipeline.Runners,
-		Actor:   Actor(ctx),
-		Role:    Role(ctx),
-		SubmittedPayload: map[string]any{
-			"name": pipeline.Task.Name,
-			"mode": submitMode(pipeline),
-		},
-		At: s.now(),
-	})
-	if err != nil {
+	// 装配 → 落库。Task ID 只有 4 个 base32 字符（t-YYYYMMDD-XXXX，03 §1），同一天提交量大时
+	// 可能撞号：撞主键不是用户错误，重新生成 ID 并按新 ID 重新装配整条管道（release / Job 名
+	// 都由 task_id 派生，不能只换 ID 不换管道），有界重试后仍冲突才报错（2026-12 审计 P2-04）。
+	const maxTaskIDAttempts = 3
+	var (
+		pipeline *orchestrator.Pipeline
+		created  *store.Task
+		runners  []*store.RunnerRun
+	)
+	for attempt := 1; ; attempt++ {
+		taskID := store.NewTaskID(s.now())
+		p, err := s.assemble.Assemble(ctx, m, taskID, Actor(ctx), Email(ctx), s.clock)
+		if err != nil {
+			// 校验失败只附加 related_skills 摘要（发现性提示，不改变校验判定）；其它错误原样映射。
+			s.failErrWithSkillHints(w, r, err, manifestRunnerSkillSubjects(m))
+			return
+		}
+		if r.URL.Query().Get("dry_run") == "true" {
+			writeJSON(w, http.StatusOK, dryRunResult(p))
+			return
+		}
+		c, rs, err := s.st.SubmitTask(ctx, store.SubmitParams{
+			Task:    p.Task,
+			Runners: p.Runners,
+			Actor:   Actor(ctx),
+			Role:    Role(ctx),
+			SubmittedPayload: map[string]any{
+				"name": p.Task.Name,
+				"mode": submitMode(p),
+			},
+			At: s.now(),
+		})
+		if err == nil {
+			pipeline, created, runners = p, c, rs
+			break
+		}
+		if store.IsUniqueViolation(err) && attempt < maxTaskIDAttempts {
+			s.logger.Warn("submit: Task ID 冲突，重新生成", "task_id", taskID, "attempt", attempt,
+				"request_id", RequestID(ctx))
+			continue
+		}
 		s.failErr(w, r, err)
 		return
 	}

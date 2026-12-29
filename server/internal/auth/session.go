@@ -107,9 +107,13 @@ func PKCEChallenge(verifier string) string {
 // allowedReturnPrefixes 是登录后允许回跳的站内路由白名单（07 §2.4）。
 // 白名单比"黑名单式校验"更稳：XSS/开放重定向的变体（反斜杠、URL 编码、协议相对）
 // 只要归一后不以这些前缀开头，就一律回 "/"。
+//
+// 必须覆盖 web/src/App.tsx 的全部页面路由（新增路由时同步这里与 TestSafeReturn）；
+// 漏掉的路由登录后会回首页（2026-12 审计 P2-11）。
 var allowedReturnPrefixes = []string{
 	"/runs", "/tasks", "/submit", "/clusters", "/testers",
 	"/profiles", "/queue", "/metrics", "/settings", "/reports",
+	"/runners", "/deploy-yamls", "/skills", "/admin", "/docs", "/api",
 }
 
 // safeReturn 只允许**站内白名单路由**的相对路径；其它一律 "/"。

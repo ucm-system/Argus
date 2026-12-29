@@ -199,6 +199,21 @@ func (m *RunnerMachine) Queue(ctx context.Context, k domain.RunnerKey) (domain.A
 	})
 }
 
+// QueueInTx 是 Queue 的事务内版本（锁 Task → CAS pending → queued）。供「插入执行记录 +
+// 入队 + 审计」必须同生共死的调用方（clean 重放）复用：分开提交会在入队失败时留下一条
+// 永远 pending 的重放行，后续重放请求都被判成"进行中"（2026-12 审计 P1-04）。
+func (m *RunnerMachine) QueueInTx(ctx context.Context, tx pgx.Tx, k domain.RunnerKey) (domain.Applied, error) {
+	if _, err := m.s.Tasks.Lock(ctx, tx, k.TaskID); err != nil {
+		return domain.Applied{}, err
+	}
+	return m.s.Apply(ctx, tx, domain.Transition{
+		Entity: domain.EntityRunnerRun, ID: k.ID(),
+		From:    []domain.Status{domain.RunnerPending.Status()},
+		To:      domain.RunnerQueued.Status(),
+		Command: "queue", Actor: "system:orchestrator",
+	})
+}
+
 // PrepareParams 是 preparing 的输入：取槽位后建 Job 所需的信息。
 type PrepareParams struct {
 	// JobID 可预分配（与 JobName 对应）；空则由 executor 侧生成后经 SetPhysicalFacts 回填。

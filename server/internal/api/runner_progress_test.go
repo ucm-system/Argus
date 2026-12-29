@@ -12,6 +12,7 @@ import (
 
 	"github.com/ucm-system/testplane/server/internal/config"
 	"github.com/ucm-system/testplane/server/internal/store"
+	"github.com/ucm-system/testplane/server/internal/taskfs"
 )
 
 func runnerProgressPathForTest(t *testing.T, root string, rr *store.RunnerRun) string {
@@ -88,7 +89,13 @@ func TestRunnerProgressRejectsMalformedOrUnsafeSnapshots(t *testing.T) {
 			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if p, ok := readRunnerProgress(path); ok || p != nil {
+			tfs, err := taskfs.Open(root, rr.TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, ok := readRunnerProgress(tfs, path)
+			_ = tfs.Close()
+			if ok || p != nil {
 				t.Fatalf("invalid snapshot accepted: %+v", p)
 			}
 		})

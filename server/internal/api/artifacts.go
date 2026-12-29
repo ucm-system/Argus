@@ -7,7 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"html"
+	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path"
@@ -23,6 +27,7 @@ import (
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/report"
 	"github.com/ucm-system/testplane/server/internal/store"
+	"github.com/ucm-system/testplane/server/internal/taskfs"
 )
 
 // 产物端点族（07 §5.1/§5.2、C-7.5）：Task 级 / runner 级清单、runner result（D-74）、
@@ -79,10 +84,24 @@ func (s *Server) serveRunnerResult(w http.ResponseWriter, r *http.Request, rr *s
 		return
 	}
 	dir := s.runnerDirForRun(rr)
-	produced := producedResults(dir)
-	data, err := os.ReadFile(filepath.Join(dir, "result.json"))
+	tfs, err := s.taskFS(rr.TaskID)
 	if err != nil {
-		if os.IsNotExist(err) {
+		s.failTaskDir(w, r, err, "该 runner 未产出 result.json", map[string]any{
+			"task_id": rr.TaskID, "attempt_no": rr.AttemptNo, "seq": rr.Seq, "produced": []string{},
+		})
+		return
+	}
+	defer func() { _ = tfs.Close() }()
+	produced := producedResults(tfs, dir)
+	data, err := tfs.ReadFile(filepath.Join(dir, "result.json"))
+	if err != nil {
+		if taskfs.IsEscapes(err) {
+			s.rejectEscapedArtifact(w, r, rr.TaskID, "result.json", map[string]any{
+				"task_id": rr.TaskID, "attempt_no": rr.AttemptNo, "seq": rr.Seq,
+			})
+			return
+		}
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, taskfs.ErrNotRegular) {
 			fail(w, r, http.StatusNotFound, domain.CodeNotFound,
 				"该 runner 未产出 result.json", map[string]any{
 					"task_id": rr.TaskID, "attempt_no": rr.AttemptNo, "seq": rr.Seq,
@@ -94,19 +113,49 @@ func (s *Server) serveRunnerResult(w http.ResponseWriter, r *http.Request, rr *s
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
 
 // producedResults 列出该 runner 实际产出的三选一产物（detail.produced[] 用）。
-func producedResults(dir string) []string {
+// 经 taskfs 判定：逃逸出 Task 目录的 symlink 不算「已产出」。
+func producedResults(tfs *taskfs.FS, dir string) []string {
 	out := []string{}
 	for _, name := range []string{"result.json", "result.html", "result.csv"} {
-		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && !st.IsDir() && st.Size() > 0 {
+		if st, err := tfs.Stat(filepath.Join(dir, name)); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
 			out = append(out, name)
 		}
 	}
 	return out
+}
+
+// taskFS 打开该 Task 目录的安全访问句柄。控制面读取 Runner 可写目录的每个入口都必须经它
+// 打开文件（2026-12 审计 P1-01：os.Open 会跟随 Runner 植入的 symlink 读到控制面凭据）。
+func (s *Server) taskFS(taskID string) (*taskfs.FS, error) {
+	return taskfs.Open(s.cfg.StorageRoot, taskID)
+}
+
+// failTaskDir 把「Task 目录不存在」映射成调用方给定的 404；其它错误按 500 处理。
+func (s *Server) failTaskDir(w http.ResponseWriter, r *http.Request, err error, msg string, detail map[string]any) {
+	if errors.Is(err, fs.ErrNotExist) {
+		fail(w, r, http.StatusNotFound, domain.CodeNotFound, msg, detail, false)
+		return
+	}
+	s.failErr(w, r, err)
+}
+
+// rejectEscapedArtifact 处理 Runner 在产物目录植入、指向 Task 目录之外的 symlink：
+// 记安全日志（只记链接自身的路径，不记目标）并返回 400。
+func (s *Server) rejectEscapedArtifact(w http.ResponseWriter, r *http.Request, taskID, rel string, detail map[string]any) {
+	s.logger.Warn("artifacts: 拒绝读取指向 Task 目录之外的符号链接",
+		"task_id", taskID, "path", rel)
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	detail["path"] = rel
+	fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
+		"产物路径经符号链接指向 Task 目录之外，已拒绝访问", detail, false)
 }
 
 // serveRunnerArtifacts 返回该 runner 的产物清单（索引表 + exports 落档）。
@@ -127,13 +176,17 @@ func (s *Server) serveRunnerArtifacts(w http.ResponseWriter, r *http.Request, rr
 		seen[item.Path] = true
 	}
 	if rr.ExportsRef != nil && *rr.ExportsRef != "" && s.cfg.StorageRoot != "" {
-		full := filepath.Join(s.cfg.StorageRoot, rr.TaskID, filepath.FromSlash(*rr.ExportsRef))
-		if st, serr := os.Stat(full); !seen[*rr.ExportsRef] && serr == nil && !st.IsDir() {
-			dto := artifactDTO{Path: *rr.ExportsRef, Kind: "export", SizeBytes: st.Size(),
-				AttemptNo: &rr.AttemptNo, RunnerSeq: &rr.Seq}
-			out.Items = append(out.Items, dto)
-			out.ByKind[dto.Kind] = append(out.ByKind[dto.Kind], dto)
-			out.TotalSizeBytes += dto.SizeBytes
+		// exports 落档与 Runner 输出同盘，同样只认 Task 目录内的普通文件（taskfs）。
+		if tfs, terr := s.taskFS(rr.TaskID); terr == nil {
+			st, serr := tfs.Stat(*rr.ExportsRef)
+			_ = tfs.Close()
+			if !seen[*rr.ExportsRef] && serr == nil && st.Mode().IsRegular() {
+				dto := artifactDTO{Path: *rr.ExportsRef, Kind: "export", SizeBytes: st.Size(),
+					AttemptNo: &rr.AttemptNo, RunnerSeq: &rr.Seq}
+				out.Items = append(out.Items, dto)
+				out.ByKind[dto.Kind] = append(out.ByKind[dto.Kind], dto)
+				out.TotalSizeBytes += dto.SizeBytes
+			}
 		}
 	}
 	writeSortedArtifacts(w, out)
@@ -199,7 +252,7 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					st, serr := f.Info()
-					if serr != nil {
+					if serr != nil || !st.Mode().IsRegular() { // 目录、symlink（含逃逸链接）都不是交付产物
 						continue
 					}
 					rel := "attempts/" + e.Name() + "/exports/" + f.Name()
@@ -227,7 +280,7 @@ func (s *Server) handleTaskArtifacts(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			st, serr := f.Info()
-			if serr != nil {
+			if serr != nil || !st.Mode().IsRegular() {
 				continue
 			}
 			rel := "exports/" + f.Name()
@@ -425,41 +478,44 @@ func (s *Server) handleTaskFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveTaskFileRel(w http.ResponseWriter, r *http.Request, taskID, rel string, rewriteReport bool) {
+	// 产物内容来自 Runner / 被测代码，按不可信处理：禁止浏览器按内容嗅探类型（2026-12 审计 P1-02）。
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	task, err := s.st.Tasks.Get(r.Context(), nil, taskID)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	rel = stripTaskPrefix(task.ID, rel)
-	full, ok := safeJoin(s.cfg.StorageRoot, task.ID, rel)
-	if !ok {
+	if !safeRel(s.cfg.StorageRoot, task.ID, rel) {
 		fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
 			"非法路径（不允许绝对路径、盘符、上级目录或空段）",
 			map[string]any{"path": rel}, false)
 		return
 	}
-
-	f, err := os.Open(full)
+	// 经 taskfs 打开：Runner 植入的 symlink 只能落在 Task 目录内，且目标必须是普通文件（P1-01）。
+	tfs, err := s.taskFS(task.ID)
 	if err != nil {
-		if os.IsNotExist(err) {
+		s.failTaskDir(w, r, err, "产物不存在", map[string]any{"path": rel})
+		return
+	}
+	defer func() { _ = tfs.Close() }()
+	f, info, err := tfs.Open(rel)
+	if err != nil {
+		switch {
+		case taskfs.IsEscapes(err):
+			s.rejectEscapedArtifact(w, r, task.ID, rel, nil)
+		case errors.Is(err, taskfs.ErrNotRegular):
+			fail(w, r, http.StatusNotFound, domain.CodeNotFound, "目标不是普通文件",
+				map[string]any{"path": rel}, false)
+		case errors.Is(err, fs.ErrNotExist):
 			fail(w, r, http.StatusNotFound, domain.CodeNotFound, "产物不存在",
 				map[string]any{"path": rel}, false)
-			return
+		default:
+			s.failErr(w, r, err)
 		}
-		s.failErr(w, r, err)
 		return
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	if info.IsDir() {
-		fail(w, r, http.StatusNotFound, domain.CodeNotFound, "目标是目录，不是文件",
-			map[string]any{"path": rel}, false)
-		return
-	}
 	if info.Size() > maxFileDownloadBytes && r.Header.Get("Range") == "" {
 		fail(w, r, http.StatusRequestEntityTooLarge, domain.CodeValidationError,
 			"文件超过 1 GiB，请使用 Range 头分段下载",
@@ -471,17 +527,57 @@ func (s *Server) serveTaskFileRel(w http.ResponseWriter, r *http.Request, taskID
 		w.Header().Set("Content-Type", ct)
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Content-Disposition", "inline; filename=\""+path.Base(full)+"\"")
+	w.Header().Set("Content-Disposition", contentDispositionFor(rel, path.Base(rel)))
 	if rewriteReport && isResultHTMLPath(rel) && r.Header.Get("Range") == "" && info.Size() <= maxHTMLRewriteBytes {
-		if raw, readErr := os.ReadFile(full); readErr == nil {
+		if raw, readErr := io.ReadAll(io.LimitReader(f, maxHTMLRewriteBytes+1)); readErr == nil && int64(len(raw)) <= maxHTMLRewriteBytes {
 			rewritten := rewriteReportArtifactLinks(string(raw), task.ID, rel, s.signArtifactLink)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			http.ServeContent(w, r, path.Base(full), info.ModTime(), strings.NewReader(rewritten))
+			http.ServeContent(w, r, path.Base(rel), info.ModTime(), strings.NewReader(rewritten))
+			return
+		}
+		// 改写失败 / 读超限：回到文件头，按原始内容服务。
+		if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+			s.failErr(w, r, seekErr)
 			return
 		}
 	}
 	// ServeContent 负责 200/206/416 与 If-Range 等完整语义。
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
+}
+
+// browserRenderableExt 列出浏览器直接导航时会按文档解析、从而能执行内嵌脚本的扩展名。
+// 原始产物 URL 一律以 attachment 返回：应用内预览走前端 sandbox iframe（srcDoc），不受影响；
+// 直接打开 URL 的用户则不会再在 Argus 源下执行 Runner 写入的脚本（2026-12 审计 P1-02）。
+var browserRenderableExt = map[string]bool{
+	".html": true, ".htm": true, ".xhtml": true, ".shtml": true,
+	".svg": true, ".xml": true, ".xsl": true, ".xslt": true, ".mht": true, ".mhtml": true,
+}
+
+// contentDispositionFor 决定产物响应的 Content-Disposition：浏览器可渲染为文档的类型
+// 用 attachment，其余保持 inline（文本 / 图片 / JSON 等无脚本执行面）。
+func contentDispositionFor(rel, filename string) string {
+	disposition := "inline"
+	if browserRenderableExt[strings.ToLower(path.Ext(rel))] {
+		disposition = "attachment"
+	}
+	return fmt.Sprintf(`%s; filename="%s"`, disposition, sanitizeAttachmentFilename(filename))
+}
+
+// sanitizeAttachmentFilename 去掉文件名里的引号、控制字符与非 ASCII 字符，
+// 避免破坏 Content-Disposition 头（非 ASCII 名字浏览器自行按 URL 兜底）。
+func sanitizeAttachmentFilename(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' || r > 0x7e {
+			b.WriteRune('_')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if b.Len() == 0 {
+		return "artifact"
+	}
+	return b.String()
 }
 
 // stripTaskPrefix 剥掉 `<task_id>/` 前缀（/artifacts 返回的 path 是 storage-root 相对）。
@@ -495,40 +591,23 @@ func stripTaskPrefix(taskID, rel string) string {
 	return rel
 }
 
-// safeJoin 把 <storage-root>/<task_id> 与用户给的相对路径安全拼起来。
-// 拒绝：绝对路径、盘符、任何 ".." 段、空段、NUL；clean 之后再校验一次前缀。
+// safeRel 只做词法校验（规则见 taskfs.ValidateRel），不拼路径。
+// 真正打开文件必须再经 taskfs，词法校验挡不住 Runner 在盘上植入的 symlink。
+func safeRel(storageRoot, taskID, rel string) bool {
+	_, errTask := taskfs.ValidateRel(taskID)
+	_, errRel := taskfs.ValidateRel(rel)
+	return errTask == nil && errRel == nil
+}
+
+// safeJoin 把 <storage-root>/<task_id> 与用户给的相对路径安全拼起来（只做词法校验，
+// 规则由 taskfs.ValidateRel 统一定义）。返回的路径仍须经 taskfs 打开。
 func safeJoin(storageRoot, taskID, rel string) (string, bool) {
-	rel = strings.TrimSpace(rel)
-	if rel == "" || strings.ContainsRune(rel, 0) {
-		return "", false
-	}
-	norm := strings.ReplaceAll(rel, "\\", "/")
-	if strings.HasPrefix(norm, "/") {
-		return "", false
-	}
-	if len(norm) >= 2 && norm[1] == ':' { // Windows 盘符
-		return "", false
-	}
-	if strings.Contains(norm, "//") { // 双斜杠 = 空段，直接拒绝
-		return "", false
-	}
-	// 契约（openapi getTaskFile）：任何 `..` / `.` / 空段一律 400，不依赖 Clean 后是否
-	// 仍落在 Task 目录内。#350：`runners/../report.json` 以前被 path.Clean 折叠成合法路径。
-	for _, seg := range strings.Split(norm, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", false
-		}
-	}
-	clean := path.Clean(norm)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+	clean, err := taskfs.ValidateRel(rel)
+	if err != nil || !safeRel(storageRoot, taskID, rel) {
 		return "", false
 	}
 	base := filepath.Join(storageRoot, taskID)
 	full := filepath.Join(base, filepath.FromSlash(clean))
-	relToBase, err := filepath.Rel(base, full)
-	if err != nil || strings.HasPrefix(relToBase, "..") || filepath.IsAbs(relToBase) {
-		return "", false
-	}
 	return full, true
 }
 

@@ -524,13 +524,14 @@ func TestOIDC_MetricsStillAnonymous(t *testing.T) {
 	idp := newFakeIdP(t, "testplane")
 	srv, _, cleanup := oidcTestServer(t, idp)
 	defer cleanup()
+	srv.cfg.MetricsEnabled = true // 端点按 AG_METRICS_ENABLED 注册；本用例验证的是"注册后匿名可读"
 
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/metrics 在 oidc 模式必须匿名可读，得到 %d, body=%s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "testplane_up 1") {
+	if !strings.Contains(rec.Body.String(), "argus_up 1") {
 		t.Fatalf("/metrics 内容异常")
 	}
 

@@ -83,8 +83,6 @@ export interface LogOptions {
   offset?: number
   /** 行数上限（服务端单次 ≤ 64 KiB） */
   limit?: number
-  /** 首屏尾部行数 */
-  tail?: number
   follow?: boolean
 }
 
@@ -164,6 +162,10 @@ export interface Api {
   getTaskDeployLogs(taskId: string, query?: DeployLogQuery): Promise<DeployLogs>
 
   /* 事件（SSE 见 api/sse.ts；这里是回放接口，也是降级轮询的来源） */
+  /**
+   * `GET /tasks/{id}/events/history`：返回 `seq > sinceSeq` 的**全部**事件（实现负责按
+   * `EventList.next_cursor / has_more` 翻页取完；单页上限 1000 条）。
+   */
   getEventsHistory(taskId: string, sinceSeq?: number): Promise<TaskEvent[]>
 
   /* Runner 目录：只读（注册靠目录扫描，没有运行时管理端点） */

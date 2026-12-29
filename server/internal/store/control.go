@@ -793,6 +793,12 @@ func (s *Store) RetryTask(ctx context.Context, taskID, actor, role string, attem
 			}
 		}
 		for _, rr := range prev {
+			// 重放行（POST /tasks/{id}/clean 追加的 service-clean-replay）不是提交时冻结的管道：
+			// 它是上一个 attempt 终态后的补救动作，新 attempt 会按冻结定义重新排一次 clean，
+			// 再复制一份就会多执行一次 clean（2026-12 审计 P2-01）。
+			if IsCleanReplayRow(&rr) {
+				continue
+			}
 			fresh := rr // 复制定义快照
 			fresh.AttemptNo = next
 			fresh.Status = string(domain.RunnerPending)

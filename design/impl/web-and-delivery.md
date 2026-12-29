@@ -269,7 +269,7 @@ const onFrame = (e: Envelope) => {
 | 项 | 做法 |
 |---|---|
 | 定位 | 以 `task_id + attempt_no + runner_seq` 为唯一定位（Cache key `logs(taskId, n, seq, offset)`），切换节点/attempt 时 `AbortController.abort()` 上一路请求；不走"客户端拼文件 path"的形态 |
-| 跟随 / 分页 | 首屏 `?tail=2000&follow=1`（`AG_LOG_TAIL_LINES`）；向上翻页与终态读取用 `?offset=&limit=`（单次 ≤ 64KiB，C-12）；**前端按 `X-Log-Offset` 续读到 EOF**：终态一次读全（≤2 MB，超过时面板明确提示并给完整文件入口，不静默停在第一块，见 #206）；运行中追历史积压在同一轮里连续读满块，不按 3s/块慢慢爬；`follow` 走 `text/plain` + `ReadableStream` 逐块追加，`task.finished` 或 Tab 隐藏时停跟 |
+| 跟随 / 分页 | 首屏与向上翻页都用 `?offset=&limit=`（单次 ≤ 64KiB，C-12），首屏从 `offset=0` 起连续读满块；**前端按 `X-Log-Offset` 续读到 EOF**：终态一次读全（≤2 MB，超过时面板明确提示并给完整文件入口，不静默停在第一块，见 #206）；运行中追历史积压在同一轮里连续读满块，不按 3s/块慢慢爬；`follow` 走 `text/plain` + `ReadableStream` 逐块追加，`task.finished` 或 Tab 隐藏时停跟 |
 | 虚拟滚动 | 10k 行以上启用 `useVirtualizer`（固定行高 20px）；20k 行以上只保留"尾部跟随"，向上滚动触发向前分段加载。当前终态 ≤2 MB 一次读入（与产物文本预览同口径），虚拟滚动仍是待补项 |
 | 高亮与宽行 | 行首模式匹配 restart/gap/ERROR 等；正文 `white-space: pre`，长行在终端内**横向滚动**，不强制 `break-all` 把宽日志折成难以扫读的多行；「展开」打开与产物文件同款的 `Dialog size="xl"` 大窗（高 `100vh-3rem`、宽至 1400px），日志在窗内独立滚动，**不再取消内嵌高度上限把整页撑长**（#203）；Esc / 遮罩 / × 关闭回到内嵌面板，跟随最新在窗内继续生效 |
 | TQDM / 流式进度 | **AISBench / EvalScope / AgentX runner 不再把 tqdm 的每次 `\r` 刷新拆成日志行**：runner 侧统一适配器（`argus_progress.py`）在 PTY/终端行模型里维护当前进度，将当前帧以最多 4 Hz 写到 `$AG_OUTPUT_DIR/.argus-progress.json`；stdout 只输出普通日志与最终进度行。前端 `useRunnerProgress` 每 500ms 读 `GET .../runners/{seq}/progress`（独立于日志字节流，终态也取最后一帧），在日志面板置顶显示原生进度条 + `rows` 原文（支持 AISBench 双行 ProgressBar 的统计行，EvalScope 外层 `Running[eval]` + 内层数据集进度条取最内层为主百分比，也支持 AgentX 的 AIperf `--ui simple` 在百分比前后放置进度条）。原始 stdout/runner 私有日志仍保留，日志预览不变。日志里仍支持 CR/BS 归一化与折叠计数，用于其它工具/历史日志的兜底；轮询增量按 offset 原文直接拼接，绝不在 `\r` 前臆造 `\n`。Deploy Pod 日志增量轮询带 `overlap=1`，服务端回退返回上一行，前端截尾后叠加，从而刷新 CR 原地改写的尾行 |
@@ -487,7 +487,7 @@ RBAC（最小集，`Role` 限定在 `execution.namespace`）：
 | `AG_AUTH_MODE` | `oidc`（chart 默认；代码默认 `dev`） | `dev` 仅在 dev 环境允许，**其他环境启动即拒绝**；`oidc` / `oauth2` 二选一 |
 | ~~`AG_GENET_BASE_URL` / `_TOKEN_FILE`~~ | - | **v2 移出平台配置（D-70）**：Genet OpenAPI 地址与 Open API Key 经 Task 级 `secret_env` 注入 service-deploy / service-clean runner；genet-local 地址在 dev values 经 runner env 传入 |
 | `AG_DEPLOY_TIMEOUT` | `72h` | 部署总窗口（= service-deploy runner 的执行时限，K-6）；排队计入窗口，取消不受限。argusd 侧按 duration 解析；注入 deploy Job 的同名 env 是**整数秒** |
-| `AG_CLUSTERS_DIR` / `_DEFAULT_CLUSTER` / `_EXECUTOR_NAMESPACE` | `/etc/argus/clusters` / 空 / `argus` | 一集群一 `.kubeconfig`；未指定时用默认集群（生产建议显式）；Job 与 PVC 所在 namespace |
+| `AG_CLUSTERS_DIR` / `_DEFAULT_CLUSTER` / `_EXECUTOR_NAMESPACE` | - / - / `argus` | 多集群为预留设计（K-4，当前 argusd 不读取 `AG_CLUSTERS_DIR` / `_DEFAULT_CLUSTER`，2026-12 审计 P3-04）；Job 与 PVC 所在 namespace |
 | `AG_RUNNER_TIMEOUT` / `_MAX` | `7d` / `30d` | 默认 runner 超时；Manifest `runners[].timeout_seconds` 可覆盖，超上限拒绝 |
 | `AG_ATTEMPT_MAX` | `3` | 单 Task attempt 上限（重试超限 `ATTEMPT_EXHAUSTED`，§12.7） |
 | `AG_CONCURRENCY_MAX` / `TASK_MAX_RUNNERS` | `20` / `200` | 全局并发 runner 上限 / 单 Task runner 数上限（§12.7）；超出 `TASK_TOO_LARGE` |

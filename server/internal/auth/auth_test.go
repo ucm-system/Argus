@@ -112,7 +112,19 @@ func TestSafeReturn(t *testing.T) {
 		"javascript:alert(1)": "/",
 		"evil.com":            "/",
 		"/runs-evil":          "/",
-		"/\\evil.com/x":       "/",
+		// 2026-12 审计 P2-11：此前漏掉这些页面路由，登录后被送回首页。
+		"/runners":                   "/runners",
+		"/runners?tab=builtins":      "/runners?tab=builtins",
+		"/deploy-yamls":              "/deploy-yamls",
+		"/skills":                    "/skills",
+		"/skills/genet-deploy/edit":  "/skills/genet-deploy/edit",
+		"/admin":                     "/admin",
+		"/docs":                      "/docs",
+		"/docs/runners/genet-deploy": "/docs/runners/genet-deploy",
+		"/api":                       "/api",
+		"/admin-evil":                "/",
+		"/docs-evil":                 "/",
+		"/\\evil.com/x":              "/",
 	}
 	for in, want := range cases {
 		got := safeReturn(in)

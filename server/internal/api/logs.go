@@ -15,6 +15,7 @@ import (
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/executor"
 	"github.com/ucm-system/testplane/server/internal/store"
+	"github.com/ucm-system/testplane/server/internal/taskfs"
 )
 
 // runner 日志端点（07 §5.2、C-7.5）：日志明文（不做脱敏，K-5），单次 ≤64 KiB；
@@ -72,7 +73,13 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 	}
 
 	dir := filepath.Join(s.runnerDirForRun(rr), "logs")
-	files := pickLogFiles(dir, stream, rr)
+	// 日志目录对 Runner 可写：全部经 taskfs 读取，逃逸出 Task 目录的 symlink 与非普通文件
+	// 一律按「无可用日志」处理（P1-01）。Task 目录不存在时句柄为 nil，读取同样失败。
+	tfs, _ := s.taskFS(rr.TaskID)
+	if tfs != nil {
+		defer func() { _ = tfs.Close() }()
+	}
+	files := pickLogFiles(tfs, dir, stream, rr)
 	if len(files) == 0 {
 		detail := map[string]any{
 			"task_id":    rr.TaskID,
@@ -94,13 +101,14 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 		return
 	}
 
-	data, start, err := readLogFiles(files, offset, limit, 0)
+	data, start, err := readLogFiles(tfs, files, offset, limit, 0)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// X-Log-Offset = 本次返回的**结束处**字节偏移（openapi headers 定义）：
 	// 客户端下次直接用 offset= 这个值续读，不重读也不跳过。
 	w.Header().Set("X-Log-Offset", strconv.FormatInt(start+int64(len(data)), 10))
@@ -152,21 +160,21 @@ func (s *Server) runnerLogsFinalForRequest(r *http.Request, rr *store.RunnerRun)
 //     优先，其余按文件名排序）。采集器只把服务 Pod 日志写进 deploy 行的 logs/（见
 //     orchestrator.ensureDeployCollector），这些目录里只有 runner 自身日志（如
 //     clean.log、agentx.log、acc.log、probe.log）。
-func pickLogFiles(dir, stream string, rr *store.RunnerRun) []string {
+func pickLogFiles(tfs *taskfs.FS, dir, stream string, rr *store.RunnerRun) []string {
 	if stream == "stderr" {
 		p := filepath.Join(dir, "stderr.log")
-		if usableLogFile(p) {
+		if usableLogFile(tfs, p) {
 			return []string{p}
 		}
 		return nil
 	}
 	preferred := filepath.Join(dir, "stdout.log")
-	if usableLogFile(preferred) {
+	if usableLogFile(tfs, preferred) {
 		return []string{preferred}
 	}
 	if runnerLogsDeployOnly(rr, dir) {
 		p := filepath.Join(dir, "deploy.log")
-		if usableLogFile(p) {
+		if usableLogFile(tfs, p) {
 			return []string{p}
 		}
 		return nil
@@ -184,7 +192,7 @@ func pickLogFiles(dir, stream string, rr *store.RunnerRun) []string {
 		if e.Name() == "stdout.log" || e.Name() == "stderr.log" {
 			continue
 		}
-		if !usableLogFile(filepath.Join(dir, e.Name())) {
+		if !usableLogFile(tfs, filepath.Join(dir, e.Name())) {
 			continue
 		}
 		names = append(names, e.Name())
@@ -231,15 +239,15 @@ func runnerLogsDeployOnly(rr *store.RunnerRun, dir string) bool {
 
 // usableLogFile 报告日志文件存在、非空、可读且内容不是 K8s/containerd 错误响应文本。
 // 超过 MaxK8sLogErrorBytes 的文件不可能是整段错误响应，不再读取（也避免读大文件）。
-func usableLogFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || info.Size() <= 0 {
+func usableLogFile(tfs *taskfs.FS, path string) bool {
+	info, err := tfs.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
 		return false
 	}
 	if info.Size() > executor.MaxK8sLogErrorBytes {
 		return true
 	}
-	fh, err := os.Open(path)
+	fh, _, err := tfs.Open(path)
 	if err != nil {
 		return false
 	}
@@ -253,11 +261,11 @@ func usableLogFile(path string) bool {
 
 // readLogFiles 把一组文件当成一条连续的字节流来读。
 // tail>0 时先从尾部找最后 N 行的起点，再从该起点读 limit 字节。
-func readLogFiles(files []string, offset int64, limit, tail int) ([]byte, int64, error) {
+func readLogFiles(tfs *taskfs.FS, files []string, offset int64, limit, tail int) ([]byte, int64, error) {
 	sizes := make([]int64, len(files))
 	var total int64
 	for i, f := range files {
-		info, err := os.Stat(f)
+		info, err := tfs.Stat(f)
 		if err != nil {
 			sizes[i] = 0
 			continue
@@ -271,7 +279,7 @@ func readLogFiles(files []string, offset int64, limit, tail int) ([]byte, int64,
 
 	start := offset
 	if tail > 0 {
-		start = tailStartOffset(files, sizes, tail)
+		start = tailStartOffset(tfs, files, sizes, tail)
 		if start < 0 {
 			start = 0
 		}
@@ -309,7 +317,7 @@ func readLogFiles(files []string, offset int64, limit, tail int) ([]byte, int64,
 		if remain < fileEnd {
 			to = remain - fileStart
 		}
-		fh, err := os.Open(f)
+		fh, _, err := tfs.Open(f)
 		if err != nil {
 			return nil, start, err
 		}
@@ -331,7 +339,7 @@ func readLogFiles(files []string, offset int64, limit, tail int) ([]byte, int64,
 }
 
 // tailStartOffset 从尾部往前扫，找到最后 n 行的起点（跨文件连续字节流）。
-func tailStartOffset(files []string, sizes []int64, n int) int64 {
+func tailStartOffset(tfs *taskfs.FS, files []string, sizes []int64, n int) int64 {
 	var total int64
 	for _, s := range sizes {
 		total += s
@@ -350,7 +358,7 @@ func tailStartOffset(files []string, sizes []int64, n int) int64 {
 		}
 		start := offset - size
 		buf := make([]byte, size)
-		if _, err := readAtVirtual(files, sizes, start, buf); err != nil {
+		if _, err := readAtVirtual(tfs, files, sizes, start, buf); err != nil {
 			return 0
 		}
 		for i := len(buf) - 1; i >= 0; i-- {
@@ -367,7 +375,7 @@ func tailStartOffset(files []string, sizes []int64, n int) int64 {
 }
 
 // readAtVirtual 从虚拟拼接流里读 len(buf) 字节到 buf。
-func readAtVirtual(files []string, sizes []int64, offset int64, buf []byte) (int, error) {
+func readAtVirtual(tfs *taskfs.FS, files []string, sizes []int64, offset int64, buf []byte) (int, error) {
 	var read int
 	var pos int64
 	remain := offset + int64(len(buf))
@@ -389,7 +397,7 @@ func readAtVirtual(files []string, sizes []int64, offset int64, buf []byte) (int
 		if remain < fileEnd {
 			to = remain - fileStart
 		}
-		fh, err := os.Open(f)
+		fh, _, err := tfs.Open(f)
 		if err != nil {
 			return read, err
 		}

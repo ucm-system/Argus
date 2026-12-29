@@ -1193,6 +1193,13 @@ export interface TaskEvent {
   payload?: Record<string, unknown> | null
 }
 
+/** `EventList` 分页信封（openapi）：按 seq 升序；续取时把 `next_cursor` 作为 `since_seq` 传回。 */
+export interface EventHistoryPage {
+  items: TaskEvent[]
+  next_cursor: string | null
+  has_more: boolean
+}
+
 /* ================================================================ 日志 / 身份 / 元信息 */
 
 /** 日志读取结果（`text/plain` + `X-Log-Offset` / `X-Log-Coverage` 响应头）。 */

@@ -96,7 +96,7 @@ data:
   #   AG_RETENTION_DAYS: "30"           # 保留期 sweep（06 §3.4）
   #   AG_ARTIFACT_MAX_BYTES: "10GiB"    # 单 Attempt 产物上限（E-8.3）
   #   AG_LOG_SEGMENT_MAX_BYTES: "200MiB"# Deploy 日志分段（E-7.2）
-  #   AG_CLUSTERS_DIR: "/etc/argus/clusters"  # 多集群 kubeconfig 目录（P1，W-10）
+  #   AG_CLUSTERS_DIR: "/etc/argus/clusters"  # 多集群 kubeconfig 目录（K-4 预留；当前 argusd 不读取，设置不生效）
   #   AG_GENET_CA_FILE / AG_GENET_INSECURE  # 自签 CA（见下方 Genet 段，已实现）
   # ------------------------------------------------------------------------
 

@@ -403,6 +403,7 @@ func TestAudit401_AggregatedByIPWindow(t *testing.T) {
 
 	// /metrics 必须暴露管道计数器（#40-6 要求可观测）。
 	// 名字引用 metrics.go 里的常量（不手写字符串），改名后本用例会跟着红。
+	srv.cfg.MetricsEnabled = true // 开关默认关（测试配置零值）；端点按开关注册
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := rec.Body.String()

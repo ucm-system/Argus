@@ -48,7 +48,13 @@ const (
 	EventCleanupFailed      = "cleanup_failed"
 	EventReportWritten      = "report.written"
 	EventResyncRequired     = "resync_required"
+	// EventRetentionPurged：保留期清理已删除该 Task 的产物目录（web-and-delivery §11）。
+	EventRetentionPurged = "retention_purged"
 )
+
+// CleanReplayBaseName 是 clean 重放执行记录的基础名（同一 attempt 重复重放为 -2、-3…）。
+// 编排层按名字识别重放行；store 的调度候选查询也按它筛终态 Task 下的重放行，所以放在两边共用的位置。
+const CleanReplayBaseName = "service-clean-replay"
 
 // ---- Task 转移表（C-3.2）---------------------------------------------------
 

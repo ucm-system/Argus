@@ -6,7 +6,7 @@ import type { Api, LogOptions } from './contract'
 import { API_BASE, ApiClientError, authHeaders, http, normalizeErrorBody, qs, request, requestText, requestVoid } from './client'
 import { asArray, asPage, normalizeRunner } from './normalize'
 import { applyIdentity } from './auth'
-import type { UserDirectoryEntry } from './types'
+import type { EventHistoryPage, UserDirectoryEntry } from './types'
 import type {
   AdminCluster,
   AdminSecret,
@@ -255,7 +255,6 @@ export const realApi: Api = {
         stream: opts.stream,
         offset: opts.offset,
         limit: opts.limit,
-        tail: opts.tail,
         follow: opts.follow ? 1 : undefined,
       })}`,
       { headers: { Accept: 'text/plain' } },
@@ -305,11 +304,23 @@ export const realApi: Api = {
   },
 
   async getEventsHistory(taskId: string, sinceSeq?: number): Promise<TaskEvent[]> {
-    // `EventList`：`next_cursor` 是本页末条 seq，续取时作为 since_seq 传回（契约明确不接受 cursor）
-    const data = await request<unknown>(
-      `/tasks/${encodeURIComponent(taskId)}/events/history${qs({ since_seq: sinceSeq, limit: 1000 })}`,
-    )
-    return asArray<TaskEvent>(data).sort((a, b) => a.seq - b.seq)
+    // `EventList` 分页信封：`next_cursor` 是本页末条 seq，续取时作为 since_seq 传回（契约明确
+    // 不接受 cursor）。此前只取第一页并丢掉 has_more，超过一页（1000 条）的时间线会静默缺失
+    // （2026-12 审计 P2-07）。这里循环取完；页数设上限只为防御服务端游标不前进。
+    const out: TaskEvent[] = []
+    let cursor = sinceSeq ?? 0
+    for (let page = 0; page < 50; page++) {
+      const data = await request<EventHistoryPage>(
+        `/tasks/${encodeURIComponent(taskId)}/events/history${qs({ since_seq: cursor, limit: 1000 })}`,
+      )
+      const items = Array.isArray(data?.items) ? data.items : []
+      out.push(...items)
+      if (!data?.has_more || items.length === 0) break
+      const next = Number(data.next_cursor)
+      if (!Number.isFinite(next) || next <= cursor) break
+      cursor = next
+    }
+    return out.sort((a, b) => a.seq - b.seq)
   },
 
   async listRunners(query: RunnerListQuery = {}): Promise<Runner[]> {

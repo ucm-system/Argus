@@ -860,7 +860,7 @@ data: {"seq":43,"type":"runner_finished","task_id":"t-20261110-0001","attempt_no
 | 内容 | 只发状态事实，不发日志正文、不发凭据 |
 
 事件类型（ARCHITECTURE §12.6）：`submitted`、`state_changed`、`runner_started`、`runner_finished`、
-`exports_harvested`、`clean_finished`、`cleanup_failed`、`task_finished`、`report.written`、`resync_required`。
+`exports_harvested`、`clean_finished`、`cleanup_failed`、`task_finished`、`report.written`、`resync_required`、`retention_purged`。
 
 > `cleanup_failed`（D-54 沿用）：Task 已终态但 **service-clean 未通过判干净校验**（`GET /releases/{name}` 仍 200，
 > 或 DELETE 失败）时发出，`payload = {release_name, clean_state, cleanup_errors[], verified_at}`。它**不改变 Task

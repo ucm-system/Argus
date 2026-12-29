@@ -92,8 +92,9 @@ func collectRunnerArtifacts(root, taskID string, dirs []string, exportRef string
 		if filepath.Base(path) == ".argus-progress.json" {
 			return // 实时进度侧通道，不是交付产物（与全量重建同口径）
 		}
-		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
+		// Lstat：symlink 不是交付产物（可能与全量重建同口径，见 indexArtifacts），不跟随、不入索引。
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
 			return
 		}
 		rel, err := filepath.Rel(root, path)

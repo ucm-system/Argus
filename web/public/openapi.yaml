@@ -928,7 +928,8 @@ paths:
 
         事件类型：`submitted`、`state_changed`、`runner_started`、
         `runner_finished`、`exports_harvested`、`clean_finished`、`cleanup_failed`、`task_finished`、
-        `report.written`、`resync_required`。
+        `report.written`、`resync_required`、`retention_purged`（保留期清理已删除该 Task 的产物目录；
+        清理只针对终态且超过 `AG_RETENTION_DAYS` 的 Task，Task 记录本身保留）。
 
         规则：从 `Last-Event-ID + 1` 回放（缺省不回放、只推实时；显式 `0` 从头回放；非法值 400）；
         窗口 24h、单次 ≤1000 条，越窗先发 `event: resync_required`
@@ -1883,7 +1884,11 @@ paths:
         `?path=` 下载 `<storage-root>/<task_id>/` 下的产物。`path` 是 **task 目录相对路径**
         （如 `runners/accuracy-dataset-a-a1b2c3/result.json`），与 `/tasks/{id}/artifacts` 返回的 `path` 同一坐标系
         （服务端会做穿越校验）。绝对路径、Windows 盘符、`..`、空段一律 400。
+        路径中的符号链接只能落在该 Task 目录内：Runner 植入的、指向 Task 目录之外（控制面文件、其它 Task）的链接同样返回 400，
+        目录、FIFO 等非普通文件返回 404。
         支持 `Range`（206，越界 416）；单文件超过 1 GiB 且未带 `Range` 时返回 413，请分段下载。
+        浏览器可直接渲染为文档的类型（`.html` `.htm` `.xhtml` `.svg` `.xml` 等）以 `attachment` 返回，
+        避免直接打开该 URL 时在 Argus 源下执行产物内嵌脚本；其余类型 `inline`。响应始终带 `X-Content-Type-Options: nosniff`。
       tags: [files]
       parameters:
         - $ref: '#/components/parameters/TaskId'
@@ -1910,7 +1915,11 @@ paths:
               schema:
                 type: string
             Content-Disposition:
-              description: 'inline; filename="..."（不暴露绝对路径）'
+              description: '通常为 `inline; filename="..."`；浏览器可渲染为文档的类型（html/svg/xml 等）为 `attachment; filename="..."`（不暴露绝对路径）'
+              schema:
+                type: string
+            X-Content-Type-Options:
+              description: 恒为 `nosniff`
               schema:
                 type: string
           content:
@@ -1977,11 +1986,21 @@ paths:
       summary: Prometheus 指标（不带 /api/v1 前缀）
       description: |
         Prometheus 文本格式（`text/plain;version=0.0.4`）。**不带 `/api/v1` 前缀**，
-        且不参与前端静态站点 fallback。至少包含：`argus_runner_duration_seconds`、`argus_queue_depth`、
-        `argus_runner_failures_total{code}`、`argus_precheck_failures_total`、`argus_executor_errors_total`、
-        `argus_cleanup_failures_total`、`argus_deploy_state_blocked_total`、
-        `argus_http_requests_total{method,code}`、`argus_audit_rejected_{written,dropped,failed,suppressed}_total`。
-        数据库采样失败时只跳过 DB 类指标，本端点仍返回 200。
+        且不参与前端静态站点 fallback。`AG_METRICS_ENABLED=false` 时本端点不注册（404）。
+        指标名统一为 `argus_*`（与看板 / 告警规则一致，不再混用旧前缀）。至少包含：
+
+        - `argus_http_requests_total{method,code}`：HTTP 请求计数（无 path 维度）。
+        - `argus_tasks_total{status}`、`argus_attempts_active`、`argus_endpoint_leases`（独占端点的占用数）、
+          `argus_queue_waiting{reason}`、`argus_queue_depth`：Task / Attempt / 端点占用 / 排队快照（维度全量预置，含 0）。
+        - `argus_runner_failures_total{code}`：终态 failed/timeout 的 runner 累计数，按 `error_code`（平台错误码枚举全量预置，含 0）。
+        - `argus_precheck_failures_total`：其中 role=pre_check 的部分；`argus_executor_errors_total`：其中 `EXECUTOR_*` 码的部分；
+          `argus_deploy_state_blocked_total`：`DEPLOY_BLOCKED` 的累计数。
+        - `argus_runner_duration_seconds_sum` / `_count`：已结束 runner 运行时长（秒）的 summary（无分位数；`rate(_sum)/rate(_count)` 为均值）。
+        - `argus_cleanup_failures_total`：`cleanup_failed` 事件数（进程内计数）。
+        - `argus_audit_rejected_{written,dropped,failed,suppressed}_total`：接入层拒绝审计管道计数。
+        - `argus_up`（恒 1）、`argus_metrics_scrape_timestamp_seconds`。
+
+        数据库采样失败时只跳过 DB 类指标（输出注释 `# argus_db_metrics_error 1`），本端点仍返回 200。
       tags: [health]
       security: []
       responses:

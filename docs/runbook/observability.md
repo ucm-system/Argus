@@ -6,24 +6,29 @@
 
 ## 1. `/metrics`（Prometheus 文本 exposition）
 
-不需要鉴权（与 `/healthz`、`/readyz` 同级），端口同控制面 8080。
-**前缀混用是现状**：审计组已更名 `argus_*`，其余仍是 `testplane_*`（v2 品牌更名只做了一半，
-改齐是独立事项，别在这里"顺手统一"——看板/告警按本表接）。
+不需要鉴权（与 `/healthz`、`/readyz` 同级），端口同控制面 8080。`AG_METRICS_ENABLED=false` 时端点不注册（404）。
+指标名统一为 `argus_*`（与 `server/api/openapi.yaml` 的 `getMetrics` 一致；旧前缀 `testplane_*` 已全部更名，看板/告警规则按本表接）。
 
-### 请求与调度（`testplane_*`）
+### 请求与调度
 
 | 指标 | 类型 | 用途 |
 |---|---|---|
-| `testplane_http_requests_total{method,code}` | counter | 请求量与错误率（按 method + 状态码分组；**没有** path 维度、没有延迟直方图） |
-| `testplane_tasks_total{status}` | gauge | Task 数量按状态（8 值全量预置，含 0 序列） |
-| `testplane_attempts_active` | gauge | 进行中的 Attempt 数（preparing/running） |
-| `testplane_endpoint_leases` | gauge | 端点租约数（互斥槽位占用） |
-| `testplane_queue_waiting{reason}` | gauge | 排队中的 Task 数，按 `waiting_reason`（`slot_waiting/global_limit/queue_full/insufficient_resources/gang_pending` 全量预置） |
-| `testplane_up` / `testplane_metrics_scrape_timestamp_seconds` | gauge | 进程存活 / 采样时间戳 |
+| `argus_http_requests_total{method,code}` | counter | 请求量与错误率（按 method + 状态码分组；**没有** path 维度、没有延迟直方图） |
+| `argus_tasks_total{status}` | gauge | Task 数量按状态（8 值全量预置，含 0 序列） |
+| `argus_attempts_active` | gauge | 进行中的 Attempt 数（preparing/running） |
+| `argus_endpoint_leases` | gauge | 端点租约数（互斥槽位占用） |
+| `argus_queue_waiting{reason}` / `argus_queue_depth` | gauge | 排队中的执行记录数，按 `waiting_reason`（`slot_waiting/global_limit/queue_full/insufficient_resources/gang_pending` 全量预置）/ 总数 |
+| `argus_runner_failures_total{code}` | counter | 终态 failed/timeout 的 runner 累计数，按 `error_code`（附录 D 枚举全量预置；历史累计，用 `rate()` 看速率） |
+| `argus_precheck_failures_total` | counter | 其中 role=pre_check 的部分。**持续增长 = 环境/端点不通**，先看 precheck 日志 |
+| `argus_executor_errors_total` | counter | 其中 `EXECUTOR_*` 码的部分。**持续增长 = 平台侧问题**（K8s 不可达 / Pod 异常 / OOM） |
+| `argus_deploy_state_blocked_total` | counter | `DEPLOY_BLOCKED`（部署被阻塞或超窗）的累计数 |
+| `argus_runner_duration_seconds_sum` / `_count` | summary | 已结束 runner 的运行时长；`rate(_sum)/rate(_count)` 为平均时长（无分位数） |
+| `argus_cleanup_failures_total` | counter | `cleanup_failed` 事件数（service-clean 未成功拆除服务）。**> 0 要对照 `GET /tasks/{id}/events` 走重放** |
+| `argus_up` / `argus_metrics_scrape_timestamp_seconds` | gauge | 进程存活 / 采样时间戳 |
 
-DB 采样失败时输出 `# testplane_db_metrics_error 1`，**只**影响 DB 类指标（tasks/attempts/leases/queue），HTTP 与审计组照常输出——`/metrics` 永不 500。
+DB 采样失败时输出注释 `# argus_db_metrics_error 1`，**只**影响 DB 类指标（tasks/attempts/leases/queue/failures/duration），HTTP、审计与进程内计数照常输出——`/metrics` 永不 500。
 
-### 审计拒绝（接入层 401/403/CSRF，`argus_*`）
+### 审计拒绝（接入层 401/403/CSRF）
 
 拒绝类审计是**异步有界**的（容量 1024，满了丢弃不阻塞请求；401 按 `(来源 IP, 1min)` 聚合）。
 
@@ -42,10 +47,11 @@ DB 采样失败时输出 `# testplane_db_metrics_error 1`，**只**影响 DB 类
 | 现象 | 先看哪 | 结论方向 |
 |---|---|---|
 | `/readyz` 503 | Pod 日志里 `readyz` 的拒绝原因 | DB 不可达 / 迁移版本不匹配（不是 K8s 问题：liveness 不含 DB，不会重启） |
-| Task 卡在 `queued` | `GET /api/v1/queue-status` 的 `volcano` 块 + `testplane_queue_waiting{reason}` | 队列满/配额不足 = 等资源；队列空还在排 = 卡平台槽位（`AG_MAX_GLOBAL_CONCURRENCY`） |
+| Task 卡在 `queued` | `GET /api/v1/queue-status` 的 `volcano` 块 + `argus_queue_waiting{reason}` | 队列满/配额不足 = 等资源；队列空还在排 = 卡平台槽位（`AG_MAX_GLOBAL_CONCURRENCY`） |
 | Job 堆积不回收 | `kubectl -n argus get jobs` 看 `AGE` + `AG_JOB_GC_ENABLED` | GC 被关/无权限；终态 Job 至少留 `GCTerminalAge=1h`（代码常量，不可配——给读日志留窗口，不是故障） |
 | 登录失败但 IdP 正常 | Pod 日志 `oidc` / `callback`；`oidc.redirectURL` 是否与 IdP 登记逐字节一致 | 九成是 redirect_url 或 `session.secure` 配错（HTTPS 才能 `secure=true`） |
 | 审计表疯狂增长 | `argus_audit_rejected_suppressed_total` / `dropped_total` | 有人在刷 401；考虑在 Ingress 层限流 |
+| 服务疑似泄漏 | `argus_cleanup_failures_total` + Task 事件流里的 `cleanup_failed` | clean 失败 / 取消兜底没跑完 clean；确认后 `POST /tasks/{id}/clean` 重放 |
 
 ## 2. 把一次 Task 打包带走
 

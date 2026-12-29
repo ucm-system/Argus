@@ -15,6 +15,10 @@
 | 线性历史 | 是（squash/rebase） | 与现有 squash 合并习惯一致 |
 | 对话解决 | 是 | 评审意见必须显式 resolve |
 
+> **尚未设为必需的门禁**：`Runner 原生测试（<runner>）`（`ci.yml` 的 `runner-tests` 矩阵，按 Runner 逐文件执行
+> `runners/<runner>/**/test_*.py`）目前每个 PR 都跑但**不在必需检查里**。等它在 `main` 上稳定全绿后，把 8 个矩阵腿的
+> check 名（`Runner 原生测试（agentx）` … `Runner 原生测试（swe-bench）`）加进 `required_status_checks.contexts`。
+
 ## 怎么改（管理员）
 
 ```bash

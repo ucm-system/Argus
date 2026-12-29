@@ -62,7 +62,8 @@ export interface TaskEventsOptions {
  *  1. 首屏先 `GET /tasks/{id}/events/history` 补时间线；
  *  2. 再带 `Last-Event-ID` 订阅增量，seq <= 已消费的最大值直接丢；
  *  3. 断线 1→2→4→8→30s 退避；连续失败 → status=`polling`，本 hook 自己 3s 轮询兜底；
- *  4. 页面切后台时断开，回来按 lastSeq 续上；`resync_required` → 丢断点重建。
+ *  4. 页面切后台时断开（也不轮询），回来按 lastSeq 续上；`resync_required` → 停连接、丢断点、
+ *     重新走一遍「补历史 + 订阅」。
  */
 export function useTaskEvents(taskId: string | undefined, options: TaskEventsOptions = {}): TaskEventsResult {
   const live = options.live ?? true
@@ -135,12 +136,17 @@ export function useTaskEvents(taskId: string | undefined, options: TaskEventsOpt
         },
         onResync: () => {
           if (!alive) return
+          // 服务端要求整页重建：停掉旧连接、清空断点，然后重跑 boot（重新拉完整历史 +
+          // 重新订阅）。此前只清空列表不补历史，时间线会变成空的或只剩尾巴（2026-12 审计 P2-06）。
+          stopStream?.()
+          stopStream = null
           lastSeqRef.current = 0
           seenRef.current = new Set()
           clearSeq(taskId)
           setEvents([])
           setResyncToken((t) => t + 1)
           bump()
+          setEpoch((e) => e + 1)
         },
         onStatus: (next) => {
           if (alive) setStatus(next)
@@ -154,8 +160,17 @@ export function useTaskEvents(taskId: string | undefined, options: TaskEventsOpt
     void boot()
 
     const onVisibility = () => {
-      // 后台标签页不占着连接；回来时按 lastSeq 续上
-      if (document.visibilityState === 'visible') setEpoch((e) => e + 1)
+      if (document.visibilityState === 'hidden') {
+        // 页面切到后台：立刻断开 SSE，不占服务端连接名额（每 Task 5 条），也不让后台标签页
+        // 持续触发详情刷新；回来时按 lastSeq 续上（2026-12 审计 P2-09）。
+        if (stopStream) {
+          stopStream()
+          stopStream = null
+          if (alive && live) setStatus('closed')
+        }
+        return
+      }
+      if (live) setEpoch((e) => e + 1)
     }
     document.addEventListener('visibilitychange', onVisibility)
 
@@ -166,9 +181,18 @@ export function useTaskEvents(taskId: string | undefined, options: TaskEventsOpt
     }
   }, [taskId, live, epoch, bump, ingest])
 
-  // 降级：SSE 连不上时轮询事件历史（3s）
+  // 降级：SSE 连不上时轮询事件历史（3s）；页面在后台时不轮询。
+  const [pageVisible, setPageVisible] = useState(() =>
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+  )
   useEffect(() => {
-    if (!taskId || status !== 'polling') return
+    const onVisibility = () => setPageVisible(document.visibilityState === 'visible')
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [])
+
+  useEffect(() => {
+    if (!taskId || status !== 'polling' || !pageVisible) return
     let alive = true
     const poll = async () => {
       if (!alive) return
@@ -186,7 +210,7 @@ export function useTaskEvents(taskId: string | undefined, options: TaskEventsOpt
       alive = false
       clearInterval(timer)
     }
-  }, [taskId, status, ingest])
+  }, [taskId, status, ingest, pageVisible])
 
   useEffect(() => {
     return () => {

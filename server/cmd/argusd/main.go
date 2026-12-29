@@ -44,12 +44,6 @@ import (
 // version 由 -ldflags "-X main.version=..." 注入。
 var version = "0.1.0-dev"
 
-// reportWrittenPayload 是 report.written 事件的负载（issue #352）：只暴露 Task 目录内
-// 的相对路径，不把 storage-root 的绝对路径写进事件（会随事件流/打包泄露主机目录）。
-func reportWrittenPayload(reportPath string) map[string]any {
-	return map[string]any{"path": filepath.Base(filepath.Clean(reportPath))}
-}
-
 func main() {
 	if err := run(); err != nil {
 		slog.Default().Error("启动失败", "err", err)
@@ -173,17 +167,40 @@ func run() error {
 		MaxReportBytes: 20 << 20, Logger: logger,
 	}
 	// Task 落终态（事务提交后）异步生成 report.json / report.md / metadata.json / events.jsonl。
+	// 写盘带 3 次退避重试；仍失败的 Task 由下面的周期对账补建（2026-12 审计 P2-02）。
 	st.SetTaskFinishedHook(func(ctx context.Context, taskID string) {
-		path, err := reportWriter.WriteTaskReport(ctx, taskID)
+		path, err := reportWriter.WriteTaskReportRetry(ctx, taskID, report.DefaultReportRetries, nil)
 		if err != nil {
-			logger.Error("报告生成失败（不回滚终态）", "err", err, "task_id", taskID)
+			logger.Error("报告生成失败（不回滚终态；周期对账会补建）", "err", err, "task_id", taskID)
 			return
 		}
 		if _, err := st.EmitTaskEvent(ctx, taskID, domain.EventReportWritten,
-			reportWrittenPayload(path), "system:report"); err != nil {
+			report.ReportWrittenPayload(path), "system:report"); err != nil {
 			logger.Warn("写 report.written 事件失败", "err", err, "task_id", taskID)
 		}
 	})
+	// 报告对账：启动时与每 10 分钟为「终态但没有 report.written 事件」的 Task 补建报告
+	// （进程在写盘中途崩溃 / 重试耗尽的收口）。单轮最多 200 个，避免启动时打满共享存储。
+	reportReconcileDone := make(chan struct{})
+	go func() {
+		defer close(reportReconcileDone)
+		const interval = 10 * time.Minute
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			n, err := reportWriter.ReconcileMissingReports(ctx, 200)
+			if err != nil {
+				logger.Warn("报告对账失败（下一轮再试）", "err", err)
+			} else if n > 0 {
+				logger.Info("报告对账：补建报告", "count", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	// Runner 落终态（succeeded/failed/skipped/canceled）后增量更新该 Runner 的产物索引，
 	// Task 运行中即可查看已完成 Runner 的产物（#390）；Task 终态报告的全量重建仍是兜底。
 	st.SetRunnerFinishedHook(func(ctx context.Context, taskID string, attemptNo, seq int) {
@@ -193,6 +210,8 @@ func run() error {
 		}
 	})
 	resultValidator := &report.Validator{MaxBytes: cfg.ResultMaxBytes}
+	// 进程内指标计数器：编排层（cleanup_failed 事件）与 HTTP 层（/metrics）共用同一份。
+	metrics := api.NewMetricsRegistry()
 
 	// ---- 编排器（线性管道推进器；执行器不可用时只跑 api）----
 	var (
@@ -200,7 +219,7 @@ func run() error {
 		runErr    chan error
 	)
 	if cfg.Role.RunsController() {
-		sched, err := buildScheduler(ctx, cfg, st, machines, reg, resultValidator, logger)
+		sched, err := buildScheduler(ctx, cfg, st, machines, reg, resultValidator, logger, metrics)
 		if err != nil {
 			logger.Warn("controller 未启用（K8s/执行器不可用）", "err", err)
 		} else {
@@ -306,6 +325,7 @@ func run() error {
 		Catalog:       reg,
 		CleanReplayer: scheduler,
 		Logger:        logger,
+		Metrics:       metrics,
 		WebUI:         webui.FS(), Version: version,
 		Volcano:        volcanoProvider,
 		Observe:        observeProvider,
@@ -354,6 +374,11 @@ func run() error {
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("HTTP 关闭超时", "err", err)
 	}
+	// 等在途的报告生成收尾（最多 30s），再关连接池：否则报告会写到一半、事件也发不出。
+	<-reportReconcileDone
+	if !st.WaitHooks(30 * time.Second) {
+		logger.Warn("关闭时仍有报告生成未结束")
+	}
 	logger.Info("argusd 退出")
 	return nil
 }
@@ -390,7 +415,8 @@ func pushErr(ch chan error, err error) chan error {
 
 // buildScheduler 装配编排层；没有可用的 K8s 客户端时返回错误（由调用方降级）。
 func buildScheduler(ctx context.Context, cfg *config.Config, st *store.Store,
-	machines *store.Machines, reg *registry.Registry, validator *report.Validator, logger *slog.Logger) (*orchestrator.Scheduler, error) {
+	machines *store.Machines, reg *registry.Registry, validator *report.Validator, logger *slog.Logger,
+	metrics *api.MetricsRegistry) (*orchestrator.Scheduler, error) {
 
 	client, namespace, err := k8s.New(k8s.Options{Kubeconfig: cfg.Kubeconfig})
 	if err != nil {
@@ -414,6 +440,8 @@ func buildScheduler(ctx context.Context, cfg *config.Config, st *store.Store,
 		Executor:  exec,
 		Validator: validator,
 		PodLogs:   exec, // executor 实现 ports.PodLogSource：部署 POD 日志采集的数据源（D-59/§7.2）
+		// cleanup_failed 事件计数交给与 HTTP 层共享的指标登记处（argus_cleanup_failures_total）。
+		OnCleanupFailed: metrics.IncCleanupFailures,
 		Config: orchestrator.Config{
 			Namespace:                    namespace,
 			StorageRoot:                  cfg.StorageRoot,
@@ -431,6 +459,8 @@ func buildScheduler(ctx context.Context, cfg *config.Config, st *store.Store,
 			ReconcileInterval:            cfg.ReconcileInterval,
 			LogSegmentMaxBytes:           cfg.LogSegmentMaxBytes,
 			GCEnabled:                    cfg.JobGCEnabled,
+			ArtifactMaxBytes:             cfg.ArtifactMaxBytes,
+			RetentionDays:                cfg.RetentionDays,
 			GCTick: (&gcTicker{st: st, exec: exec, deployWindow: cfg.DeployTimeout,
 				stale: func(ctx context.Context, taskID string, attemptNo, seq int) error {
 					return sched.MarkStaleRunnerTimeout(ctx, taskID, attemptNo, seq)

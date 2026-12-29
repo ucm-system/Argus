@@ -88,7 +88,7 @@ func TestDeployPodsWithCollectorMerge(t *testing.T) {
 			"restarts": 0, "ready": false, "logs": []any{map[string]any{"file": "logs/pod-a.log"}}},
 		map[string]any{"name": "pod-stale", "role": "router", "restarts": 0, "ready": false, "phase": "Pending"},
 	}
-	merged := deployPodsWithCollector(statePods, dir)
+	merged := deployPodsWithCollector(taskFSForDirTest(t, dir), statePods, dir)
 	if len(merged) != 3 {
 		t.Fatalf("merged = %v，应保留两个 deploy-state Pod 并追加采集器新发现的 pod-new", merged)
 	}
@@ -123,7 +123,7 @@ func TestDeployPodsWithCollectorMerge(t *testing.T) {
 
 	// 没有 pods.json：原样返回。
 	empty := t.TempDir()
-	plain := deployPodsWithCollector(statePods, empty)
+	plain := deployPodsWithCollector(taskFSForDirTest(t, empty), statePods, empty)
 	if len(plain) != 2 {
 		t.Fatalf("没有采集器快照时应原样返回：%v", plain)
 	}
@@ -155,7 +155,7 @@ func TestDeployPodsWithCollectorPodStageFacts(t *testing.T) {
 		map[string]any{"name": "pod-running", "role": "engine", "phase": "Pending", "node": "node-2",
 			"ready": false, "restarts": 0, "waiting_reason": "ContainerCreating", "waiting_message": "stale"},
 	}
-	merged := deployPodsWithCollector(statePods, dir)
+	merged := deployPodsWithCollector(taskFSForDirTest(t, dir), statePods, dir)
 	if len(merged) != 2 {
 		t.Fatalf("merged = %v，应保留两个 Pod", merged)
 	}
@@ -188,7 +188,7 @@ func TestDeployPodsWithCollectorPodStageFacts(t *testing.T) {
 	// 旧采集器快照（没有 phase）时保留 runner 写的 Pod phase，不拿空值覆盖。
 	oldDir := t.TempDir()
 	writeFile(t, oldDir, "pods.json", `{"pods":[{"name":"pod-running","ready":false,"restarts":0,"containers":[{"name":"main"}]}]}`)
-	old := deployPodsWithCollector([]any{
+	old := deployPodsWithCollector(taskFSForDirTest(t, oldDir), []any{
 		map[string]any{"name": "pod-running", "phase": "Pending", "ready": false},
 	}, oldDir)
 	if old[0].(map[string]any)["phase"] != "Pending" {

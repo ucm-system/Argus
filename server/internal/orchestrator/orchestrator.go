@@ -104,6 +104,13 @@ type Config struct {
 	GCEnabled bool
 	// GCInterval 是维护 tick（GC + clean 兜底对账）的周期（默认 5m，DefaultGCInterval）。
 	GCInterval time.Duration
+	// ArtifactMaxBytes 是单 Task 产物配额（config.ArtifactMaxBytes / AG_ARTIFACT_MAX_BYTES；<= 0 不限制）。
+	// 超限的 Runner 以 ARTIFACT_QUOTA_EXCEEDED 落终态（execution.md §12.7）。
+	ArtifactMaxBytes int64
+	// QuotaScanInterval 是执行期配额扫描周期（默认 60s，DefaultQuotaScanInterval）。
+	QuotaScanInterval time.Duration
+	// RetentionDays 是产物保留期（config.RetentionDays / AG_RETENTION_DAYS；<= 0 不清理）。
+	RetentionDays int
 	// DeploySampleInterval 是 deploy-state.json 采样周期（默认 5s，DefaultDeploySampleInterval；
 	// 仅在有 RUNNING 的 service-deploy 时才产生实际归档动作，§9.2）。
 	DeploySampleInterval time.Duration
@@ -163,6 +170,9 @@ func (c Config) withDefaults() Config {
 	if c.GCInterval <= 0 {
 		c.GCInterval = DefaultGCInterval
 	}
+	if c.QuotaScanInterval <= 0 {
+		c.QuotaScanInterval = DefaultQuotaScanInterval
+	}
 	if c.DeploySampleInterval <= 0 {
 		c.DeploySampleInterval = DefaultDeploySampleInterval
 	}
@@ -195,6 +205,9 @@ type Options struct {
 	Logf    func(format string, args ...any)
 	// Clock 是业务时间来源（05 §6.5）。为空时用 domain.SystemClock。
 	Clock domain.Clock
+	// OnCleanupFailed 可选：每发一次 cleanup_failed 事件回调一次（/metrics 的
+	// argus_cleanup_failures_total 以此计数，不扫库表）。为空时不回调。
+	OnCleanupFailed func()
 }
 
 // Scheduler 是线性管道推进器：BeginPipeline → Queue(seq=1) → Claim → Submit →
@@ -208,6 +221,10 @@ type Scheduler struct {
 	cfg       Config
 	logf      func(format string, args ...any)
 	clock     domain.Clock
+	// onCleanupFailed 来自 Options.OnCleanupFailed（可为 nil）。
+	onCleanupFailed func()
+	// candCursor 是候选轮换位置（见 DispatchOnce）；进程内状态，重启后从最早的提交重新开始。
+	candCursor *store.CandidateCursor
 
 	mu      sync.Mutex
 	watches map[string]context.CancelFunc // job_id -> cancel
@@ -251,14 +268,17 @@ func New(opts Options) (*Scheduler, error) {
 		})
 	}
 	return &Scheduler{
-		st:         opts.Store,
-		mach:       opts.Machines,
-		exec:       opts.Executor,
-		validator:  opts.Validator,
-		collector:  collector,
-		cfg:        cfg,
-		logf:       logf,
-		clock:      clock,
+		st:        opts.Store,
+		mach:      opts.Machines,
+		exec:      opts.Executor,
+		validator: opts.Validator,
+		collector: collector,
+		cfg:       cfg,
+		logf:      logf,
+		clock:     clock,
+
+		onCleanupFailed: opts.OnCleanupFailed,
+
 		watches:    make(map[string]context.CancelFunc),
 		runnerLogs: make(map[string]*runnerLogFollower),
 	}, nil
@@ -282,6 +302,11 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	defer maintenance.Stop()
 	deploySample := time.NewTicker(s.cfg.DeploySampleInterval)
 	defer deploySample.Stop()
+	quotaScan := time.NewTicker(s.cfg.QuotaScanInterval)
+	defer quotaScan.Stop()
+	// 保留期清理每日固定整点跑一次（web-and-delivery §11：cron 0 3 * * *）。
+	retention := time.NewTimer(time.Until(nextRetentionSweep(s.now())))
+	defer retention.Stop()
 
 	s.logf("orchestrator: scheduler started (ns=%s, concurrency=%d, attempt_max=%d, gc=%v interval=%s)",
 		s.cfg.Namespace, s.cfg.MaxGlobalConcurrency, s.cfg.AttemptMax, s.cfg.GCEnabled && s.cfg.GCTick != nil, s.cfg.GCInterval)
@@ -323,6 +348,11 @@ func (s *Scheduler) Run(ctx context.Context) error {
 			}
 		case <-maintenance.C:
 			s.MaintenanceOnce(ctx)
+		case <-quotaScan.C:
+			s.enforceArtifactQuota(ctx)
+		case <-retention.C:
+			s.sweepRetention(ctx)
+			retention.Reset(time.Until(nextRetentionSweep(s.now())))
 		}
 	}
 }
@@ -370,13 +400,18 @@ func (s *Scheduler) scanCleanupRequired(ctx context.Context) {
 
 // AdvanceOnce 是一轮"任务级推进"（调度器与对账共用）：
 //
+//  0. submitted Task → queued（提交后 enqueue 失败 / 进程在两步之间崩溃的恢复，R1）；
 //  1. queued Task → running（BeginPipeline）并置第一个 pending runner 为 queued（C-5.4 初始）；
 //  2. 执行"已请求取消"的 runner（删 Job → 落 canceled，C-6.1 第 2 步）；
-//  3. cancelling Task 的收口（settleCancel：推进 clean / 落 canceled，C-6.1 第 4 步）。
+//  3. cancelling Task 的收口（settleCancel：推进 clean / 落 canceled，C-6.1 第 4 步）；
+//  4. 终态 Task 下遗留的 pending clean 重放行入队（之后由 DispatchOnce 的常规候选接管）。
 func (s *Scheduler) AdvanceOnce(ctx context.Context) error {
+	s.enqueueSubmitted(ctx)
 	tasks, _, err := s.st.Tasks.List(ctx, nil, store.TaskFilter{
 		Statuses: []string{string(domain.TaskQueued)},
 		Limit:    s.cfg.MaxCandidates,
+		// 最早提交优先：与候选查询同口径（默认列表是最新优先，会让新任务插队）。
+		OldestFirst: true,
 	})
 	if err != nil {
 		return fmt.Errorf("orchestrator: list queued tasks: %w", err)
@@ -392,7 +427,52 @@ func (s *Scheduler) AdvanceOnce(ctx context.Context) error {
 	if err := s.settleCancelling(ctx); err != nil {
 		s.logf("orchestrator: settle cancelling: %v", err)
 	}
+	s.queuePendingReplays(ctx)
 	return nil
+}
+
+// queuePendingReplays 把终态 Task 下仍是 pending 的 clean 重放行接进调度队列。重放行的插入与
+// 入队现在同一事务，正常不会出现这种行；这里收口的是旧版本留下的（入队失败后残留的）
+// pending 行——不收口它们会永远挂着，且让后续重放请求都判成"进行中"（2026-12 审计 P1-04）。
+func (s *Scheduler) queuePendingReplays(ctx context.Context) {
+	keys, err := s.st.RunnerRuns.PendingReplays(ctx, nil, s.cfg.MaxCandidates)
+	if err != nil {
+		s.logf("orchestrator: list pending clean replays: %v", err)
+		return
+	}
+	for _, k := range keys {
+		if _, err := s.mach.Runners.Queue(ctx, k); err != nil {
+			if !errors.Is(err, domain.ErrConflict) && !errors.Is(err, domain.ErrPrecondition) {
+				s.logf("orchestrator: queue pending clean replay %s: %v", k.ID(), err)
+			}
+			continue
+		}
+		s.logf("orchestrator: queued pending clean replay %s", k.ID())
+	}
+}
+
+// enqueueSubmitted 把仍停在 submitted 的 Task 补推到 queued（R1）。提交接口在落库后立即
+// enqueue，失败时"由对账恢复"——此前对账只扫 queued，这类 Task 会永远停在 submitted
+// （2026-12 审计 P2-03）。CAS 幂等：已被别处推进的行按冲突忽略。
+func (s *Scheduler) enqueueSubmitted(ctx context.Context) {
+	tasks, _, err := s.st.Tasks.List(ctx, nil, store.TaskFilter{
+		Statuses:    []string{string(domain.TaskSubmitted)},
+		Limit:       s.cfg.MaxCandidates,
+		OldestFirst: true,
+	})
+	if err != nil {
+		s.logf("orchestrator: WARN list submitted tasks: %v", err)
+		return
+	}
+	for i := range tasks {
+		if _, err := s.mach.Tasks.Enqueue(ctx, tasks[i].ID, "system:orchestrator"); err != nil {
+			if !errors.Is(err, domain.ErrConflict) && !errors.Is(err, domain.ErrPrecondition) {
+				s.logf("orchestrator: WARN enqueue submitted task %s: %v", tasks[i].ID, err)
+			}
+			continue
+		}
+		s.logf("orchestrator: recovered submitted task %s → queued", tasks[i].ID)
+	}
 }
 
 // cancelRequestedRunners 停掉 cancelling 的 Task 下仍在执行的**非 clean** runner：删 Job 并把执行
@@ -455,7 +535,7 @@ func (s *Scheduler) DispatchOnce(ctx context.Context) error {
 	if err := s.AdvanceOnce(ctx); err != nil {
 		s.logf("orchestrator: advance: %v", err)
 	}
-	cands, err := s.st.RunnerRuns.Candidates(ctx, nil, s.cfg.MaxCandidates)
+	cands, err := s.st.RunnerRuns.Candidates(ctx, nil, s.cfg.MaxCandidates, s.candCursor)
 	if err != nil {
 		return fmt.Errorf("orchestrator: candidates: %w", err)
 	}
@@ -464,6 +544,12 @@ func (s *Scheduler) DispatchOnce(ctx context.Context) error {
 		if err := s.dispatchOne(ctx, k, cand); err != nil {
 			s.logf("orchestrator: dispatch %s: %v", k.ID(), err)
 		}
+	}
+	// 公平轮换：下一轮从本轮最后一条之后继续（ Candidates 扫到末尾会自动从头补齐）。
+	// 没有这一步时，前 MaxCandidates 条若都在等同一个独占端点，后面的候选永远轮不到（P2-05）。
+	if len(cands) > 0 {
+		last := cands[len(cands)-1]
+		s.candCursor = &store.CandidateCursor{SubmittedAt: last.SubmittedAt, TaskID: last.TaskID, Seq: last.Seq}
 	}
 	return nil
 }
@@ -635,7 +721,8 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		return s.finishSucceeded(ctx, rr, o, exitCode)
 	case "canceled":
 		// 取消路径：runner → canceled，管道推进交给 settleCancel（C-6.1）。
-		if _, err := s.mach.Runners.Cancel(ctx, k, "system:orchestrator"); err != nil {
+		applied, err := s.mach.Runners.Cancel(ctx, k, "system:orchestrator")
+		if err != nil {
 			if errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrPrecondition) {
 				return nil // 先落库者胜
 			}
@@ -644,6 +731,13 @@ func (s *Scheduler) JobFinished(ctx context.Context, o ports.JobOutcome) error {
 		if rr.Role == domain.RoleDeploy {
 			if got, gerr := s.st.RunnerRuns.Get(ctx, nil, k); gerr == nil {
 				s.archiveOneDeployState(ctx, got) // #361：取消终态也把部署快照收口为 blocked
+			}
+		}
+		// clean 的 Job 在跑完前被取消（这里是回调先于 cancelActiveRunner 落库的竞态）：
+		// 同样记 cleanup_failed；另一侧 CAS 冲突，不会重复发。
+		if rr.Role == domain.RoleClean && !applied.Noop {
+			if got, gerr := s.st.RunnerRuns.Get(ctx, nil, k); gerr == nil {
+				s.emitCleanOutcome(ctx, k, got, domain.RunnerCanceled, "canceled")
 			}
 		}
 		return s.settleCancel(ctx, k.TaskID)
@@ -716,6 +810,13 @@ func (s *Scheduler) finishSucceeded(ctx context.Context, rr *store.RunnerRun, o 
 		}
 	}
 
+	// 1.5 产物配额（§12.7 / G-7）：结束后对整个 Task 目录精确统计一次，超限改判
+	// ARTIFACT_QUOTA_EXCEEDED（不可重试）。放在落库前：不产生两次状态转移，也不收割超限 Task 的 exports。
+	if f := s.quotaExceeded(k.TaskID); f != nil {
+		s.logf("orchestrator: runner %s: %s", k.ID(), f.Message)
+		return s.finishFailed(ctx, k, *f, exitCode)
+	}
+
 	// 2. exports 收割流水线（仅 test/pre_check/deploy 成功时；C-5.4）。
 	exportsRef, keys, kvs, herr := s.harvestExports(ctx, k, rr.Role, dir, artifactName)
 	if herr != nil {
@@ -786,9 +887,9 @@ func (s *Scheduler) postFinish(ctx context.Context, k domain.RunnerKey, out *sto
 	if out == nil {
 		return
 	}
-	// 失败路径的调用方只带 key（finishFailed）：按 key 补取执行行——终态归档与采集
-	// 停止都取决于"刚结束的是哪一行"，不能因为失败就当成没有这一行。
-	if rr == nil && (s.collector != nil || s.cfg.StorageRoot != "") {
+	// 失败路径的调用方只带 key（finishFailed）：按 key 补取执行行——终态归档、采集
+	// 停止与 clean 结果事件都取决于"刚结束的是哪一行"，不能因为失败就当成没有这一行。
+	if rr == nil {
 		if got, err := s.st.RunnerRuns.Get(ctx, nil, k); err == nil {
 			rr = got
 		}
@@ -821,14 +922,49 @@ func (s *Scheduler) postFinish(ctx context.Context, k domain.RunnerKey, out *sto
 				s.logf("orchestrator: finish canceled task %s: %v", k.TaskID, err)
 			}
 		}
-		if rr != nil && rr.Role == domain.RoleClean {
-			if _, err := s.st.EmitTaskEvent(ctx, k.TaskID, domain.EventCleanFinished, map[string]any{
-				"attempt_no": k.AttemptNo, "status": string(domain.RunnerSucceeded),
-			}, "system:orchestrator"); err != nil {
-				s.logf("orchestrator: WARN clean_finished event %s: %v", k.TaskID, err)
+		s.logf("orchestrator: task %s attempt %d reached terminal state (%s)", k.TaskID, k.AttemptNo, out.TaskStatus)
+	}
+	// clean 行刚落终态：按真实结果发 clean_finished / cleanup_failed（C-5.7、02 R3/R7）。
+	// 不以 TaskTerminal 为前提——重放行（Task 早已终态）的成败同样要有事件；
+	// 更不能把失败写成 succeeded（2026-12 审计 P1-03）。
+	if rr != nil && rr.Role == domain.RoleClean && !out.RunnerApplied.Noop {
+		if got, err := s.st.RunnerRuns.Get(ctx, nil, k); err == nil {
+			s.emitCleanOutcome(ctx, k, got, domain.RunnerStatus(got.Status), "")
+		}
+	}
+}
+
+// emitCleanOutcome 记录 clean 行的终态：succeeded 发 clean_finished，其余（failed / timeout /
+// canceled）发 cleanup_failed 并携带真实状态、错误码与错误详情。clean 失败不改变 Task 终态
+// （§7.6），但时间线、告警与重放清单都以这条事件为准，所以每条 clean 行（含重放行）恰好发一次。
+func (s *Scheduler) emitCleanOutcome(ctx context.Context, k domain.RunnerKey, rr *store.RunnerRun, status domain.RunnerStatus, reason string) {
+	if rr == nil || rr.Role != domain.RoleClean {
+		return
+	}
+	payload := map[string]any{
+		"attempt_no": k.AttemptNo, "runner_seq": k.Seq, "status": string(status),
+	}
+	event := domain.EventCleanFinished
+	if status != domain.RunnerSucceeded {
+		event = domain.EventCleanupFailed
+		if reason != "" {
+			payload["reason"] = reason
+		}
+		if rr.ErrorCode != nil && *rr.ErrorCode != "" {
+			payload["error_code"] = *rr.ErrorCode
+		}
+		if len(rr.Error) > 0 {
+			var detail any
+			if json.Unmarshal(rr.Error, &detail) == nil {
+				payload["error"] = detail
 			}
 		}
-		s.logf("orchestrator: task %s attempt %d reached terminal state (%s)", k.TaskID, k.AttemptNo, out.TaskStatus)
+		if s.onCleanupFailed != nil {
+			s.onCleanupFailed()
+		}
+	}
+	if _, err := s.st.EmitTaskEvent(ctx, k.TaskID, event, payload, "system:orchestrator"); err != nil {
+		s.logf("orchestrator: WARN %s event %s: %v", event, k.TaskID, err)
 	}
 }
 
@@ -1246,9 +1382,16 @@ func (s *Scheduler) cancelActiveRunner(ctx context.Context, k domain.RunnerKey) 
 	jobID := rr.JobID
 	s.cancelJobAsync(ctx, jobID)
 	// Job 已请求删除：CAS preparing|running → canceled（竞态下先落库者胜）。
-	if _, err := s.mach.Runners.Cancel(ctx, k, "system:orchestrator"); err != nil {
+	applied, err := s.mach.Runners.Cancel(ctx, k, "system:orchestrator")
+	if err != nil {
 		if !errors.Is(err, domain.ErrConflict) && !errors.Is(err, domain.ErrPrecondition) {
 			s.logf("orchestrator: cancel runner %s: %v", k.ID(), err)
+		}
+	} else if rr.Role == domain.RoleClean && !applied.Noop {
+		// 02 R7 的兜底：cancelling 超过 CancelSettleTimeout，不再等 clean 跑完就落终态。
+		// 服务此时可能还没拆除——记 cleanup_failed（不改终态，进 §9.3 重放清单）。
+		if got, gerr := s.st.RunnerRuns.Get(ctx, nil, k); gerr == nil {
+			s.emitCleanOutcome(ctx, k, got, domain.RunnerCanceled, "cancel_settle_timeout")
 		}
 	}
 	// #361：取消/超时收口后立刻重采并覆盖归档快照（canceled → phase=blocked），
@@ -1472,7 +1615,7 @@ const (
 
 // cleanReplayBaseName 是重放执行记录的基础名；同一 attempt 重复重放时为
 // service-clean-replay-2、-3…（task_runners 有 UNIQUE (task_id, attempt_no, name)，issue #449）。
-const cleanReplayBaseName = "service-clean-replay"
+const cleanReplayBaseName = domain.CleanReplayBaseName
 
 // ReplayCleanResult 是泄漏重放的受理结果。
 type ReplayCleanResult struct {
@@ -1495,12 +1638,7 @@ func (e *ErrCleanReplayConflict) Error() string {
 
 // isCleanReplayRow 识别泄漏重放行：重放行复制原 clean 后改用 service-clean-replay
 // （重复重放为 -2/-3…），与注入的原 clean 行（Name == RunnerName）区分。
-func isCleanReplayRow(rr *store.RunnerRun) bool {
-	if rr.Role != domain.RoleClean {
-		return false
-	}
-	return rr.Name == cleanReplayBaseName || strings.HasPrefix(rr.Name, cleanReplayBaseName+"-")
-}
+func isCleanReplayRow(rr *store.RunnerRun) bool { return store.IsCleanReplayRow(rr) }
 
 // nextCleanReplayName 为本次重放选择 Task 内唯一的执行名：首次 service-clean-replay，
 // 之后 service-clean-replay-2 / -3…（task_runners 的 name 唯一约束，issue #449）。
@@ -1624,15 +1762,21 @@ func (s *Scheduler) ReplayClean(ctx context.Context, taskID string, attemptNo in
 	row.JobID = store.JobNameWithUser(k, t.SubmittedEmail, t.SubmittedBy)
 	row.JobNamespace = nil
 
+	// 插入 + 入队 + 审计同一事务：要么都成立，要么都不留痕。分开提交时入队一旦失败，
+	// 会留下一条 pending 的重放行，后续请求全被判成"进行中"（2026-12 审计 P1-04）。
 	err = s.st.InTx(ctx, func(tx pgx.Tx) error {
 		if err := s.st.RunnerRuns.Insert(ctx, tx, &row); err != nil {
 			return err
 		}
-		return s.st.Audits.Insert(ctx, tx, store.AuditEntry{
+		if err := s.st.Audits.Insert(ctx, tx, store.AuditEntry{
 			Actor: actor, Role: firstNonEmpty(role, "operator"),
 			Action: "clean_replay", ObjectType: "task", ObjectID: taskID,
 			Detail: map[string]any{"result": "ok", "attempt_no": attemptNo, "seq": k.Seq},
-		})
+		}); err != nil {
+			return err
+		}
+		_, err := s.mach.Runners.QueueInTx(ctx, tx, k)
+		return err
 	})
 	if err != nil {
 		// 并发重放竞态：两次请求可能选中同一个 seq/name，唯一约束（23505）按
@@ -1644,11 +1788,9 @@ func (s *Scheduler) ReplayClean(ctx context.Context, taskID string, attemptNo in
 		return nil, err
 	}
 
-	// 终态 Task 不会被调度器的 Candidates 命中（JOIN tasks status='running'）：
-	// 重放记录由本调用自己推完 queued → claim → submit → watch。
-	if _, err := s.mach.Runners.Queue(ctx, k); err != nil {
-		return nil, fmt.Errorf("orchestrator: queue clean replay %s: %w", k.ID(), err)
-	}
+	// 这里只做一次即时推进（queued → claim → submit → watch）。抢不到并发额度、进程在
+	// 任一环节崩溃，都由常规调度接管：Candidates 显式包含终态 Task 下的重放行（P1-04），
+	// 不再依赖本次 API 调用把它一口气推到底。
 	s.dispatchOneByKey(ctx, k)
 	return &ReplayCleanResult{Key: k, Name: row.Name, RunnerName: row.RunnerName,
 		Status: domain.RunnerQueued, Accepted: true}, nil

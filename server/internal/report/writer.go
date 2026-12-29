@@ -1,12 +1,11 @@
 package report
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -82,7 +81,7 @@ func (w *Writer) WriteTaskReport(ctx context.Context, taskID string) (string, er
 	reportPath := filepath.Join(dir, "report.json")
 	fullPath := filepath.Join(dir, "report.full.json")
 	if int64(len(full)) > maxBytes {
-		if err := os.WriteFile(fullPath, full, 0o640); err != nil {
+		if err := writeFileAtomic(fullPath, full, 0o640); err != nil {
 			return "", fmt.Errorf("report: 写 report.full.json: %w", err)
 		}
 		summary := map[string]any{
@@ -98,16 +97,16 @@ func (w *Writer) WriteTaskReport(ctx context.Context, taskID string) (string, er
 		if err != nil {
 			return "", fmt.Errorf("report: marshal report summary: %w", err)
 		}
-		if err := os.WriteFile(reportPath, summaryJSON, 0o640); err != nil {
+		if err := writeFileAtomic(reportPath, summaryJSON, 0o640); err != nil {
 			return "", fmt.Errorf("report: 写 report.json: %w", err)
 		}
-	} else if err := os.WriteFile(reportPath, full, 0o640); err != nil {
+	} else if err := writeFileAtomic(reportPath, full, 0o640); err != nil {
 		return "", fmt.Errorf("report: 写 report.json: %w", err)
 	}
 
 	// 3. report.md（C-7.3 模板：状态/耗时/管道表/失败清单/链接）
 	md := buildReportMarkdown(bundle, w.now())
-	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(md), 0o640); err != nil {
+	if err := writeFileAtomic(filepath.Join(dir, "report.md"), []byte(md), 0o640); err != nil {
 		return "", fmt.Errorf("report: 写 report.md: %w", err)
 	}
 
@@ -116,7 +115,7 @@ func (w *Writer) WriteTaskReport(ctx context.Context, taskID string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("report: marshal metadata.json: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "metadata.json"), meta, 0o640); err != nil {
+	if err := writeFileAtomic(filepath.Join(dir, "metadata.json"), meta, 0o640); err != nil {
 		return "", fmt.Errorf("report: 写 metadata.json: %w", err)
 	}
 
@@ -314,17 +313,48 @@ func buildMetadata(b *store.TaskReportBundle) map[string]any {
 
 // ---- events.jsonl（C-7.4：库是权威；writer 按 seq 追加，重启后按 seq 幂等补齐）----
 
-func writeEventsJSONL(path string, events []store.Event) error {
-	f, err := os.Create(path)
+// writeFileAtomic 先写同目录临时文件再 rename：读者要么看到完整的上一版，要么看到完整的
+// 新版，不会读到半份报告；写中途失败也不会留下截断的 report.json（2026-12 审计 P2-02）。
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("report: 写 events.jsonl: %w", err)
+		return err
 	}
-	defer f.Close()
-	enc := json.NewEncoder(f)
+	tmpName := tmp.Name()
+	cleanup := func() { _ = tmp.Close(); _ = os.Remove(tmpName) }
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func writeEventsJSONL(path string, events []store.Event) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	for _, e := range events {
 		if err := enc.Encode(eventLine(e)); err != nil {
 			return fmt.Errorf("report: encode event seq=%d: %w", e.Seq, err)
 		}
+	}
+	if err := writeFileAtomic(path, buf.Bytes(), 0o640); err != nil {
+		return fmt.Errorf("report: 写 events.jsonl: %w", err)
 	}
 	return nil
 }
@@ -385,8 +415,13 @@ func (w *Writer) indexArtifacts(ctx context.Context, taskID, dir string, runners
 			if d.Name() == ".argus-progress.json" {
 				return nil
 			}
+			// symlink 不是交付产物：Runner 可用它把清单条目指到 Task 目录之外（2026-12 审计
+			// P1-01）。下载入口另有 taskfs 兜底，这里保证清单本身不出现这类条目。
+			if d.Type()&fs.ModeSymlink != 0 {
+				return nil
+			}
 			info, err := d.Info()
-			if err != nil {
+			if err != nil || !info.Mode().IsRegular() {
 				return nil
 			}
 			rel, err := filepath.Rel(root, path)
@@ -490,18 +525,4 @@ func strconvAtoi(s string) (int, error) {
 		n = n*10 + int(r-'0')
 	}
 	return n, nil
-}
-
-// fileSHA256 供调用方按需取文件摘要（索引里 sha256 惰性/可选，C-7.5）。
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }

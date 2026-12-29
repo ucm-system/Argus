@@ -1,5 +1,5 @@
 // Package api 是 HTTP 边界：路由、中间件、鉴权、错误映射、SSE（v2：/api/v1 全表对齐
-// server/api/openapi.yaml 的 80 路径 / 95 operations）。
+// server/api/openapi.yaml；端点数量以契约为准，不在这里复述）。
 //
 // 规则（05 §3.1）：api 只做鉴权、校验、读写投影；不直接调 executor、不写 SQL，
 // 状态推进一律通过 store 门面 / 编排层出口。所有业务端点在 /api/v1 下（07 §1），
@@ -73,6 +73,9 @@ type Deps struct {
 	// imagereg.Catalog，D-90）。可选：未接线（未配置 Harbor）时两个端点都返回
 	// available:false，前端镜像字段退回手填。
 	ImageCatalog ImageCatalog
+	// Metrics 可选：与编排层共享的进程内指标计数器（NewMetricsRegistry()）。nil 时自动创建，
+	// 此时 /metrics 的 argus_cleanup_failures_total 不会被编排层递增（测试 / 单独起 HTTP 层时足够）。
+	Metrics *metricsRegistry
 }
 
 // Server 持有 HTTP 层依赖。
@@ -92,10 +95,12 @@ type Server struct {
 	// skipper 是手动跳过 runner 的编排出口（nil → /runners/{seq}/skip 503，D-84）。
 	skipper RunnerSkipper
 	metrics *metricsRegistry
-	clock   domain.Clock
-	authn   *auth.Authenticator
-	version string
-	now     func() time.Time
+	// sseConns 是进程内 SSE 并发连接计数（handleTaskEvents 用）。
+	sseConns sseConnLimiter
+	clock    domain.Clock
+	authn    *auth.Authenticator
+	version  string
+	now      func() time.Time
 	// artifactKey signs short-lived links embedded in served result.html
 	// reports so sandboxed iframe links work without a Bearer header (#427).
 	artifactKey []byte
@@ -128,6 +133,9 @@ func New(d Deps) *Server {
 		version:    d.Version,
 		now:        func() time.Time { return time.Now().UTC() },
 		metrics:    newMetricsRegistry(),
+	}
+	if d.Metrics != nil {
+		s.metrics = d.Metrics
 	}
 	key := append([]byte(nil), d.Config.SessionSecret...)
 	if len(key) < 32 {
@@ -175,7 +183,7 @@ func New(d Deps) *Server {
 	return s
 }
 
-// Handler 组装路由（server/api/openapi.yaml 的 95 operations）。
+// Handler 组装路由（与 server/api/openapi.yaml 一一对应）。
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(s.middlewareRequestID)
@@ -186,7 +194,10 @@ func (s *Server) Handler() http.Handler {
 	// 运维端点不带版本（07 §1）；免鉴权是有意的（Prometheus 无需令牌抓取）。
 	r.Get("/healthz", s.handleHealthz)
 	r.Get("/readyz", s.handleReadyz)
-	r.Get("/metrics", s.handleMetrics)
+	// AG_METRICS_ENABLED=false 时不注册（此前开关只进了配置、端点恒开，2026-12 审计 P2-10）。
+	if s.cfg.MetricsEnabled {
+		r.Get("/metrics", s.handleMetrics)
+	}
 
 	// 认证端点（匿名）：07 §2.4。放在根路由，不经过 API 前缀的鉴权/CSRF 中间件。
 	r.Get("/auth/login", s.handleAuthLogin)

@@ -232,5 +232,4 @@ index digest 填 `image.digest`；Runner 镜像换仓库 / 钉 digest 用 values
 
 - **失败会留证据，但下次升级会被覆盖**：hook 用 `before-hook-creation`，失败的迁移 Job 会保留到下一次 `helm upgrade`
   才被删掉——出事要**先看日志再升级**：`kubectl -n <ns> logs job/<release>-argus-migrate`。
-- **Helm 只锁同一个 release**：两个不同 release 指向同一个数据库时仍会各迁移一次；`store` 层**没有** advisory lock，
-  所以同一个库只允许一个 Argus 安装（多环境共库是禁止的）。
+- **并发迁移由数据库锁串行化**：`store.Migrate` 全程持有连接级 `pg_advisory_lock`，同库上同时启动的多个 argusd（同 release 多副本，或误把两个 release 指向同一个库）只会有一个在迁移，其余等锁释放后直接看到已应用的版本。它只保证迁移不交错，不代表一个库可以给多个 Argus 安装共用（数据仍混在一起，多环境共库是禁止的）。

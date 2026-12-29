@@ -1,0 +1,17 @@
+# Runner 原生测试（scripts/run-runner-tests.py）在 CI 上的依赖。
+#
+# 只装测试真正 import 的轻量包：Runner 测试全部离线（桩服务 / 桩 ais_bench），不需要镜像里的
+# torch、ais-bench-benchmark、evalscope 这类重依赖。依赖 ais_bench 安装本身的断言
+# （aisbench-acc/tests/test_datasets_root.py）在没装 ais_bench 时会明确 SKIP，留给镜像内自验。
+# swe-bench 另装自己的 runners/swe-bench/requirements.txt（mini-swe-agent / litellm 等）。
+#
+# 版本不钉死：这些都是测试桩与解析用到的稳定 API，钉死只会和 Runner 镜像里的版本漂移；
+# 镜像内的精确版本以各 Runner 的 build/Dockerfile 为准。
+pyyaml
+jsonschema
+requests
+tqdm
+pandas
+transformers
+pillow
+pyarrow

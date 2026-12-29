@@ -26,7 +26,7 @@ func TestDeployLogPodsIncludeUnstreamedContainers(t *testing.T) {
 	}`)
 	writeFile(t, dir, "pod-multi.router.log", "router-line\n")
 
-	pods := deployLogPods([]string{"pod-single", "pod-multi"}, dir)
+	pods := deployLogPods(taskFSForDirTest(t, dir), []string{"pod-single", "pod-multi"}, dir)
 	if len(pods) != 2 {
 		t.Fatalf("pods = %v", pods)
 	}
@@ -107,7 +107,7 @@ func readDeployPodsSnapshotOf(t *testing.T, body string) *deployPodsSnapshot {
 	t.Helper()
 	dir := t.TempDir()
 	writeFile(t, dir, "pods.json", body)
-	return readDeployPodsSnapshot(dir)
+	return readDeployPodsSnapshot(taskFSForDirTest(t, dir), dir)
 }
 
 func writeFile(t *testing.T, dir, name, body string) {
@@ -138,7 +138,7 @@ func TestListDeployPodsReservedExcluded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pods := listDeployPods(dir)
+	pods := listDeployPods(taskFSForDirTest(t, dir), dir)
 	want := "arg-x-engine-cc,arg-x-mock-llm-aa,arg-x-router-bb"
 	if got := strings.Join(pods, ","); got != want {
 		t.Fatalf("listDeployPods = [%s], want [%s]", got, want)
@@ -155,7 +155,7 @@ func TestListDeployPodsFromPodsJSON(t *testing.T) {
 		`{"generated_at":"2026-12-02T00:00:00Z","pods":[{"name":"pod-only"},{"name":"pod-two"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	pods := listDeployPods(dir)
+	pods := listDeployPods(taskFSForDirTest(t, dir), dir)
 	if len(pods) != 2 || pods[0] != "pod-only" || pods[1] != "pod-two" {
 		t.Fatalf("listDeployPods = %v, want [pod-only pod-two]", pods)
 	}
@@ -179,7 +179,7 @@ func TestDeployPodLogSegmentsChronological(t *testing.T) {
 	if len(files) != 3 {
 		t.Fatalf("segments = %d, want 3", len(files))
 	}
-	lines := readAllLines(files)
+	lines := readAllLines(taskFSForDirTest(t, dir), files)
 	// readAllLines 的既有语义：每个文件末尾换行产生一个 "" 行（保留原行为，不改行号坐标系）。
 	want := []string{
 		"2026-12-02T06:00:00Z old-1",
@@ -207,7 +207,7 @@ func TestDeployPodFacts(t *testing.T) {
 		`{"pods":[{"name":"pod-a","ready":true,"restarts":2},{"name":"pod-b"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	facts := deployPodFacts(dir)
+	facts := deployPodFacts(taskFSForDirTest(t, dir), dir)
 	if len(facts) != 2 {
 		t.Fatalf("facts = %v", facts)
 	}
@@ -281,7 +281,7 @@ func TestDeployPodStreamsDefaultContainerFirst(t *testing.T) {
 	if len(files) != 2 || filepath.Base(files[0]) != "pod.2.log" || filepath.Base(files[1]) != "pod.log" {
 		t.Fatalf("默认容器分段 = %v", files)
 	}
-	pods := deployLogPods([]string{"pod"}, dir)
+	pods := deployLogPods(taskFSForDirTest(t, dir), []string{"pod"}, dir)
 	containers, _ := pods[0]["containers"].([]map[string]any)
 	if len(containers) != 2 || containers[0]["name"] != "" || containers[1]["name"] != "sidecar" {
 		t.Fatalf("pods[].containers = %v", pods[0]["containers"])
@@ -312,11 +312,11 @@ func TestDeployPodGapsFromCollectorMarkers(t *testing.T) {
 		"2026-12-05T12:07:00Z fourth-line",
 		"--- [collection stopped: clean finished at 2026-12-05T12:08:00Z] ---",
 	}, "\n")+"\n")
-	snap := readDeployPodsSnapshot(dir)
+	snap := readDeployPodsSnapshot(taskFSForDirTest(t, dir), dir)
 	if snap == nil {
 		t.Fatal("pods.json 应可解析")
 	}
-	gaps := deployPodGaps(dir, "pod-a", snap)
+	gaps := deployPodGaps(taskFSForDirTest(t, dir), dir, "pod-a", snap)
 	if len(gaps) != 3 {
 		t.Fatalf("gaps = %+v，应恰好 3 条（重启、流断开、采集中断）", gaps)
 	}
@@ -342,10 +342,10 @@ func TestDeployPodGapsFromCollectorMarkers(t *testing.T) {
 		t.Fatalf("采集中断 gap = %+v", gaps[2])
 	}
 	// 没有重启/断流事实的 Pod：gaps 为空；当前 Pod 过滤由调用方按 pod 名查询。
-	if got := deployPodGaps(dir, "pod-b", snap); len(got) != 0 {
+	if got := deployPodGaps(taskFSForDirTest(t, dir), dir, "pod-b", snap); len(got) != 0 {
 		t.Fatalf("pod-b 不应有 gaps：%+v", got)
 	}
-	if got := deployPodGaps(dir, "", snap); len(got) != 0 {
+	if got := deployPodGaps(taskFSForDirTest(t, dir), dir, "", snap); len(got) != 0 {
 		t.Fatalf("无 Pod 时不应有 gaps：%+v", got)
 	}
 }
@@ -364,8 +364,8 @@ func TestDeployPodGapsContainerScoped(t *testing.T) {
 		"--- [container restarted #1 at 2026-12-05T12:02:00Z, previous exit: Error] ---",
 		"2026-12-05T12:03:00Z after",
 	}, "\n")+"\n")
-	snap := readDeployPodsSnapshot(dir)
-	gaps := deployPodGaps(dir, "pod-multi", snap)
+	snap := readDeployPodsSnapshot(taskFSForDirTest(t, dir), dir)
+	gaps := deployPodGaps(taskFSForDirTest(t, dir), dir, "pod-multi", snap)
 	if len(gaps) != 1 {
 		t.Fatalf("gaps = %+v，应恰好一条 vllm 重启缺口", gaps)
 	}
@@ -390,25 +390,25 @@ func TestDeployPodGapsFallbackFromSnapshot(t *testing.T) {
 	    {"name": "pod-clean"}
 	  ]
 	}`)
-	snap := readDeployPodsSnapshot(dir)
+	snap := readDeployPodsSnapshot(taskFSForDirTest(t, dir), dir)
 
-	gaps := deployPodGaps(dir, "pod-new", snap)
+	gaps := deployPodGaps(taskFSForDirTest(t, dir), dir, "pod-new", snap)
 	if len(gaps) != 1 || gaps[0].Reason != "pod restarted" || gaps[0].Container != "" ||
 		gaps[0].From != "2026-12-05T12:00:00Z" || gaps[0].To != "2026-12-05T12:10:00Z" {
 		t.Fatalf("新快照回退 gap = %+v", gaps)
 	}
-	gaps = deployPodGaps(dir, "pod-old", snap)
+	gaps = deployPodGaps(taskFSForDirTest(t, dir), dir, "pod-old", snap)
 	if len(gaps) != 1 || gaps[0].From != "2026-12-05T12:10:00Z" || gaps[0].To != "2026-12-05T12:10:00Z" {
 		t.Fatalf("老快照回退 gap = %+v", gaps)
 	}
-	if got := deployPodGaps(dir, "pod-clean", snap); len(got) != 0 {
+	if got := deployPodGaps(taskFSForDirTest(t, dir), dir, "pod-clean", snap); len(got) != 0 {
 		t.Fatalf("没有重启事实的 Pod 不应有 gap：%+v", got)
 	}
 
 	// 没有任何时间事实（无标记、无段、无 generated_at）：不输出非法日期的 gap。
 	bare := readDeployPodsSnapshotOf(t, `{"pods":[{"name":"pod-bare","restarts":3}]}`)
 	bareDir := t.TempDir()
-	if got := deployPodGaps(bareDir, "pod-bare", bare); len(got) != 0 {
+	if got := deployPodGaps(taskFSForDirTest(t, bareDir), bareDir, "pod-bare", bare); len(got) != 0 {
 		t.Fatalf("无时间事实时不应伪造 gap：%+v", got)
 	}
 }
@@ -421,15 +421,15 @@ func TestDeployLogsWithoutEntriesIncludesGaps(t *testing.T) {
 	  "pods": [{"name": "pod-a", "restarts": 2, "started_at": "2026-12-05T12:00:00Z",
 	    "last_seen_at": "2026-12-05T12:10:00Z", "containers": [{"name": "vllm", "restarts": 2}]}]
 	}`)
-	snap := readDeployPodsSnapshot(dir)
+	snap := readDeployPodsSnapshot(taskFSForDirTest(t, dir), dir)
 	srv := &Server{}
-	out := srv.deployLogsWithoutEntries("t-1", 1, "logs", dir, []string{"pod-a"}, snap, "pod-a", "尚未落盘")
+	out := srv.deployLogsWithoutEntries(taskFSForDirTest(t, dir), "t-1", 1, "logs", dir, []string{"pod-a"}, snap, "pod-a", "尚未落盘")
 	gaps, ok := out["gaps"].([]deployLogGapView)
 	if !ok || len(gaps) != 1 || gaps[0].Pod != "pod-a" {
 		t.Fatalf("空 entries 路径应返回 gaps：%v", out["gaps"])
 	}
 	// 0 Pod 路径没有目标 Pod → gaps 字段存在且为空数组。
-	out = srv.deployLogsWithoutEntries("t-1", 1, "logs", dir, nil, snap, "", "排队中")
+	out = srv.deployLogsWithoutEntries(taskFSForDirTest(t, dir), "t-1", 1, "logs", dir, nil, snap, "", "排队中")
 	if gaps, ok := out["gaps"].([]deployLogGapView); !ok || len(gaps) != 0 {
 		t.Fatalf("0 Pod 路径 gaps 应为空切片：%v", out["gaps"])
 	}
@@ -447,7 +447,7 @@ func TestDeployLogEntriesEmptyAtEOFThenAppendReadable(t *testing.T) {
 	files := []string{path}
 
 	// offset=2 即 EOF：本次窗口没有行 → entries 为空（不是一条空段）。
-	eofLines := linesFromOffset(files, 2, 200)
+	eofLines := linesFromOffset(taskFSForDirTest(t, dir), files, 2, 200)
 	if len(eofLines) != 0 {
 		t.Fatalf("EOF 时 lines 应为空：%v", eofLines)
 	}
@@ -461,7 +461,7 @@ func TestDeployLogEntriesEmptyAtEOFThenAppendReadable(t *testing.T) {
 	}
 
 	// tail 请求确实没有可读行时同样返回空 entries（不破坏窗口字段）。
-	if entries := deployLogEntriesFor("pod", "", 0, tailLinesOf([]string{filepath.Join(dir, "missing.log")}, 40)); entries == nil || len(entries) != 0 {
+	if entries := deployLogEntriesFor("pod", "", 0, tailLinesOf(taskFSForDirTest(t, dir), []string{filepath.Join(dir, "missing.log")}, 40)); entries == nil || len(entries) != 0 {
 		t.Fatalf("tail 无行时应返回空 entries：%#v", entries)
 	}
 
@@ -469,7 +469,7 @@ func TestDeployLogEntriesEmptyAtEOFThenAppendReadable(t *testing.T) {
 	if err := os.WriteFile(path, []byte("line-1\nline-2\nline-3"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	nextLines := linesFromOffset(files, 2, 200)
+	nextLines := linesFromOffset(taskFSForDirTest(t, dir), files, 2, 200)
 	entries := deployLogEntriesFor("pod", "", 2, nextLines)
 	if len(entries) != 1 {
 		t.Fatalf("追加后同 offset 应得到一条真实段：%#v", entries)
@@ -480,12 +480,12 @@ func TestDeployLogEntriesEmptyAtEOFThenAppendReadable(t *testing.T) {
 	}
 
 	// 行数足够时 full 窗口仍是一条连续段（window=full 既有契约）。
-	all := deployLogEntriesFor("pod", "", 0, linesFromOffset(files, 0, 200))
+	all := deployLogEntriesFor("pod", "", 0, linesFromOffset(taskFSForDirTest(t, dir), files, 0, 200))
 	if len(all) != 1 || all[0]["line_count"] != 3 || all[0]["offset"] != 0 {
 		t.Fatalf("正常窗口应恰一条：%#v", all)
 	}
 	// tail 窗口有行时也是一条（offset 基准是本次窗口，不续页）。
-	tail := deployLogEntriesFor("pod", "", 0, tailLinesOf(files, 2))
+	tail := deployLogEntriesFor("pod", "", 0, tailLinesOf(taskFSForDirTest(t, dir), files, 2))
 	if len(tail) != 1 || tail[0]["line_count"] != 2 || !strings.Contains(tail[0]["text"].(string), "line-3") {
 		t.Fatalf("tail 窗口有行时应恰一条末段：%#v", tail)
 	}

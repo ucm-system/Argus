@@ -158,6 +158,37 @@ jobs:
         working-directory: web
         run: pnpm run test:fast
 
+  # Runner 的测试是脚本风格（顶层断言 + exit code / unittest.main），各 Runner 之间没有包边界：
+  # 仓库根一次性 pytest 收集会静默收不到或互相干扰（2026-12 审计 P2-12 / P3-07）。这里按 Runner
+  # 分成矩阵腿，每条腿用 scripts/run-runner-tests.py 逐文件起独立进程，退出码即结果。
+  runner-tests:
+    name: Runner 原生测试（${{ matrix.runner }}）
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [agentx, aisbench-acc, aisbench-perf, aisbench-prefix, encode-cache, evalscope-acc, swe-bench, aisbench-sla]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: |
+            scripts/runner-tests-requirements.txt
+            runners/swe-bench/requirements.txt
+      # 公共清单之外的依赖按「Runner 根目录有没有 requirements.txt」判断（目前只有 swe-bench：
+      # mini-swe-agent / litellm）。不用并行矩阵向量配对——空值配对在 Actions 上不可靠。
+      - name: 安装测试依赖（测试全部离线，不装镜像里的重依赖）
+        run: |
+          extra=()
+          if [ -f "runners/${{ matrix.runner }}/requirements.txt" ]; then
+            extra+=(-r "runners/${{ matrix.runner }}/requirements.txt")
+          fi
+          python -m pip install -r scripts/runner-tests-requirements.txt "${extra[@]}"
+      - name: 逐文件执行 ${{ matrix.runner }} 的 test_*.py
+        run: python scripts/run-runner-tests.py ${{ matrix.runner }}
+
   helm:
     name: Helm chart lint / 渲染
     runs-on: ubuntu-latest

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/orchestrator"
 	"github.com/ucm-system/testplane/server/internal/store"
+	"github.com/ucm-system/testplane/server/internal/taskfs"
 )
 
 // Task 打包下载（issue #41 / 裁决 D-56）：把"人排错 / AI 读盘"要的东西一次打成 zip。
@@ -166,10 +168,25 @@ func (s *Server) assembleTaskBundle(in bundleInputs, now time.Time) ([]bundleFil
 	addMissing := func(path, reason string) {
 		man.Missing = append(man.Missing, bundleMiss{Path: path, Reason: reason})
 	}
+	// 盘上条目全部经 taskfs 读取：Runner 可在产物目录植入 symlink，直接 os.Open 会把
+	// Task 目录之外的控制面文件打进 zip（2026-12 审计 P1-01）。Task 目录不存在时所有盘上
+	// 条目按缺失处理，与原先 os.Stat 失败的行为一致。
+	tfs, tfsErr := s.taskFS(task.ID)
+	if tfsErr == nil {
+		defer func() { _ = tfs.Close() }()
+	}
 	addDisk := func(name, disk string, max int64) {
-		st, err := os.Stat(disk)
-		if err != nil {
+		if tfsErr != nil {
 			addMissing(name, "file_not_found")
+			return
+		}
+		st, err := tfs.Stat(disk)
+		if err != nil {
+			addMissing(name, bundleMissingReason(err))
+			return
+		}
+		if !st.Mode().IsRegular() {
+			addMissing(name, "not_a_regular_file")
 			return
 		}
 		bf := bundleFile{name: name, disk: disk, size: st.Size()}
@@ -225,13 +242,12 @@ func (s *Server) assembleTaskBundle(in bundleInputs, now time.Time) ([]bundleFil
 			if strings.HasPrefix(a.Path, "exports/") || strings.HasSuffix(a.Path, "/logs/stdout.log") {
 				continue
 			}
-			full, ok := safeJoin(s.cfg.StorageRoot, task.ID, a.Path)
-			if !ok {
+			if !safeRel(s.cfg.StorageRoot, task.ID, a.Path) {
 				addMissing("artifacts/"+a.Path, "unsafe_path")
 				continue
 			}
 			man.Counts["artifacts"]++
-			addDisk(bundleArtifactName(a.Path), full, s.cfg.ResultMaxBytes)
+			addDisk(bundleArtifactName(a.Path), filepath.Join(s.cfg.StorageRoot, task.ID, filepath.FromSlash(a.Path)), s.cfg.ResultMaxBytes)
 		}
 	}
 
@@ -274,8 +290,16 @@ func (s *Server) assembleTaskBundle(in bundleInputs, now time.Time) ([]bundleFil
 		if artifactpath.NameForLayout(rr.AttemptNo, rr.InputRef, rr.Name) != "" {
 			name = "logs/runners/" + artifactpath.RunnerSegment(rr.Name) + ".log"
 		}
-		if _, err := os.Stat(logPath); err != nil {
+		if tfsErr != nil {
 			addMissing(name, "log_not_captured")
+			continue
+		}
+		if _, err := tfs.Stat(logPath); err != nil {
+			reason := bundleMissingReason(err)
+			if reason == "file_not_found" {
+				reason = "log_not_captured" // 既有契约：日志缺失的原因码
+			}
+			addMissing(name, reason)
 			continue
 		}
 		man.Counts["runner_logs"]++
@@ -292,13 +316,27 @@ func (s *Server) assembleTaskBundle(in bundleInputs, now time.Time) ([]bundleFil
 			}
 		}
 		if deploy != nil {
-			s.appendDeployLogs(deploy, &files)
+			s.appendDeployLogs(tfs, deploy, &files)
 		}
 	}
 
 	// 所有条目都已归集：从这里统一生成 MANIFEST.files 与 counts.files。
-	files = finalizeBundleManifest(&man, files)
+	files = finalizeBundleManifest(&man, files, tfs)
 	return files, man
+}
+
+// bundleMissingReason 把 taskfs 的读取失败映射成 MANIFEST.missing[].reason。
+func bundleMissingReason(err error) string {
+	switch {
+	case err == nil:
+		return "file_not_found"
+	case taskfs.IsEscapes(err), errors.Is(err, taskfs.ErrInvalidPath):
+		return "unsafe_path"
+	case errors.Is(err, taskfs.ErrNotRegular):
+		return "not_a_regular_file"
+	default:
+		return "file_not_found"
+	}
 }
 
 // writeBundleArchive 把 MANIFEST.json 作为第一个 zip 条目写出，随后写全部内容条目。
@@ -312,6 +350,11 @@ func (s *Server) writeBundleArchive(w http.ResponseWriter, files []bundleFile, m
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", man.TaskID+"-bundle.zip"))
 	w.WriteHeader(http.StatusOK)
 
+	// 与 assemble 阶段各自持有句柄：两个阶段在无 DB 测试里是分开调用的。
+	tfs, tfsErr := s.taskFS(man.TaskID)
+	if tfsErr == nil {
+		defer func() { _ = tfs.Close() }()
+	}
 	zw := zip.NewWriter(w)
 	for _, bf := range entries {
 		hdr := &zip.FileHeader{Name: bf.name, Method: zip.Deflate}
@@ -321,7 +364,7 @@ func (s *Server) writeBundleArchive(w http.ResponseWriter, files []bundleFile, m
 			_ = zw.Close()
 			return
 		}
-		if err := s.writeBundleEntry(fw, bf); err != nil && s.logger != nil {
+		if err := s.writeBundleEntry(fw, bf, tfs); err != nil && s.logger != nil {
 			s.logger.Warn("bundle 条目写入失败", "err", err, "entry", bf.name, "task_id", man.TaskID)
 		}
 	}
@@ -352,14 +395,15 @@ func pathBase(rel string) string {
 }
 
 // writeBundleEntry 把一个条目写进 zip（disk 截断 / concat / bytes 三种来源）。
-func (s *Server) writeBundleEntry(w io.Writer, bf bundleFile) error {
+// disk 与 concat 的每个文件都经 tfs 打开；tfs 为 nil（Task 目录不存在）时按打不开处理。
+func (s *Server) writeBundleEntry(w io.Writer, bf bundleFile, tfs *taskfs.FS) error {
 	if bf.bytes != nil {
 		_, err := w.Write(bf.bytes)
 		return err
 	}
 	if len(bf.concatLogs) > 0 {
 		for _, p := range bf.concatLogs {
-			f, err := os.Open(p)
+			f, _, err := tfs.Open(p)
 			if err != nil {
 				continue
 			}
@@ -371,7 +415,7 @@ func (s *Server) writeBundleEntry(w io.Writer, bf bundleFile) error {
 	if bf.disk == "" {
 		return nil
 	}
-	f, err := os.Open(bf.disk)
+	f, _, err := tfs.Open(bf.disk)
 	if err != nil {
 		return err
 	}
@@ -391,7 +435,7 @@ func (s *Server) writeBundleEntry(w io.Writer, bf bundleFile) error {
 //   - 其余每个实际写入 zip 的条目恰好出现一次（同名条目只保留第一个，避免重复条目）；
 //   - size_bytes/sha256 按实际写入内容计算：磁盘文件截断时只哈希前 size 字节；
 //   - 哈希失败的条目不写入 zip，转入 missing[]（reason=file_not_readable），保持两边一致。
-func finalizeBundleManifest(man *bundleManifest, files []bundleFile) []bundleFile {
+func finalizeBundleManifest(man *bundleManifest, files []bundleFile, tfs *taskfs.FS) []bundleFile {
 	kept := make([]bundleFile, 0, len(files))
 	entries := make([]bundleEntry, 0, len(files))
 	seen := make(map[string]bool, len(files))
@@ -399,7 +443,7 @@ func finalizeBundleManifest(man *bundleManifest, files []bundleFile) []bundleFil
 		if bf.name == "MANIFEST.json" || seen[bf.name] {
 			continue
 		}
-		sum, size, err := hashBundleFile(bf)
+		sum, size, err := hashBundleFile(bf, tfs)
 		if err != nil {
 			man.Missing = append(man.Missing, bundleMiss{Path: bf.name, Reason: "file_not_readable"})
 			continue
@@ -419,7 +463,7 @@ func finalizeBundleManifest(man *bundleManifest, files []bundleFile) []bundleFil
 }
 
 // hashBundleFile 按 writeBundleEntry 的同一口径读取条目内容并计算 size/sha256。
-func hashBundleFile(bf bundleFile) (string, int64, error) {
+func hashBundleFile(bf bundleFile, tfs *taskfs.FS) (string, int64, error) {
 	h := sha256.New()
 	if bf.bytes != nil || (bf.disk == "" && len(bf.concatLogs) == 0) {
 		if _, err := h.Write(bf.bytes); err != nil {
@@ -430,7 +474,7 @@ func hashBundleFile(bf bundleFile) (string, int64, error) {
 	if len(bf.concatLogs) > 0 {
 		var total int64
 		for _, p := range bf.concatLogs {
-			f, err := os.Open(p)
+			f, _, err := tfs.Open(p)
 			if err != nil {
 				continue // 与 writeBundleEntry 一致：打不开的拼接源跳过
 			}
@@ -443,7 +487,7 @@ func hashBundleFile(bf bundleFile) (string, int64, error) {
 		}
 		return hex.EncodeToString(h.Sum(nil)), total, nil
 	}
-	f, err := os.Open(bf.disk)
+	f, _, err := tfs.Open(bf.disk)
 	if err != nil {
 		return "", 0, err
 	}
@@ -462,12 +506,12 @@ func hashBundleFile(bf bundleFile) (string, int64, error) {
 // appendDeployLogs 把部署 Pod 日志的当前可得部分加进包（logs/deploy/<pod>.log）。
 // 只把条目交给 files：MANIFEST.files/counts.files 由 finalizeBundleManifest 统一生成，
 // 这里不再直接 append man.Files（旧实现会造成重复/与实际条目不一致）。
-func (s *Server) appendDeployLogs(deploy *store.RunnerRun, files *[]bundleFile) {
+func (s *Server) appendDeployLogs(tfs *taskfs.FS, deploy *store.RunnerRun, files *[]bundleFile) {
 	if s.cfg == nil || s.cfg.StorageRoot == "" || deploy == nil {
 		return
 	}
 	logsDir := filepath.Join(s.runnerDirForRun(deploy), "logs")
-	pods := listDeployPods(logsDir)
+	pods := listDeployPods(tfs, logsDir)
 	count := 0
 	for _, pod := range pods {
 		if count >= bundleMaxDeployPods {
@@ -479,7 +523,7 @@ func (s *Server) appendDeployLogs(deploy *store.RunnerRun, files *[]bundleFile) 
 				break
 			}
 			count++
-			lines := tailLinesOf(stream.files, bundleDeployTail)
+			lines := tailLinesOf(tfs, stream.files, bundleDeployTail)
 			text := strings.Join(lines, "\n")
 			name := pod
 			if stream.container != "" {

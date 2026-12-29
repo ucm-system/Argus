@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/ucm-system/testplane/server/internal/artifactpath"
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/store"
+	"github.com/ucm-system/testplane/server/internal/taskfs"
 )
 
 // 部署端点族（03 §4.4 / D-70）：平台不直连 Genet——部署由内置 service-deploy runner
@@ -75,7 +75,10 @@ func (s *Server) handleTaskDeploy(w http.ResponseWriter, r *http.Request) {
 	// 已发现但 deploy-state 还没刷新的 Pod——/deploy 与 /deploy/logs 的口径保持一致。
 	if hasDeploy && deployRow != nil {
 		logsDir := filepath.Join(s.runnerDirForRun(deployRow), "logs")
-		pods = deployPodsWithCollector(pods, logsDir)
+		if tfs, err := s.taskFS(taskID); err == nil {
+			pods = deployPodsWithCollector(tfs, pods, logsDir)
+			_ = tfs.Close()
+		}
 	}
 	switch {
 	case hasDeploy && len(pods) > 0:
@@ -100,13 +103,13 @@ func (s *Server) handleTaskDeploy(w http.ResponseWriter, r *http.Request) {
 //   - 采集器没有快照（未启用 / 还没写出）时原样返回 deploy-state 的 pods[]。
 //
 // 返回的 containers 与 /deploy/logs 的 pods[].containers 是同一投影（deployLogPods）。
-func deployPodsWithCollector(statePods []any, logsDir string) []any {
-	snap := readDeployPodsSnapshot(logsDir)
+func deployPodsWithCollector(tfs *taskfs.FS, statePods []any, logsDir string) []any {
+	snap := readDeployPodsSnapshot(tfs, logsDir)
 	if snap == nil {
 		return statePods
 	}
 	names := snap.podNames()
-	views := deployLogPods(names, logsDir)
+	views := deployLogPods(tfs, names, logsDir)
 	viewByName := make(map[string]map[string]any, len(views))
 	for _, v := range views {
 		if n, _ := v["name"].(string); n != "" {
@@ -224,21 +227,26 @@ type deployStateSnapshot struct {
 // 平台只透传）。解析失败 / 缺失返回 found=false（UI 提示"尚未产生"，不判部署失败）。
 //
 // 位置以候选为准而不是在这里另拼一份：归档端改了落点而读取端没跟上时，盘上明明有
-// pods[]，接口却恒返回空。候选只接受 Task 目录内的相对路径（safeJoin 拒绝绝对路径与 ..）。
+// pods[]，接口却恒返回空。候选只接受 Task 目录内的相对路径，且经 taskfs 读取
+// （归档副本由 runner 写入，不能跟随它植入的 symlink 读到 Task 目录之外）。
 func readDeployStateSnapshot(root, taskID string, candidates []string) (deployStateSnapshot, bool) {
+	tfs, err := taskfs.Open(root, taskID)
+	if err != nil {
+		return deployStateSnapshot{}, false
+	}
+	defer func() { _ = tfs.Close() }()
 	seen := map[string]bool{}
 	for _, ref := range candidates {
 		if ref == "" || seen[ref] {
 			continue
 		}
 		seen[ref] = true
-		full, ok := safeJoin(root, taskID, ref)
-		if !ok {
+		if _, err := taskfs.ValidateRel(ref); err != nil {
 			continue
 		}
-		raw, err := os.ReadFile(full)
+		raw, err := tfs.ReadFile(ref)
 		if err != nil || len(raw) == 0 {
-			continue // 尚未归档 / 该位置没有文件：试下一个
+			continue // 尚未归档 / 该位置没有文件 / 不是普通文件：试下一个
 		}
 		var doc struct {
 			Pods        []any      `json:"pods"`

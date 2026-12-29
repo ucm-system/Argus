@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -116,28 +118,74 @@ type Candidate struct {
 	Seq               int
 	EndpointKey       *string
 	EndpointExclusive bool
+	// SubmittedAt / Cursor 是候选的排序键（task 提交时间, task_id, seq），供下一轮从这里继续。
+	SubmittedAt time.Time
+}
+
+// CandidateCursor 是候选轮换的位置：下一轮从排序键大于它的行开始，而不是每次都从最早的
+// 提交看起——否则前 limit 个全在等同一个独占端点时，后面本可运行的候选永远轮不到
+// （2026-12 审计 P2-05）。
+type CandidateCursor struct {
+	SubmittedAt time.Time
+	TaskID      string
+	Seq         int
 }
 
 // Candidates 取一批可调度的执行记录候选（C-4.2 的串行管道候选查询）。
 //
 // Task 状态口径：`running` 全部放行；`cancelling` **只放行 role=clean**——clean 是 finally
 // 语义（C-5.7/C-6.1：取消要把 clean 跑完才落 canceled），且取消的 effect 专门不 skip 它
-// （effectSkipUnfinished）；其余 runner 在 cancelling 下不该再被派发。终态 Task（含 canceled）
-// 的 clean 重放行由 ReplayClean 自行调度，不在这里命中。
-func (r *RunnerRunRepo) Candidates(ctx context.Context, tx pgx.Tx, limit int) ([]Candidate, error) {
+// （effectSkipUnfinished）；其余 runner 在 cancelling 下不该再被派发。
+//
+// 终态 Task 下 **queued 的 clean 重放行**同样是候选：ReplayClean 只在 API 调用里即时推进一次，
+// 抢不到并发额度、Claim 后进程崩溃之后再没有人推它；不进候选就会永久 queued（2026-12 审计 P1-04）。
+// 重放行按 domain.CleanReplayBaseName 识别（与编排层 isCleanReplayRow 同口径）。
+// Candidates 取一轮候选（最多 limit 条）。after 非空时从它之后开始（轮换）；扫到末尾仍不满
+// limit 时从头补齐，保证候选总数不超过 limit 的每一轮都能看全。
+func (r *RunnerRunRepo) Candidates(ctx context.Context, tx pgx.Tx, limit int, after *CandidateCursor) ([]Candidate, error) {
 	limit = normalizeLimit(limit)
-	rows, err := r.s.db(tx).Query(ctx, `
-		SELECT rr.task_id, rr.attempt_no, rr.seq, rr.endpoint_key, rr.endpoint_exclusive
+	out, err := r.candidatesAfter(ctx, tx, limit, after)
+	if err != nil || after == nil || len(out) >= limit {
+		return out, err
+	}
+	head, err := r.candidatesAfter(ctx, tx, limit-len(out), nil)
+	if err != nil {
+		return nil, err
+	}
+	// 从头补齐时可能碰到本轮已经取到的行（limit 大于候选总数时），按 (task, seq) 去重。
+	seen := make(map[string]bool, len(out))
+	for _, c := range out {
+		seen[c.TaskID+"/"+strconv.Itoa(c.Seq)] = true
+	}
+	for _, c := range head {
+		if !seen[c.TaskID+"/"+strconv.Itoa(c.Seq)] {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (r *RunnerRunRepo) candidatesAfter(ctx context.Context, tx pgx.Tx, limit int, after *CandidateCursor) ([]Candidate, error) {
+	q := `
+		SELECT rr.task_id, rr.attempt_no, rr.seq, rr.endpoint_key, rr.endpoint_exclusive, t.submitted_at
 		  FROM task_runners rr
 		  JOIN tasks t ON t.id = rr.task_id
 		 WHERE rr.status = 'queued'
 		   AND (t.status = 'running'
-		        OR (t.status = 'cancelling' AND rr.role = 'clean'))
+		        OR (t.status = 'cancelling' AND rr.role = 'clean')
+		        OR (t.status = ANY($2::text[]) AND rr.role = 'clean'
+		            AND (rr.name = $3 OR rr.name LIKE $3 || '-%')))
 		   AND rr.seq = (SELECT min(p.seq) FROM task_runners p
 		                  WHERE p.task_id = rr.task_id AND p.attempt_no = rr.attempt_no
-		                    AND p.status IN ('pending','queued'))
-		 ORDER BY t.submitted_at, rr.seq
-		 LIMIT $1`, limit)
+		                    AND p.status IN ('pending','queued'))`
+	args := []any{limit, domain.TerminalTaskStatusStrings(), domain.CleanReplayBaseName}
+	if after != nil {
+		// 行值比较须在 SQL 里完成（时间戳精度以库内为准），不能把时间回传 Go 再比较。
+		args = append(args, after.SubmittedAt, after.TaskID, after.Seq)
+		q += fmt.Sprintf(` AND (t.submitted_at, rr.task_id, rr.seq) > ($4, $5, $6)`)
+	}
+	q += ` ORDER BY t.submitted_at, rr.task_id, rr.seq LIMIT $1`
+	rows, err := r.s.db(tx).Query(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: task_runner candidates: %w", err)
 	}
@@ -145,10 +193,49 @@ func (r *RunnerRunRepo) Candidates(ctx context.Context, tx pgx.Tx, limit int) ([
 	var out []Candidate
 	for rows.Next() {
 		var c Candidate
-		if err := rows.Scan(&c.TaskID, &c.AttemptNo, &c.Seq, &c.EndpointKey, &c.EndpointExclusive); err != nil {
+		if err := rows.Scan(&c.TaskID, &c.AttemptNo, &c.Seq, &c.EndpointKey, &c.EndpointExclusive, &c.SubmittedAt); err != nil {
 			return nil, fmt.Errorf("store: scan task_runner candidate: %w", err)
 		}
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// IsCleanReplayRow 报告执行记录是否为 clean 重放行（name 以 domain.CleanReplayBaseName 开头、
+// role=clean）。编排层与 store 的候选查询 / 重试重建共用这一口径。
+func IsCleanReplayRow(rr *RunnerRun) bool {
+	if rr == nil || rr.Role != domain.RoleClean {
+		return false
+	}
+	return rr.Name == domain.CleanReplayBaseName || strings.HasPrefix(rr.Name, domain.CleanReplayBaseName+"-")
+}
+
+// PendingReplays 返回终态 Task 下仍是 pending 的 clean 重放行（当前最多 limit 条）。
+// 正常情况下重放行在插入的同一事务里入队；这里只为收口历史遗留 / 旧版本留下的 pending 行，
+// 让对账把它们接进常规调度，而不是永远挂着并让后续重放请求被判成"进行中"。
+func (r *RunnerRunRepo) PendingReplays(ctx context.Context, tx pgx.Tx, limit int) ([]domain.RunnerKey, error) {
+	limit = normalizeLimit(limit)
+	rows, err := r.s.db(tx).Query(ctx, `
+		SELECT rr.task_id, rr.attempt_no, rr.seq
+		  FROM task_runners rr
+		  JOIN tasks t ON t.id = rr.task_id
+		 WHERE rr.status = 'pending'
+		   AND t.status = ANY($2::text[])
+		   AND rr.role = 'clean'
+		   AND (rr.name = $3 OR rr.name LIKE $3 || '-%')
+		 ORDER BY rr.created_at
+		 LIMIT $1`, limit, domain.TerminalTaskStatusStrings(), domain.CleanReplayBaseName)
+	if err != nil {
+		return nil, fmt.Errorf("store: pending clean replays: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.RunnerKey
+	for rows.Next() {
+		var k domain.RunnerKey
+		if err := rows.Scan(&k.TaskID, &k.AttemptNo, &k.Seq); err != nil {
+			return nil, fmt.Errorf("store: scan pending clean replay: %w", err)
+		}
+		out = append(out, k)
 	}
 	return out, rows.Err()
 }

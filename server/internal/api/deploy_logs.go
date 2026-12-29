@@ -16,6 +16,7 @@ import (
 
 	"github.com/ucm-system/testplane/server/internal/domain"
 	"github.com/ucm-system/testplane/server/internal/store"
+	"github.com/ucm-system/testplane/server/internal/taskfs"
 )
 
 // Deploy Pod 日志（07 §5.1 / §8.6 / D-59）：日志在 deploy runner 的产物目录
@@ -77,7 +78,12 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 
 	logsDir := filepath.Join(s.runnerDirForRun(deployRow), "logs")
 	logDir := s.runnerDirRef(deployRow) + "/logs"
-	snap := readDeployPodsSnapshot(logsDir)
+	// logs/ 对 deploy runner 可写：pods.json 与各段日志全部经 taskfs 读取（P1-01）。
+	tfs, _ := s.taskFS(taskID)
+	if tfs != nil {
+		defer func() { _ = tfs.Close() }()
+	}
+	snap := readDeployPodsSnapshot(tfs, logsDir)
 	pods := listDeployPodsWith(logsDir, snap)
 
 	q := r.URL.Query()
@@ -141,7 +147,7 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	if podParam == "" {
 		// 0 Pod：说明是哪一种"没有日志"，运维不必再猜断在哪一环。
-		writeJSON(w, http.StatusOK, s.deployLogsWithoutEntries(taskID, attemptNo, logDir, logsDir, nil, snap, "",
+		writeJSON(w, http.StatusOK, s.deployLogsWithoutEntries(tfs, taskID, attemptNo, logDir, logsDir, nil, snap, "",
 			s.deployLogsEmptyMessage(ctx, taskID, attemptNo, logsDir, snap)))
 		return
 	}
@@ -165,7 +171,7 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		// 日志文件还没落盘：原因以采集器快照为准（没有权限 / 开流失败 / 采集已结束），不再一律
 		// 归为"还没写出"。响应带上采集器已发现的容器拓扑，前端据此拼文件名、给容器页签。
-		writeJSON(w, http.StatusOK, s.deployLogsWithoutEntries(taskID, attemptNo, logDir, logsDir, pods, snap, podParam,
+		writeJSON(w, http.StatusOK, s.deployLogsWithoutEntries(tfs, taskID, attemptNo, logDir, logsDir, pods, snap, podParam,
 			s.deployNotCollectedMessage(podParam, snap, domain.TaskStatus(task.Status).IsTerminal())))
 		return
 	}
@@ -175,19 +181,19 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 	windowStart := offset
 	if tailLines > 0 {
 		windowStart = 0
-		lines = tailLinesOf(files, tailLines)
+		lines = tailLinesOf(tfs, files, tailLines)
 	} else {
 		// overlap>0：一块已有的末行可能在 CR 进度刷新里原地改写。增量读取时
 		// 回退 overlap 行重新取内容，前端用「截断旧尾 + 叠加新段」更新，而不是
 		// 只追加。没有 overlap 的旧调用方语义完全不变。
 		start := deployWindowStart(offset, overlap)
 		windowStart = start
-		lines = linesFromOffset(files, start, limit)
+		lines = linesFromOffset(tfs, files, start, limit)
 	}
 	truncated := false
 	next := 0
 	if tailLines == 0 {
-		total := countLines(files)
+		total := countLines(tfs, files)
 		next = windowStart + len(lines)
 		truncated = next < total
 		if !truncated {
@@ -202,9 +208,9 @@ func (s *Server) handleTaskDeployLogs(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"task_id":     taskID,
 		"attempt_no":  attemptNo,
-		"pods":        deployLogPods(pods, logsDir),
+		"pods":        deployLogPods(tfs, pods, logsDir),
 		"entries":     deployLogEntriesFor(podParam, stream.container, windowStart, lines),
-		"gaps":        deployPodGaps(logsDir, podParam, snap),
+		"gaps":        deployPodGaps(tfs, logsDir, podParam, snap),
 		"window":      window,
 		"truncated":   truncated,
 		"next_offset": next,
@@ -346,7 +352,7 @@ func (p *deployPodSnap) segmentBounds(stream string) (earliest, latest string) {
 }
 
 // deployPodGaps 推导某个 Pod 当前的事实缺口（所有容器流）。没有事实就返回空切片。
-func deployPodGaps(logsDir, pod string, snap *deployPodsSnapshot) []deployLogGapView {
+func deployPodGaps(tfs *taskfs.FS, logsDir, pod string, snap *deployPodsSnapshot) []deployLogGapView {
 	gaps := make([]deployLogGapView, 0)
 	if pod == "" {
 		return gaps
@@ -388,7 +394,7 @@ func deployPodGaps(logsDir, pod string, snap *deployPodsSnapshot) []deployLogGap
 		pendReason := ""
 		havePend := false
 		for _, f := range stream.files {
-			raw, err := os.ReadFile(f)
+			raw, err := tfs.ReadFile(f)
 			if err != nil {
 				continue
 			}
@@ -584,16 +590,16 @@ func deployLogsEmpty(taskID string, attemptNo int, logDir, message string) map[s
 // snap 为 nil（采集器没写过快照）时与 deployLogsEmpty 相同。
 // targetPod 非空时（带 ?pod= 读到尚未落盘的 Pod）同样返回该 Pod 的事实缺口——空 entries
 // 不代表"没有断过"，重启/断流事实在日志文件还没写出来时也要可见。
-func (s *Server) deployLogsWithoutEntries(taskID string, attemptNo int, logDir, logsDir string, pods []string,
+func (s *Server) deployLogsWithoutEntries(tfs *taskfs.FS, taskID string, attemptNo int, logDir, logsDir string, pods []string,
 	snap *deployPodsSnapshot, targetPod, message string) map[string]any {
 
 	out := deployLogsEmpty(taskID, attemptNo, logDir, message)
-	out["gaps"] = deployPodGaps(logsDir, targetPod, snap)
+	out["gaps"] = deployPodGaps(tfs, logsDir, targetPod, snap)
 	if snap == nil {
 		return out
 	}
 	if len(pods) > 0 {
-		out["pods"] = deployLogPods(pods, logsDir)
+		out["pods"] = deployLogPods(tfs, pods, logsDir)
 	}
 	if accessErr := snap.accessError(); accessErr != "" {
 		out["collector_error"] = accessErr
@@ -617,8 +623,8 @@ var deployPodsReserved = map[string]bool{"deploy": true, "stdout": true, "stderr
 // 权威来源是 collector 写的 pods.json（logcollect，§7.2）；没有 pods.json 时退回文件名
 // 归并（历史目录 / collector 未启用），并排除平台保留名 deploy/stdout/stderr。
 // Pod 名是 DNS-1123（不含点），所以 `<pod>.<container>.log` 去掉容器段即可归并。
-func listDeployPods(logsDir string) []string {
-	return listDeployPodsWith(logsDir, readDeployPodsSnapshot(logsDir))
+func listDeployPods(tfs *taskfs.FS, logsDir string) []string {
+	return listDeployPodsWith(logsDir, readDeployPodsSnapshot(tfs, logsDir))
 }
 
 func listDeployPodsWith(logsDir string, snap *deployPodsSnapshot) []string {
@@ -770,8 +776,8 @@ func (p *deployPodSnap) container(streamName string) *deployContainerSnap {
 }
 
 // readDeployPodsSnapshot 读采集器的 pods.json；没写过 / 解析失败返回 nil。
-func readDeployPodsSnapshot(logsDir string) *deployPodsSnapshot {
-	raw, err := os.ReadFile(filepath.Join(logsDir, "pods.json"))
+func readDeployPodsSnapshot(tfs *taskfs.FS, logsDir string) *deployPodsSnapshot {
+	raw, err := tfs.ReadFile(filepath.Join(logsDir, "pods.json"))
 	if err != nil || len(raw) == 0 {
 		return nil
 	}
@@ -986,8 +992,8 @@ func deployPodLogSegments(logsDir, pod string) []string {
 // 其余按名称排序）；采集器已发现但还没落盘的容器也列出（size_bytes=0，可带 log_error）——
 // 前端据此给出容器页签与文件名，不按 Pod 角色猜容器名（曾把单容器 Pod 显示成不存在的
 // `<pod>.main.log`）。
-func deployLogPods(pods []string, logsDir string) []map[string]any {
-	facts := deployPodFacts(logsDir)
+func deployLogPods(tfs *taskfs.FS, pods []string, logsDir string) []map[string]any {
+	facts := deployPodFacts(tfs, logsDir)
 	type containerView struct {
 		name           string
 		size           int64
@@ -1006,7 +1012,7 @@ func deployLogPods(pods []string, logsDir string) []map[string]any {
 		for _, st := range deployPodStreams(logsDir, p) {
 			csize := int64(0)
 			for _, f := range st.files {
-				if fi, err := os.Stat(f); err == nil {
+				if fi, err := tfs.Stat(f); err == nil && fi.Mode().IsRegular() {
 					csize += fi.Size()
 				}
 			}
@@ -1194,16 +1200,16 @@ func (s *Server) deployLogsEmptyMessage(ctx context.Context, taskID string, atte
 }
 
 // deployPodFacts 读 pods.json 的 name → {ready, restarts, containers}（读不到时空表）。
-func deployPodFacts(logsDir string) map[string]*deployPodSnap {
-	if snap := readDeployPodsSnapshot(logsDir); snap != nil {
+func deployPodFacts(tfs *taskfs.FS, logsDir string) map[string]*deployPodSnap {
+	if snap := readDeployPodsSnapshot(tfs, logsDir); snap != nil {
 		return snap.pods
 	}
 	return map[string]*deployPodSnap{}
 }
 
 // linesFromOffset 从分段拼接流读 offset 起的 limit 行。
-func linesFromOffset(files []string, offset, limit int) []string {
-	lines := readAllLines(files)
+func linesFromOffset(tfs *taskfs.FS, files []string, offset, limit int) []string {
+	lines := readAllLines(tfs, files)
 	if offset >= len(lines) {
 		return []string{}
 	}
@@ -1233,8 +1239,8 @@ func deployWindowStart(offset, overlap int) int {
 }
 
 // tailLinesOf 取末尾 N 行。
-func tailLinesOf(files []string, n int) []string {
-	lines := readAllLines(files)
+func tailLinesOf(tfs *taskfs.FS, files []string, n int) []string {
+	lines := readAllLines(tfs, files)
 	if n >= len(lines) {
 		return lines
 	}
@@ -1242,13 +1248,13 @@ func tailLinesOf(files []string, n int) []string {
 }
 
 // countLines 统计分段拼接流的总行数。
-func countLines(files []string) int { return len(readAllLines(files)) }
+func countLines(tfs *taskfs.FS, files []string) int { return len(readAllLines(tfs, files)) }
 
 // readAllLines 把分段文件按顺序拼成行数组（部署日志按行分页，行号坐标系就是它）。
-func readAllLines(files []string) []string {
+func readAllLines(tfs *taskfs.FS, files []string) []string {
 	var out []string
 	for _, f := range files {
-		data, err := os.ReadFile(f)
+		data, err := tfs.ReadFile(f)
 		if err != nil {
 			continue
 		}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,6 +50,8 @@ type Store struct {
 	notifier *Notifier
 	// clusterName 写进 task_runners.executor_ref.cluster，默认 cluster-01（与 clusters 种子对齐）。
 	clusterName string
+	// hookWG 跟踪在途的终态钩子 goroutine（报告生成 / 增量索引），供关闭时等待（WaitHooks）。
+	hookWG sync.WaitGroup
 	// taskFinishedHook 在 Task 落终态**提交之后**异步触发（报告生成；事务内不做文件 IO）。
 	taskFinishedHook func(ctx context.Context, taskID string)
 	// runnerFinishedHook 在 Runner 落终态**提交之后**异步触发（增量产物索引；事务内不做文件 IO）。
@@ -149,11 +152,29 @@ func (s *Store) fireTaskFinished(taskID string) {
 	if h == nil || taskID == "" {
 		return
 	}
+	s.hookWG.Add(1)
 	go func() {
+		defer s.hookWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		h(ctx, taskID)
 	}()
+}
+
+// WaitHooks 等待在途的终态钩子（报告生成等）结束，最多等 timeout；返回是否全部结束。
+// 进程关闭时应先调用它再关连接池，否则报告可能写到一半（2026-12 审计 P2-02）。
+func (s *Store) WaitHooks(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		s.hookWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 // SetRunnerFinishedHook 注册 Runner 终态回调（增量产物索引等外部动作，提交后异步执行）。
@@ -167,7 +188,9 @@ func (s *Store) fireRunnerFinished(taskID string, attemptNo, seq int) {
 	if h == nil || taskID == "" || attemptNo <= 0 || seq <= 0 {
 		return
 	}
+	s.hookWG.Add(1)
 	go func() {
+		defer s.hookWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		h(ctx, taskID, attemptNo, seq)
@@ -179,26 +202,33 @@ func (s *Store) EmitTaskEvent(ctx context.Context, taskID, typ string, payload m
 	var seq int64
 	err := s.InTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		seq, err = s.nextSeq(ctx, tx, taskID)
-		if err != nil {
-			return err
-		}
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO state_events (task_id, seq, type, payload, actor, created_at)
-			VALUES ($1, $2, $3, $4, $5, now())`, taskID, seq, typ, raw, actorOf(actor)); err != nil {
-			return err
-		}
-		return nil
+		seq, err = s.EmitTaskEventInTx(ctx, tx, taskID, typ, payload, actor)
+		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	if s.notifier != nil && seq > 0 {
 		s.notifier.Notify(taskID, seq)
+	}
+	return seq, nil
+}
+
+// EmitTaskEventInTx 是 EmitTaskEvent 的事务内版本：供「事件 + 其它变更」必须同生共死的调用方
+// 使用（保留期清理：retention_purged 事件、删索引、写审计同一事务）。通知在提交后由调用方负责。
+func (s *Store) EmitTaskEventInTx(ctx context.Context, tx pgx.Tx, taskID, typ string, payload map[string]any, actor string) (int64, error) {
+	seq, err := s.nextSeq(ctx, tx, taskID)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO state_events (task_id, seq, type, payload, actor, created_at)
+		VALUES ($1, $2, $3, $4, $5, now())`, taskID, seq, typ, raw, actorOf(actor)); err != nil {
+		return 0, err
 	}
 	return seq, nil
 }
@@ -290,14 +320,26 @@ var idEncoding = base32.NewEncoding("0123456789ABCDEFGHJKMNPQRSTVWXYZ").WithPadd
 func randomID(n int) string {
 	buf := make([]byte, (n*5+7)/8)
 	if _, err := rand.Read(buf); err != nil {
-		// crypto/rand 失败只可能是系统级异常；用时间派生值兜底，避免 panic。
-		return "0000" + fmt.Sprintf("%d", time.Now().UnixNano())
+		return fallbackID(n, uint64(time.Now().UnixNano()))
 	}
 	s := idEncoding.EncodeToString(buf)
 	if len(s) < n {
 		return s
 	}
 	return s[:n]
+}
+
+// fallbackID 是 crypto/rand 不可用（Go 1.24 起不会发生；只兜底旧工具链）时的 ID 来源：
+// 以前会退化成常量前缀 "0000"，同一时刻生成的 ID 全部撞号（2026-12 审计 P2-04）。
+// 现在把 seed（纳秒时间）做 splitmix64 散列后取 n 个 base32 字符，至少保证进程内不重复。
+func fallbackID(n int, seed uint64) string {
+	v := seed + 0x9e3779b97f4a7c15 // splitmix64 的黄金比例增量：seed=0 也不会散列成 0
+	v ^= v >> 30
+	v *= 0xbf58476d1ce4e5b9
+	v ^= v >> 27
+	v *= 0x94d049bb133111eb
+	v ^= v >> 31
+	return idEncoding.EncodeToString([]byte{byte(v >> 32), byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})[:n]
 }
 
 // NewTaskID 生成 t-YYYYMMDD-XXXX（UTC 日期；03 §1 的 Task ID 形态）。
