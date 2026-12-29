@@ -295,7 +295,7 @@
   <div class="wrap">
     <div class="hero-grid">
       <div>
-        <span class="eyebrow">云原生 · 模型评测流水线</span>
+        <span class="eyebrow">v0.21.0 · 云原生模型评测流水线</span>
         <h1>让每一次模型评测，<br />都<span class="accent">可复现、可编排</span>。</h1>
         <p class="hero-sub">
           提交一个 Task，平台按 deploy → pre_check → test → clean 串行拉起 Runner、
@@ -328,9 +328,9 @@
 <section>
   <div class="wrap">
     <div class="stats">
-      <div class="glass stat"><div class="num">11</div><div class="lbl">已注册 Runner</div></div>
+      <div class="glass stat"><div class="num">14</div><div class="lbl">已注册 Runner</div></div>
       <div class="glass stat"><div class="num">4</div><div class="lbl">Runner 角色</div></div>
-      <div class="glass stat"><div class="num">3</div><div class="lbl">种结果格式</div></div>
+      <div class="glass stat"><div class="num">16</div><div class="lbl">预置 Codex-Pet 宠物</div></div>
       <div class="glass stat"><div class="num">1</div><div class="lbl">份 OpenAPI 契约</div></div>
     </div>
   </div>
@@ -394,7 +394,7 @@
       <div class="glass card reveal">
         <div class="icon">▤</div>
         <h3>控制台 Web UI</h3>
-        <p>Task 列表、详情、日志、产物与提交都在一处完成；文件产物在页面内直接预览。</p>
+        <p>云端磨砂主题、一体化日志预览工作台、分段步骤进度条与产物内联预览；内置 Codex-Pet 看板娘与 16 款预置宠物，支持实时切换与 Task 详情状态联动。</p>
       </div>
     </div>
   </div>
@@ -443,9 +443,18 @@
     <div class="chips reveal">
       <span class="chip"><b>endpoint-probe</b><span class="role">pre_check · 参考</span></span>
       <span class="chip"><b>aisbench-sla</b><span class="role">test · 前缀缓存 SLA 搜索</span></span>
+      <span class="chip"><b>aisbench-acc</b><span class="role">test · 精度评测</span></span>
+      <span class="chip"><b>aisbench-perf</b><span class="role">test · 性能压测</span></span>
+      <span class="chip"><b>aisbench-prefix</b><span class="role">test · 前缀缓存压测</span></span>
+      <span class="chip"><b>evalscope-acc</b><span class="role">test · EvalScope 精度</span></span>
       <span class="chip"><b>agentx</b><span class="role">test · 长上下文 agentic 压测</span></span>
+      <span class="chip"><b>encode-cache</b><span class="role">test · 编码缓存评测</span></span>
+      <span class="chip"><b>swe-bench</b><span class="role">test · 代码修复基准</span></span>
       <span class="chip"><b>genet-deploy</b><span class="role">deploy · 内置</span></span>
       <span class="chip"><b>genet-clean</b><span class="role">clean · 内置</span></span>
+      <span class="chip"><b>exist-deploy</b><span class="role">deploy · 外接服务</span></span>
+      <span class="chip"><b>mock-deploy</b><span class="role">deploy · 联调</span></span>
+      <span class="chip"><b>sleep</b><span class="role">test · 占位调试</span></span>
     </div>
   </div>
 </section>
@@ -465,6 +474,7 @@
     <div class="wordmark"><img src="assets/argus-brand.webp" alt="Argus" style="height:34px" /></div>
     <div class="f-links">
       <a href="https://github.com/ucm-system/Argus">GitHub</a>
+      <a href="https://github.com/ucm-system/Argus/releases/tag/v0.21.0">Releases</a>
       <a href="https://github.com/ucm-system/Argus/blob/main/design/ARCHITECTURE.md">架构</a>
       <a href="https://github.com/ucm-system/Argus/blob/main/GLOSSARY.md">术语表</a>
       <a href="https://github.com/ucm-system/Argus/issues">Issues</a>

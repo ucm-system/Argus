@@ -1,11 +1,12 @@
-# 持续集成门禁（PR 与 main 都跑）
+# 持续集成门禁（PR 按变更路径触发，main push / 手动触发全量）
 #
-# 设计原则：**每个门禁都必须能红**（评审反复要求），所以这里是真跑，不是"打印一下"。
-# 分支保护要求下面这些 job 全绿才能合入 main（见 .github/branch-protection.md）。
-#
-# 需要的仓库设置：
-#   - 无需额外 Secret（Postgres 用 service container）
-#   - Playwright job 会下载 chromium（约 1 分钟），故与其它 job 并行
+# 设计原则：
+#   - **每个门禁都必须能红**（真跑，不是"打印一下"）；
+#   - **分支保护兼容**：不能用 `on.pull_request.paths:`（否则被跳过的 required check 不会上报，
+#     PR 会永久卡死）；必须由前置 `changes` job 计算变更面，下游 job 用 `if:` 跳过
+#     （GitHub 将 skipped 视为 required check 通过）；
+#   - `web` job 缓存 Playwright Chromium、精简 `test:fast` 快档并启用并行 worker，
+#     全量回归仍由 `web-regression.yml` 每日夜间与 main push 兜底。
 name: ci
 
 on:
@@ -28,8 +29,103 @@ env:
   AG_TEST_DATABASE_URL: postgres://argus:argus@localhost:5432/argus_test?sslmode=disable
 
 jobs:
+  changes:
+    name: 检测变更范围
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.scope.outputs.go }}
+      lint: ${{ steps.scope.outputs.lint }}
+      contract: ${{ steps.scope.outputs.contract }}
+      web: ${{ steps.scope.outputs.web }}
+      helm: ${{ steps.scope.outputs.helm }}
+      kustomize: ${{ steps.scope.outputs.kustomize }}
+      runners_json: ${{ steps.runners.outputs.matrix }}
+      has_runners: ${{ steps.runners.outputs.has_runners }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # PR diff 与 runner 目录检测需要足够的提交历史
+          fetch-depth: 0
+      - id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            ci:
+              - '.github/workflows/ci.yml'
+              - 'scripts/run-runner-tests.py'
+              - 'scripts/runner-tests-requirements.txt'
+            go:
+              - 'server/**'
+              - 'tools/fake-genet/**'
+              - '.github/workflows/ci.yml'
+            lint:
+              - 'server/**'
+              - 'tools/**'
+              - 'runners/**'
+              - '.github/workflows/ci.yml'
+            contract:
+              - 'server/api/**'
+              - 'design/**'
+              - 'tools/contract/**'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'web/**'
+              - 'server/api/openapi.yaml'
+              - '.github/workflows/ci.yml'
+            helm:
+              - 'deploy/charts/**'
+              - '.github/workflows/ci.yml'
+            kustomize:
+              - 'deploy/k8s/**'
+              - 'deploy/overlays/**'
+              - '.github/workflows/ci.yml'
+      - id: scope
+        name: 汇总各门禁开关（main push / 手动触发全跑）
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "go=${{ steps.filter.outputs.go }}" >> "$GITHUB_OUTPUT"
+            echo "lint=${{ steps.filter.outputs.lint }}" >> "$GITHUB_OUTPUT"
+            echo "contract=${{ steps.filter.outputs.contract }}" >> "$GITHUB_OUTPUT"
+            echo "web=${{ steps.filter.outputs.web }}" >> "$GITHUB_OUTPUT"
+            echo "helm=${{ steps.filter.outputs.helm }}" >> "$GITHUB_OUTPUT"
+            echo "kustomize=${{ steps.filter.outputs.kustomize }}" >> "$GITHUB_OUTPUT"
+          else
+            for k in go lint contract web helm kustomize; do
+              echo "${k}=true" >> "$GITHUB_OUTPUT"
+            done
+          fi
+      - id: runners
+        name: 计算需要跑测试的 Runner 列表
+        run: |
+          ALL_RUNNERS=(agentx aisbench-acc aisbench-perf aisbench-prefix encode-cache evalscope-acc swe-bench aisbench-sla)
+          selected=()
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ steps.filter.outputs.ci }}" = "true" ]; then
+            selected=("${ALL_RUNNERS[@]}")
+          else
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+            changed="$(git diff --name-only "$base...$head" -- 'runners/' || true)"
+            for r in "${ALL_RUNNERS[@]}"; do
+              if printf '%s\n' "$changed" | grep -q "^runners/${r}/"; then
+                selected+=("$r")
+              fi
+            done
+          fi
+          if [ "${#selected[@]}" -eq 0 ]; then
+            echo "has_runners=false" >> "$GITHUB_OUTPUT"
+            echo 'matrix=[]' >> "$GITHUB_OUTPUT"
+          else
+            json="$(printf '"%s",' "${selected[@]}")"
+            echo "has_runners=true" >> "$GITHUB_OUTPUT"
+            echo "matrix=[${json%,}]" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Selected runners: ${selected[*]:-none}"
+
   go:
     name: go build / vet / test（含真 PG）
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -56,7 +152,6 @@ jobs:
       - name: 准备测试库
         run: |
           PGPASSWORD=argus psql -h localhost -U argus -d postgres -c 'CREATE DATABASE argus_test;' || true
-      # 先建库再跑；重跑时库已存在，`|| true` 不是掩饰错误，是幂等
       - name: build
         working-directory: server
         run: go build ./...
@@ -72,6 +167,8 @@ jobs:
 
   lint:
     name: gofmt / 契约工具构建
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -81,8 +178,6 @@ jobs:
           cache-dependency-path: |
             server/go.sum
             tools/contract/go.sum
-      # Linux 上 core.autocrlf 不生效，plain gofmt 就是权威判定
-      # （Windows 开发者的等价命令是 scripts/gofmt-check.ps1 —— 它按 LF 形态判，二者结论一致）
       - name: gofmt（仓库内必须是 LF，故直接 gofmt -l）
         run: |
           out="$(gofmt -l server tools)"
@@ -99,6 +194,8 @@ jobs:
 
   contract:
     name: 契约（spec 侧：openapi ↔ design 50 端点）
+    needs: changes
+    if: needs.changes.outputs.contract == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,7 +203,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: tools/contract/go.sum
-      # 不需要后端：spec 侧校验 openapi 形状、设计端点基线（count + sha256）、白名单
       - name: contract --mode spec（含面向使用者的 description/summary 门禁）
         working-directory: tools/contract
         run: go run . --mode spec
@@ -118,6 +214,8 @@ jobs:
 
   web:
     name: web 类型检查 / 构建 / Playwright（mock）
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -131,11 +229,7 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
       - name: install
         working-directory: web
-        # pnpm 12 默认开 supply-chain 策略（minimumReleaseAge）：锁文件里较新的包会被判红。
-        # 锁文件就是构建输入，来源可信 —— 与 Dockerfile 里的取值保持一致。
         run: pnpm install --frozen-lockfile --config.minimumReleaseAge=0
-      # public/openapi.yaml 是入库的下载副本（`/openapi.yaml` 链接），由 scripts/sync-spec.mjs
-      # 从 server/api/openapi.yaml 生成：这里重新生成一次，契约改了却没同步副本就红。
       - name: 契约副本必须与 server/api/openapi.yaml 同步
         working-directory: web
         run: |
@@ -147,27 +241,35 @@ jobs:
       - name: 用户可见文案质量门禁
         working-directory: web
         run: pnpm run check:copy
-      - name: 安装浏览器
+      - name: 缓存 Playwright 浏览器
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+      - name: 安装浏览器（命中缓存仅补齐系统依赖）
         working-directory: web
-        run: pnpm exec playwright install --with-deps chromium
-      # mock 模式的用例不依赖后端（真后端用例按条件 skip）。
-      # PR 门禁只跑快档（清单以 package.json 的 test:fast 为准：主流程冒烟 + 角色矩阵 + 请求契约 +
-      # 提交写路径 + 深链/命令面板 + 版面纪律 + 外壳结构不变量），
-      # 全量回归移到 web-regression.yml（每日夜间 + main push + 手动），不再阻塞每个 PR。
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            pnpm exec playwright install-deps chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
+      # PR 快档精简为核心冒烟/契约/布局/主题主路径（package.json test:fast），
+      # 启用 2 个并行 worker 压缩耗时；全量回归由 web-regression.yml 兜底。
       - name: playwright（快档门禁）
         working-directory: web
-        run: pnpm run test:fast
+        run: pnpm run test:fast -- --workers=2
 
-  # Runner 的测试是脚本风格（顶层断言 + exit code / unittest.main），各 Runner 之间没有包边界：
-  # 仓库根一次性 pytest 收集会静默收不到或互相干扰（2026-12 审计 P2-12 / P3-07）。这里按 Runner
-  # 分成矩阵腿，每条腿用 scripts/run-runner-tests.py 逐文件起独立进程，退出码即结果。
   runner-tests:
     name: Runner 原生测试（${{ matrix.runner }}）
+    needs: changes
+    if: needs.changes.outputs.has_runners == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        runner: [agentx, aisbench-acc, aisbench-perf, aisbench-prefix, encode-cache, evalscope-acc, swe-bench, aisbench-sla]
+        runner: ${{ fromJSON(needs.changes.outputs.runners_json) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -177,8 +279,6 @@ jobs:
           cache-dependency-path: |
             scripts/runner-tests-requirements.txt
             runners/swe-bench/requirements.txt
-      # 公共清单之外的依赖按「Runner 根目录有没有 requirements.txt」判断（目前只有 swe-bench：
-      # mini-swe-agent / litellm）。不用并行矩阵向量配对——空值配对在 Actions 上不可靠。
       - name: 安装测试依赖（测试全部离线，不装镜像里的重依赖）
         run: |
           extra=()
@@ -191,6 +291,8 @@ jobs:
 
   helm:
     name: Helm chart lint / 渲染
+    needs: changes
+    if: needs.changes.outputs.helm == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -204,16 +306,13 @@ jobs:
           helm template argus deploy/charts/argus -n argus \
             -f deploy/charts/argus/values-production.example.yaml > /tmp/prod.yaml
           grep -q 'kind: Deployment' /tmp/prod.yaml
-          grep -q 'kind: Job' /tmp/prod.yaml            # 迁移 hook
-          grep -q 'kind: Ingress' /tmp/prod.yaml        # 生产模板带 Ingress
-          # 生产模板用 existingClaim 复用 RWX，所以**不**创建 PVC；PVC 由 kind 模板验证
+          grep -q 'kind: Job' /tmp/prod.yaml
+          grep -q 'kind: Ingress' /tmp/prod.yaml
       - name: '回归守卫：主 Service selector 必须含 component=control-plane（#202）'
         run: |
           helm template argus deploy/charts/argus -n argus \
             -f deploy/charts/argus/values-production.example.yaml \
             --show-only templates/service.yaml > /tmp/svc.yaml
-          # 只查 selector 段（selector: → ports: 之间）：metadata.labels 本来就带
-          # control-plane，整文件 grep 会放走回归（#202：mock-llm Pod 混入 endpoints）
           awk '/^  selector:/{s=1} /^  ports:/{s=0} s && /control-plane/{ok=1} END{exit !ok}' /tmp/svc.yaml
       - name: 渲染本地 values（并验证 PVC 会被创建）
         run: |
@@ -231,6 +330,8 @@ jobs:
 
   kustomize:
     name: 本地 kind 清单可渲染
+    needs: changes
+    if: needs.changes.outputs.kustomize == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -8,12 +8,14 @@ Argus：面向 LLM 服务的云原生测试编排平台。控制面、Web、CLI/
 - 设计裁决看 [`design/ARCHITECTURE.md`](design/ARCHITECTURE.md)；实现前按 [`design/views/README.md`](design/views/README.md) 的路径阅读：状态机看 `02`，表结构看 `03`，API 看 `07`，实现方案看 `design/impl/`。
 - 唯一机读 API 契约是 [`server/api/openapi.yaml`](server/api/openapi.yaml)。本仓没有独立 `schemas/` 目录，不要再引用或新建一套平行契约。
 - `web/public/openapi.yaml` 是静态分发副本，用 `make sync-spec` 同步；`web/public/llms.txt` 是 Agent 文档入口。
+- 预置看板娘宠物包放在 `web/pets/*.zip`，开发/构建前由 `web/scripts/sync-pets.mjs` 自动解压到 `web/public/pets/` 并生成 `index.json`（不入库）。
 - 状态机、数据表、API 三处必须同步修改；代码、规格与机读契约不一致时，不要只在某一处静默改语义。
 
 ## 开发流程
 
 - 分支与合入按 [`CONTRIBUTING.md`](CONTRIBUTING.md)：不直接提交或推送 `main`，走分支 + PR。
 - 改动后运行与变更面相匹配的检查；OpenAPI 至少跑契约工具与 lint，前端至少跑构建，脚本至少做语法检查。
+- CI（`.github/workflows/ci.yml` 与 `release.yml` PR `build-only`）已按变更路径触发；`web` 快档 `test:fast` 只留核心冒烟，全量回归由 `web-regression.yml` 每日夜间与 `main` push 兜底。
 - 通用 README、runbook 与技能写可复现步骤，不记录个人绝对路径、临时 Task ID、密钥 preview、固定事故现场或某台机器的私有工具配置。历史证据只留在明确标注的 release/research/验收快照中。
 
 ## 前端 UI 变更（ui-deslop）

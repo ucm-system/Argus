@@ -25,8 +25,8 @@ description: Argus 发版流程——chart 版本三件套、tag 触发一条流
 
      kind values 应渲染 `:kind-local`；生产模板必须通过必填项校验。
 2. **合并后打 tag**：`git tag vX.Y.Z origin/main && git push origin vX.Y.Z` →
-   `.github/workflows/release.yml` **一次构建平台 3 镜像 + 全部 Runner 镜像 × amd64/arm64**
-   （Runner 的 tag 取各自 `runner.yaml.version`，与平台版本两套号；加 Runner 不用改任何 workflow；
+   `.github/workflows/release.yml` **发布平台 4 镜像（server / web / mock-llm / swe-bench-service）+ 全部 Runner 镜像 × amd64/arm64**
+   （Runner 的 tag 取各自 `runner.yaml.version`，与平台版本两套号；若 GHCR 已存在同 `version` 且双架构齐全的 Runner 镜像则直接复用现有 `index digest` 并跳过重建，需强制重建时在 `workflow_dispatch` 勾选 `force_rebuild_runners`；加 Runner 不用改任何 workflow；
    `runners/**` 合入 main 不再单独发镜像）。
    mock-llm 的构建上下文是**上游 GPT-Zero 直链**（D-85）：ref 钉在
    `deploy/docker/mock-llm-upstream.ref`（单行 tag），要升 GPT-Zero 版本就在发版 PR 里改这一个文件。

@@ -53,6 +53,11 @@ on:
         required: false
         default: 'linux/amd64,linux/arm64'
         type: string
+      force_rebuild_runners:
+        description: '强制重建全部 Runner 镜像（默认 false：GHCR 已存在同 version 双架构镜像时直接复用 digest）'
+        required: false
+        default: false
+        type: boolean
   pull_request:
 
 permissions:
@@ -79,20 +84,27 @@ jobs:
       build_matrix: ${{ steps.list.outputs.build_matrix }}
       # merge 矩阵：每个镜像一行（等两腿 digest 齐了合成 manifest list）
       merge_matrix: ${{ steps.list.outputs.merge_matrix }}
+      # 已存在于 GHCR 且双平台齐全、本次直接复用 digest 的 Runner 列表（JSON 数组）
+      reused_runners: ${{ steps.list.outputs.reused_runners }}
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: 登录 GHCR（用于检测已存在的 Runner 镜像）
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.GHCR_USERNAME || github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
       # issue #309：发版构建 tag 取 version、注册镜像取 runner.yaml image，两条线
       # 互不校验——构建出来的镜像是对的、DB 注册的却是旧的，修复「静默不生效」。
       # 带病清单在这里响亮失败，不许进构建矩阵。
       - name: 一致性断言：runner.yaml image tag == version
         run: bash scripts/check-runner-image-tag.sh
       - id: list
-        name: 生成发布矩阵（平台 3 件 + 全部 Runner × 双架构）
+        name: 生成发布矩阵（平台 4 件 + 变更/缺失 Runner × 双架构）
         run: |
           # 平台过滤放在**矩阵生成期**：job 级 `if` 不允许引用 `matrix` 上下文
-          #（GitHub 在 strategy 展开前求值，写进去会让整个 workflow 启动失败——
-          # 2026-11-27 实测所有 push 事件都 startup_failure）。dispatch 单平台
-          # 只生成请求的腿；PR / tag push 上 inputs.platforms 为空 = 双架构都要。
           want() {  # want <platform>
             expected="${{ inputs.platforms }}"
             [ -z "$expected" ] && return 0
@@ -112,8 +124,9 @@ jobs:
             exit 1
           fi
           mock_ctx="https://github.com/Potterluo/GPT-Zero.git#${upstream_ref}"
-          rm -f /tmp/build-items.txt /tmp/merge-items.txt
-          # ---- 平台三件：version 从 tag 推（v0.10.1 → 0.10.1）；dispatch 用 inputs.tag ----
+          rm -f /tmp/build-items.txt /tmp/merge-items.txt /tmp/reused-items.txt
+          touch /tmp/build-items.txt /tmp/merge-items.txt /tmp/reused-items.txt
+          # ---- 平台四件：version 从 tag 推（v0.21.0 → 0.21.0）；dispatch 用 inputs.tag ----
           raw="${{ inputs.tag }}"
           [ -n "$raw" ] || raw="${GITHUB_REF_NAME#v}"
           case "$raw" in v*) ver="${raw#v}" ;; *) ver="$raw" ;; esac
@@ -131,7 +144,14 @@ jobs:
           bentry swe-bench-service tools/swe-bench-service/Dockerfile tools/swe-bench-service \
             linux/arm64 arm64 ubuntu-24.04-arm "$ver" ""
           mentry swe-bench-service "$ver" ""
-          # ---- 全部 Runner：version 取各自 runner.yaml.version；冒烟验 entry[0]（§5.6）----
+          # ---- 全部 Runner：若 GHCR 已存在同 version 且所求平台齐全则直接复用 digest ----
+          expected_plats="${{ inputs.platforms }}"
+          [ -z "$expected_plats" ] && expected_plats="linux/amd64,linux/arm64"
+          force_rebuild="${{ inputs.force_rebuild_runners }}"
+          can_check_ghcr="false"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            can_check_ghcr="true"
+          fi
           for d in runners/*/; do
             d="${d%/}"
             name="${d#runners/}"
@@ -143,8 +163,36 @@ jobs:
               | sed -e 's/^[[:space:]]*//' -e 's/^\[//' -e 's/\].*$//' \
               | awk -F',' '{print $1}' | tr -d '"' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
             [ -n "$e0" ] || { echo "entry 必须是行内 exec 数组：runners/$name（§5.2 / 附录 C）"; exit 1; }
-            # swe-bench embeds tools/swe-bench-perf-proxy/perf_proxy in its
-            # Runner image, so its Docker build context is the repository root.
+
+            reused="false"
+            if [ "$can_check_ghcr" = "true" ] && [ "$force_rebuild" != "true" ]; then
+              ref="${{ env.REGISTRY }}/${{ env.OWNER }}/argus-runner-${name}:${rv}"
+              if inspect_out="$(docker buildx imagetools inspect "$ref" 2>/dev/null)"; then
+                plats_ok=true
+                IFS=',' read -ra PLAT <<< "$expected_plats"
+                for p in "${PLAT[@]}"; do
+                  p="$(echo "$p" | xargs)"
+                  if ! printf '%s' "$inspect_out" | grep -q "$p"; then
+                    plats_ok=false
+                    break
+                  fi
+                done
+                if [ "$plats_ok" = "true" ]; then
+                  existing_digest="$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)"
+                  if [ -n "$existing_digest" ]; then
+                    echo "♻️  复用已有 Runner 镜像: $ref ($existing_digest)"
+                    printf '{"image":"runner-%s","ref":"%s","version":"%s","digest":"%s"},' \
+                      "$name" "${{ env.REGISTRY }}/${{ env.OWNER }}/argus-runner-${name}" "$rv" "$existing_digest" >> /tmp/reused-items.txt
+                    reused="true"
+                  fi
+                fi
+              fi
+            fi
+
+            if [ "$reused" = "true" ]; then
+              continue
+            fi
+
             rctx="runners/$name"
             if [ "$name" = "swe-bench" ]; then rctx="."; fi
             bentry "runner-$name" "runners/$name/build/Dockerfile" "$rctx" \
@@ -154,26 +202,50 @@ jobs:
             mentry "runner-$name" "$rv" "$e0"
           done
           echo ""
-          # 两个矩阵 JSON：统一在拼接后剥掉最后一个尾逗号（bentry/mentry 恒带尾逗号，
-          # 直接拼接会产出非法 JSON——fromJSON 会静默炸掉整条流水线）
           build_items="$(cat /tmp/build-items.txt)"
           merge_items="$(cat /tmp/merge-items.txt)"
+          reused_items="$(cat /tmp/reused-items.txt)"
           echo "build_matrix={\"include\":[${build_items%,}]}" >> "$GITHUB_OUTPUT"
           echo "merge_matrix={\"include\":[${merge_items%,}]}" >> "$GITHUB_OUTPUT"
+          echo "reused_runners=[${reused_items%,}]" >> "$GITHUB_OUTPUT"
           echo "构建矩阵（镜像 × 平台）："
           cat /tmp/build-items.txt; echo
           echo "合并矩阵（镜像维）："
           cat /tmp/merge-items.txt; echo
+          echo "复用 Runner 镜像："
+          cat /tmp/reused-items.txt; echo
 
-  # PR 上只验证 Dockerfile 还能构建（amd64，原生，不推送）
+  # PR 上只验证发生变更的 Dockerfile 还能构建（amd64，原生，不推送）
   build-only:
     name: 构建验证（PR，amd64，不推送）
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            server:
+              - 'server/**'
+              - 'web/**'
+              - 'deploy/docker/server.Dockerfile'
+              - '.github/workflows/release.yml'
+            web:
+              - 'web/**'
+              - 'server/api/openapi.yaml'
+              - 'deploy/docker/web.Dockerfile'
+              - '.github/workflows/release.yml'
+            mock_llm:
+              - 'deploy/docker/mock-llm-upstream.ref'
+              - '.github/workflows/release.yml'
+            swe_bench_service:
+              - 'tools/swe-bench-service/**'
+              - '.github/workflows/release.yml'
       - uses: docker/setup-buildx-action@v3
+        if: steps.filter.outputs.server == 'true' || steps.filter.outputs.web == 'true' || steps.filter.outputs.mock_llm == 'true' || steps.filter.outputs.swe_bench_service == 'true'
       - name: server
+        if: steps.filter.outputs.server == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -183,6 +255,7 @@ jobs:
           cache-from: type=gha,scope=server
           cache-to: type=gha,mode=max,scope=server
       - name: web
+        if: steps.filter.outputs.web == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -191,9 +264,8 @@ jobs:
           push: false
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
-      # mock-llm（上游 GPT-Zero 直链构建，ref 见 deploy/docker/mock-llm-upstream.ref）——
-      # 防 Dockerfile 腐烂的 PR 检查同样覆盖它（上游 ref 升级时先在 PR 里验一遍能构建）
       - name: mock-llm
+        if: steps.filter.outputs.mock_llm == 'true'
         run: |
           upstream_ref="$(tr -d '\r\n ' < deploy/docker/mock-llm-upstream.ref)"
           docker buildx build \
@@ -203,6 +275,7 @@ jobs:
             --cache-to type=gha,mode=max,scope=mock-llm-pr \
             "https://github.com/Potterluo/GPT-Zero.git#${upstream_ref}"
       - name: swe-bench-service
+        if: steps.filter.outputs.swe_bench_service == 'true'
         uses: docker/build-push-action@v6
         with:
           context: tools/swe-bench-service
@@ -211,6 +284,9 @@ jobs:
           push: false
           cache-from: type=gha,scope=swe-bench-service
           cache-to: type=gha,mode=max,scope=swe-bench-service
+      - name: 无 Dockerfile 变更跳过说明
+        if: steps.filter.outputs.server != 'true' && steps.filter.outputs.web != 'true' && steps.filter.outputs.mock_llm != 'true' && steps.filter.outputs.swe_bench_service != 'true'
+        run: echo "本次 PR 未涉及平台镜像源码或 Dockerfile，跳过镜像构建验证。"
   # 每条腿：原生 runner 构建单个平台并按 digest 推送（不产生可变 tag，tag 由 merge 统一打）。
   # 平台过滤在 discover 的矩阵生成期做（job 级 if 不允许 matrix 上下文）。
   build:
@@ -417,7 +493,7 @@ jobs:
   # 正文一句话挂到 runbook 了事。镜像清单是机器事实，人工只许核对、不许增删条目。
   release-notes:
     name: 生成发布说明草稿与完整镜像清单
-    needs: [merge]
+    needs: [discover, merge]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -434,11 +510,32 @@ jobs:
           path: ${{ runner.temp }}/release-data
 
       - name: 生成完整镜像清单与发布说明骨架
+        env:
+          REUSED_RUNNERS: ${{ needs.discover.outputs.reused_runners }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
 
-          # ---- 镜像表：平台 + Runner 都在本 run 构建，digest 全部是 merge job 实测值 ----
+          # ---- 合并本次新构建与复用的 Runner 镜像 ----
+          if [ -n "${REUSED_RUNNERS:-}" ] && [ "${REUSED_RUNNERS}" != "[]" ]; then
+            node -e '
+              const fs = require("fs");
+              const dir = process.argv[1];
+              const list = JSON.parse(process.env.REUSED_RUNNERS || "[]");
+              for (const item of list) {
+                const file = `${dir}/${item.image}.env`;
+                fs.writeFileSync(file, [
+                  `image=${item.image}`,
+                  `ref=${item.ref}`,
+                  `version=${item.version}`,
+                  `digest=${item.digest}`,
+                  `reused=true`,
+                ].join("\n") + "\n");
+              }
+            ' "${RUNNER_TEMP}/release-data"
+          fi
+
+          # ---- 镜像表：平台 + Runner（新构建与复用均带实测 digest） ----
           platform_table="$RUNNER_TEMP/platform-table.md"
           runner_table="$RUNNER_TEMP/runner-table.md"
           {
