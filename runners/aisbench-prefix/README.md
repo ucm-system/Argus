@@ -1,6 +1,6 @@
 # aisbench-prefix
 
-用 AISBench 压测 OpenAI 兼容推理服务，测量前缀缓存场景下的 **TTFT、TPOT、E2EL、吞吐**，并通过目标服务 `/metrics` 的指标自动识别 vLLM / SGLang 后端，给出 **前缀缓存命中率**。
+用 AISBench 压测 OpenAI 兼容推理服务，测量前缀缓存场景下的 **TTFT、TPOT、E2EL、吞吐**，并通过目标服务 `/metrics` 的指标自动识别 vLLM / SGLang 后端，给出 **前缀缓存命中率**。目标服务为 vLLM + UCM 时，同一 `/metrics` 端口上的 `ucm:*` 计数器会自动追加 **UCM 分层命中率**；vLLM-Ascend 接入 MemCache / Mooncake（`AscendStoreConnector`）时，`external` 命中率自动可用，额外把存储侧 metrics 端点列入 `metrics_info` 还可得到 **MemCache / Mooncake 存储层命中率**。
 
 一个输入文件可以包含多个实验组（JSONL 每行一组），每组有自己的负载参数和 `concurrency` 阶梯。结果汇总为 `result.json`、`result.csv` 和 `result.html`。
 
@@ -95,7 +95,7 @@ task:
   runners:
     - name: prefix-warmup
       runner: aisbench-prefix
-      version: "0.3.5"
+      version: "0.3.7"
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -105,7 +105,7 @@ task:
          "run_timeout":1800}
     - name: prefix-hit
       runner: aisbench-prefix
-      version: "0.3.5"
+      version: "0.3.7"
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -185,7 +185,7 @@ task:
 | `dataset_path` | `<output>/prefix_out/datasets` | 生成数据集的落盘根目录 |
 | `work_path` | `/tmp/prefix-ws` | ais_bench 影子源码根，必须可写；不要指向只读的 `/benchmark` |
 | `summarizer` | `default_perf` | `default_perf` 或 `stable_stage` |
-| `metrics_info` | — | 命中率采集端点数组（完整 URL 或 `host:port`）；PD 分离时填各 P 节点 |
+| `metrics_info` | — | 命中率采集端点数组（完整 URL 或 `host:port`）；PD 分离时填各 P 节点；要拆分 MemCache / Mooncake 存储层命中率时，把它们的 MetaService / master `/metrics` 也列入 |
 | `pods` | — | 旧写法，`host:port` 数组；与 `metrics_info` 同时给时以 `metrics_info` 为准 |
 | `headers` | `{}` | 该实验组所有推理请求的附加 HTTP header（JSON 对象），如 `{"X-data-parallel-rank":"0"}` |
 | `test_type` | `stream` | `stream` 或 `text` |
@@ -232,6 +232,43 @@ hit_rate = (after hits - before hits) / (after queries - before queries)
 - 指标缺失或快照不完整时不写 `hit_rate`，在 `notes` 说明；`external_prefix_cache_*`（外部缓存）多数 vLLM 部署没有，SGLang 也没有该外部计数器，缺失时不会伪造成 0。
 - `phase=prefix` 是预热阶段的统计（仅作证据）；`phase=full` 是第二阶段测量结果。`result.json` 的 `hit_rate` 只取 `phase=full`，因此只运行预热的 `prefix_cache_warmup` 任务不会产出 `hit_rate`，命中率请看配对的 `prefix_cache_hit` 任务。
 
+### UCM 分层命中率（与 vLLM 同端口，自动采集）
+
+目标服务是 vLLM + UCM 且同一 `/metrics` 端口导出 `ucm:*` 计数器时，**不需要新增参数**，Runner 会自动采集并输出两组口径（与 UCM 官方 Grafana vllm dashboard 一致，指标定义见 [UCM Metrics Reference · Hit Rate](https://ucm.readthedocs.io/en/latest/user-guide/observability/metrics-reference/#21-hit-rate)）：
+
+| 口径 | 使用的指标（前后快照差分） | `hit_rate` 的 `labels.scope` |
+|---|---|---|
+| Connector 查询 token 构成（Prefix Cache Query Breakdown） | `ucm:total_prefix_query_tokens_total`、`ucm:gpu_hbm_hit_tokens_total`、`ucm:ucm_hit_tokens_total` | `ucm_hbm`：GPU/HBM 命中占比；`ucm`：UCM 命中 token 占 Connector 查询 token（分母包含 HBM 已覆盖部分）；`miss`：未命中占比，`1 − ucm_hbm − ucm`（不小于 0） |
+| 分层命中率（KV Cache Hit Rate Breakdown） | vLLM `prefix_cache_*` / `external_prefix_cache_*`，加 UCM `cache_load_shards_total`、`cache_load_wait_shards_total` 与 YuanRong 来源计数器 | `hbm`、`external`（沿用原有值）；`total = hbm + external × (1 − hbm)`；`cache` 与 `posix` 按 Cache 等待分片占比拆分 external 贡献（YuanRong 计数器齐全时 Posix 改走 YuanRong 的 Posix 回退占比）；`yuanrong_dram` / `yuanrong_ssd` 按 YuanRong 加载成功与 DRAM/SSD 来源占比拆分 external 贡献 |
+
+- 新 scope 全部写成 `result.json` 里的 `hit_rate` 指标（`unit=percent`），按测量区间做快照差分，`labels` 与原命中率一致（`point` / `group` / `concurrency` / `phase=full`，逐端点另有 `endpoint`）。
+- `result.csv` 追加 `hit_rate_ucm_hbm` / `hit_rate_ucm` / `hit_rate_miss` / `hit_rate_total` / `hit_rate_cache` / `hit_rate_posix` / `hit_rate_yuanrong_dram` / `hit_rate_yuanrong_ssd` 列；`result.html` 新增「UCM 分层命中率」章节，两张表分别对应上表两组口径。
+- 缺失的计数器或没有增量的层**不上报**（CSV 留空、HTML 显示 `—`、`result.json` 不出现该 scope），不会伪造成 0%；YuanRong 需要 6 个来源计数器齐全才估算。`ALL_PODS` 聚合只在所有有效端点都提供同一组计数器时汇总，逐端点仍各自上报。
+- Connector 的 `ucm` 是 UCM 对全部查询前缀的**命中贡献**，不表示请求完全命中或延迟降幅；`total` 是分层视图的合成值。两个口径的分子分母来自不同指标族（与 UCM 两张 Grafana 面板相同），不要求逐位相等。
+- 未部署 UCM（`/metrics` 没有 `ucm:*`）时不会出现这些 scope，原有 vLLM / SGLang 结果不变。
+
+### MemCache / Mooncake 存储层命中率（vLLM-Ascend）
+
+vLLM-Ascend 的 `AscendStoreConnector` 支持 `backend=memcache|mooncake`（以及 `yuanrong`）。这类连接的**外部 KV 复用**会通过标准 vLLM Connector 统计进入目标服务的 `/metrics`：`vllm:external_prefix_cache_queries_total` / `vllm:external_prefix_cache_hits_total`，因此原有 `hit_rate{scope="external"}` 已能给出 **token 级**外部命中率（HBM 本地命中仍由 `hit_rate{scope="hbm"}` 给出）。MemCache / Mooncake 自身另有 **Get key/调用级**的存储侧命中计数器，可以进一步拆分内存层与 SSD 层：
+
+| 存储 | metrics 端点（加入 `metrics_info`，与 vLLM 端点并列） | 使用的计数器（前后快照差分） |
+|---|---|---|
+| MemCache | MetaService `http://<meta_ip>:<metrics_port>/metrics` | 内存层 `memcache_get_hits_dram_total`（指标定义是 HBM/DRAM 内存层）；SSD 层 `memcache_get_hits_ssd_total`；分母 `memcache_get_requests_total`（Get 调用/key 级，BatchGet 子项也计入） |
+| Mooncake | master `http://<master_ip>:<admin_port>/metrics`（admin `metrics_port`，默认 9003） | 内存层 `mem_cache_hit_nums_`；SSD 层 `file_cache_hit_nums_`；分母 `total_get_nums_`（GetReplicaList 调用级，Batch 按 key 逐项计）。实际导出名带尾下划线，同时兼容去尾下划线/`_total` 变体 |
+
+```json
+{"metrics_info":["http://vllm:8000/metrics","http://memcache-meta:8000/metrics","http://mooncake-master:9003/metrics"]}
+```
+
+- 输出到 `result.json` 的**独立指标** `store_hit_rate`（`unit=percent`、`statistic=mean`；`labels.store=memcache|mooncake`，`labels.tier=memory|ssd|total|miss`，以及 `concurrency` / `phase` / `point` / `group`）。`total` = 内存 + SSD；`miss` = `max(1 − 内存 − SSD, 0)`；只有同一个 store 的 `memory` 与 `ssd` 两个命中计数器都可信时才上报 `total` / `miss`（缺一个不拿已有的那个当全部）。
+- 这是 **Get key/调用级的存储侧观测**，不是 token 级命中率，**不能与 `hit_rate` 相加或直接比较**（Mooncake 源码也明确这些是 Store-observed cache reuse 指标，不是端到端请求/token 命中率）。`hit_rate{scope="external"}` 才是与 token 口径一致的 Connector 外部命中率。
+- MemCache 开启 per-rank 指标时，总数与 `{rank="N"}` 明细同时存在（明细已含在总数内）；Runner 有聚合序列时只用聚合序列，没有时才按 rank 求和，不会双倍计数。
+- 独立 store metrics 端点会被识别为存储指标来源，**不会**被当成 vLLM POD 写进 `hit_rate` 的 `endpoint` 维度；如果 store 指标与 vLLM 指标在同一个 `/metrics` 端口导出也能识别。多个同类端点会按 store 汇总增量，请每个 store 的计数器只列一次，避免重复相加。
+- 未在 `metrics_info` 提供 store 端点、端点不可达或没有对应计数器时，不会出现 `store_hit_rate`（CSV 留空、HTML 不显示有数据的列或整个章节），不会记成 0%。
+- `result.csv` 追加 `store_hit_rate_{memcache,mooncake}_{memory,ssd,total,miss}` 列；`result.html` 在有数据时新增「存储层命中率（MemCache / Mooncake）」章节。
+
+指标来源：[MemCache RESTful API · GET /metrics](https://ascend-memcache.readthedocs.io/zh-cn/latest/memcache_restful_api/#5get-metrics)、[Mooncake Observability](https://github.com/kvcache-ai/Mooncake/blob/main/docs/source/getting_started/observability.md)（Mooncake 计数器名以源码 `master_metric_manager.cpp` 与官方 dashboard 为准）。
+
 ## 产物
 
 ```text
@@ -263,7 +300,8 @@ hit_rate = (after hits - before hits) / (after queries - before queries)
 | `request_throughput` | req_per_s | mean | 同上 |
 | `measured_concurrency` / `target_concurrency` | count | mean / count | 同上 |
 | `requests_total` | count | count | 同上 |
-| `hit_rate` | percent | mean | concurrency, phase, scope=hbm\|external；逐端点另有 endpoint |
+| `hit_rate` | percent | mean | concurrency, phase, scope=hbm\|external\|ucm_hbm\|ucm\|miss\|total\|cache\|posix\|yuanrong_dram\|yuanrong_ssd；逐端点另有 endpoint |
+| `store_hit_rate` | percent | mean | concurrency, phase, store=memcache\|mooncake, tier=memory\|ssd\|total\|miss（独立存储层指标，非 token 级） |
 
 工具解析不到的指标（哨兵值 99999/9999）不会写入 `result.json`，而是在 `notes` 的「未写入的指标」里说明。`result.csv` 中这些值留空；`result.html` 中显示为 `—`。
 
@@ -282,7 +320,7 @@ hit_rate = (after hits - before hits) / (after queries - before queries)
 本地运行（镜像需先构建并推送；`run-local.sh` 只 run 不 build）：
 
 ```bash
-IMAGE=ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.5 \
+IMAGE=ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.7 \
 URL=http://host.docker.internal:8000/v1 \
 MODEL=Qwen3-32B MODEL_PATH=/models/Qwen3-32B \
 ./run-local.sh
@@ -298,6 +336,8 @@ python runners/aisbench-prefix/tests/test_repeat_rate.py
 python runners/aisbench-prefix/tests/test_dataset_determinism.py
 python runners/aisbench-prefix/tests/test_summarize.py
 python runners/aisbench-prefix/tests/test_metrics_endpoint.py
+python runners/aisbench-prefix/tests/test_ucm_layers.py
+python runners/aisbench-prefix/tests/test_store_layers.py
 ```
 
 离线全链路冒烟（需要 `python3`、`pandas`、`requests`；不需要网络或真实模型）：
@@ -306,7 +346,7 @@ python runners/aisbench-prefix/tests/test_metrics_endpoint.py
 bash runners/aisbench-prefix/tests/smoke.sh
 ```
 
-冒烟覆盖成功路径、多组输入、`metrics_info` 多端点、分离式 `warmup`/`hit` 模式、seed 可复现与跨 seed 隔离、参数错误、超时、失败不被吞掉、凭据零泄漏和结果结构校验。
+冒烟覆盖成功路径、多组输入、`metrics_info` 多端点、UCM 分层命中率、MemCache / Mooncake 存储层命中率、分离式 `warmup`/`hit` 模式、seed 可复现与跨 seed 隔离、参数错误、超时、失败不被吞掉、凭据零泄漏和结果结构校验。
 
 ## 变更记录
 

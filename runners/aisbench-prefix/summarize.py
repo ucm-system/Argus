@@ -40,6 +40,46 @@ MAX_ARTIFACT_COUNT = 300                   # 产物条数上限：长上下文�
 # 当成真实性能，所以一律丢弃并记进 notes。
 SENTINELS = {99999, 9999, "99999", "9999", None, ""}
 
+# hit_rate 的 scope 维度：
+#   hbm / external       —— 现有 vLLM HBM 与 external 命中率（external 为条件命中率）；
+#   UCM Connector token 视角（Prefix Cache Query Breakdown）：
+#     ucm_hbm / ucm / miss —— GPU/HBM 命中、UCM 命中、未命中占 Connector 查询 token 的比例；
+#   UCM 分层视角（KV Cache Hit Rate Breakdown）：
+#     total / cache / posix / yuanrong_dram / yuanrong_ssd。
+BASE_HIT_SCOPES = ("hbm", "external")
+UCM_CONNECTOR_SCOPES = ("ucm_hbm", "ucm", "miss")
+UCM_LAYERED_SCOPES = ("total", "cache", "posix", "yuanrong_dram", "yuanrong_ssd")
+UCM_SCOPES = UCM_CONNECTOR_SCOPES + UCM_LAYERED_SCOPES
+# 聚合宽表 result.csv 的命中率列（列名 = hit_rate_<scope>；顺序与旧列保持兼容，新列追加在后）。
+HIT_CSV_COLUMNS = [
+    ("hit_rate_hbm", "hbm"),
+    ("hit_rate_external", "external"),
+    ("hit_rate_ucm_hbm", "ucm_hbm"),
+    ("hit_rate_ucm", "ucm"),
+    ("hit_rate_miss", "miss"),
+    ("hit_rate_total", "total"),
+    ("hit_rate_cache", "cache"),
+    ("hit_rate_posix", "posix"),
+    ("hit_rate_yuanrong_dram", "yuanrong_dram"),
+    ("hit_rate_yuanrong_ssd", "yuanrong_ssd"),
+]
+# MemCache / Mooncake 存储层命中率：与 token 级 hit_rate 分属不同指标（Get key/操作级），
+# 单独用 store_hit_rate 名称 + store/tier 标签，避免被误当成可相加的分层。
+STORE_KINDS = ("memcache", "mooncake")
+STORE_TIERS = ("memory", "ssd", "total", "miss")
+STORE_CSV_COLUMNS = [
+    ("store_hit_rate_%s_%s" % (store, tier), store, tier)
+    for store in STORE_KINDS for tier in STORE_TIERS
+]
+_YUANRONG_KEYS = (
+    "load_success_shards",
+    "lookup_miss_posix_load_success_shards",
+    "load_fallback_posix_load_success_shards",
+    "local_dram_load_hits",
+    "remote_load_hits",
+    "local_ssd_load_hits",
+)
+
 # (metrics 字段, 指标名, 单位, 统计量, 附加 labels)
 METRIC_MAP = [
     ("TTFT avg", "ttft", "ms", "mean", {}),
@@ -125,13 +165,126 @@ def point_label(group, conc):
     return f"g{group}c{conc}"
 
 
-def row_percent(row, scope, external_available=None):
-    """从一行 hit 记录（ALL_PODS 或某个 metrics 端点）差分出 (percent, queries)。
+def _row_ucm(row):
+    ucm = row.get("ucm") if isinstance(row, dict) else None
+    return ucm if isinstance(ucm, dict) else {}
 
-    external 列只有连接器（LMCache 等）才暴露：没有计数器时返回 (None, 0)，
-    由调用方写进 notes——「没采集到」绝不能当 0%。"""
+
+def _yuanrong_values(ucm):
+    """→ 6 个 YuanRong 计数器增量（dict）或 None：缺任何一个都不估算。"""
+    yuanrong = ucm.get("yuanrong") if isinstance(ucm, dict) else None
+    if not isinstance(yuanrong, dict):
+        return None
+    values = {key: as_number(yuanrong.get(key)) for key in _YUANRONG_KEYS}
+    if any(value is None for value in values.values()):
+        return None
+    return values
+
+
+def _connector_percent(row, scope):
+    """UCM Connector token 口径的三层占比（percent, 查询 token 数）。
+
+    聚合事件里 ALL_PODS 行只有在所有有效端点都提供 Connector 计数器时才有 ucm.connector。
+    """
+    connector = _row_ucm(row).get("connector")
+    if not isinstance(connector, dict):
+        return None, 0
+    total = as_number(connector.get("prefix_query_tokens"))
+    hbm_hits = as_number(connector.get("gpu_hbm_hit_tokens"))
+    ucm_hits = as_number(connector.get("ucm_hit_tokens"))
+    if total is None or total <= 0 or hbm_hits is None or ucm_hits is None:
+        return None, 0
+    if scope == "ucm_hbm":
+        return hbm_hits / total * 100.0, int(total)
+    if scope == "ucm":
+        return ucm_hits / total * 100.0, int(total)
+    if scope == "miss":
+        return max(total - hbm_hits - ucm_hits, 0.0) / total * 100.0, int(total)
+    return None, 0
+
+
+def _layered_percent(row, scope):
+    """UCM Grafana KV Cache Hit Rate Breakdown 口径的分层命中率（percent, HBM 查询数）。
+
+    分子分母均来自同一窗口的计数器增量：
+      hbm   = hbm_hits / hbm_queries
+      ext   = external_hits / external_queries（external 只在 HBM 未命中后查询）
+      total = hbm + ext * (1 - hbm)
+    其余层再把 ext 的贡献（ext * (1 - hbm)）按 UCM 加载来源计数拆分。
+    """
+    if not row.get("layered_ready", row.get("external_available")):
+        return None, 0
+    hbm_hits = as_number(row.get("hbm_hits"))
+    hbm_queries = as_number(row.get("hbm_queries"))
+    ext_hits = as_number(row.get("external_hits"))
+    ext_queries = as_number(row.get("external_queries"))
+    if (hbm_hits is None or hbm_queries is None or ext_hits is None
+            or ext_queries is None or hbm_queries <= 0 or ext_queries <= 0):
+        return None, 0
+    hbm_rate = hbm_hits / hbm_queries
+    ext_contribution = (ext_hits / ext_queries) * max(1.0 - hbm_rate, 0.0)
+    sample = int(hbm_queries)
+    if scope == "total":
+        return (hbm_rate + ext_contribution) * 100.0, sample
+
+    ucm = _row_ucm(row)
+    cache = ucm.get("cache_shards")
+    if scope in ("cache", "posix"):
+        load_shards = wait_shards = None
+        if isinstance(cache, dict):
+            load_shards = as_number(cache.get("load_shards"))
+            wait_shards = as_number(cache.get("wait_shards"))
+    if scope == "cache":
+        if (load_shards is None or wait_shards is None or load_shards <= 0):
+            return None, 0
+        share = max(load_shards - wait_shards, 0.0) / load_shards
+        return ext_contribution * share * 100.0, sample
+    if scope == "posix":
+        # Grafana 口径：YuanRong 计数器存在时走 YuanRong 的 Posix 回退占比；
+        # 否则用 Cache 阶段的 wait（未就绪、下探后端）分片占比。
+        values = _yuanrong_values(ucm)
+        if values is not None:
+            yr_total = (values["load_success_shards"]
+                        + values["lookup_miss_posix_load_success_shards"]
+                        + values["load_fallback_posix_load_success_shards"])
+            if yr_total > 0:
+                posix_share = (values["lookup_miss_posix_load_success_shards"]
+                               + values["load_fallback_posix_load_success_shards"]) / yr_total
+                return ext_contribution * posix_share * 100.0, sample
+        if (load_shards is None or wait_shards is None or load_shards <= 0):
+            return None, 0
+        return ext_contribution * (wait_shards / load_shards) * 100.0, sample
+    if scope in ("yuanrong_dram", "yuanrong_ssd"):
+        values = _yuanrong_values(ucm)
+        if values is None:
+            return None, 0
+        yr_total = (values["load_success_shards"]
+                    + values["lookup_miss_posix_load_success_shards"]
+                    + values["load_fallback_posix_load_success_shards"])
+        dram_remote = values["local_dram_load_hits"] + values["remote_load_hits"]
+        hit_total = dram_remote + values["local_ssd_load_hits"]
+        if yr_total <= 0 or hit_total <= 0:
+            return None, 0
+        yr_share = values["load_success_shards"] / yr_total
+        share = (dram_remote if scope == "yuanrong_dram"
+                 else values["local_ssd_load_hits"]) / hit_total
+        return ext_contribution * yr_share * share * 100.0, sample
+    return None, 0
+
+
+def row_percent(row, scope, external_available=None):
+    """从一行 hit 记录差分出 (percent, 查询 token 数) 或 (None, 0)。
+
+    external 列只有连接器（LMCache 等 / UCM 的 vLLM external 计数器）才暴露：
+    没有计数器时返回 (None, 0)，由调用方写进 notes——「没采集到」绝不能当 0%。
+    UCM 扩展 scope（见 BASE_HIT_SCOPES / UCM_*）只在对应计数器存在时返回数值。
+    """
     if not isinstance(row, dict):
         return None, 0
+    if scope in UCM_CONNECTOR_SCOPES:
+        return _connector_percent(row, scope)
+    if scope in UCM_LAYERED_SCOPES:
+        return _layered_percent(row, scope)
     external_ok = bool(row.get("external_available"))
     if external_available is not None:
         external_ok = external_ok or bool(external_available)
@@ -155,6 +308,24 @@ def hit_percent(event, scope):
     all_pods = next((r for r in (event.get("rows") or [])
                      if r.get("scope") == "ALL_PODS"), None)
     return row_percent(all_pods, scope, event.get("external_available"))
+
+
+def store_percent(event, store, tier):
+    """从事件的 store_rows 取一行 MemCache / Mooncake 存储层命中率（percent, 查询数）。
+
+    返回 (None, 0) 表示这次没有可信增量；调用方写 notes / 留空，不记 0%。
+    """
+    for row in (event.get("store_rows") or []):
+        if not isinstance(row, dict):
+            continue
+        if row.get("store") != store or row.get("tier") != tier:
+            continue
+        hits = as_number(row.get("hits"))
+        queries = as_number(row.get("queries"))
+        if hits is None or queries is None or queries <= 0:
+            return None, 0
+        return hits / queries * 100.0, int(queries)
+    return None, 0
 
 
 def endpoint_rows(event):
@@ -265,13 +436,47 @@ def build_metrics(events):
         reason = event.get("reason") or ""
         labels_base = {"concurrency": event.get("concurrency", conc),
                        "phase": "full", "point": plabel, "group": group}
-        if next((r for r in event.get("rows") or [] if r.get("scope") == "ALL_PODS"), None) is None:
+        # MemCache / Mooncake 存储层命中率（独立指标 store_hit_rate；不依赖 vLLM 端点）。
+        if event.get("store_rows"):
+            present_stores = {row.get("store") for row in event.get("store_rows") or []
+                              if isinstance(row, dict)}
+            store_missing = []
+            for store in STORE_KINDS:
+                if store not in present_stores:
+                    continue
+                for tier in STORE_TIERS:
+                    percent, queries = store_percent(event, store, tier)
+                    if percent is None:
+                        store_missing.append("%s:%s" % (store, tier))
+                        continue
+                    store_entry = {
+                        "name": "store_hit_rate",
+                        "value": round(percent, 2),
+                        "unit": "percent",
+                        "statistic": "mean",
+                        "labels": dict(labels_base, store=store, tier=tier),
+                    }
+                    if queries > 0:
+                        store_entry["sample_size"] = queries
+                    add_metric(metrics, seen, store_entry, missing_duplicates)
+            if store_missing:
+                missing.append("store_hit_rate 未上报@%s：%s（对应 store 计数器缺失/无增量"
+                               "或 queries=0，未上报而不是记 0）"
+                               % (plabel, ", ".join(store_missing)))
+        all_row = next((r for r in event.get("rows") or []
+                        if r.get("scope") == "ALL_PODS"), None)
+        if all_row is None:
             missing.append("hit_rate@%s（无可用快照：%s）" % (plabel, reason or "没有 ALL_PODS 行"))
             continue
-        for scope in ("hbm", "external"):
+        ucm_present = bool(event.get("ucm_available") or all_row.get("ucm"))
+        scopes = list(BASE_HIT_SCOPES) + (list(UCM_SCOPES) if ucm_present else [])
+        ucm_missing = []
+        for scope in scopes:
             percent, queries = hit_percent(event, scope)
             if percent is None:
-                if scope == "external":
+                if scope in UCM_SCOPES:
+                    ucm_missing.append(scope)
+                elif scope == "external":
                     # vLLM 默认不暴露 external_prefix_cache_*：没有计数器 ≠ 命中率 0%
                     missing.append("hit_rate[external]@%s（目标服务没有 external_prefix_cache_* "
                                    "计数器，未上报而不是记 0）" % plabel)
@@ -288,12 +493,17 @@ def build_metrics(events):
             if queries > 0:
                 hit_entry["sample_size"] = queries
             add_metric(metrics, seen, hit_entry, missing_duplicates)
+        if ucm_missing:
+            missing.append("UCM 命中率未上报的 scope@%s：%s（对应 UCM 计数器缺失/无增量，"
+                           "未上报而不是记 0）" % (plabel, ", ".join(ucm_missing)))
         # 【metrics_info】按端点分开展示的那一份：labels.endpoint = "host:port"。
         # 聚合值（不带 endpoint）照旧上报，平台/downstream 不用改口径；
         # 想按 P 节点看就在同一 labels 上加 endpoint 过滤。
         endpoints = endpoint_rows(event)
         for endpoint_label, endpoint_row in endpoints:
-            for scope in ("hbm", "external"):
+            endpoint_scopes = list(BASE_HIT_SCOPES) + (
+                list(UCM_SCOPES) if (ucm_present or endpoint_row.get("ucm")) else [])
+            for scope in endpoint_scopes:
                 percent, queries = row_percent(
                     endpoint_row, scope, event.get("external_available"))
                 if percent is None:
@@ -430,13 +640,18 @@ def write_result_csv(out, events, hits, config):
                 row[col] = "" if raw in SENTINELS else raw
             row["model_name"] = model_name or row.get("model_name", "")
             hit = hits.get((group, conc, phase))
-            if hit is None:
-                row["hit_rate_hbm"] = row["hit_rate_external"] = ""
-            else:
-                hbm, _ = hit_percent(hit, "hbm")
-                ext, _ = hit_percent(hit, "external")
-                row["hit_rate_hbm"] = "" if hbm is None else round(hbm, 2)
-                row["hit_rate_external"] = "" if ext is None else round(ext, 2)
+            for column, scope in HIT_CSV_COLUMNS:
+                if hit is None:
+                    row[column] = ""
+                    continue
+                percent, _queries = hit_percent(hit, scope)
+                row[column] = "" if percent is None else round(percent, 2)
+            for column, store, tier in STORE_CSV_COLUMNS:
+                if hit is None:
+                    row[column] = ""
+                    continue
+                percent, _queries = store_percent(hit, store, tier)
+                row[column] = "" if percent is None else round(percent, 2)
             rows.append(row)
     if not rows:
         return None                      # 一条 metrics 都没有（参数错误就退了）不产空表
@@ -444,7 +659,8 @@ def write_result_csv(out, events, hits, config):
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(
             handle, fieldnames=["group", "point", "phase"] + UPSTREAM_CSV_COLUMNS +
-            ["hit_rate_hbm", "hit_rate_external"])
+            [column for column, _scope in HIT_CSV_COLUMNS] +
+            [column for column, _store, _tier in STORE_CSV_COLUMNS])
         writer.writeheader()
         writer.writerows(rows)
     return path
@@ -533,6 +749,24 @@ def main(argv=None):
     if "sglang_gauge" in hit_backends:
         notes.append("命中率来源：SGLang sglang:cache_hit_rate gauge（最近一次 prefill 批次的命中率，"
                      "非测量区间加权；服务暴露 cached_tokens_total 时会优先使用计数器差分）")
+    ucm_used = any(
+        event.get("ucm_available") or
+        any(isinstance(row, dict) and row.get("ucm")
+            for row in (event.get("rows") or []))
+        for event in hit_events(events).values())
+    if ucm_used:
+        notes.append("UCM 命中率来源：ucm:gpu_hbm_hit_tokens_total / ucm:ucm_hit_tokens_total / "
+                     "ucm:total_prefix_query_tokens_total 前后差分（ucm 为 UCM 命中 token 占 "
+                     "Connector 查询 token，分母包含 HBM 已覆盖部分）；分层命中率按 Grafana "
+                     "KV Cache Hit Rate Breakdown 口径由 vLLM HBM/external 与 UCM "
+                     "Cache/Posix/YuanRong 计数器计算")
+    store_used = any(event.get("store_rows") for event in hit_events(events).values())
+    if store_used:
+        notes.append("存储层命中率来源（store_hit_rate，Get key/调用级，不是 token 级、"
+                     "不与 hit_rate 相加）：MemCache 用 memcache_get_hits_dram_total（HBM/DRAM "
+                     "内存层）/ memcache_get_hits_ssd_total 除以 memcache_get_requests_total；"
+                     "Mooncake 用 mem_cache_hit_nums_（内存池）/ file_cache_hit_nums_（SSD）"
+                     "除以 total_get_nums_；均为前后差分")
     if point_rows:
         notes.append("探测点：" + "，".join(
             "%s(%s,batch=%s,%d 项)" % (row["point"], row["phase"], row["concurrency"],

@@ -2,6 +2,25 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.3.7（2026-12-30）
+
+- 新增 MemCache / Mooncake 存储层命中率采集（vLLM-Ascend `AscendStoreConnector` 场景）：
+  - 标准 vLLM `vllm:external_prefix_cache_*` 已覆盖 Connector 外部（含 MemCache / Mooncake）的 token 级命中率，沿用 `hit_rate{scope="external"}`；
+  - 把 MemCache MetaService `/metrics` 或 Mooncake master `/metrics` 加入 `metrics_info` 后，自动识别存储侧计数器并输出独立指标 `store_hit_rate`（labels.store=memcache|mooncake，labels.tier=memory|ssd|total|miss）：
+    - MemCache：`memcache_get_hits_dram_total`（HBM/DRAM 内存层）/ `memcache_get_hits_ssd_total` 除以 `memcache_get_requests_total`；有聚合序列时不叠加 per-rank 明细；
+    - Mooncake：`mem_cache_hit_nums_`（内存池）/ `file_cache_hit_nums_`（SSD）除以 `total_get_nums_`，兼容实际导出名的尾下划线。
+  - 这是 Get key/调用级存储侧观测，不是 token 级，不与 `hit_rate` 相加；缺失计数器/端点不伪造 0；独立 store 端点不会被当作 vLLM POD。
+- `result.csv` 追加 `store_hit_rate_*` 列；`result.html` 在有数据时新增「存储层命中率（MemCache / Mooncake）」章节。
+- 新增 `tests/test_store_layers.py` 与同端口/独立端点的采集、差分、报告单测；mock 与离线冒烟新增 MemCache MetaService、Mooncake master 两个 mock 端点。
+
+## 0.3.6（2026-12-30）
+
+- 命中率采集新增 UCM 分层统计（与 vLLM 同端口，无需新增参数）：同一 `/metrics` 出现 `ucm:*` 计数器时，`result.json` 追加 `hit_rate` 的 UCM scopes：
+  - Connector 查询 token 构成（`ucm_hbm` / `ucm` / `miss`）：`ucm:gpu_hbm_hit_tokens_total`、`ucm:ucm_hit_tokens_total`、`ucm:total_prefix_query_tokens_total` 前后差分；`ucm` 分母包含 HBM 已覆盖 token。
+  - 分层命中率（`total` / `cache` / `posix` / `yuanrong_dram` / `yuanrong_ssd`）：按 Grafana KV Cache Hit Rate Breakdown 口径，由 vLLM HBM/external 计数器与 UCM `cache_load_shards_total` / `cache_load_wait_shards_total`、YuanRong 来源计数器计算。
+- `result.csv` 追加对应 `hit_rate_*` 列；`result.html` 新增「UCM 分层命中率」章节（Connector 构成 + 分层两张表）；缺失计数器或无增量不上报，不伪造 0%。
+- 新增离线单测（同端口采集、计数器差分/重置/缺失、公式与 CSV/HTML）与冒烟断言。
+
 ## 0.3.5（2026-12-25）
 
 - 每个实验组（JSONL 每行）新增可选 `headers` 对象：`{"X-data-parallel-rank":"0"}`，附加到该组所有推理请求；不写则不加。可与 `prefix_cache_warmup` / `prefix_cache_hit` 与分离式 seed 组合（先分别用 header 预热 DP0/DP1，再不带 header 压测）。

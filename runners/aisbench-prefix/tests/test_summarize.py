@@ -219,6 +219,13 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(hbm[0]["value"], 50.0)          # 500 / 1000
         self.assertEqual(ext, [], "external 没有计数器就不该编一个 0%")
         self.assertIn("external_prefix_cache", data["notes"])
+        # 非 UCM 部署：不得出现新增的 UCM scopes
+        for scope in ("ucm_hbm", "ucm", "miss", "total", "cache", "posix",
+                      "yuanrong_dram", "yuanrong_ssd"):
+            self.assertEqual(self.metrics_by(data, "hit_rate", scope=scope), [])
+        doc = open(os.path.join(self.root, "result.html"), encoding="utf-8").read()
+        self.assertNotIn("<h2>UCM 分层命中率</h2>", doc)
+        self.assertNotIn("Connector 查询 token 构成", doc)
 
     def test_hit_rate_per_point_in_sweep(self):
         """阶梯里每个并发点都要有自己的命中率（kind 实测发现只取了最后一点）。"""
@@ -612,6 +619,74 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(data["workload"]["metrics_backend"], "sglang_gauge")
         self.assertIn("sglang:cache_hit_rate", data["notes"])
 
+    def test_store_hit_rate_metrics_csv_and_html(self):
+        """MemCache/Mooncake 存储层命中率：独立 store_hit_rate 指标 + CSV/HTML 章节。"""
+        hit = {
+            "kind": "hit", "phase": "full", "concurrency": "8",
+            "backend": "unknown", "external_available": False,
+            "ucm_available": False, "store_available": True, "rows": [],
+            "store_rows": [
+                {"store": "memcache", "tier": "memory", "hits": 50, "queries": 100},
+                {"store": "memcache", "tier": "ssd", "hits": 20, "queries": 100},
+                {"store": "memcache", "tier": "total", "hits": 70, "queries": 100},
+                {"store": "memcache", "tier": "miss", "hits": 30, "queries": 100},
+            ],
+            "skipped_pods": [], "reason": "",
+        }
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            hit,
+        ])
+        data = run_summarize(self.root)
+        store_metrics = {m["labels"]["tier"]: m
+                         for m in data["metrics"] if m["name"] == "store_hit_rate"}
+        self.assertEqual({tier: m["value"] for tier, m in store_metrics.items()}, {
+            "memory": 50.0, "ssd": 20.0, "total": 70.0, "miss": 30.0})
+        self.assertEqual(store_metrics["memory"]["labels"]["store"], "memcache")
+        self.assertEqual(store_metrics["memory"]["unit"], "percent")
+        self.assertEqual(store_metrics["memory"]["sample_size"], 100)
+        self.assertIn("存储层命中率来源", data["notes"])
+        self.assertIn("不是 token 级", data["notes"])
+        self.assertIn("hit_rate@", data["notes"])  # 没有 vLLM 端点时说明 token 级缺失
+
+        import csv as csv_mod
+        with open(os.path.join(self.root, "result.csv"), newline="",
+                  encoding="utf-8") as handle:
+            rows = list(csv_mod.DictReader(handle))
+        full = [r for r in rows if r["phase"] == "full"][0]
+        self.assertEqual(float(full["store_hit_rate_memcache_memory"]), 50.0)
+        self.assertEqual(float(full["store_hit_rate_memcache_total"]), 70.0)
+        self.assertEqual(full["store_hit_rate_mooncake_memory"], "")
+
+        doc = open(os.path.join(self.root, "result.html"), encoding="utf-8").read()
+        self.assertIn("<h2>存储层命中率（MemCache / Mooncake）</h2>", doc)
+        self.assertIn("MemCache 内存 (%)", doc)
+        self.assertNotIn("Mooncake 内存 (%)", doc)   # 没数据的列不渲染
+
+    def test_store_hit_rate_missing_tiers_not_fabricated(self):
+        """缺 SSD 命中计数器时只出 memory 层，total/miss 不上报并在 notes 说明。"""
+        hit = {
+            "kind": "hit", "phase": "full", "concurrency": "8",
+            "backend": "unknown", "external_available": False,
+            "ucm_available": False, "store_available": True, "rows": [],
+            "store_rows": [
+                {"store": "mooncake", "tier": "memory", "hits": 50, "queries": 100},
+            ],
+            "skipped_pods": [], "reason": "",
+        }
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            hit,
+        ])
+        data = run_summarize(self.root)
+        store_metrics = [m for m in data["metrics"] if m["name"] == "store_hit_rate"]
+        self.assertEqual([m["labels"]["tier"] for m in store_metrics], ["memory"])
+        self.assertEqual(store_metrics[0]["value"], 50.0)
+        self.assertIn("store_hit_rate 未上报", data["notes"])
+        self.assertIn("mooncake:total", data["notes"])
+
     def test_sglang_counter_backend_is_noted(self):
         write_events(self.root, "8", [
             dict(CONFIG_EVENT),
@@ -629,6 +704,113 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(hbm[0]["sample_size"], 1000)
         self.assertEqual(data["workload"]["metrics_backend"], "sglang")
         self.assertIn("SGLang 计数器", data["notes"])
+
+    @staticmethod
+    def _ucm_row(scope, ucm):
+        return {
+            "level": "all" if scope == "ALL_PODS" else "pod",
+            "scope": scope,
+            "endpoint": "10.0.0.1:8000",
+            "hbm_hits": 500, "hbm_queries": 1000,
+            "external_hits": 400, "external_queries": 1000,
+            "external_available": True, "backend": "vllm", "layered_ready": True,
+            "ucm": ucm,
+        }
+
+    def test_ucm_connector_token_breakdown_and_layered_hit_rates(self):
+        """UCM 两张视图：Connector token 构成 + Grafana 分层命中率。"""
+        ucm = {
+            "connector": {"prefix_query_tokens": 1000,
+                          "gpu_hbm_hit_tokens": 480, "ucm_hit_tokens": 120},
+            "cache_shards": {"load_shards": 100, "wait_shards": 20},
+        }
+        hit = {
+            "kind": "hit", "phase": "full", "concurrency": "8", "backend": "vllm",
+            "external_available": True, "ucm_available": True,
+            "rows": [self._ucm_row("10.0.0.1:8000", ucm),
+                     self._ucm_row("ALL_PODS", ucm)],
+            "skipped_pods": [], "reason": "",
+        }
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            hit,
+        ])
+        data = run_summarize(self.root)
+        values = {}
+        for scope in ("hbm", "external", "total", "cache", "posix",
+                      "ucm_hbm", "ucm", "miss"):
+            found = self.metrics_by(data, "hit_rate", phase="full", scope=scope)
+            found = [m for m in found if "endpoint" not in m["labels"]]
+            self.assertEqual(len(found), 1, f"scope={scope} 应有一条聚合指标")
+            values[scope] = found[0]["value"]
+        # hbm=500/1000=50%；ext=400/1000=40%；ext 贡献=40%*(1-50%)=20%
+        # total=50+20=70%；cache=20%*(100-20)/100=16%；posix=20%*20/100=4%
+        # Connector token：gpu_hbm=480/1000=48%，ucm=120/1000=12%，miss=40%
+        self.assertEqual(values, {
+            "hbm": 50.0, "external": 40.0, "total": 70.0,
+            "cache": 16.0, "posix": 4.0,
+            "ucm_hbm": 48.0, "ucm": 12.0, "miss": 40.0,
+        })
+        ucm_metric = [m for m in self.metrics_by(data, "hit_rate", phase="full", scope="ucm")
+                      if "endpoint" not in m["labels"]][0]
+        self.assertEqual(ucm_metric["sample_size"], 1000)
+        # 逐端点也要带同样的 UCM scopes
+        self.assertTrue(self.metrics_by(data, "hit_rate", scope="ucm",
+                                        endpoint="10.0.0.1:8000"))
+        self.assertIn("UCM 命中率来源", data["notes"])
+
+        import csv as csv_mod
+        with open(os.path.join(self.root, "result.csv"), newline="",
+                  encoding="utf-8") as handle:
+            rows = list(csv_mod.DictReader(handle))
+        full = [r for r in rows if r["phase"] == "full"][0]
+        for column, expected in (("hit_rate_ucm_hbm", "48.0"), ("hit_rate_ucm", "12.0"),
+                                 ("hit_rate_miss", "40.0"), ("hit_rate_total", "70.0"),
+                                 ("hit_rate_cache", "16.0"), ("hit_rate_posix", "4.0")):
+            self.assertEqual(float(full[column]), float(expected), column)
+        doc = open(os.path.join(self.root, "result.html"), encoding="utf-8").read()
+        self.assertIn("UCM 分层命中率", doc)
+        self.assertIn("Connector 查询 token 构成", doc)
+        self.assertIn("YuanRong DRAM (%)", doc)
+        self.assertIn("UCM (%)", doc)
+
+    def test_ucm_yuanrong_tiers_follow_source_shares(self):
+        """YuanRong 计数齐全时：Posix/DRAM/SSD 按来源占比拆分 External 贡献。"""
+        ucm = {"yuanrong": {
+            "load_success_shards": 50,
+            "lookup_miss_posix_load_success_shards": 30,
+            "load_fallback_posix_load_success_shards": 20,
+            "local_dram_load_hits": 60,
+            "remote_load_hits": 20,
+            "local_ssd_load_hits": 20,
+        }}
+        hit = {
+            "kind": "hit", "phase": "full", "concurrency": "8", "backend": "vllm",
+            "external_available": True, "ucm_available": True,
+            "rows": [self._ucm_row("10.0.0.1:8000", ucm),
+                     self._ucm_row("ALL_PODS", ucm)],
+            "skipped_pods": [], "reason": "",
+        }
+        write_events(self.root, "8", [
+            dict(CONFIG_EVENT),
+            {"kind": "metrics", "phase": "full", "concurrency": "8", "values": FULL_METRICS},
+            hit,
+        ])
+        data = run_summarize(self.root)
+        values = {scope: [m for m in self.metrics_by(data, "hit_rate", phase="full",
+                                                      scope=scope)
+                          if "endpoint" not in m["labels"]][0]["value"]
+                  for scope in ("total", "posix", "yuanrong_dram", "yuanrong_ssd")}
+        # ext 贡献=40%*(1-50%)=20%；YuanRong 命中占比=50/100=50%
+        # posix=(30+20)/100=50% → 10%；DRAM=(60+20)/100=80% → 20%*50%*80%=8%
+        # SSD=20/100=20% → 20%*50%*20%=2%
+        self.assertEqual(values, {"total": 70.0, "posix": 10.0,
+                                  "yuanrong_dram": 8.0, "yuanrong_ssd": 2.0})
+        # 没有 Cache 计数器 / Connector token 计数器 → 不编 0%
+        for scope in ("cache", "ucm_hbm", "ucm", "miss"):
+            self.assertEqual(self.metrics_by(data, "hit_rate", phase="full", scope=scope), [])
+        self.assertIn("UCM 命中率未上报的 scope", data["notes"])
 
 
 if __name__ == "__main__":

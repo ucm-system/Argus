@@ -37,6 +37,9 @@ PORT="${SMOKE_PORT:-18099}"
 MOCK2_PORT="${SMOKE_MOCK2_PORT:-$(( PORT + 1 ))}"
 # 第三个 mock：SGLang 风格 metrics（自动探测 + cached/prompt 计数器差分）
 SGLANG_PORT="${SMOKE_SGLANG_PORT:-$(( PORT + 2 ))}"
+# 第四/五个 mock：MemCache MetaService 与 Mooncake master 的独立 metrics 端点
+MEMCACHE_PORT="${SMOKE_MEMCACHE_PORT:-$(( PORT + 3 ))}"
+MOONCAKE_PORT="${SMOKE_MOONCAKE_PORT:-$(( PORT + 4 ))}"
 MODEL="mock-llm"
 SECRET="sk-tes…890Q"
 STUB="${RUNNER_DIR}/tests/stub_aisbench.py"
@@ -135,7 +138,13 @@ MOCK2_PID=$!
 ENDPOINT_API_KEY="${SECRET}" "${PYTHON}" "${MOCK}" --port "${SGLANG_PORT}" --model "${MODEL}" \
     --metrics-style sglang >"${WORK}/mock-sglang.log" 2>&1 &
 SGLANG_PID=$!
-trap 'kill "${MOCK_PID}" "${MOCK2_PID}" "${SGLANG_PID}" 2>/dev/null' EXIT
+ENDPOINT_API_KEY="${SECRET}" "${PYTHON}" "${MOCK}" --port "${MEMCACHE_PORT}" --model "${MODEL}" \
+    --metrics-style memcache >"${WORK}/mock-memcache.log" 2>&1 &
+MEMCACHE_PID=$!
+ENDPOINT_API_KEY="${SECRET}" "${PYTHON}" "${MOCK}" --port "${MOONCAKE_PORT}" --model "${MODEL}" \
+    --metrics-style mooncake >"${WORK}/mock-mooncake.log" 2>&1 &
+MOONCAKE_PID=$!
+trap 'kill "${MOCK_PID}" "${MOCK2_PID}" "${SGLANG_PID}" "${MEMCACHE_PID}" "${MOONCAKE_PID}" 2>/dev/null' EXIT
 wait_port() {   # <port> <说明>
     local port="$1" label="$2" ready=0
     for _ in $(seq 1 60); do
@@ -152,7 +161,9 @@ PYWAIT
 wait_port "${PORT}" "mock 服务"
 wait_port "${MOCK2_PORT}" "第二个 mock 服务"
 wait_port "${SGLANG_PORT}" "SGLang metrics mock 服务"
-ok "mock 服务就绪（:${PORT}、:${MOCK2_PORT}、SGLang :${SGLANG_PORT}）"
+wait_port "${MEMCACHE_PORT}" "MemCache MetaService mock 服务"
+wait_port "${MOONCAKE_PORT}" "Mooncake master mock 服务"
+ok "mock 服务就绪（:${PORT}、:${MOCK2_PORT}、SGLang :${SGLANG_PORT}、MemCache :${MEMCACHE_PORT}、Mooncake :${MOONCAKE_PORT}）"
 
 # run_prefix <case-name> <params-json> [额外 env ...]
 CASE_RC=0
@@ -192,6 +203,11 @@ if [ -f "${RESULT}" ]; then
     has_metric "${RESULT}" ttft concurrency=4 phase=full && ok "ttft@4 有指标" || bad "缺 ttft(concurrency=4,phase=full)"
     has_metric "${RESULT}" measured_concurrency concurrency=2 && ok "measured_concurrency@2" || bad "缺 measured_concurrency@2"
     has_metric "${RESULT}" hit_rate scope=hbm phase=full && ok "hit_rate(hbm) 有值" || bad "缺 hit_rate"
+    has_metric "${RESULT}" hit_rate scope=ucm_hbm phase=full && ok "UCM Connector HBM 占比有值" || bad "缺 hit_rate(ucm_hbm)"
+    has_metric "${RESULT}" hit_rate scope=ucm phase=full && ok "UCM 命中贡献有值" || bad "缺 hit_rate(ucm)"
+    has_metric "${RESULT}" hit_rate scope=total phase=full && ok "UCM 分层 Total 有值" || bad "缺 hit_rate(total)"
+    has_metric "${RESULT}" hit_rate scope=cache phase=full && ok "UCM Cache 分层有值" || bad "缺 hit_rate(cache)"
+    has_metric "${RESULT}" hit_rate scope=posix phase=full && ok "UCM Posix 分层有值" || bad "缺 hit_rate(posix)"
     has_metric "${RESULT}" output_throughput scope=per_device && ok "单卡吞吐有值" || bad "缺 per_device 吞吐"
     [ "$(jqa "${RESULT}" runner.name)" = "aisbench-prefix" ] && ok "runner.name 正确" || bad "runner.name=$(jqa "${RESULT}" runner.name)"
     # 观察面 1：多组聚合宽表 result.csv（输出根目录，一行 = 一个组的一个点的一个阶段）
@@ -203,6 +219,8 @@ if [ -f "${RESULT}" ]; then
         [ "${rows}" -ge 4 ] && ok "聚合宽表 ${rows} 行（2 点 × 2 阶段，单组）" || bad "聚合宽表只有 ${rows} 行"
         grep -q hit_rate_hbm "${CASE_OUT}/result.csv" \
             && ok "命中率列在 CSV 里" || bad "缺命中率列"
+        grep -q hit_rate_ucm "${CASE_OUT}/result.csv" \
+            && ok "UCM 命中率列在 CSV 里" || bad "缺 UCM 命中率列"
         grep -q '"path": *"result.csv"' "${RESULT}" \
             && ok "聚合宽表列进了 artifacts" || bad "artifacts 没列 result.csv"
         [ -f "${CASE_OUT}/aisbench_result.csv" ] \
@@ -217,6 +235,8 @@ if [ -f "${RESULT}" ]; then
         grep -q '各实验组阶梯' "${CASE_OUT}/result.html" && ok "阶梯对比表在" || bad "缺阶梯对比表"
         grep -q '峰值输出吞吐' "${CASE_OUT}/result.html" && ok "结论速览在" || bad "缺结论速览"
         grep -q '命中率 Ext' "${CASE_OUT}/result.html" && ok "外部命中率列在（缺失时渲染 —）" || bad "缺外部命中率列"
+        grep -q 'UCM 分层命中率' "${CASE_OUT}/result.html" && ok "UCM 分层命中率章节在" || bad "缺 UCM 分层命中率章节"
+        grep -q 'Connector 查询 token 构成' "${CASE_OUT}/result.html" && ok "UCM Connector 构成表在" || bad "缺 UCM Connector 构成表"
         grep -q '预埋率' "${CASE_OUT}/result.html" && ok "组行带写明预埋率" || bad "组行带没有预埋率"
         grep -qE 'src="http|href="http' "${CASE_OUT}/result.html" \
             && bad "报告里引了外部资源" || ok "自包含（无外部资源引用）"
@@ -388,6 +408,57 @@ PYSGL
     has_metric "${RESULT}" hit_rate scope=hbm phase=full && ok "SGLang hit_rate 进入 result.json" || bad "SGLang 缺 hit_rate"
 else
     bad "sglang-metrics 没有 result.json"
+fi
+
+echo
+echo "== A1.8 MemCache / Mooncake 存储层命中率（metrics_info 额外列独立 metrics 端点）=="
+STORE_TEST_PARAMS='{"input_len":128,"output_len":4,"data_num":8,"request_rate":0,"concurrency":[2],"seed":1,"repeat_rate":"75%","prefix_num":1,"dp":1,"dataset_type":"prefix_cache","prefix_test":true,"work_path":"'"${WORK_PATH}"'","aisbench_cmd":"'"${PYTHON}"' '"${STUB}"'","metrics_info":["http://127.0.0.1:'"${PORT}"'/metrics","http://127.0.0.1:'"${MEMCACHE_PORT}"'/metrics","http://127.0.0.1:'"${MOONCAKE_PORT}"'/metrics"]}'
+run_prefix "store-metrics" "${STORE_TEST_PARAMS}" \
+    STUB_TRAFFIC_URL="http://127.0.0.1:${PORT},http://127.0.0.1:${MEMCACHE_PORT},http://127.0.0.1:${MOONCAKE_PORT}"
+if [ "${CASE_RC}" -eq 0 ]; then ok "store metrics（vLLM + MemCache + Mooncake 端点）→ exit 0"; else bad "store metrics exit ${CASE_RC}"; tail -30 "${CASE_OUT}/stdout.log"; fi
+RESULT="${CASE_OUT}/result.json"
+if [ -f "${RESULT}" ]; then
+    has_metric "${RESULT}" hit_rate scope=hbm phase=full && ok "vLLM token 级 hit_rate 仍正常" || bad "缺 vLLM hit_rate"
+    store_check=$("${PYTHON}" - "${RESULT}" <<'PYSTORE'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+values = {(m["labels"].get("store"), m["labels"].get("tier")): m["value"]
+          for m in data.get("metrics", []) if m["name"] == "store_hit_rate"}
+parts = []
+for store in ("memcache", "mooncake"):
+    for tier in ("memory", "ssd", "total"):
+        parts.append("%s:%s=%s" % (store, tier, values.get((store, tier))))
+print("|".join(parts))
+PYSTORE
+)
+    case "${store_check}" in
+        "memcache:memory=50.0|memcache:ssd=9.96|memcache:total=59.96|mooncake:memory=50.0|mooncake:ssd=9.96|mooncake:total=59.96") \
+            ok "store_hit_rate 分层值正确（${store_check}）" ;;
+        *) bad "store_hit_rate 不对：${store_check}" ;;
+    esac
+    has_metric "${RESULT}" store_hit_rate store=memcache tier=memory && ok "MemCache 内存层命中率进入 result.json" || bad "缺 MemCache 内存层"
+    has_metric "${RESULT}" store_hit_rate store=mooncake tier=ssd && ok "Mooncake SSD 层命中率进入 result.json" || bad "缺 Mooncake SSD 层"
+    grep -q 'store_hit_rate_memcache_memory' "${CASE_OUT}/result.csv" \
+        && ok "store_hit_rate 列在 CSV 里" || bad "缺 store_hit_rate CSV 列"
+    grep -q '存储层命中率（MemCache / Mooncake）' "${CASE_OUT}/result.html" \
+        && ok "HTML 有存储层命中率章节" || bad "缺存储层命中率章节"
+    grep -q 'Mooncake SSD (%)' "${CASE_OUT}/result.html" \
+        && ok "HTML 有 Mooncake SSD 列" || bad "缺 Mooncake SSD 列"
+    store_ep_in_hit=$("${PYTHON}" - "${RESULT}" "${MEMCACHE_PORT}" "${MOONCAKE_PORT}" <<'PYSEP'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+ports = {sys.argv[2], sys.argv[3]}
+dirty = any(str(m.get("labels", {}).get("endpoint", "")).endswith(":" + port)
+            for m in data.get("metrics", []) if m["name"] == "hit_rate"
+            for port in ports)
+print("dirty" if dirty else "clean")
+PYSEP
+)
+    [ "${store_ep_in_hit}" = "clean" ] \
+        && ok "独立 store 端点未混入 vLLM hit_rate 的 endpoint 维度" \
+        || bad "独立 store 端点被当成了 vLLM POD"
+else
+    bad "store-metrics 没有 result.json"
 fi
 
 echo

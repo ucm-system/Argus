@@ -37,6 +37,27 @@ COUNTERS = {
     "vllm:external_prefix_cache_queries_total": 0,
     "vllm:external_prefix_cache_hits_total": 0,
 }
+# UCM 与 vLLM 同端口：同一 /metrics 同时暴露 ucm:* 计数器（与真实部署一致）。
+UCM_COUNTERS = {
+    "ucm:total_prefix_query_tokens_total": 0,
+    "ucm:gpu_hbm_hit_tokens_total": 0,
+    "ucm:ucm_hit_tokens_total": 0,
+    "ucm:cache_load_shards_total": 0,
+    "ucm:cache_load_wait_shards_total": 0,
+}
+# MemCache MetaService /metrics 的 Get key 级指标
+MEMCACHE_COUNTERS = {
+    "memcache_get_requests_total": 0,
+    "memcache_get_hits_dram_total": 0,
+    "memcache_get_hits_ssd_total": 0,
+}
+# Mooncake master /metrics 的 GetReplicaList 级指标（名字带尾下划线是实际导出名）
+MOONCAKE_COUNTERS = {
+    "total_get_nums_": 0,
+    "valid_get_nums_": 0,
+    "mem_cache_hit_nums_": 0,
+    "file_cache_hit_nums_": 0,
+}
 STATS = {"requests": 0, "started": time.time()}
 MODEL = "mock-llm"
 ENGINE = 0
@@ -74,6 +95,18 @@ class Handler(BaseHTTPRequestHandler):
                     for name, value in COUNTERS.items():
                         lines.append(f"# TYPE {name} counter")
                         lines.append(f'{name}{{model_name="{MODEL}",engine="{ENGINE}"}} {value}')
+                    for name, value in UCM_COUNTERS.items():
+                        lines.append(f"# TYPE {name} counter")
+                        lines.append(f'{name}{{model_name="{MODEL}",engine="{ENGINE}",'
+                                     f'worker_rank="0"}} {value}')
+                elif METRICS_STYLE == "memcache":
+                    for name, value in MEMCACHE_COUNTERS.items():
+                        lines.append(f"# TYPE {name} counter")
+                        lines.append(f"{name} {value}")
+                elif METRICS_STYLE == "mooncake":
+                    for name, value in MOONCAKE_COUNTERS.items():
+                        lines.append(f"# TYPE {name} counter")
+                        lines.append(f"{name} {value}")
                 else:
                     lines.append("# HELP sglang:prompt_tokens_total Number of prefill tokens processed.")
                     lines.append("# TYPE sglang:prompt_tokens_total counter")
@@ -101,7 +134,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/__sim__/state":
             with LOCK:
                 self._send(200, json.dumps({
-                    "counters": COUNTERS, "stats": STATS,
+                    "counters": COUNTERS, "ucm_counters": UCM_COUNTERS, "stats": STATS,
+                    "memcache_counters": MEMCACHE_COUNTERS,
+                    "mooncake_counters": MOONCAKE_COUNTERS,
                     "sglang": {"prompt_tokens_total": SGLANG_PROMPT,
                                "cached_tokens_total": SGLANG_CACHED,
                                "cache_hit_rate": SGLANG_LAST_RATE},
@@ -131,6 +166,21 @@ class Handler(BaseHTTPRequestHandler):
                 COUNTERS["vllm:prefix_cache_hits_total"] += num("hits")
                 COUNTERS["vllm:external_prefix_cache_queries_total"] += num("ext_queries")
                 COUNTERS["vllm:external_prefix_cache_hits_total"] += num("ext_hits")
+                # UCM Connector token 口径：查询基数 = queries，GPU/HBM 命中 = hits，
+                # UCM 命中 = ext_hits；Cache 分层来源 = external 查询（等待分片占 25%）。
+                UCM_COUNTERS["ucm:total_prefix_query_tokens_total"] += num("queries")
+                UCM_COUNTERS["ucm:gpu_hbm_hit_tokens_total"] += num("hits")
+                UCM_COUNTERS["ucm:ucm_hit_tokens_total"] += num("ext_hits")
+                UCM_COUNTERS["ucm:cache_load_shards_total"] += num("ext_queries")
+                UCM_COUNTERS["ucm:cache_load_wait_shards_total"] += num("ext_queries") // 4
+                # 存储层 Get key 级：内存命中 = hits，SSD 命中 = 查询数的 10%。
+                MEMCACHE_COUNTERS["memcache_get_requests_total"] += num("queries")
+                MEMCACHE_COUNTERS["memcache_get_hits_dram_total"] += num("hits")
+                MEMCACHE_COUNTERS["memcache_get_hits_ssd_total"] += num("queries") // 10
+                MOONCAKE_COUNTERS["total_get_nums_"] += num("queries")
+                MOONCAKE_COUNTERS["valid_get_nums_"] += num("queries")
+                MOONCAKE_COUNTERS["mem_cache_hit_nums_"] += num("hits")
+                MOONCAKE_COUNTERS["file_cache_hit_nums_"] += num("queries") // 10
                 SGLANG_PROMPT += num("queries")
                 SGLANG_CACHED += num("hits")
                 if num("queries") > 0:
@@ -167,9 +217,11 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=18080)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--model", default="mock-llm")
-    parser.add_argument("--metrics-style", choices=("vllm", "sglang", "sglang-gauge"),
+    parser.add_argument("--metrics-style",
+                        choices=("vllm", "sglang", "sglang-gauge", "memcache", "mooncake"),
                         default="vllm",
-                        help="vllm=原 vLLM 计数器；sglang=计数器+gauge；sglang-gauge=仅 gauge 兜底")
+                        help="vllm=原 vLLM 计数器；sglang=计数器+gauge；sglang-gauge=仅 gauge 兜底；"
+                             "memcache=MemCache MetaService /metrics；mooncake=Mooncake master /metrics")
     args = parser.parse_args(argv)
     global MODEL, METRICS_STYLE
     MODEL = re.sub(r"[\"\\\\]", "", args.model)

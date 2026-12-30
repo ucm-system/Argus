@@ -287,12 +287,15 @@ def _fetch_pod_metrics(endpoint, label):
 def get_pod_metrics_info(endpoints):
     """并发抓取所有 metrics 端点 → 快照元组。
 
-    返回 (queries, queries_ext, hits, hits_ext, labels, backends, gauges)。
+    返回 (queries, queries_ext, hits, hits_ext, labels, backends, gauges, ucm, stores)。
     字典以**端点**为键（同一 host:port 不同路径也能区分），labels 给展示用标签；
-    backends 记录自动探测到的后端，gauges 保存 SGLang gauge 命中率（0..1）。
+    backends 记录自动探测到的后端，gauges 保存 SGLang gauge 命中率（0..1）；
+    ucm 保存 UCM Connector / 分层命中率所需的原始计数器快照（见 cal_prefix_hit_rate
+    的 collect_prefix_metrics()['ucm']）；stores 保存 MemCache / Mooncake 存储层
+    命中计数器快照（抓取失败为 None，成功为 dict）。
     """
     query_tokens, query_tokens_external, hit_tokens, hit_tokens_external = {}, {}, {}, {}
-    backends, gauges = {}, {}
+    backends, gauges, ucm_snapshots, store_snapshots = {}, {}, {}, {}
     labels = _endpoint_labels(endpoints)
     with ThreadPoolExecutor(max_workers=max(1, len(endpoints))) as executor:
         futures = [executor.submit(_fetch_pod_metrics, endpoint, labels[endpoint])
@@ -304,14 +307,18 @@ def get_pod_metrics_info(endpoints):
             query_tokens_external[endpoint] = snapshot.get("query_external") or {}
             hit_tokens[endpoint] = snapshot.get("hit_tokens") or {}
             hit_tokens_external[endpoint] = snapshot.get("hit_tokens_external") or {}
+            ucm_snapshots[endpoint] = snapshot.get("ucm") or {}
+            store_snapshots[endpoint] = snapshot.get("stores")
             if snapshot.get("gauge_rate") is not None:
                 gauges[endpoint] = {"total": snapshot["gauge_rate"]}
     return (query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,
-            labels, backends, gauges)
+            labels, backends, gauges, ucm_snapshots, store_snapshots)
 
 def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external, query_tokens_new,
                         query_tokens_external_new, hit_tokens_new, hit_tokens_external_new, phase="full",
-                        labels=None, backends=None, gauges=None):
+                        labels=None, backends=None, gauges=None,
+                        ucm_before=None, ucm_after=None,
+                        store_before=None, store_after=None):
     # 【本地改动】加 phase 参数并把结果同时发一份 JSON 到 sidecar：
     # 打屏的那张表是给人看的（对齐宽度、`0.00%` 字符串），Runner 的 result.json
     # 不该靠正则解析它。原始增量（hits/queries）与 skipped_pods 都在这里emit，
@@ -324,10 +331,16 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
     labels = labels or {}
     backends = backends or {}
     gauges = gauges or {}
+    # MemCache / Mooncake 是独立的存储层（Get key/操作级）指标：可以来自 vLLM 同端口，
+    # 也可以来自 metrics_info 里单列的 MetaService / Mooncake master 端点。
+    store_rows = store_hit_rows(store_before, store_after)
+    store_available = bool(store_rows)
     if not query_tokens and not gauges:
         logging.warning("No prefix cache metrics found.")
         prefix_env.emit("hit", phase=phase, concurrency=EFFECTIVE_BATCH_SIZE,
-                        rows=[], skipped_pods=[],
+                        rows=[], skipped_pods=[], store_rows=store_rows,
+                        store_available=store_available,
+                        ucm_available=False,
                         reason="目标服务没有暴露可识别的前缀缓存指标（支持 vLLM prefix_cache 计数器、SGLang prompt/cached 计数器及 sglang:cache_hit_rate gauge）")
         return
 
@@ -358,6 +371,15 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
     pod_sections, skipped_pods, metric_rows = [], [], []
     gauge_percents = []
     counters_used = False
+    # UCM 分层命中率：逐端点的原始增量放进 pod 行；ALL_PODS 只在所有有效端点
+    # 都提供同一组计数器时汇总（混入缺计数器的端点会让分母口径不一致）。
+    valid_pods = 0
+    layered_pods = 0
+    ucm_connector_pods = ucm_cache_pods = ucm_yuanrong_pods = 0
+    ucm_connector_total = {"prefix_query_tokens": 0.0,
+                           "gpu_hbm_hit_tokens": 0.0, "ucm_hit_tokens": 0.0}
+    ucm_cache_total = {"load_shards": 0.0, "wait_shards": 0.0}
+    ucm_yuanrong_total = {key: 0.0 for key in UCM_YUANRONG_METRICS}
     # 【本地改动·kind 实测】hbm 与 external 分开判：上游要求「8 个字典全都在」才差分，
     # 而 vLLM 默认只暴露 vllm:prefix_cache_{queries,hits}_total —— external_prefix_cache_*
     # 是连接器（LMCache 等）才有的。真跑时因此整张命中率表被丢掉（Skipped PODs），
@@ -423,7 +445,7 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
         # 直接用这一行（level=pod），不必让读者把 engine 行自己加总。
         engine_rows.append(build_row(f"{label} 合计", pod_hbm_hits, pod_hbm_queries,
                                      pod_external_hits, pod_external_queries))
-        metric_rows.append({
+        pod_metric_row = {
             "level": "pod",
             "scope": label,
             "endpoint": label,
@@ -431,7 +453,29 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
             "external_hits": pod_external_hits, "external_queries": pod_external_queries,
             "external_available": external_ok,
             "backend": backend,
-        })
+        }
+        valid_pods += 1
+        pod_layered_ready = bool(external_ok and backend == "vllm")
+        if pod_layered_ready:
+            layered_pods += 1
+        ucm_fields = ucm_deltas((ucm_before or {}).get(pod),
+                                (ucm_after or {}).get(pod))
+        if ucm_fields:
+            pod_metric_row["ucm"] = ucm_fields
+            pod_metric_row["layered_ready"] = pod_layered_ready
+            if "connector" in ucm_fields:
+                ucm_connector_pods += 1
+                for key in ucm_connector_total:
+                    ucm_connector_total[key] += ucm_fields["connector"][key]
+            if "cache_shards" in ucm_fields:
+                ucm_cache_pods += 1
+                for key in ucm_cache_total:
+                    ucm_cache_total[key] += ucm_fields["cache_shards"][key]
+            if "yuanrong" in ucm_fields:
+                ucm_yuanrong_pods += 1
+                for key in ucm_yuanrong_total:
+                    ucm_yuanrong_total[key] += ucm_fields["yuanrong"][key]
+        metric_rows.append(pod_metric_row)
 
         # 每个 POD 按 engine 升序输出，POD 之间用分隔线隔开
         pod_sections.append(engine_rows)
@@ -471,6 +515,8 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
         logging.warning(f"No valid prefix cache metrics found. Skipped PODs: {', '.join(skipped_pods)}")
         prefix_env.emit("hit", phase=phase, concurrency=EFFECTIVE_BATCH_SIZE,
                         rows=[], skipped_pods=list(skipped_pods),
+                        store_rows=store_rows, store_available=store_available,
+                        ucm_available=False,
                         reason="测试前后的计数器快照不完整或 engine_id 对不上，无法差分")
         return
 
@@ -496,14 +542,25 @@ def cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tok
         "external_available": any_external,
         "backend": backend_summary,
     }
+    if valid_pods and layered_pods == valid_pods:
+        all_row["layered_ready"] = True
+    if valid_pods and ucm_connector_pods == valid_pods:
+        all_row.setdefault("ucm", {})["connector"] = dict(ucm_connector_total)
+    if valid_pods and ucm_cache_pods == valid_pods:
+        all_row.setdefault("ucm", {})["cache_shards"] = dict(ucm_cache_total)
+    if valid_pods and ucm_yuanrong_pods == valid_pods:
+        all_row.setdefault("ucm", {})["yuanrong"] = dict(ucm_yuanrong_total)
     if all_rate_percent is not None:
         all_row["hbm_rate_percent"] = all_rate_percent
         all_row["rate_kind"] = "gauge"
     metric_rows.append(all_row)
+    ucm_available = any(isinstance(row.get("ucm"), dict) and row.get("ucm")
+                        for row in metric_rows)
     prefix_env.emit("hit", phase=phase, concurrency=EFFECTIVE_BATCH_SIZE,
                     rows=metric_rows, skipped_pods=list(skipped_pods),
+                    store_rows=store_rows, store_available=store_available,
                     external_available=any_external, reason="",
-                    backend=backend_summary)
+                    backend=backend_summary, ucm_available=ucm_available)
     if not any_external:
         if backend_summary in ("sglang", "sglang_gauge"):
             logging.info("SGLang 后端没有 external 前缀缓存计数器：只给 HBM 命中率")
@@ -752,15 +809,17 @@ if __name__ == '__main__':
 
     def emit_hit(before, after, phase):
         (query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,
-         _labels_before, _backends_before, _gauges_before) = before
+         _labels_before, _backends_before, _gauges_before, ucm_before,
+         store_before) = before
         (query_tokens_new, query_tokens_external_new,
          hit_tokens_new, hit_tokens_external_new, labels,
-         backends, gauges) = after
+         backends, gauges, ucm_after, store_after) = after
         cal_prefix_hit_info(query_tokens, query_tokens_external, hit_tokens, hit_tokens_external,
                             query_tokens_new, query_tokens_external_new,
                             hit_tokens_new, hit_tokens_external_new,
                             phase=phase, labels=labels, backends=backends,
-                            gauges=gauges)
+                            gauges=gauges, ucm_before=ucm_before, ucm_after=ucm_after,
+                            store_before=store_before, store_after=store_after)
 
     def run_prefix_phase(measure_hit):
         """只跑预热阶段：发前缀数据集，request_rate 固定 0，output_len=1。"""

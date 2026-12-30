@@ -29,7 +29,7 @@ from __future__ import annotations
 import html
 import os
 
-from summarize import SENTINELS, hit_percent, row_percent, endpoint_rows  # noqa: E402
+from summarize import SENTINELS, hit_percent, row_percent, endpoint_rows, store_percent  # noqa: E402
 
 # 阶梯总表（主视图）：只留判定要看的列，18 列全量在折叠的每组明细里。
 # 列宽有限（平台以 ~900px 的 iframe 渲染），所以这里刻意不含单卡吞吐等次要列。
@@ -39,12 +39,45 @@ MAIN_COLUMNS = [
 ]
 
 # 每组明细（折叠）：上游 CSV 的口径，缺项照旧渲染成 —
-LADDER_COLUMNS = [
+BASE_LADDER_COLUMNS = [
     "conc", "target_cc", "measured_cc", "requests",
     "ttft_avg", "ttft_p90", "tpot_avg", "tpot_p90", "e2el_avg", "e2el_p90",
     "output_throughput", "output_throughput_per_device", "total_token_throughput",
     "input_token_throughput", "prefill_token_throughput", "qps",
     "hit_rate_hbm", "hit_rate_external",
+]
+UCM_DETAIL_COLUMNS = [
+    "hit_rate_ucm_hbm", "hit_rate_ucm", "hit_rate_miss",
+    "hit_rate_total", "hit_rate_cache", "hit_rate_posix",
+    "hit_rate_yuanrong_dram", "hit_rate_yuanrong_ssd",
+]
+LADDER_COLUMNS = BASE_LADDER_COLUMNS + UCM_DETAIL_COLUMNS
+
+# UCM 两张表（只在存在 UCM 指标时渲染，见 _ucm_section）：
+#   1) Connector token 口径（Grafana Prefix Cache Query Breakdown）
+#   2) 分层口径（Grafana KV Cache Hit Rate Breakdown）
+UCM_CONNECTOR_COLUMNS = [
+    ("hit_rate_ucm_hbm", "Connector HBM (%)"),
+    ("hit_rate_ucm", "UCM (%)"),
+    ("hit_rate_miss", "未命中 (%)"),
+]
+UCM_LAYER_COLUMNS = [
+    ("hit_rate_hbm", "HBM (%)"),
+    ("hit_rate_external", "External (%)"),
+    ("hit_rate_total", "Total (%)"),
+    ("hit_rate_cache", "Cache (%)"),
+    ("hit_rate_posix", "Posix (%)"),
+    ("hit_rate_yuanrong_dram", "YuanRong DRAM (%)"),
+    ("hit_rate_yuanrong_ssd", "YuanRong SSD (%)"),
+]
+# 存储层命中率（store_hit_rate）：Get key/调用级，独立于 token 级 hit_rate。
+STORE_COLUMNS = [
+    ("store_memcache_memory", "MemCache 内存 (%)"),
+    ("store_memcache_ssd", "MemCache SSD (%)"),
+    ("store_memcache_total", "MemCache Total (%)"),
+    ("store_mooncake_memory", "Mooncake 内存 (%)"),
+    ("store_mooncake_ssd", "Mooncake SSD (%)"),
+    ("store_mooncake_total", "Mooncake Total (%)"),
 ]
 
 _COLUMN_LABELS = {
@@ -56,6 +89,11 @@ _COLUMN_LABELS = {
     "total_token_throughput": "总吞吐 (tok/s)", "input_token_throughput": "输入吞吐 (tok/s)",
     "prefill_token_throughput": "Prefill 吞吐 (tok/s)", "qps": "QPS (req/s)",
     "hit_rate_hbm": "命中率 HBM (%)", "hit_rate_external": "命中率 External (%)",
+    "hit_rate_ucm_hbm": "Connector HBM (%)", "hit_rate_ucm": "UCM (%)",
+    "hit_rate_miss": "未命中 (%)", "hit_rate_total": "Total (%)",
+    "hit_rate_cache": "Cache (%)", "hit_rate_posix": "Posix (%)",
+    "hit_rate_yuanrong_dram": "YuanRong DRAM (%)",
+    "hit_rate_yuanrong_ssd": "YuanRong SSD (%)",
 }
 # 主表表头（两行：名称 / 单位），窄屏也放得下
 _MAIN_HEAD = {
@@ -172,6 +210,14 @@ def _cv(values, scope):
     return None if percent is None else round(percent, 2)
 
 
+def _store_cv(values, store, tier):
+    """存储层命中率百分比（store_hit_rate）→ 两位小数或 None。"""
+    if values is None:
+        return None
+    percent, _queries = store_percent(values, store, tier)
+    return None if percent is None else round(percent, 2)
+
+
 def collect_groups(events, hits):
     """→ [{"index", "title", "sub", "config", "rows": {phase: [row, ...]}}] 按组升序。
 
@@ -209,6 +255,20 @@ def collect_groups(events, hits):
                 "qps": _num(values.get("qps")),
                 "hit_rate_hbm": _cv(hit, "hbm"),
                 "hit_rate_external": _cv(hit, "external"),
+                "hit_rate_ucm_hbm": _cv(hit, "ucm_hbm"),
+                "hit_rate_ucm": _cv(hit, "ucm"),
+                "hit_rate_miss": _cv(hit, "miss"),
+                "hit_rate_total": _cv(hit, "total"),
+                "hit_rate_cache": _cv(hit, "cache"),
+                "hit_rate_posix": _cv(hit, "posix"),
+                "hit_rate_yuanrong_dram": _cv(hit, "yuanrong_dram"),
+                "hit_rate_yuanrong_ssd": _cv(hit, "yuanrong_ssd"),
+                "store_memcache_memory": _store_cv(hit, "memcache", "memory"),
+                "store_memcache_ssd": _store_cv(hit, "memcache", "ssd"),
+                "store_memcache_total": _store_cv(hit, "memcache", "total"),
+                "store_mooncake_memory": _store_cv(hit, "mooncake", "memory"),
+                "store_mooncake_ssd": _store_cv(hit, "mooncake", "ssd"),
+                "store_mooncake_total": _store_cv(hit, "mooncake", "total"),
             }
             rows_of.setdefault(group, {}).setdefault(phase, []).append(row)
     groups = []
@@ -393,12 +453,107 @@ def _main_table(groups, peak_throughput):
             f"{head}</tr></thead><tbody>{''.join(body)}</tbody></table></div>")
 
 
+def _store_section(groups):
+    """MemCache / Mooncake 存储层命中率表（只有提供对应 store metrics 时才出现）。"""
+    main_rows = [(item, row) for item in groups for row in _main_rows(item)]
+    columns = [(column, label) for column, label in STORE_COLUMNS
+               if any(row.get(column) is not None
+                      for _item, row in main_rows)]
+    if not columns:
+        return ""
+    head = ('<tr><th class="rowhead">并发</th>'
+            + "".join(f"<th>{html.escape(label)}</th>"
+                      for _column, label in columns) + "</tr>")
+    body = []
+    for item in groups:
+        rows = _main_rows(item)
+        if not rows:
+            continue
+        body.append(f'<tr class="band store-band"><th colspan="{len(columns) + 1}">'
+                    f'<i class="dot" style="background:{item["color"]}"></i>'
+                    f'<span class="band-title">{html.escape(item["title"])}</span></th></tr>')
+        for row in rows:
+            cells = [f'<th class="rowhead">c={_fmt(row["conc"])}</th>']
+            for column, _label in columns:
+                value = row.get(column)
+                cells.append('<td class="missing">—</td>' if value is None
+                             else f'<td class="n">{_fmt(value)}</td>')
+            body.append("<tr>" + "".join(cells) + "</tr>")
+    return ('<h2>存储层命中率（MemCache / Mooncake）</h2>'
+            '<p class="table-note">Get key/调用级存储侧观测，不是 token 级命中率，'
+            '不与上方的 hit_rate 相加：MemCache 内存层取 '
+            '<code>memcache_get_hits_dram_total</code>（HBM/DRAM），SSD 层取 '
+            '<code>memcache_get_hits_ssd_total</code>，分母 <code>memcache_get_requests_total</code>；'
+            'Mooncake 内存层取 <code>mem_cache_hit_nums_</code>，SSD 层取 '
+            '<code>file_cache_hit_nums_</code>，分母 <code>total_get_nums_</code>。'
+            'Total = 内存 + SSD；— 表示计数器缺失或无增量，不是 0%。</p>'
+            '<div class="tablewrap tight"><table class="pivot"><thead>'
+            f"{head}</thead><tbody>{''.join(body)}</tbody></table></div>")
+
+
+def _ucm_section(groups):
+    """UCM 两张小表：Connector 查询 token 构成 + 分层命中率。
+
+    没有 UCM 数据（所有新列都是 None）时返回空串，老报告不出现该章节。
+    — 表示对应计数器缺失或无增量，不是 0%。
+    """
+    main_rows = [(item, row) for item in groups for row in _main_rows(item)]
+
+    def table(columns, title, gate_columns):
+        # 只有 UCM 特有列出现数据才渲染该表；HBM/External 旧列不能触发 UCM 章节。
+        if not any(row.get(column) is not None
+                   for _item, row in main_rows for column in gate_columns):
+            return ""
+        head = ('<tr><th class="rowhead">并发</th>'
+                + "".join(f"<th>{html.escape(label)}</th>"
+                          for _column, label in columns) + "</tr>")
+        body = []
+        for item in groups:
+            rows = _main_rows(item)
+            if not rows:
+                continue
+            body.append(f'<tr class="band ucm-band"><th colspan="{len(columns) + 1}">'
+                        f'<i class="dot" style="background:{item["color"]}"></i>'
+                        f'<span class="band-title">{html.escape(item["title"])}</span></th></tr>')
+            for row in rows:
+                cells = [f'<th class="rowhead">c={_fmt(row["conc"])}</th>']
+                for column, _label in columns:
+                    value = row.get(column)
+                    cells.append('<td class="missing">—</td>' if value is None
+                                 else f'<td class="n">{_fmt(value)}</td>')
+                body.append("<tr>" + "".join(cells) + "</tr>")
+        return (f'<h3>{html.escape(title)}</h3>'
+                '<div class="tablewrap tight"><table class="pivot"><thead>'
+                f"{head}</thead><tbody>{''.join(body)}</tbody></table></div>")
+
+    connector = table(UCM_CONNECTOR_COLUMNS, "Connector 查询 token 构成（%）",
+                      ["hit_rate_ucm_hbm", "hit_rate_ucm", "hit_rate_miss"])
+    layered = table(UCM_LAYER_COLUMNS, "分层命中率（%）",
+                    ["hit_rate_total", "hit_rate_cache", "hit_rate_posix",
+                     "hit_rate_yuanrong_dram", "hit_rate_yuanrong_ssd"])
+    if not connector and not layered:
+        return ""
+    return ('<h2>UCM 分层命中率</h2>'
+            '<p class="table-note">Connector 查询 token 构成使用 '
+            '<code>ucm:gpu_hbm_hit_tokens_total</code> / <code>ucm:ucm_hit_tokens_total</code> / '
+            '<code>ucm:total_prefix_query_tokens_total</code> 前后差分：UCM = UCM 命中 token '
+            '占 Connector 查询 token（分母包含 HBM 已覆盖的 token），未命中 = 1 − HBM − UCM'
+            '（不小于 0）。分层命中率使用 vLLM HBM/external 计数器与 UCM 加载来源计数器：'
+            'Total = HBM + External × (1 − HBM)，Cache / Posix / YuanRong DRAM / SSD 是按 '
+            'UCM 来源占比拆分的 External 贡献。— 表示计数器缺失或无增量，不是 0%。</p>'
+            + connector + layered)
+
+
 def _full_table(rows):
-    head = "".join(f"<th>{_COLUMN_LABELS[c]}</th>" for c in LADDER_COLUMNS)
+    columns = list(BASE_LADDER_COLUMNS)
+    if any(row.get(col) is not None
+           for row in rows for col in UCM_DETAIL_COLUMNS):
+        columns += UCM_DETAIL_COLUMNS
+    head = "".join(f"<th>{_COLUMN_LABELS[c]}</th>" for c in columns)
     body = []
     for row in rows:
         cells = []
-        for col in LADDER_COLUMNS:
+        for col in columns:
             value = row.get(col)
             cells.append('<td class="n">—</td>' if value is None
                          else f'<td class="n">{_fmt(value)}</td>')
@@ -427,6 +582,10 @@ def _kpis(groups):
         return f"{_fmt(round(min(found), 1))}% – {_fmt(round(max(found), 1))}%"
 
     hbm, ext = span_text("hit_rate_hbm"), span_text("hit_rate_external")
+    ucm = span_text("hit_rate_ucm")
+    hint = f"External {ext}" + ("（未采集）" if ext == "—" else "")
+    if ucm != "—":
+        hint += f" · UCM {ucm}"
     tiles = [
         ("实验组 / 并发点", f"{len(groups)} 组 · {len(rows)} 点",
          "各组并发阶梯可以不同，逐组见下表"),
@@ -434,7 +593,7 @@ def _kpis(groups):
          "—" if not peak else peak[1]),
         ("最低 TTFT avg", "—" if not best_ttft else f"{_fmt(round(best_ttft[0], 1))} ms",
          "—" if not best_ttft else best_ttft[1]),
-        ("命中率区间 HBM", hbm, f"External {ext}" + ("（未采集）" if ext == "—" else "")),
+        ("命中率区间 HBM", hbm, hint),
     ]
     parts = ['<div class="kpis">']
     for label, value, hint in tiles:
@@ -589,6 +748,11 @@ def write_result_html(out, events, hits, config, meta):
     else:
         parts.append('<p class="table-note">没有 full 阶段数据（压测未执行或全部失败）。</p>')
 
+    # UCM 命中率（仅在存在 UCM 计数器时出现）：Connector token 构成 + 分层命中率。
+    parts.append(_ucm_section(groups))
+    # MemCache / Mooncake 存储层命中率（仅在提供对应 store metrics 时出现）。
+    parts.append(_store_section(groups))
+
     # metrics_info 的「分开展示」：多于一个端点才有信息量，单端点与合计相同就不重复画表。
     if len(endpoint_labels) > 1:
         parts.append("<h2>命中率（按 metrics 端点）</h2>")
@@ -611,7 +775,10 @@ def write_result_html(out, events, hits, config, meta):
             f'<span class="muted"> · full {len(rows)} 点</span></summary>'
             + _full_table(rows) +
             '<p class="table-note">上游口径全列（E2EL P90 / 输入吞吐 / Prefill 吞吐 / QPS / '
-            'External 命中率）。</p></details>')
+            'External 命中率'
+            + (' / UCM 分层命中率' if any(
+                row.get(col) is not None for row in rows for col in UCM_DETAIL_COLUMNS)
+               else '') + '）。</p></details>')
     prefix_any = [item for item in groups if item["rows"].get("prefix")]
     for item in prefix_any:
         rows = item["rows"]["prefix"]
