@@ -66,10 +66,14 @@
 #
 # 0.6.0 起另有前置校验：AG_MODEL_PATH 缺失/目录不存在 → 秒级 VALIDATION_ERROR
 # （ais_bench 的 default_perf 汇总器要 load_tokenizer，等压测跑完才报太晚）。
-FROM python:3.10-slim-bookworm
+FROM python:3.12-slim-bookworm
 
-ARG AIS_BENCH_VERSION=3.1.20260630
-# torch 钉死到 CPU 轮子（两个架构都有：torch-2.14.1+cpu-cp310-cp310-manylinux_2_28_{x86_64,aarch64}.whl）。
+# AISBench 版本钉死到 v3.1-20261217-master（release: untagged-df3b270ace23ffd37171）commit SHA。
+# PyPI 上暂无 20261217 轮子，改从 GitHub 固定归档安装。
+ARG AIS_BENCH_VERSION=v3.1-20261217-master
+ARG AIS_BENCH_REF=df22552cc9e5981b036d8af267c09f6fb7c53c50
+ARG AIS_BENCH_URL=https://github.com/AISBench/benchmark/archive/${AIS_BENCH_REF}.tar.gz
+# torch 钉死到 CPU 轮子（两个架构都有：torch-2.14.1+cpu-cp312-cp312-manylinux_2_28_{x86_64,aarch64}.whl）。
 # 用 `==<ver>+cpu` 而不是裸 `torch`：裸名在 PyPI 上是 CUDA 版（x86 会拖 nvidia-* 数 GB）。
 ARG TORCH_VERSION=2.14.1
 ARG RUNNER_UID=10001
@@ -124,12 +128,14 @@ RUN chmod 0755 /runner/run.sh /runner/tool/sla_search.py \
 #
 # transformers 随 ais-bench wheel 依赖带入（数据集生成时 sla_tool/dataset.py 惰性加载
 # AutoTokenizer）；指定 --dataset 时不需要 tokenizer，也不需要 transformers 真正加载。
-RUN python -m pip install \
+RUN python -m pip install --upgrade pip "setuptools<=80.10.2" wheel \
+ && python -m pip install \
       --index-url "${TORCH_INDEX_URL}" --extra-index-url "${PIP_INDEX_URL}" \
       "torch==${TORCH_VERSION}+cpu" \
  && python -m pip install --index-url "${PIP_INDEX_URL}" \
       --extra-index-url "${TORCH_INDEX_URL}" \
-      "ais-bench-benchmark==${AIS_BENCH_VERSION}" \
+      --no-build-isolation \
+      "${AIS_BENCH_URL}" \
       "tqdm"
 
 # 构建期自检（能红才有意义）：命令在、版本对得上、非 root 可写关键目录、
@@ -144,7 +150,7 @@ RUN set -eu; \
     python -c "import ais_bench.benchmark as m, sys; \
 v = getattr(m, '__version__', ''); \
 print('ais_bench', v, 'python', sys.version.split()[0]); \
-sys.exit(0 if v.startswith('3.1') else 1)"; \
+sys.exit(0 if v.startswith('3.1') and sys.version_info[:2] == (3, 12) else 1)"; \
     test -w /tmp/aisbench-ws && echo "[check] /tmp/aisbench-ws writable"; \
     test -w /workspace/output && echo "[check] /workspace/output writable"; \
     test -x /runner/tool/sla_search.py && echo "[check] tool entry present"; \

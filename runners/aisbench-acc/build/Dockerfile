@@ -19,10 +19,13 @@
 # 运行身份：非 root 10001:10001（§13.2）。PSA restricted 下根文件系统只读，
 # 只有 /workspace/output 与 /tmp 可写 —— 所以 HOME/缓存/工作目录全部指到 /tmp。
 # =============================================================================
-FROM python:3.10-slim-bookworm
+FROM python:3.12-slim-bookworm
 
-# ais_bench 版本钉死（§6.2：镜像里不留浮动版本）。升级时改这里并同步 runner.yaml.version。
-ARG AIS_BENCH_VERSION=3.1.20260630
+# AISBench 版本钉死到 v3.1-20261217-master（release: untagged-df3b270ace23ffd37171）commit SHA。
+# PyPI 上暂无 20261217 轮子，改从 GitHub 固定归档安装；升级时改这里并同步 runner.yaml.version。
+ARG AIS_BENCH_VERSION=v3.1-20261217-master
+ARG AIS_BENCH_REF=df22552cc9e5981b036d8af267c09f6fb7c53c50
+ARG AIS_BENCH_URL=https://github.com/AISBench/benchmark/archive/${AIS_BENCH_REF}.tar.gz
 # CPU 版 torch：精度评测不需要 GPU 推理，装 CPU 轮子可把镜像压到 ~1GB 量级并支持 arm64。
 ARG TORCH_VERSION=2.14.1
 ARG RUNNER_UID=10001
@@ -72,14 +75,16 @@ RUN set -eux; \
 # 注意：装 torch 时必须**同时**给 torch 源和 PyPI 源——torch 的依赖（flit_core 等构建期依赖）
 # 不在 pytorch 源里，只给 --index-url 会报 "No matching distribution found for flit_core"。
 RUN set -eux; \
-    python -m pip install --upgrade pip setuptools wheel; \
+    python -m pip install --upgrade pip "setuptools<=80.10.2" wheel; \
     python -m pip install \
         --index-url "${TORCH_INDEX_URL}" \
         --extra-index-url "${PIP_INDEX_URL}" \
         "torch==${TORCH_VERSION}+cpu"; \
     python -m pip install \
         --index-url "${PIP_INDEX_URL}" \
-        "ais-bench-benchmark==${AIS_BENCH_VERSION}" \
+        --extra-index-url "${TORCH_INDEX_URL}" \
+        --no-build-isolation \
+        "${AIS_BENCH_URL}" \
         pandas \
         requests \
         tqdm
@@ -123,7 +128,7 @@ RUN set -eu; \
     python -c "import ais_bench.benchmark as m, sys; \
 v = getattr(m, '__version__', ''); \
 print('ais_bench', v, 'python', sys.version.split()[0]); \
-sys.exit(0 if v.startswith('3.1') else 1)"; \
+sys.exit(0 if v.startswith('3.1') and sys.version_info[:2] == (3, 12) else 1)"; \
     python -c "import ast; [ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_acc.py', '/runner/argus_progress.py')]"; \
     test -x /runner/run.sh; \
     test -w /tmp/aisbench-ws; \

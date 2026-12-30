@@ -2,6 +2,15 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.4.0（2026-12-30）
+
+- 镜像基础环境升级至 Python 3.12 与 AISBench `v3.1-20261217-master`（commit `df22552cc9e5981b036d8af267c09f6fb7c53c50`），`setuptools<=80.10.2`。
+- 修复 `prefix_num` 大于默认 GSM8K 题库行数（约 1300）时数据集生成失败：`DataPicker` 新增 `allow_reuse`，前缀池先把题库各行各挑一次，挑完后从全题库随机复用（seeded，可复现）。
+- 复用行不会产生重复前缀：`_salted_prefixes()` 为每个前缀使用不同的 `(seed, prefix 序号, 重试)` 盐，并做 token 级去重校验；极小 `prefix_len` 下盐被截断碰撞时自动换重试盐，仍无法唯一时明确报数据集失败。
+- 变长前缀路径同样允许 `prefix_num > 题库行数`；空题库（0 行）仍以退出码 3 失败。
+- 默认题库扩展为 `tool/GSM8K-10k.jsonl`（10,000 行 = 1,319 条原始 GSM8K + 8,681 条 GSM8K 风格合成题；`build_gsm8k_pool.py` 可按固定 seed 重新生成）；`prefix_env.gsm8k_pool()` 优先用它，旧镜像缺少该文件时回退原始 `GSM8K.jsonl`。原始 `GSM8K.jsonl` 保持逐字节不变。
+- `DataPicker` 改为内存缓存题库/未挑集合、批量挑题结束后一次写 picked_ids.txt（生成 10k 前缀不再每次重读重写文件）。
+
 ## 0.3.7（2026-12-30）
 
 - 新增 MemCache / Mooncake 存储层命中率采集（vLLM-Ascend `AscendStoreConnector` 场景）：

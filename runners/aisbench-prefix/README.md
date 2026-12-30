@@ -95,7 +95,7 @@ task:
   runners:
     - name: prefix-warmup
       runner: aisbench-prefix
-      version: "0.3.7"
+      version: "0.4.0"
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -105,7 +105,7 @@ task:
          "run_timeout":1800}
     - name: prefix-hit
       runner: aisbench-prefix
-      version: "0.3.7"
+      version: "0.4.0"
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -149,7 +149,7 @@ task:
 | `prefix_cache_hit` | 仅全量 | 发送完整数据集；使用 `concurrency`、`output_len`、`request_rate` |
 | `normal` | 全量 | 无公共前缀，作为「无命中」基线 |
 
-数据集由 GSM8K 题库按 `seed` 确定性挑选、截断或重复填充到目标 token 长度。支持变长负载：`length_mean`/`length_std` 成对给出高斯分布，或 `length_min`/`length_max` 成对给出均匀分布。
+数据集由 GSM8K 题库按 `seed` 确定性挑选、截断或重复填充到目标 token 长度。默认题库是 `tool/GSM8K-10k.jsonl`（10,000 行：1,319 条原始 GSM8K + 8,681 条 GSM8K 风格合成题；可用 `AGP_GSM8K_FILE` 指向 1,319 行的原始 `GSM8K.jsonl`）。支持变长负载：`length_mean`/`length_std` 成对给出高斯分布，或 `length_min`/`length_max` 成对给出均匀分布。`prefix_num` 大于当前题库行数时也不会失败：题库各行先各用一次，之后复用行并用不同的 seed 盐保证每个前缀互不相同。
 
 - `seed` 默认 0 = 纯随机，每次生成的数据都不同。
 - `seed > 0` 且 `seed_per_point: false`：同参数可复现，所有并发点复用同一份数据集。
@@ -170,7 +170,7 @@ task:
 | `data_num` | 正整数 | 请求条数；建议 `>= 4 × 最大并发` 以压满并发 |
 | `request_rate` | 非负数 | 每秒请求数，0 = 不限速 |
 | `repeat_rate` | 字符串/数字 | 前缀占比，支持 `90%`、`90`、`0.9`；超界或非法值在开跑前拒绝 |
-| `prefix_num` | 正整数 | 公共前缀种类数；1 = 所有请求共用一条前缀 |
+| `prefix_num` | 正整数 | 公共前缀种类数；1 = 所有请求共用一条前缀。默认题库 10,000 行；还可大于题库行数：用完自动复用行，前缀按 seed 盐保持互不相同 |
 | `prefix_test` | 布尔 | 是否采集 `/metrics` 命中率快照；`prefix_cache_hit` 要产出 `hit_rate` 也需设为 `true` |
 
 可选参数：
@@ -309,7 +309,7 @@ vLLM-Ascend 的 `AscendStoreConnector` 支持 `backend=memcache|mooncake`（以�
 
 - **内存**：ais_bench 会在进程内 tokenize 整个数据集。按 `memory ≥ 1.5Gi + max(input_len × data_num) × 150B` 预留，长上下文（如 128k）需要更大内存。`shm` 计入容器内存限额，内存不足时调 `memory` 而不是调 `shm`。
 - `work_path` 与 `dataset_path` 必须在可写位置（如 `/tmp` 或 `/workspace/output` 下）。
-- GSM8K 题库约 1300 行；`prefix_num` 或 `data_num` 很大时可能挑不出足够的不重复前缀，会以数据集生成失败退出。
+- 默认题库 `GSM8K-10k.jsonl` 有 10,000 行（原始 1,319 + 合成 8,681）；`prefix_num` 不受这个行数限制（题库用完后自动复用行 + seed 盐去重）。只有题库为空/不可读，或 `prefix_len` 短到无法生成足够多的唯一前缀时才会报数据集生成失败。
 - `request_rate` 非 0 时实际并发受「速率 × 时延」限制，`measured_concurrency` 会低于目标并发。
 - 分离式运行时，两次任务之间如有其他流量或缓存被驱逐，命中率会下降；本 Runner 的 `endpoint_exclusive: true` 用于避免并行压测污染。
 - `test_accuracy: true` 的精度分数不会进入 `result.json`；需要精度评测请使用 `aisbench-acc`。
@@ -320,7 +320,7 @@ vLLM-Ascend 的 `AscendStoreConnector` 支持 `backend=memcache|mooncake`（以�
 本地运行（镜像需先构建并推送；`run-local.sh` 只 run 不 build）：
 
 ```bash
-IMAGE=ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.7 \
+IMAGE=ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.4.0 \
 URL=http://host.docker.internal:8000/v1 \
 MODEL=Qwen3-32B MODEL_PATH=/models/Qwen3-32B \
 ./run-local.sh

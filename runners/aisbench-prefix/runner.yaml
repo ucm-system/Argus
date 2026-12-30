@@ -1,5 +1,5 @@
 name: aisbench-prefix
-version: 0.3.7
+version: 0.4.0
 display_name: AISBench 前缀缓存性能测量
 description: |
   用 AISBench 压测 OpenAI 兼容推理服务，测量不同输入长度、前缀重复率与并发下的 TTFT、TPOT、端到端时延、吞吐及前缀缓存命中率（自动识别目标服务 `/metrics` 的 vLLM / SGLang 前缀缓存指标并计算）。目标服务为 vLLM + UCM 时无需额外参数：同一端口 `/metrics` 暴露 `ucm:*` 计数器会自动追加 UCM 分层命中率（Connector 查询 token 构成 HBM / UCM / 未命中，以及分层 Total / Cache / Posix / YuanRong DRAM / SSD）；缺失的计数器不伪造为 0。vLLM-Ascend 的 `AscendStoreConnector`（`backend=memcache/mooncake`）会通过标准 `vllm:external_prefix_cache_*` 出现在 `hit_rate` 的 `external` 中；把 MemCache MetaService 或 Mooncake master 的 `/metrics` 也列进 `metrics_info`，还会追加 Get key/调用级的 `store_hit_rate`（MemCache 内存 / SSD，Mooncake 内存 / SSD / Total / 未命中）。
@@ -21,9 +21,9 @@ input_format: jsonl
 # 镜像由 CI 构建产出（见 build/Dockerfile 与 README 的构建节）。平台与任何运行环境都不 build（§6.2）。
 # 官方 ghcr.io/aisbench/aisbench_benchmark 的 tag 是**单架构**的（…-x86_64 / …-aarch64 各一份），
 # 直接 FROM 它过不了 release.yml 的双架构清单校验，所以这里按上游 docker/ubuntu/Dockerfile 的思路
-# 自己打：python:3.10-slim（多架构）+ `pip install ais-bench-benchmark==3.1.20260630`。
+# 自己打：python:3.12-slim（多架构）+ AISBench v3.1-20261217-master（commit df22552cc9e5981b036d8af267c09f6fb7c53c50）。
 # 本 Runner 只用 ais_bench 的 API 压测路径（HTTP 打被测服务），不需要镜像里的 NPU/CANN 栈。
-image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.3.7
+image: ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.4.0
 
 resources:
   # 内存按数据集规模给：ais_bench 进程内 tokenize（list[int] ≈36B/token + 原文 ≈4B/token，
@@ -130,7 +130,7 @@ parameters:
   - name: prefix_num
     type: integer
     required: true
-    description: "要几种不同的前缀：1 = 所有请求共用一条前缀（命中率最高）；3 = 三种前缀轮着分。**必填**（无默认值）。受 GSM8K 题库容量限制：挑不出 prefix_num 条不重复的行时本 Runner 报「数据集生成失败」并失败退出。"
+    description: "要几种不同的前缀：1 = 所有请求共用一条前缀（命中率最高）；3 = 三种前缀轮着分。**必填**（无默认值）。默认题库 GSM8K-10k.jsonl 有 10,000 行（1,319 条原始 GSM8K + 8,681 条合成题）；prefix_num 还可以继续大于题库行数：题库挑完后复用行，每个前缀仍带不同的 seed 盐并保证文本互不相同，不再失败。"
     example: 1
 
   - name: dp
@@ -338,6 +338,7 @@ parameters:
     default: false
     description: |
       保留 picked_ids.txt（GSM8K 挑题记录）。默认 false：每次运行前清空，保证同一 seed 可复现。设为 true 时跨运行不重复挑题，但数据集不再可复现。
+      题库行数用完时会自动复用已挑过的行（前缀序号仍由 seed 盐区分），不会报「数据集生成失败」。
     example: false
 
   - name: no_stream

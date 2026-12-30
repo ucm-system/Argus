@@ -147,27 +147,54 @@ class DatasetTests(unittest.TestCase):
                                     length_min=64, length_max=200)
         self.assertEqual(self.digest(data_a), self.digest(data_b))
 
-    def test_pick_state_accumulation_breaks_generation_and_reset_fixes_it(self):
-        """picked_ids 累积到题库被标满 → 必须报 3 号退出码；清理后恢复可用。"""
+    def test_pick_state_full_with_reuse_still_generates_and_reset_reproduces(self):
+        """picked_ids 标满后复用题库仍可生成；默认清理后同 seed 恢复逐字节一致。"""
         first = os.path.join(self.tmp, "acc1")
-        self.generate(first, seed=11, prefix_num=POOL_ROWS)   # 一次就把题库标满
+        first_prefix, first_data = self.generate(
+            first, seed=11, prefix_num=POOL_ROWS)   # 一次就把题库标满
         self.assertTrue(os.path.exists(prefix_env.picked_ids_path()))
         second = os.path.join(self.tmp, "acc2")
         with mock.patch.dict(os.environ, {"AGP_RESET_PICK_STATE": "0"}):
-            with self.assertRaises(SystemExit) as caught:
-                self.generate(second, seed=11, prefix_num=POOL_ROWS)
-            self.assertEqual(caught.exception.code, prefix_env.EXIT_DATASET,
-                             "上游在这里是 exit(0)：失败必须是非零，否则 Task 会被判成功")
+            prefix_kept, data_kept = self.generate(
+                second, seed=11, prefix_num=POOL_ROWS)
+            self.assertTrue(os.path.isfile(data_kept))
+            self.assertTrue(os.path.isfile(prefix_kept))
         # 打开清理（Runner 的默认）→ 同一份参数又能跑出数据集
         third = os.path.join(self.tmp, "acc3")
-        _prefix, data = self.generate(third, seed=11, prefix_num=POOL_ROWS)
-        self.assertTrue(os.path.isfile(data))
+        third_prefix, third_data = self.generate(
+            third, seed=11, prefix_num=POOL_ROWS)
+        self.assertTrue(os.path.isfile(third_data))
+        self.assertEqual(self.digest(first_prefix), self.digest(third_prefix))
+        self.assertEqual(self.digest(first_data), self.digest(third_data))
 
-    def test_dataset_failure_when_pool_too_small(self):
-        """prefix_num 超过题库行数：报错要说清楚容量，而不是只喊「清空 picked ids」。"""
+    def test_prefix_num_larger_than_pool_reuses_rows_with_unique_prefixes(self):
+        """prefix_num 超过题库行数时不再失败：复用行 + 不同 seed 盐保持前缀唯一。"""
         out = os.path.join(self.tmp, "over")
+        prefix_num = POOL_ROWS + 5
+        prefix_a, data_a = self.generate(out, seed=1, prefix_num=prefix_num)
+        prefixes = [json.loads(line)["question"]
+                    for line in open(prefix_a, encoding="utf-8") if line.strip()]
+        self.assertEqual(len(prefixes), prefix_num)
+        self.assertEqual(len(set(prefixes)), prefix_num,
+                         "prefix_num 超过题库后生成了重复前缀")
+        rows = [json.loads(line)["question"]
+                for line in open(data_a, encoding="utf-8") if line.strip()]
+        self.assertEqual(len(rows), 6)
+        for row in rows:
+            self.assertTrue(any(row.startswith(prefix) for prefix in prefixes),
+                            "完整请求不以任一预热前缀开头")
+        # 同参数同 seed 的另一次生成必须逐字节一致
+        other = os.path.join(self.tmp, "over2")
+        prefix_b, data_b = self.generate(other, seed=1, prefix_num=prefix_num)
+        self.assertEqual(self.digest(prefix_a), self.digest(prefix_b))
+        self.assertEqual(self.digest(data_a), self.digest(data_b))
+
+    def test_dataset_failure_when_pool_empty(self):
+        """题库为空（0 行）仍然明确失败，退出码 3。"""
+        open(self.pool, "w", encoding="utf-8").close()
+        out = os.path.join(self.tmp, "empty")
         with self.assertRaises(SystemExit) as caught:
-            self.generate(out, seed=1, prefix_num=POOL_ROWS + 5)
+            self.generate(out, seed=1, prefix_num=2)
         self.assertEqual(caught.exception.code, prefix_env.EXIT_DATASET)
 
     def test_tokenizer_import_is_lazy(self):

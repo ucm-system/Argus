@@ -135,6 +135,18 @@ class TargetTests(unittest.TestCase):
             finally:
                 os.environ.pop("AGP_REQUEST_HEADERS", None)
 
+    def test_default_gsm8k_pool_has_10000_rows(self):
+        old = os.environ.pop("AGP_GSM8K_FILE", None)
+        try:
+            path = prefix_env.gsm8k_pool()
+        finally:
+            if old is not None:
+                os.environ["AGP_GSM8K_FILE"] = old
+        self.assertTrue(os.path.isfile(path))
+        with open(path, "r", encoding="utf-8") as handle:
+            lines = sum(1 for line in handle if line.strip())
+        self.assertGreaterEqual(lines, 10000, f"默认题库应有 10000 行：{path} 只有 {lines}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -39,11 +39,12 @@ def _dataset_failed(what: str) -> None:
     logging.error(
         f"生成数据集失败：{what}。题库={prefix_env.gsm8k_pool()} "
         f"挑题记录={prefix_env.picked_ids_path()}"
-        f"（GSM8K 只有约 1300 行，prefix_num / data_num 过大就会挑不出不重复的行）")
+        f"（题库为空或没有可用的文本行时无法生成；另行确认 AGP_GSM8K_FILE 可读）")
     raise SystemExit(prefix_env.EXIT_DATASET)
 
 
-def create_dataset(tokenizer_path: str, input_len: int, number: int, prefix_flag):
+def create_dataset(tokenizer_path: str, input_len: int, number: int, prefix_flag,
+                   allow_reuse=False):
 
     logging.info(f"加载tokenizer: {tokenizer_path}")
     tokenizer = _load_tokenizer(tokenizer_path)
@@ -53,13 +54,16 @@ def create_dataset(tokenizer_path: str, input_len: int, number: int, prefix_flag
     max_attempts = number * 10  # 防止意外无限循环
 
     pbar = tqdm(total=number, desc="Generating dataset", unit="row") if tqdm else None
+    # 【本地改动】整批生成只建一个 picker（内存缓存题库/未挑集合），并把
+    # picked_ids.txt 的写盘合并到循环结束，避免每个前缀都重读 10k 行题库 + 重写状态文件。
+    picker = DataPicker(prefix_env.gsm8k_pool(), prefix_env.picked_ids_path(),
+                        prefix_flag, allow_reuse=allow_reuse, auto_save=False)
     while len(output_samples) < number and attempts < max_attempts:
         attempts += 1
         # 随机选择一条文本
         # 【本地改动】题库与挑题记录都改成绝对路径（上游写死 "./GSM8K.jsonl" /
         # "./picked_ids.txt"，跟着 CWD 走：换个目录跑就攒出一个新的状态文件，
         # 而 FAQ 里那句「删除 picked_ids.txt」正是这个跨次累积文件的产物）。
-        picker = DataPicker(prefix_env.gsm8k_pool(), prefix_env.picked_ids_path(), prefix_flag)
         raw_text = picker.pick_one()
         if raw_text is None:
             break
@@ -99,6 +103,7 @@ def create_dataset(tokenizer_path: str, input_len: int, number: int, prefix_flag
 
     if pbar:
         pbar.close()
+    picker.save()
 
     if len(output_samples) < number:
         return None
@@ -193,7 +198,7 @@ _SALT_CHARS = 8
 _SALT_ALPHABET = "0123456789abcdef"
 
 
-def seed_salt(seed, prefix_index=0):
+def seed_salt(seed, prefix_index=0, attempt=0):
     """为 (seed, prefix_index) 生成确定性「随机」盐。
 
     【本地改动】把随机盐放在每条请求/每个公共前缀的最前面：
@@ -210,13 +215,15 @@ def seed_salt(seed, prefix_index=0):
     if seed_int == 0:
         return "".join(random.SystemRandom().choice(_SALT_ALPHABET)
                        for _ in range(_SALT_CHARS))
-    digest = hashlib.sha256(
-        f"argus-prefix-salt:{seed_int}:{prefix_int}".encode("utf-8")
-    ).hexdigest()
+    material = f"argus-prefix-salt:{seed_int}:{prefix_int}"
+    if attempt:
+        material += f":retry:{attempt}"
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
     return digest[:_SALT_CHARS]
 
 
-def _prefix_with_salt(tokenizer, prefix_text, target_len, seed, prefix_index):
+def _prefix_with_salt(tokenizer, prefix_text, target_len, seed, prefix_index,
+                      attempt=0):
     """把 seed 盐拼到前缀最前面，并保持目标 token 长度不变。
 
     盐占用的 token 从前缀正文尾部等量扣掉，因此 repeat_rate 的「前缀占比」
@@ -224,7 +231,8 @@ def _prefix_with_salt(tokenizer, prefix_text, target_len, seed, prefix_index):
     """
     if target_len <= 0:
         return ""
-    salt_tokens = tokenizer.encode(seed_salt(seed, prefix_index), add_special_tokens=False)
+    salt_tokens = tokenizer.encode(seed_salt(seed, prefix_index, attempt),
+                                  add_special_tokens=False)
     if not salt_tokens:
         salt_tokens = tokenizer.encode(str(seed), add_special_tokens=False)
     if len(salt_tokens) >= target_len:
@@ -236,6 +244,36 @@ def _prefix_with_salt(tokenizer, prefix_text, target_len, seed, prefix_index):
     while len(body_tokens) < need:
         body_tokens = body_tokens * 2
     return tokenizer.decode(salt_tokens + body_tokens[:need], skip_special_tokens=True)
+
+
+def _salted_prefixes(tokenizer, prefix_texts, target_len, seed):
+    """给每个前缀加 seed 盐，并保证 prefix_num 个前缀文本互不相同。
+
+    题库被复用时（prefix_num > GSM8K 行数），相同正文会再次出现；盐按前缀序号
+    不同，理论上已能区分。这里再做一次 token 级去重校验，极小 prefix_len 下
+    盐被截断导致碰撞时换重试盐（attempt），保证每个公共前缀仍可区分。
+    """
+    result = []
+    if target_len <= 0:
+        for index, text in enumerate(prefix_texts):
+            result.append(_prefix_with_salt(tokenizer, text, target_len,
+                                            seed, index))
+        return result
+    used = set()
+    for index, text in enumerate(prefix_texts):
+        for attempt in range(1000):
+            candidate = _prefix_with_salt(tokenizer, text, target_len, seed,
+                                          index, attempt=attempt)
+            key = tuple(tokenizer.encode(candidate, add_special_tokens=False))
+            if key not in used:
+                used.add(key)
+                result.append(candidate)
+                break
+        else:
+            _dataset_failed(
+                f"无法生成 {len(prefix_texts)} 个互不相同的前缀"
+                f"（prefix_len={target_len} 太短，唯一前缀不足）")
+    return result
 
 def write_data(path, dataset, num):
     if num is not None:
@@ -360,21 +398,18 @@ def create_multi_prefix_dataset(tokenizer_path: str, input_len: int, number: int
 
     # -------- 定长前缀数据集（原有逻辑）--------
     prefix_len = int(input_len * repeat_rate)
-    prefix_data = create_dataset(tokenizer_path, prefix_len, prefix_num, 1)
-    # 【本地改动】去掉 `and repeat_rate > 0` 这个条件：repeat_rate=0 时前缀池照样要挑
-    # prefix_num 行，挑空了就是失败；原来只在 repeat_rate>0 时报错，0 时留一个 None
-    # 到下面 `prefix_data[i]` 才炸（TypeError，报错完全没有指向真实原因）。
+    # 【本地改动】prefix_num 可以大于 GSM8K 行数：挑完所有不同行后允许复用行，
+    # 每个前缀再由 seed 盐（按 prefix 序号/重试次数）保证互不相同。
+    prefix_data = create_dataset(tokenizer_path, prefix_len, prefix_num, 1,
+                                 allow_reuse=True)
     if prefix_data is None:
-        _dataset_failed(f"前缀池挑不出 {prefix_num} 条不重复的 GSM8K 行")
+        _dataset_failed(f"前缀池为空，无法生成 {prefix_num} 条前缀")
 
     # 【本地改动】每个公共前缀最前面插入 (seed, prefix 序号) 决定的随机盐。
     # 预热文件与完整数据集都从这里取 prefix_data，所以同 seed 的两次生成
     # （分离式 warmup / hit）逐字节相同，且预热的前缀就是命中请求的前缀部分。
     tokenizer = _load_tokenizer(tokenizer_path)
-    prefix_data = [
-        _prefix_with_salt(tokenizer, prefix_data[i], prefix_len, seed, i)
-        for i in range(prefix_num)
-    ]
+    prefix_data = _salted_prefixes(tokenizer, prefix_data, prefix_len, seed)
 
     prefix_dataset = []
     for i in range(prefix_num):
@@ -429,19 +464,17 @@ def _create_prefix_dataset_variable(tokenizer_path, input_len, number, save_path
     # 生成前缀池（统一最大公共长度，后续逐条截断）
     prefix_data = []
     if max_common_len > 0:
-        prefix_data = create_dataset(tokenizer_path, max_common_len, prefix_num, 1)
+        prefix_data = create_dataset(tokenizer_path, max_common_len, prefix_num, 1,
+                                     allow_reuse=True)
         if prefix_data is None:
-            _dataset_failed(f"变长前缀池挑不出 {prefix_num} 条不重复的 GSM8K 行")
+            _dataset_failed(f"变长前缀池为空，无法生成 {prefix_num} 条前缀")
     else:
         prefix_data = [""] * prefix_num
 
     # 【本地改动】变长前缀同样在最前面插入 seed 盐（按 prefix 序号区分），
     # 后续逐条截断到 cl 时盐在最前面会被保留。
     tokenizer = _load_tokenizer(tokenizer_path)
-    prefix_data = [
-        _prefix_with_salt(tokenizer, prefix_data[i], max_common_len, seed, i)
-        for i in range(prefix_num)
-    ]
+    prefix_data = _salted_prefixes(tokenizer, prefix_data, max_common_len, seed)
 
     # 写前缀文件
     prefix_dataset = []

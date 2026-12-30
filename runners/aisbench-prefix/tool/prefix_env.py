@@ -327,8 +327,16 @@ def reset_pick_state() -> list:
 
 
 def gsm8k_pool() -> str:
-    """GSM8K 题库路径（上游写死 `./GSM8K.jsonl`，依赖 CWD）。"""
-    return os.path.abspath(env("AGP_GSM8K_FILE", os.path.join(TOOL_DIR, "GSM8K.jsonl")))
+    """GSM8K 题库路径（上游写死 `./GSM8K.jsonl`，依赖 CWD）。
+
+    默认优先用 Runner 随镜像携带的 `GSM8K-10k.jsonl`（1,319 条原始 GSM8K +
+    8,681 条 GSM8K 风格合成题，共 10,000 行）；旧镜像没有该文件时回退到原始
+    `GSM8K.jsonl`。仍可用 AGP_GSM8K_FILE 覆盖。
+    """
+    default = os.path.join(TOOL_DIR, "GSM8K-10k.jsonl")
+    if not os.path.exists(default):
+        default = os.path.join(TOOL_DIR, "GSM8K.jsonl")
+    return os.path.abspath(env("AGP_GSM8K_FILE", default))
 
 
 # ---------------------------------------------------------------- 可复现性

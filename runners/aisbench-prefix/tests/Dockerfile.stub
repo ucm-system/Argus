@@ -10,7 +10,7 @@
 # 假 transformers（tests/fakepkgs）让数据集生成链路在毫秒级跑完，
 # 于是 CI / 本机都能在不下载权重、不装 torch 的情况下验证：
 # 参数映射、seed 可复现、picked_ids 清理、退出码、凭据零泄漏、result.json 结构。
-FROM python:3.10-slim-bookworm
+FROM python:3.12-slim-bookworm
 
 ARG RUNNER_UID=10001
 ARG RUNNER_GID=10001

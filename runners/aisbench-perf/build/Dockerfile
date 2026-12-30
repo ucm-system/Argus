@@ -37,10 +37,14 @@
 #   bash —— run.sh 是 bash 脚本；并且 prefix_bench 用 `bash -o pipefail` 包 ais_bench，
 #            否则取到的是 tee 的退出码、工具崩了也返回 0（tool/VENDORED.md 第 1 条）。
 #   ps/grep 等 —— 排障用，slim 里也有。
-FROM python:3.10-slim-bookworm
+FROM python:3.12-slim-bookworm
 
-ARG AIS_BENCH_VERSION=3.1.20260630
-# torch 钉死到 CPU 轮子（两个架构都有：torch-2.14.1+cpu-cp310-cp310-manylinux_2_28_{x86_64,aarch64}.whl）。
+# AISBench 版本钉死到 v3.1-20261217-master（release: untagged-df3b270ace23ffd37171）commit SHA。
+# PyPI 上暂无 20261217 轮子，改从 GitHub 固定归档安装。
+ARG AIS_BENCH_VERSION=v3.1-20261217-master
+ARG AIS_BENCH_REF=df22552cc9e5981b036d8af267c09f6fb7c53c50
+ARG AIS_BENCH_URL=https://github.com/AISBench/benchmark/archive/${AIS_BENCH_REF}.tar.gz
+# torch 钉死到 CPU 轮子（两个架构都有：torch-2.14.1+cpu-cp312-cp312-manylinux_2_28_{x86_64,aarch64}.whl）。
 # 用 `==<ver>+cpu` 而不是裸 `torch`：裸名在 PyPI 上是 CUDA 版（x86 会拖 nvidia-* 数 GB）。
 ARG TORCH_VERSION=2.14.1
 ARG RUNNER_UID=10001
@@ -96,12 +100,14 @@ RUN sed -i 's/\r$//' /runner/run.sh /runner/run_perf.py /runner/result_mapping.p
 # 只有 sdist → pip 转去 build，而 build backend（flit_core）同样只在 PyPI 上，
 # 于是 `No matching distribution found for flit_core<4,>=3.11` 直接构建失败（本机踩过）。
 # `+cpu` 这个本地版本号 PyPI 上没有，所以主索引给 pytorch、补充索引给 PyPI 是安全的。
-RUN python -m pip install \
+RUN python -m pip install --upgrade pip "setuptools<=80.10.2" wheel \
+ && python -m pip install \
       --index-url "${TORCH_INDEX_URL}" --extra-index-url "${PIP_INDEX_URL}" \
       "torch==${TORCH_VERSION}+cpu" \
  && python -m pip install --index-url "${PIP_INDEX_URL}" \
       --extra-index-url "${TORCH_INDEX_URL}" \
-      "ais-bench-benchmark==${AIS_BENCH_VERSION}" \
+      --no-build-isolation \
+      "${AIS_BENCH_URL}" \
       "pandas" "requests" "tqdm"
 
 # 构建期自检（能红才有意义）：命令在、版本对得上、非 root 可写 /tmp、vendored 工具齐全。
@@ -114,7 +120,7 @@ RUN set -eu; \
     python -c "import ais_bench.benchmark as m, sys; \
 v = getattr(m, '__version__', ''); \
 print('ais_bench', v, 'python', sys.version.split()[0]); \
-sys.exit(0 if v.startswith('3.1') else 1)"; \
+sys.exit(0 if v.startswith('3.1') and sys.version_info[:2] == (3, 12) else 1)"; \
     test -w /tmp/perf-ws; test -w /workspace/output; \
     test -f /runner/tool/prefix_bench.py; test -x /runner/run.sh; \
     python -c "import ast,sys; \

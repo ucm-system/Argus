@@ -626,7 +626,10 @@ hash_c=$(find "${WORK}/repro-c/prefix_out/datasets/g1/c2" -name 'GSM8K-in128-*' 
 
 echo
 echo "== C picked_ids（FAQ #1 的自动化）=="
-TOTAL=$("${PYTHON}" -c "import sys;print(sum(1 for _ in open('${TOOL_DIR}/GSM8K.jsonl',encoding='utf-8')))")
+POOL_FILE="${TOOL_DIR}/GSM8K-10k.jsonl"
+[ -f "${POOL_FILE}" ] || POOL_FILE="${TOOL_DIR}/GSM8K.jsonl"
+TOTAL=$("${PYTHON}" -c "import sys;print(sum(1 for _ in open(sys.argv[1],encoding='utf-8')))" "${POOL_FILE}")
+[ "${TOTAL}" -ge 10000 ] && ok "默认题库为 ${TOTAL} 行（GSM8K-10k）" || bad "默认题库只有 ${TOTAL} 行"
 STATE_DIR="$(mktemp -d "${WORK}/state-XXXX")"
 fill_state() { "${PYTHON}" - "${STATE_DIR}/picked_ids.txt" "${TOTAL}" <<'PYFILL'
 import sys
@@ -642,9 +645,25 @@ fill_state
 # keep_pick_state 是**建模过的输入字段**（run.sh 由它决定 AGP_RESET_PICK_STATE），
 # 所以这里必须走参数文件而不是 env——env 会被 run.sh 按参数覆盖。
 run_prefix "pick-keep" "$(base_params 1 '"keep_pick_state":true')" AGP_STATE_DIR="${STATE_DIR}"
-if [ "${CASE_RC}" -eq 1 ]; then ok "保留记录且题库被标满 → 失败且退出码 1（不是 0）"; else bad "退出码 ${CASE_RC}（期望 1：上游在这里是 exit 0 的坑）"; fi
-grep -q "数据集生成失败" "${CASE_OUT}/stdout.log" && ok "日志写清原因" || bad "日志里没有「数据集生成失败」"
-[ "$(jqa "${CASE_OUT}/result.json" error.code)" = "RUNNER_NONZERO_EXIT" ] && ok "error.code=RUNNER_NONZERO_EXIT" || bad "error.code=$(jqa "${CASE_OUT}/result.json" error.code 2>/dev/null)"
+if [ "${CASE_RC}" -eq 0 ]; then ok "保留记录且题库被标满 → 复用题库继续成功（exit 0）"; else bad "退出码 ${CASE_RC}（期望 0）"; tail -20 "${CASE_OUT}/stdout.log"; fi
+[ "$(jqa "${CASE_OUT}/result.json" status)" = "succeeded" ] && ok "keep_pick_state 任务 status=succeeded" || bad "status=$(jqa "${CASE_OUT}/result.json" status 2>/dev/null)"
+[ "$(wc -l < "${STATE_DIR}/picked_ids.txt")" -eq "${TOTAL}" ] && ok "keep_pick_state 的挑题记录保持完整" || bad "picked_ids.txt 行数变了"
+
+echo
+echo "== C2 prefix_num 超过默认 GSM8K 行数（${TOTAL}）=="
+OVER_PREFIX_NUM=$(( TOTAL + 5 ))
+run_prefix "prefix-over-pool" "$(base_params 1 "\"prefix_num\":${OVER_PREFIX_NUM}")"
+if [ "${CASE_RC}" -eq 0 ]; then ok "prefix_num=${OVER_PREFIX_NUM} > 题库行数 → exit 0"; else bad "prefix_num 超出题库 exit ${CASE_RC}"; tail -25 "${CASE_OUT}/stdout.log"; fi
+prefix_file=$(find "${CASE_OUT}/prefix_out/datasets" -name 'prefix-GSM8K-*' | head -n 1)
+if [ -n "${prefix_file}" ] && [ "$(wc -l < "${prefix_file}")" -eq "${OVER_PREFIX_NUM}" ]; then
+    ok "生成了 ${OVER_PREFIX_NUM} 条前缀"
+else
+    bad "前缀文件行数不对：${prefix_file:-missing}"
+fi
+if [ -n "${prefix_file}" ]; then
+    uniq_count=$("${PYTHON}" -c 'import json,sys; print(len({json.loads(l)["question"] for l in open(sys.argv[1],encoding="utf-8") if l.strip()}))' "${prefix_file}")
+    [ "${uniq_count}" -eq "${OVER_PREFIX_NUM}" ] && ok "超出题库后生成的前缀仍全部唯一" || bad "前缀不唯一：${uniq_count}/${OVER_PREFIX_NUM}"
+fi
 rm -rf "${STATE_DIR}"
 
 echo

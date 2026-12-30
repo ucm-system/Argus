@@ -27,18 +27,20 @@ git hash-object data_picker.py cal_prefix_hit_rate.py save_file.py GSM8K.jsonl L
 
 | 文件 | 上游 blob sha | 状态 |
 |---|---|---|
-| `data_picker.py` | `f379553660c3537703918f7c0b6b77e0db44c55b` | 未改动 |
-| `cal_prefix_hit_rate.py` | `147e54f7d464ac6ddccb90e7f525a2d658c57bf2` | 未改动 |
+| `data_picker.py` | `f379553660c3537703918f7c0b6b77e0db44c55b` | **已改**（第 19 条：允许题库耗尽后复用行） |
+| `cal_prefix_hit_rate.py` | `147e54f7d464ac6ddccb90e7f525a2d658c57bf2` | **已改**（第 17 条：SGLang metrics 自动探测） |
 | `save_file.py` | `796c6fd59a5bc2a725effae5382beff5c31eeba0` | 未改动 |
-| `GSM8K.jsonl` | `d3bbacc6b8e152049df89cf2b48cf8e7591d150a` | 未改动（约 1300 行题库） |
+| `GSM8K.jsonl` | `d3bbacc6b8e152049df89cf2b48cf8e7591d150a` | 未改动（原始 1,319 行题库；Runner 默认优先用下面新增的 10k 题库） |
+| `GSM8K-10k.jsonl` | — | **新增**：10,000 行 GSM8K 格式题库（前 1,319 行逐字节保留原始 GSM8K，其余 8,681 行为确定性合成题），由 `build_gsm8k_pool.py --seed 20261225` 生成 |
+| `build_gsm8k_pool.py` | — | **新增**：10k 题库生成脚本（标准库、离线、可复现） |
 | `LICENSE` | `d06b6f9d506ce0a1732a0dc3d52a5fc343cd2585` | 未改动（MIT） |
 | `README.md` | `e174afb040095e4d1c914502d0ff508e4d1ab77b` | 未改动（上游用法文档） |
 | `tests/test_save_file.py` | `c17c4119004e5452ab4b77c9670a4a159f6d7f7c` | 未改动（上游自带测试，留档） |
-| `aisbench_test.py` | 原始 `4f6d56f6b3d7c07f0de2349a74c463f8c3f75a13` | **已改**（下表第 8–12、14 条） |
-| `generate_dataset.py` | 原始 `fa07e5a43feac460fca1b17e5f48902b46af153c` | **已改**（第 3–6、13 条） |
+| `aisbench_test.py` | 原始 `4f6d56f6b3d7c07f0de2349a74c463f8c3f75a13` | **已改**（下表第 8–12、14、16–18 条） |
+| `generate_dataset.py` | 原始 `fa07e5a43feac460fca1b17e5f48902b46af153c` | **已改**（第 3–6、13、15、19 条） |
 | `config.py` | 原始 `4d61a21c19318dd5eab702bab2915e5d13f0eeb7` | **改写**（第 2 条） |
-| `default_api.py` | 原始 `22e70b9ae8e7089fe49fc203c815d6085ac57b67` | **已改**（第 7 条） |
-| `prefix_env.py` | — | **新增**（第 1 条） |
+| `default_api.py` | 原始 `22e70b9ae8e7089fe49fc203c815d6085ac57b67` | **已改**（第 7、18 条） |
+| `prefix_env.py` | — | **新增**（第 1、18 条） |
 | `VENDORED.md` | — | **新增**（本文件） |
 
 已改文件的核对方式：把上游原始 blob 取出来逐行 diff，只应看到「本地改动」列出的那些差异：
@@ -87,6 +89,8 @@ diff -u /tmp/up_aisbench_test.py runners/aisbench-prefix/tool/aisbench_test.py
 | 18 | `argus_api_model.py`（新增） / `default_api.py` / `aisbench_test.py` | **自定义请求 header（2026-12）**：AISBench 3.1 的 `BaseAPIModel` 无自定义 header 参数；新增 `ArgusVLLMCustomAPIChat(Stream)` 包装类，构造后及 model 探活前把 `AGP_REQUEST_HEADERS`（JSON 对象）合并进 `self.headers`；`default_api.py` 模板改为引用包装类，`run_aisbench()` 把 `/runner/tool` 加入子进程 PYTHONPATH | 支持每个实验组给所有推理请求附加自定义 HTTP header（如 `X-data-parallel-rank` 固定 DP rank 路由）。不改 AISBench 上游源码；header 通过环境变量传递，不写入 temp_api.py 与 result.json |
 | 19 | `cal_prefix_hit_rate.py` / `aisbench_test.py` / `summarize.py` / `report.py` | **UCM 分层命中率（2026-12）**：同端口追加采集 `ucm:total_prefix_query_tokens_total`、`ucm:gpu_hbm_hit_tokens_total`、`ucm:ucm_hit_tokens_total`、`ucm:cache_load_shards_total`、`ucm:cache_load_wait_shards_total` 与 6 个 YuanRong 来源计数器；新增 `ucm_deltas()` 快照差分（测前缺失按 0、测后缺失或计数回落不上报）；`cal_prefix_hit_info()` 把增量写入 pod / ALL_PODS 行的 `ucm` 字段；`summarize.py` 产出 `hit_rate` 的 `scope=ucm_hbm/ucm/miss` 与 `total/cache/posix/yuanrong_dram/yuanrong_ssd`；`report.py` 新增 UCM 两张表并扩展 CSV 列 | 原命中率只认 vLLM/SGLang 的 HBM/external，UCM 部署看不到 UCM 命中贡献与 Cache/Posix/YuanRong 分层。UCM 指标与 vLLM 在同一 `/metrics` 端口导出，自动探测即可，无需新增参数；缺失计数器不伪造为 0 |
 | 20 | `cal_prefix_hit_rate.py` / `aisbench_test.py` / `summarize.py` / `report.py` | **MemCache / Mooncake 存储层命中率（2026-12）**：`collect_prefix_metrics()` 追加识别 `memcache_get_requests_total` / `memcache_get_hits_dram_total` / `memcache_get_hits_ssd_total` 与 Mooncake `total_get_nums_` / `mem_cache_hit_nums_` / `file_cache_hit_nums_`（兼容尾下划线变体）；MemCache 有聚合序列时不叠加 per-rank 明细；`store_deltas()` / `store_hit_rows()` 做快照差分并生成 memory/ssd/total/miss 行；`summarize.py` 输出独立指标 `store_hit_rate`（store/tier 标签）写入 result.json / csv；`report.py` 新增「存储层命中率」章节 | vLLM-Ascend 的 `AscendStoreConnector`（backend=memcache/mooncake）标准 `vllm:external_prefix_cache_*` 已覆盖 token 级外部命中，但存储侧 MemCache MetaService / Mooncake master 的 `/metrics` 另提供 Get key 级内存/SSD 分层计数器。它们在独立端口/路径，需要用户通过 `metrics_info` 一并列出并由 Runner 自动识别为存储指标来源（不能当成 vLLM POD）；口径不是 token 级，因此独立命名避免与 hit_rate 混用/相加 |
+| 21 | `data_picker.py` / `generate_dataset.py` | **prefix_num 不再受 GSM8K 行数上限（2026-12）**：`DataPicker` 新增 `allow_reuse`，`prefix_flag=1` 时先挑完所有未挑行，题库耗尽后从全题库随机复用（仍可用 seed 复现）；生成前缀池的两处调用传 `allow_reuse=True`；`_salted_prefixes()` 基于 `(seed, prefix 序号, 重试)` 盐做 token 级唯一性校验 | 默认 GSM8K 只有约 1300 行，`prefix_num > 1300` 原来直接以数据集生成失败退出。复用行 + 不同 seed 盐可以生成任意 `prefix_num` 个互不相同的前缀，同时保持同 seed 可复现/可命中、不同 seed 隔离 |
+| 22 | `build_gsm8k_pool.py`（新增） / `GSM8K-10k.jsonl`（新增） / `prefix_env.py` | **默认题库扩到 10,000 行（2026-12）**：离线确定性生成脚本以原始 `GSM8K.jsonl` 的 1,319 行为头部，再生成 8,681 条 GSM8K 格式（question + 带步骤与 `#### N` 的 answer）的合成题；`prefix_env.gsm8k_pool()` 默认优先 `GSM8K-10k.jsonl`，缺失时回退原始文件，`AGP_GSM8K_FILE` 仍可覆盖 | 原始题库只有约 1300 行，无法满足上万前缀的测试需求；扩展题库解决默认容量，复用行策略（第 21 条）仍保留用于超过 10k 的 `prefix_num` |
 
 **语义保持不变**的部分：数据集结构（前缀 + 3 个随机 token + 后缀；前缀开头新增 seed 盐，见第 15 条）、`ais_bench` 命令的
 模型/数据集/汇总器选择、CSV 列与 `DEFAULT_METRICS` 口径、命中率差分算法（逐 engine 增量、
