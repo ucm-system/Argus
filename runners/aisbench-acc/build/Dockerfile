@@ -89,8 +89,9 @@ RUN set -eux; \
         requests \
         tqdm
 
-# Runner 自身代码。全部放 /runner（只读），运行期需要的可写目录在下面单独建。
+# Runner 自身代码与内置兜底数据集（gsm8k/test.jsonl + train.jsonl，issue #7）。全部放 /runner（只读）。
 COPY run.sh run_acc.py argus_progress.py dataset_catalog.py /runner/
+COPY data /runner/data
 # Windows 检出的 CRLF 会让 `#!/usr/bin/env bash` 变成 `bash\r`，启动即 "not found"。
 # 构建期统一转 LF，避免依赖 .gitattributes 的覆盖率。
 RUN set -eux; \
@@ -134,6 +135,8 @@ sys.exit(0 if v.startswith('3.1') and sys.version_info[:2] == (3, 12) else 1)"; 
 fd, p = tempfile.mkstemp(suffix='.py'); os.write(fd, b\"_K = __import__('os').environ.get('ENDPOINT_API_KEY', 'ok')\\n\"); os.close(fd); \
 cfg = Config.fromfile(p); os.unlink(p); assert cfg['_K'] == 'ok', cfg"; \
     test -x /runner/run.sh; \
+    test -f /runner/data/gsm8k/test.jsonl; \
+    test -f /runner/data/gsm8k/train.jsonl; \
     test -w /tmp/aisbench-ws; \
     test -w /workspace/output; \
     id -u | grep -qx "${RUNNER_UID}"

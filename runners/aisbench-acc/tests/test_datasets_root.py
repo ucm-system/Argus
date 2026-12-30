@@ -26,6 +26,49 @@ check("默认 datasets_root 是 /mnt/private/dataset",
 check("默认真实数据前缀是 ais_bench/datasets",
       run_acc._DATA_PATH_PREFIX == "ais_bench/datasets")
 
+# issue #7：gsm8k 必须同时具备可读的 test.jsonl 与 train.jsonl；缺少 test.jsonl（含悬空软链）时
+# 不得误判为有数据，且 build_dataset_cache 应自动回退到镜像内置兜底目录。
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    only_train = os.path.join(tmp, "only_train", "gsm8k")
+    os.makedirs(only_train)
+    with open(os.path.join(only_train, "train.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write("")
+    check("gsm8k 缺 test.jsonl（仅 train.jsonl）时 _has_payload 为 False",
+          not run_acc._has_payload(only_train))
+
+    only_test = os.path.join(tmp, "only_test", "gsm8k")
+    os.makedirs(only_test)
+    with open(os.path.join(only_test, "test.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write('{"question":"1+1","answer":"2"}\n')
+    check("gsm8k 缺 train.jsonl 时 _has_payload 为 False",
+          not run_acc._has_payload(only_test))
+
+    bundled_gsm8k = os.path.join(os.path.dirname(HERE), "data", "gsm8k")
+    check("aisbench-acc 内置兜底目录含完整 gsm8k（test.jsonl + train.jsonl）",
+          run_acc._has_payload(bundled_gsm8k))
+
+    broken_root = os.path.join(tmp, "shared")
+    broken_gsm8k = os.path.join(broken_root, "ais_bench", "datasets", "gsm8k")
+    os.makedirs(broken_gsm8k)
+    with open(os.path.join(broken_gsm8k, "train.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write("")
+    out_dir = os.path.join(tmp, "out")
+    os.makedirs(out_dir)
+    old_builtin = run_acc.BUILTIN_DATASETS_ROOT
+    old_subpath = run_acc.data_subpath_for
+    try:
+        run_acc.BUILTIN_DATASETS_ROOT = os.path.join(os.path.dirname(HERE), "data")
+        run_acc.data_subpath_for = lambda ds: "ais_bench/datasets/gsm8k" if "gsm8k" in ds else old_subpath(ds)
+        cache = run_acc.build_dataset_cache(out_dir, broken_root, ["gsm8k_gen_0_shot_cot_str"])
+        mapped = os.path.join(cache, "ais_bench", "datasets", "gsm8k")
+        check("共享盘 gsm8k 缺 test.jsonl 时 build_dataset_cache 回退到内置兜底",
+              cache != broken_root and run_acc._has_payload(mapped),
+              f"cache={cache}")
+    finally:
+        run_acc.BUILTIN_DATASETS_ROOT = old_builtin
+        run_acc.data_subpath_for = old_subpath
+
 # 以下断言校验的是镜像内置 ais_bench 包里的数据集配置；没有装 ais_bench（如 CI 只装轻量依赖）时
 # run_acc 走的是回退路径，这些断言没有意义。此时明确跳过，而不是报失败或静默通过。
 try:
