@@ -1404,7 +1404,7 @@ paths:
         - name: tail_bytes
           in: query
           required: false
-          description: 从日志末尾往前偏移 N 字节开始读取（对齐到下一个换行符），与 `offset` 互斥；大日志用于直接查看末尾内容，后续仍可用响应头 `X-Log-Offset` 续读
+          description: 从日志末尾往前偏移 N 字节开始读取（自动跳到下一个完整行起点），与 `offset` 互斥；大日志用于直接查看末尾内容，后续仍可用响应头 `X-Log-Offset` 续读
           schema:
             type: integer
             format: int64
@@ -1715,7 +1715,7 @@ paths:
         - name: tail_bytes
           in: query
           required: false
-          description: 从日志末尾往前偏移 N 字节开始读取（对齐到下一个换行符），与 `offset` 互斥；大日志用于直接查看末尾内容，后续仍可用响应头 `X-Log-Offset` 续读
+          description: 从日志末尾往前偏移 N 字节开始读取（自动跳到下一个完整行起点），与 `offset` 互斥；大日志用于直接查看末尾内容，后续仍可用响应头 `X-Log-Offset` 续读
           schema:
             type: integer
             format: int64
