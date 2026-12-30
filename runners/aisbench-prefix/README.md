@@ -95,7 +95,7 @@ task:
   runners:
     - name: prefix-warmup
       runner: aisbench-prefix
-      version: "0.4.1"
+      version: "0.4.2"
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -105,7 +105,7 @@ task:
          "run_timeout":1800}
     - name: prefix-hit
       runner: aisbench-prefix
-      version: "0.4.1"
+      version: "0.4.2"
       execution: { profile: k8s-npu }
       on_failure: continue
       input: >-
@@ -320,7 +320,7 @@ vLLM-Ascend 的 `AscendStoreConnector` 支持 `backend=memcache|mooncake`（以�
 本地运行（镜像需先构建并推送；`run-local.sh` 只 run 不 build）：
 
 ```bash
-IMAGE=ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.4.1 \
+IMAGE=ghcr.io/ucm-system/argus-runner-aisbench-prefix:0.4.2 \
 URL=http://host.docker.internal:8000/v1 \
 MODEL=Qwen3-32B MODEL_PATH=/models/Qwen3-32B \
 ./run-local.sh

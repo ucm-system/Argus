@@ -659,6 +659,8 @@ def infer_datasets_root(datasets_dir: str) -> str:
 # 数据集配置里相对路径的固定前缀：``path='ais_bench/datasets/<名字>'``。
 # ais_bench 的 get_data_path 会把它整个拼在 AIS_BENCH_DATASETS_CACHE 后面，Runner 改不了。
 _DATA_PATH_PREFIX = "ais_bench/datasets"
+# 镜像内置的兜底数据集目录（目前内置 gsm8k/test.jsonl，避免共享盘链接损坏时无法开跑，issue #2）。
+BUILTIN_DATASETS_ROOT = "/runner/data"
 
 
 def _has_payload(path: str) -> bool:
@@ -668,11 +670,14 @@ def _has_payload(path: str) -> bool:
     ``<root>/ais_bench/datasets/<名字>`` 只有配置文件（或干脆是空目录），
     真实数据在旁边 ``<root>/<名字>``。只看 ``os.path.exists`` 会误判成已就绪，
     然后 ais_bench 在读数据时抛 ``FileNotFoundError: .../train.jsonl``。
+    对于 ``gsm8k``，还必须确认 ``test.jsonl`` 是可读的真实文件（排除悬空软链接，issue #2）。
     """
     if os.path.isfile(path):
         return not path.endswith((".py", ".md", ".txt"))
     if not os.path.isdir(path):
         return False
+    if os.path.basename(os.path.normpath(path)) == "gsm8k":
+        return os.path.isfile(os.path.join(path, "test.jsonl"))
     try:
         for name in os.listdir(path):
             full = os.path.join(path, name)
@@ -752,6 +757,7 @@ def resolve_datasets_root(datasets_dir: str, datasets: list, explicit: str = "")
         os.path.dirname(inferred.rstrip("/")) or "/",
         DEFAULT_DATASET_ROOT,
         *LEGACY_DATASET_ROOTS,
+        BUILTIN_DATASETS_ROOT,
     ):
         if cand and cand not in candidates and cand != inferred:
             candidates.append(cand)
@@ -778,7 +784,10 @@ def build_dataset_cache(output_dir: str, datasets_root: str, datasets: list,
         if _has_payload(os.path.join(datasets_root, rel)):
             continue
         real = ""
-        for cand in _payload_candidates(datasets_root, rel):
+        for cand in (
+            *_payload_candidates(datasets_root, rel),
+            *_payload_candidates(BUILTIN_DATASETS_ROOT, rel),
+        ):
             if _has_payload(cand):
                 real = cand
                 break

@@ -2,6 +2,10 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.4.2（2026-12-30）
+
+- 修复 Python 3.12 + `mmengine 0.10.7` 配置加载报 `RuntimeError`（issue #2）：`tool/default_api.py` 移除顶层 `import os`，改用 `__import__("os").environ.get(...)` 规避 `LazyObject` 误改写；Dockerfile 新增 `mmengine.config.Config.fromfile` 自检。
+
 ## 0.4.1（2026-12-30）
 
 - 精简 `runner.yaml` `description` 至 1600 字符上限内，并递增版本号避开已存在的 `0.4.0` 镜像 tag（`RUNNER_VERSION_PINNED`）。

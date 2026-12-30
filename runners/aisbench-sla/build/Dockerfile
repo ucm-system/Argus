@@ -155,6 +155,9 @@ sys.exit(0 if v.startswith('3.1') and sys.version_info[:2] == (3, 12) else 1)"; 
     test -w /workspace/output && echo "[check] /workspace/output writable"; \
     test -x /runner/tool/sla_search.py && echo "[check] tool entry present"; \
     test -x /runner/run.sh && echo "[check] run.sh executable"; \
+    python -c "import tempfile, os; from mmengine.config import Config; \
+fd, p = tempfile.mkstemp(suffix='.py'); os.write(fd, b\"_K = __import__('os').environ.get('ENDPOINT_API_KEY', 'ok')\\n\"); os.close(fd); \
+cfg = Config.fromfile(p); os.unlink(p); assert cfg['_K'] == 'ok', cfg"; \
     echo "[check] all passed"
 
 WORKDIR /workspace

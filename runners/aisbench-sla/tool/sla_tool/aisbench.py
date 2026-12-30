@@ -42,11 +42,12 @@ SUMMARIZER = "default_perf"
 # 占位符版模板（源自参考工具 default_api.py）。
 # api_key **不在这里落明文**：配置文件里写的是一句读环境变量的表达式，真实 key 只在
 # 执行 ais_bench 的子进程环境里出现（run_command 的 env_extra），磁盘与日志都没有它。
-API_TEMPLATE = '''import os
+# 注意：不要在 mmengine 配置文件顶层写 `import os`——Python 3.11+ 下 os 的
+# ModuleSpec.origin 为 'frozen'，mmengine 0.10.7 会把它误改写为 LazyObject，
+# 导致 os.environ.get(...) 触发 RuntimeError（issue #2）。
+API_TEMPLATE = '''from ais_bench.benchmark.models import __API_TYPE__
 
-from ais_bench.benchmark.models import __API_TYPE__
-
-_API_KEY = os.environ.get("ENDPOINT_API_KEY", "")
+_API_KEY = __import__("os").environ.get("ENDPOINT_API_KEY", "")
 
 models = [
     dict(

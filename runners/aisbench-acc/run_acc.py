@@ -54,18 +54,19 @@ import argus_progress
 SCHEMA_VERSION = "2.0"
 
 # 运行期版本缺省值：与 runner.yaml.version / run.sh 的 AG_RUNNER_VERSION 缺省保持一致。
-RUNNER_VERSION = "3.1.1"
+RUNNER_VERSION = "3.2.1"
 
 # 模型配置模板。占位符沿用 ais_bench 官方示例的命名习惯（model_path_for_replace 等），
 # 用 str.replace 而不是 re.sub 替换——模型路径/URL 里出现 `\1` 这类序列时 re.sub 会当反向引用。
 MODEL_CONFIG_TEMPLATE = '''# 由 Argus Runner aisbench-acc 生成（每个数据集一份，跑完留档在产物目录）。
 # 凭据只走环境变量：落盘的配置里不出现明文 key。
-import os
-
+# 注意：不要在 mmengine 配置文件顶层写 `import os`——Python 3.11+ 下 os 的
+# ModuleSpec.origin 为 'frozen'，mmengine 0.10.7 会把它误改写为 LazyObject，
+# 导致 os.environ.get(...) 触发 RuntimeError（issue #2）。
 from ais_bench.benchmark.models import VLLMCustomAPIChat
 from ais_bench.benchmark.utils.postprocess.model_postprocessors import extract_non_reasoning_content
 
-_API_KEY = os.environ.get("ENDPOINT_API_KEY", "")
+_API_KEY = __import__("os").environ.get("ENDPOINT_API_KEY", "")
 
 models = [
     dict(
