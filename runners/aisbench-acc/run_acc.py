@@ -54,7 +54,7 @@ import argus_progress
 SCHEMA_VERSION = "2.0"
 
 # 运行期版本缺省值：与 runner.yaml.version / run.sh 的 AG_RUNNER_VERSION 缺省保持一致。
-RUNNER_VERSION = "3.2.1"
+RUNNER_VERSION = "3.2.2"
 
 # 模型配置模板。占位符沿用 ais_bench 官方示例的命名习惯（model_path_for_replace 等），
 # 用 str.replace 而不是 re.sub 替换——模型路径/URL 里出现 `\1` 这类序列时 re.sub 会当反向引用。
@@ -271,12 +271,25 @@ def _dataset_config_suggestions(name: str) -> list[str]:
     return suggestions[:4]
 
 
+# 镜像内置的兜底数据集目录（目前内置 gsm8k/test.jsonl + train.jsonl，共享盘缺失或悬空软链时自动回退，issue #7）。
+BUILTIN_DATASETS_ROOT = "/runner/data"
+
+
 def _has_payload(path: str) -> bool:
-    """路径处是否真有数据集内容（排除只放配置/空目录的情况）。"""
+    """路径处是否真有数据集内容（排除只放配置/空目录或悬空软链接的情况）。
+
+    对于 ``gsm8k``，必须确认 ``test.jsonl`` 与 ``train.jsonl`` 均为可读的真实文件，
+    避免共享盘 ``test.jsonl`` 为悬空软链接但旁边存在 ``train.jsonl`` 时被误判为有数据（issue #7）。
+    """
     if os.path.isfile(path):
         return not path.endswith((".py", ".md", ".txt"))
     if not os.path.isdir(path):
         return False
+    if os.path.basename(os.path.normpath(path)) == "gsm8k":
+        return (
+            os.path.isfile(os.path.join(path, "test.jsonl"))
+            and os.path.isfile(os.path.join(path, "train.jsonl"))
+        )
     try:
         for name in os.listdir(path):
             full = os.path.join(path, name)
@@ -319,9 +332,10 @@ def _payload_candidates(root: str, rel: str) -> list:
 
 
 def build_dataset_cache(output_dir: str, datasets_root: str, datasets: list) -> str:
-    """兼容平铺数据布局：把 ``<root>/<dataset>`` 映射到 ``<root>/ais_bench/datasets/<dataset>``。
+    """兼容平铺数据布局与内置兜底：把真实数据映射到 ``<output_dir>/.datasets/ais_bench/datasets/<dataset>``。
 
-    标准布局 ``<root>/ais_bench/datasets/...`` 直接返回原根，不写任何东西。
+    标准布局 ``<root>/ais_bench/datasets/...`` 若数据完整直接返回原根，不写任何东西；
+    若共享卷缺失或存在悬空软链，则依次尝试平铺布局与镜像内置兜底目录 ``/runner/data``。
     映射建在 Runner 可写输出目录下的 ``.datasets`` 中，不修改只读共享卷。
     """
     if not datasets:
@@ -332,7 +346,10 @@ def build_dataset_cache(output_dir: str, datasets_root: str, datasets: list) -> 
         if _has_payload(os.path.join(datasets_root, rel)):
             continue
         real = ""
-        for cand in _payload_candidates(datasets_root, rel):
+        for cand in (
+            *_payload_candidates(datasets_root, rel),
+            *_payload_candidates(BUILTIN_DATASETS_ROOT, rel),
+        ):
             if _has_payload(cand):
                 real = cand
                 break

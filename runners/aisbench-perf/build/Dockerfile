@@ -84,7 +84,7 @@ COPY run.sh run_perf.py result_mapping.py argus_progress.py /runner/
 # ---- vendored 工具（只读副本；本地改动见 tool/VENDORED.md）--------------------
 COPY tool /runner/tool
 
-# ---- 内置兜底数据集（gsm8k/test.jsonl，共享盘缺失或软链损坏时自动回退，issue #2）----
+# ---- 内置兜底数据集（gsm8k/test.jsonl + train.jsonl，共享盘缺失或软链损坏时自动回退，issue #2 / #7）----
 COPY data /runner/data
 
 # CRLF 归一到 LF：Windows 检出时 *.py / *.sh 可能带 CRLF，带 CRLF 的 shebang 在
@@ -127,6 +127,7 @@ sys.exit(0 if v.startswith('3.1') and sys.version_info[:2] == (3, 12) else 1)"; 
     test -w /tmp/perf-ws; test -w /workspace/output; \
     test -f /runner/tool/prefix_bench.py; test -x /runner/run.sh; \
     test -f /runner/data/gsm8k/test.jsonl; \
+    test -f /runner/data/gsm8k/train.jsonl; \
     python -c "import tempfile, os; from mmengine.config import Config; \
 fd, p = tempfile.mkstemp(suffix='.py'); os.write(fd, b\"_K = __import__('os').environ.get('ENDPOINT_API_KEY', 'ok')\\n\"); os.close(fd); \
 cfg = Config.fromfile(p); os.unlink(p); assert cfg['_K'] == 'ok', cfg"; \
