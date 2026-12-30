@@ -2,6 +2,10 @@
 
 本文件保留 Runner 的历史版本说明与故障复盘。这些内容不属于 `runner.yaml` 的 `description`（面向用户的字段）。
 
+## 0.4.1（2026-12-30）
+
+- 精简 `runner.yaml` `description` 至 1600 字符上限内，并递增版本号避开已存在的 `0.4.0` 镜像 tag（`RUNNER_VERSION_PINNED`）。
+
 ## 0.4.0（2026-12-30）
 
 - 镜像基础环境升级至 Python 3.12 与 AISBench `v3.1-20261217-master`（commit `df22552cc9e5981b036d8af267c09f6fb7c53c50`），`setuptools<=80.10.2`。
