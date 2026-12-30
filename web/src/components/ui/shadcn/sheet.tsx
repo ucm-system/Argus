@@ -77,8 +77,9 @@ export function SheetContent({
         /* 退场中的面板已经不可交互：inert 让它从读屏与 Tab 序列里消失 */
         inert={controlled ? !open : undefined}
         data-slot="sheet-content"
+        data-argus-glass="overlay"
         className={cn(
-          'fixed z-50 flex flex-col bg-surface shadow-overlay data-[state=closed]:pointer-events-none',
+          'fixed z-50 flex flex-col bg-popover shadow-overlay data-[state=closed]:pointer-events-none',
           side === 'right' &&
             'inset-y-0 right-0 h-full w-3/4 border-l border-line sm:max-w-sm data-[state=open]:animate-slide-in-right data-[state=closed]:animate-slide-out-right',
           side === 'left' &&

@@ -332,8 +332,19 @@ export const artifactsHandlers: Pick<Api,
       state.logs[key] = text
     }
 
-    const chunk = text.slice(Math.min(offset, text.length))
-    return { text: chunk, offset: text.length, coverage: null }
+    const totalSize = text.length
+    let start = Math.min(offset, totalSize)
+    if (opts.tail_bytes && opts.tail_bytes > 0) {
+      start = Math.max(0, totalSize - opts.tail_bytes)
+      if (start > 0) {
+        const nl = text.indexOf('\n', start)
+        if (nl !== -1 && nl + 1 < totalSize) start = nl + 1
+      }
+    }
+    const maxLen = opts.limit && opts.limit > 0 ? Math.min(opts.limit, 65536) : 65536
+    const end = Math.min(totalSize, start + maxLen)
+    const chunk = text.slice(start, end)
+    return { text: chunk, start, offset: end, totalSize, coverage: null }
   },
   async getRunnerProgress(taskId: string, seq: number, query: { attempt?: number } = {}): Promise<RunnerProgressResponse> {
     await delay(50)

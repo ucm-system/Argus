@@ -10,7 +10,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Banner, EmptyState, ErrorState } from '@/components/ui/states'
+import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
+import { useVirtualRows } from '@/hooks/useVirtualRows'
 import { LOG_POLL_INTERVAL_MS } from '@/hooks/useLogTail'
 import { formatBytes, saveBlob } from '@/lib/download'
 import { deployPodEmptyNotice, describeDeployWait } from '@/lib/deploy-wait'
@@ -487,8 +489,9 @@ export function DeployLogsPanel({
     }
     return { error: errorCount, warn: warnCount }
   }, [parsedEntries])
-  const hasFilter = filter !== ''
-  const query = filter.toLowerCase()
+  const debouncedFilter = useDebouncedValue(filter, 120)
+  const hasFilter = debouncedFilter !== ''
+  const query = debouncedFilter.toLowerCase()
   const visibleEntries = useMemo(() => {
     return parsedEntries.flatMap(({ entry, lines }) => {
       const rows: DeployLogRow[] = lines.flatMap((line, index) => {
@@ -506,10 +509,45 @@ export function DeployLogsPanel({
   const lineNumberWidthCh = Math.max(2, String(totalLines).length)
   // 新日志到达 / 筛选 / 级别 / 偏好变化时，跟随中的终端重新贴底；暂停时不动视口。
   const follow = useFollowScroll(
-    `${lineCount}\u0000${totalLines}\u0000${filter}\u0000${levelFilter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}`,
+    `${lineCount}\u0000${totalLines}\u0000${debouncedFilter}\u0000${levelFilter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}`,
     lineCount > 0,
     appended,
   )
+  const flatItems = useMemo(() => {
+    type FlatItem =
+      | { kind: 'header'; key: string; label: string }
+      | { kind: 'row'; key: string; row: DeployLogRow }
+    const out: FlatItem[] = []
+    visibleEntries.forEach(({ entry, rows }, entryIdx) => {
+      const previous = entryIdx > 0 ? visibleEntries[entryIdx - 1]?.entry : null
+      const discontinuous =
+        previous != null &&
+        (previous.pod !== entry.pod ||
+          (previous.container ?? '') !== (entry.container ?? '') ||
+          previous.offset + previous.line_count !== entry.offset)
+      if (discontinuous) {
+        out.push({
+          kind: 'header',
+          key: `hdr-${entry.pod}-${entry.container ?? ''}-${entry.offset}`,
+          label: `── ${podLabel(entry.pod)}${entry.container ? ` · ${entry.container}` : ''} · 从第 ${entry.offset} 行 ──`,
+        })
+      }
+      for (const row of rows) {
+        out.push({
+          kind: 'row',
+          key: `row-${entry.pod}-${entry.container ?? ''}-${entry.offset}-${row.index}`,
+          row,
+        })
+      }
+    })
+    return out
+  }, [visibleEntries, podLabel])
+  const virtual = useVirtualRows({
+    scrollerRef: follow.ref,
+    count: flatItems.length,
+    estimateRowHeight: Math.round(prefs.fontSize * 1.65),
+  })
+  const renderedItems = virtual.virtualized ? flatItems.slice(virtual.startIndex, virtual.endIndex) : flatItems
 
   /**
    * 弹窗内容在 Radix Portal 的第二次 commit 才挂上，父组件 effect 拿 ref 时为 null；
@@ -517,8 +555,27 @@ export function DeployLogsPanel({
    */
   const attachScroller = useCallback((node: HTMLDivElement | null) => {
     follow.ref.current = node
-    if (node) node.scrollTop = node.scrollHeight
-  }, [follow.ref])
+    if (node) {
+      node.scrollTop = node.scrollHeight
+      virtual.sync()
+    }
+  }, [follow.ref, virtual.sync])
+
+  const scrollToTop = useCallback(() => {
+    const node = follow.ref.current
+    if (!node) return
+    follow.setFollowing(false)
+    node.scrollTop = 0
+    virtual.sync()
+  }, [follow, virtual])
+
+  const scrollToBottom = useCallback(() => {
+    const node = follow.ref.current
+    if (!node) return
+    node.scrollTop = node.scrollHeight
+    if (live && !tailLatest) follow.resume()
+    virtual.sync()
+  }, [follow, live, tailLatest, virtual])
 
   /** 关闭弹窗后把焦点还给重新挂载的展开按钮（同 LogViewer：#203）。 */
   const panelRef = useRef<HTMLDivElement>(null)
@@ -968,7 +1025,7 @@ export function DeployLogsPanel({
         </label>
       </div>
 
-      <div className={cn('flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xs', expanded && 'min-h-0 flex-1')}>
+      <div className={cn('flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-popover shadow-xs', expanded && 'min-h-0 flex-1')}>
         <div className="flex flex-col gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2.5">
           <LogToolbar
             testIdPrefix="deploy-log"
@@ -1009,6 +1066,8 @@ export function DeployLogsPanel({
             onLevelFilterChange={setLevelFilter}
             levelCounts={levelCounts}
             inputRef={filterRef}
+            onScrollTop={scrollToTop}
+            onScrollBottom={scrollToBottom}
           />
         </div>
 
@@ -1018,8 +1077,12 @@ export function DeployLogsPanel({
         >
           <div
             ref={attachScroller}
-            onScroll={follow.onScroll}
+            onScroll={() => {
+              follow.onScroll()
+              virtual.onScroll()
+            }}
             data-testid="deploy-log-scroller"
+            data-virtualized={virtual.virtualized ? 'true' : 'false'}
             className={cn(
               'overflow-auto px-3 py-2 pb-3 transition-opacity',
               expanded ? 'min-h-0 flex-1' : 'max-h-[24rem]',
@@ -1068,6 +1131,26 @@ export function DeployLogsPanel({
                   清空筛选
                 </button>
               </div>
+            ) : virtual.virtualized ? (
+              <>
+                {virtual.topSpacerPx > 0 ? <div style={{ height: virtual.topSpacerPx }} aria-hidden /> : null}
+                {renderedItems.map((item) =>
+                  item.kind === 'header' ? (
+                    <p key={item.key} className="mb-1 font-mono text-2xs text-log-muted" data-testid="deploy-log-segment-header">
+                      {item.label}
+                    </p>
+                  ) : (
+                    <LogBlock
+                      key={item.key}
+                      rows={[item.row]}
+                      prefs={prefs}
+                      lineNumberWidthCh={lineNumberWidthCh}
+                      highlight={debouncedFilter}
+                    />
+                  ),
+                )}
+                {virtual.bottomSpacerPx > 0 ? <div style={{ height: virtual.bottomSpacerPx }} aria-hidden /> : null}
+              </>
             ) : (
               visibleEntries.map(({ entry, rows }, index) => {
                 const previous = index > 0 ? visibleEntries[index - 1]?.entry : null
@@ -1083,7 +1166,7 @@ export function DeployLogsPanel({
                         ── {podLabel(entry.pod)}{entry.container ? ` · ${entry.container}` : ''} · 从第 {entry.offset} 行 ──
                       </p>
                     ) : null}
-                    <LogBlock rows={rows} prefs={prefs} lineNumberWidthCh={lineNumberWidthCh} highlight={filter} />
+                    <LogBlock rows={rows} prefs={prefs} lineNumberWidthCh={lineNumberWidthCh} highlight={debouncedFilter} />
                   </div>
                 )
               })

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Upload } from 'lucide-react'
+import { ArrowLeft, FolderUp, PackagePlus, Upload } from 'lucide-react'
 import { api, toApiError, writeBlockedReason } from '@/api'
 import { getCurrentUser } from '@/api/client'
 import type { ApiErrorBody, SkillKind, SkillRef } from '@/api/types'
@@ -10,7 +10,7 @@ import { PageHeader } from '@/components/app/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { TableSkeleton } from '@/components/ui/skeleton'
-import { ErrorState } from '@/components/ui/states'
+import { Banner, ErrorState } from '@/components/ui/states'
 import { useToast } from '@/components/ui/toast'
 import { libraryIssueSummary } from '@/components/app/library/LibraryWorkbench'
 import {
@@ -322,7 +322,7 @@ export function SkillEditorPage() {
   const issueSummary = libraryIssueSummary(saveError)
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 pb-6">
       <div>
         <Button variant="ghost" size="sm" data-testid="skill-editor-back" onClick={() => navigate('/skills')}>
           <ArrowLeft className="size-3.5" aria-hidden />
@@ -339,9 +339,9 @@ export function SkillEditorPage() {
         </Card>
       ) : (
         <>
-          {blocked ? <p className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-xs text-fg-3">当前账号只读，不能保存修改。</p> : null}
+          {blocked ? <Banner tone="warn" title="当前账号只读，不能保存修改" /> : null}
           {saveError ? (
-            <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2.5">
+            <div className="rounded-xl border border-danger/30 bg-danger-weak px-3.5 py-2.5">
               <ErrorState error={saveError} compact />
               {issueSummary ? (
                 <p role="alert" className="mt-1 text-xs leading-5 text-danger-text">
@@ -353,8 +353,14 @@ export function SkillEditorPage() {
 
           <Card>
             <div
-              className={`flex flex-col items-center gap-2 rounded-xl border border-dashed px-4 py-6 text-center transition-colors ${
-                dragOver ? 'border-primary bg-primary-weak' : 'border-line-strong bg-surface-2/40'
+              className={`transition-colors ${
+                isEdit
+                  ? `flex flex-wrap items-center gap-3 rounded-xl border border-dashed px-5 py-3.5 ${
+                      dragOver ? 'border-primary bg-primary-weak' : 'border-line bg-surface-2/40'
+                    }`
+                  : `flex flex-col items-center gap-2 rounded-xl border border-dashed px-5 py-6 text-center ${
+                      dragOver ? 'border-primary bg-primary-weak' : 'border-line-strong bg-surface-2/40'
+                    }`
               }`}
               data-testid="skill-editor-dropzone"
               onDragOver={(event) => {
@@ -373,69 +379,119 @@ export function SkillEditorPage() {
                 }
               }}
             >
-              <span className="flex size-10 items-center justify-center rounded-full bg-surface text-fg-2 shadow-xs">
-                <Upload className="size-4" aria-hidden />
-              </span>
-              <p className="text-sm font-medium text-fg">拖拽 Skill ZIP 包到此处</p>
-              <p className="text-2xs leading-5 text-fg-3">
-                包内需包含 SKILL.md；支持标准 ZIP（文本 / 二进制附件；单包技术上限 10 MiB）
-              </p>
-              <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-                <input
-                  ref={zipInputRef}
-                  type="file"
-                  accept=".zip,application/zip"
-                  className="sr-only"
-                  aria-label="选择 Skill ZIP 文件"
-                  data-testid="skill-editor-zip-input"
-                  disabled={Boolean(blocked) || uploadBusy}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0]
-                    if (file) void handleZipFile(file)
-                  }}
-                />
-                <input
-                  ref={(node) => {
-                    folderInputRef.current = node
-                    if (node) node.setAttribute('webkitdirectory', '')
-                  }}
-                  type="file"
-                  multiple
-                  className="sr-only"
-                  aria-label="选择 Skill 文件夹"
-                  data-testid="skill-editor-folder-input"
-                  disabled={Boolean(blocked) || uploadBusy}
-                  onChange={(event) => void handleFolderFiles(event.target.files)}
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  loading={uploadBusy}
-                  disabled={Boolean(blocked)}
-                  data-testid="skill-editor-pick-zip"
-                  onClick={() => zipInputRef.current?.click()}
-                >
-                  选择 ZIP 文件
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={Boolean(blocked) || uploadBusy}
-                  data-testid="skill-editor-pick-folder"
-                  onClick={() => folderInputRef.current?.click()}
-                >
-                  选择文件夹
-                </Button>
-              </div>
+              <input
+                ref={zipInputRef}
+                type="file"
+                accept=".zip,application/zip"
+                className="sr-only"
+                aria-label="选择 Skill ZIP 文件"
+                data-testid="skill-editor-zip-input"
+                disabled={Boolean(blocked) || uploadBusy}
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  if (file) void handleZipFile(file)
+                }}
+              />
+              <input
+                ref={(node) => {
+                  folderInputRef.current = node
+                  if (node) node.setAttribute('webkitdirectory', '')
+                }}
+                type="file"
+                multiple
+                className="sr-only"
+                aria-label="选择 Skill 文件夹"
+                data-testid="skill-editor-folder-input"
+                disabled={Boolean(blocked) || uploadBusy}
+                onChange={(event) => void handleFolderFiles(event.target.files)}
+              />
+
+              {isEdit ? (
+                <>
+                  <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-popover text-fg-2 shadow-xs">
+                    <Upload className="size-4" aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-medium text-fg">从本地 ZIP / 文件夹覆盖导入内容</p>
+                    <p className="text-2xs text-fg-3">拖拽 .zip 到此处或选择本地包；仅替换 SKILL.md 与附加文件，保留上方基本信息。</p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      loading={uploadBusy}
+                      disabled={Boolean(blocked)}
+                      icon={<PackagePlus className="size-3.5" aria-hidden />}
+                      data-testid="skill-editor-pick-zip"
+                      onClick={() => zipInputRef.current?.click()}
+                    >
+                      选择 ZIP 文件
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={Boolean(blocked) || uploadBusy}
+                      icon={<FolderUp className="size-3.5" aria-hidden />}
+                      data-testid="skill-editor-pick-folder"
+                      onClick={() => folderInputRef.current?.click()}
+                    >
+                      选择文件夹
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="flex size-10 items-center justify-center rounded-xl border border-line bg-popover text-fg-2 shadow-xs">
+                    <Upload className="size-4" aria-hidden />
+                  </span>
+                  <p className="text-sm font-medium text-fg">拖拽 Skill ZIP 包到此处快速导入</p>
+                  <p className="text-2xs leading-5 text-fg-3">
+                    包内需包含 SKILL.md，自动解析元数据、正文与全部附件（上限 10 MiB）
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      loading={uploadBusy}
+                      disabled={Boolean(blocked)}
+                      icon={<PackagePlus className="size-3.5" aria-hidden />}
+                      data-testid="skill-editor-pick-zip"
+                      onClick={() => zipInputRef.current?.click()}
+                    >
+                      选择 ZIP 文件
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={Boolean(blocked) || uploadBusy}
+                      icon={<FolderUp className="size-3.5" aria-hidden />}
+                      data-testid="skill-editor-pick-folder"
+                      onClick={() => folderInputRef.current?.click()}
+                    >
+                      选择文件夹
+                    </Button>
+                  </div>
+                </>
+              )}
+
               {uploadStatus ? (
-                <p className="mt-1 text-xs text-ok-text" data-testid="skill-editor-upload-status">
+                <p
+                  className={`${isEdit ? 'w-full' : 'mt-1'} text-xs font-medium text-success-text`}
+                  data-testid="skill-editor-upload-status"
+                >
                   {uploadStatus}
                 </p>
               ) : null}
               {uploadError ? (
-                <p role="alert" className="mt-1 text-xs text-danger-text" data-testid="skill-editor-upload-error">
+                <p
+                  role="alert"
+                  className={`${isEdit ? 'w-full' : 'mt-1'} text-xs text-danger-text`}
+                  data-testid="skill-editor-upload-error"
+                >
                   {uploadError}
                 </p>
               ) : null}
@@ -444,7 +500,7 @@ export function SkillEditorPage() {
 
           <Card>
             <div className="border-b border-line-soft px-5 py-3">
-              <h2 className="text-sm font-medium text-fg">基本信息</h2>
+              <h2 className="text-sm font-semibold text-fg">基本信息</h2>
             </div>
             <div className="p-5">
               <SkillMetaFields draft={meta} onChange={setMeta} errors={fieldErrors} showSlug={!isEdit} />
@@ -452,17 +508,14 @@ export function SkillEditorPage() {
           </Card>
 
           {isEdit && !canEditInPlace ? (
-            <div className="rounded-lg border border-line-soft bg-surface-2 px-3 py-2.5 text-xs leading-5 text-fg-2">
-              最新版本 v{loaded.data?.version.version ?? ''} 已发布并永久锁定。修改 SKILL.md / 附件 / 关联对象 / 变更说明后保存，会在该版本基础上追加一个**新的未发布草稿版本**，不会影响已发布版本。如只需修改基础信息，保持下方内容不动即可。
-            </div>
+            <Banner tone="info" title={`最新版本 v${loaded.data?.version.version ?? ''} 已发布并锁定`}>
+              修改 SKILL.md、附件、关联对象或变更说明后保存，将自动追加为<strong>新的未发布草稿版本</strong>，不影响已发布版本；如只改基本信息，保持下方内容不变即可。
+            </Banner>
           ) : null}
 
           <Card>
             <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line-soft px-5 py-3">
-              <h2 className="text-sm font-medium text-fg">Skill 内容</h2>
-              <span className="text-2xs text-fg-3">
-                {isEdit ? '' : '可先上传 ZIP 自动填充，再按需调整；也可以直接手动填写 / 追加文件。'}
-              </span>
+              <h2 className="text-sm font-semibold text-fg">Skill 内容</h2>
             </div>
             <div className="p-5">
               <SkillVersionFields
@@ -474,12 +527,14 @@ export function SkillEditorPage() {
             </div>
           </Card>
 
-          <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 border-t border-line-soft bg-surface/95 py-3 backdrop-blur">
+          <div
+            data-argus-glass="overlay"
+            className="sticky bottom-3 z-10 flex flex-wrap items-center justify-end gap-2 rounded-xl border border-line bg-popover/95 px-5 py-3 shadow-overlay backdrop-blur"
+          >
             <Button
               variant="ghost"
               data-testid="skill-editor-cancel"
               onClick={() => navigate('/skills')}
-              className="inline-flex h-9 items-center justify-center rounded-md px-3 text-sm font-medium text-fg-2 transition-colors hover:bg-surface-2 hover:text-fg"
             >
               取消
             </Button>

@@ -325,7 +325,8 @@ function CommandMenuDialog({ open, onOpenChange }: { open: boolean; onOpenChange
               const target = previouslyFocused.current
               if (target && target.isConnected) target.focus()
             }}
-            className="fixed left-1/2 top-[18vh] z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-line bg-surface text-fg shadow-overlay outline-none data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
+            data-argus-glass="overlay"
+            className="fixed left-1/2 top-[18vh] z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-line bg-popover text-fg shadow-overlay outline-none data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none"
           >
           <RadixDialog.Title className="sr-only">命令面板</RadixDialog.Title>
 

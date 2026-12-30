@@ -1,6 +1,7 @@
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronRight } from 'lucide-react'
-import { parse as parseYaml } from 'yaml'
+import { CheckCircle2, ChevronRight, Download, FileUp, Sparkles } from 'lucide-react'
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { api } from '@/api'
 import type { DeployYamlEntry, DeployYamlVersion } from '@/api/types'
 import { RelatedSkills } from '@/components/app/RelatedSkills'
@@ -8,10 +9,14 @@ import {
   LibraryWorkbench,
   type LibraryWorkbenchAdapter,
 } from '@/components/app/library/LibraryWorkbench'
-import { AutoGrowTextarea, Field } from '@/components/ui/input'
+import { Combobox } from '@/components/ui/combobox'
+import { Dialog } from '@/components/ui/dialog'
+import { Field, Input } from '@/components/ui/input'
 import { YamlEditor, type YamlEditorError } from '@/components/ui/yaml-editor'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/ui/toast'
+import { saveBlob } from '@/lib/download'
 import { formatDateTime } from '@/lib/utils'
 
 /**
@@ -71,6 +76,22 @@ function versionIssues(draft: VersionDraft): Record<string, string> {
   return state.error ? { yaml: state.error } : {}
 }
 
+const META_SUGGESTIONS: Record<keyof MetaDraft, Set<string>> = {
+  model: new Set(),
+  framework: new Set(),
+  ucm: new Set(),
+  machine_type: new Set(),
+}
+
+function recordMetaSuggestions(entries: DeployYamlEntry[]) {
+  for (const entry of entries) {
+    if (entry.model) META_SUGGESTIONS.model.add(entry.model)
+    if (entry.framework) META_SUGGESTIONS.framework.add(entry.framework)
+    if (entry.ucm) META_SUGGESTIONS.ucm.add(entry.ucm)
+    if (entry.machine_type) META_SUGGESTIONS.machine_type.add(entry.machine_type)
+  }
+}
+
 function MetaFields({
   mode,
   draft,
@@ -84,28 +105,34 @@ function MetaFields({
 }) {
   return (
     <div className="grid gap-4 sm:grid-cols-2">
-      {META_FIELDS.map((field) => (
-        <Field
-          key={field.key}
-          label={
-            <span className="inline-flex items-baseline gap-1.5">
-              {field.label}
-              <code className="font-mono text-2xs font-normal text-fg-3">{field.key}</code>
-            </span>
-          }
-          required
-          error={errors[field.key]}
-        >
-          <AutoGrowTextarea
-            singleLine
-            rows={1}
-            value={draft[field.key]}
-            placeholder={field.placeholder}
-            onChange={(e) => onChange({ ...draft, [field.key]: e.target.value })}
-            data-testid={`deploy-yaml-${mode}-${field.key}`}
-          />
-        </Field>
-      ))}
+      {META_FIELDS.map((field) => {
+        const options = [...META_SUGGESTIONS[field.key]].sort((a, b) => a.localeCompare(b))
+        return (
+          <Field
+            key={field.key}
+            label={
+              <span className="inline-flex items-baseline gap-1.5">
+                {field.label}
+                <code className="font-mono text-2xs font-normal text-fg-3">{field.key}</code>
+              </span>
+            }
+            required
+            error={errors[field.key]}
+          >
+            <Combobox
+              value={draft[field.key]}
+              onChange={(value) => onChange({ ...draft, [field.key]: value })}
+              options={options}
+              placeholder={field.placeholder}
+              ariaLabel={field.label}
+              ariaInvalid={Boolean(errors[field.key])}
+              toggleLabel={`${field.label}候选`}
+              emptyText="没有匹配的已有值，可直接使用当前输入"
+              testId={`deploy-yaml-${mode}-${field.key}`}
+            />
+          </Field>
+        )
+      })}
     </div>
   )
 }
@@ -121,36 +148,243 @@ function VersionFields({
   onChange: (next: VersionDraft) => void
   errors: Record<string, string>
 }) {
+  const toast = useToast()
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
+  const hasContent = draft.yaml.trim().length > 0
   const state = yamlState(draft.yaml)
+  const showError = Boolean(errors.yaml || (hasContent && state.error))
+  const errorText = hasContent ? state.error : errors.yaml ?? null
+
+  const importYamlFile = async (file: File) => {
+    if (file.size > 2 * 1024 * 1024) {
+      toast({ title: 'YAML 文件不能超过 2 MB', tone: 'err' })
+      return
+    }
+    try {
+      const text = await file.text()
+      onChange({ ...draft, yaml: text })
+      toast({ title: `已导入 ${file.name}`, tone: 'ok' })
+    } catch {
+      toast({ title: '读取文件失败', tone: 'err' })
+    }
+  }
+
+  const formatYaml = () => {
+    if (!hasContent || state.error) return
+    try {
+      const parsed = parseYaml(draft.yaml)
+      const formatted = stringifyYaml(parsed, { indent: 2, lineWidth: 120 })
+      onChange({ ...draft, yaml: formatted })
+      toast({ title: '已格式化 YAML', tone: 'ok' })
+    } catch {
+      toast({ title: '格式化失败，请先修正语法错误', tone: 'err' })
+    }
+  }
+
+  const renderToolbar = () => (
+    <div className="flex flex-wrap items-center gap-2">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".yaml,.yml,text/yaml,text/plain"
+        className="sr-only"
+        aria-label="导入本地 YAML 文件"
+        data-testid="deploy-yaml-import-file"
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (file) void importYamlFile(file)
+        }}
+      />
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        icon={<FileUp className="size-3.5" aria-hidden />}
+        onClick={() => fileInputRef.current?.click()}
+      >
+        导入 .yaml
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        disabled={!hasContent || Boolean(state.error)}
+        icon={<Sparkles className="size-3.5" aria-hidden />}
+        onClick={formatYaml}
+      >
+        格式化
+      </Button>
+      {hasContent && !state.error ? (
+        <span className="ml-auto inline-flex items-center gap-1 text-2xs text-success-text">
+          <CheckCircle2 className="size-3.5" aria-hidden />
+          语法通过
+        </span>
+      ) : (
+        <span className="ml-auto text-2xs text-fg-3">支持直接拖拽 .yaml 文件到编辑框</span>
+      )}
+    </div>
+  )
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1.5">
-        <YamlEditor
-          value={draft.yaml}
-          onChange={(value) => onChange({ ...draft, yaml: value })}
-          aria-label={mode === 'create' ? '首版部署 yaml' : '新版部署 yaml'}
-          title={mode === 'create' ? 'values.yaml（v1）' : 'values.yaml（新版本）'}
-          rows={12}
-          error={state.pos}
-          hint="只做语法校验；语义由 runner 与 Genet 判定"
-          testId={mode === 'create' ? 'deploy-yaml-create-yaml' : 'deploy-yaml-version-yaml'}
-        />
-        {state.error ? (
+      <div
+        className={`flex flex-col gap-2 rounded-xl transition-colors ${dragOver ? 'ring-2 ring-primary/50' : ''}`}
+        onDragOver={(event) => {
+          event.preventDefault()
+          setDragOver(true)
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(event) => {
+          event.preventDefault()
+          setDragOver(false)
+          const file = event.dataTransfer.files?.[0]
+          if (file) void importYamlFile(file)
+        }}
+      >
+        {renderToolbar()}
+        {!expanded ? (
+          <YamlEditor
+            value={draft.yaml}
+            onChange={(value) => onChange({ ...draft, yaml: value })}
+            aria-label={mode === 'create' ? '首版部署 yaml' : '新版部署 yaml'}
+            title={mode === 'create' ? 'values.yaml（v1）' : 'values.yaml（新版本）'}
+            rows={14}
+            error={hasContent ? state.pos : null}
+            onExpand={() => setExpanded(true)}
+            hint="2 空格缩进 · 语法实时校验"
+            testId={mode === 'create' ? 'deploy-yaml-create-yaml' : 'deploy-yaml-version-yaml'}
+          />
+        ) : null}
+        {showError && errorText ? (
           <p role="alert" className="text-2xs text-danger-text">
-            {state.error}
+            {errorText}
           </p>
         ) : null}
       </div>
+
+      {expanded ? (
+        <Dialog
+          open
+          onClose={() => setExpanded(false)}
+          size="xl"
+          title={<span className="font-mono text-sm">{mode === 'create' ? 'values.yaml（v1）' : 'values.yaml（新版本）'}</span>}
+          description="全屏编辑部署 YAML；按 Esc 或点击右上角退出全屏"
+          headerActions={
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={!hasContent || Boolean(state.error)}
+              icon={<Sparkles className="size-3.5" aria-hidden />}
+              onClick={formatYaml}
+            >
+              格式化
+            </Button>
+          }
+        >
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <YamlEditor
+              value={draft.yaml}
+              onChange={(value) => onChange({ ...draft, yaml: value })}
+              aria-label={mode === 'create' ? '首版部署 yaml（全屏）' : '新版部署 yaml（全屏）'}
+              title={mode === 'create' ? 'values.yaml（v1）' : 'values.yaml（新版本）'}
+              autoGrow={false}
+              error={hasContent ? state.pos : null}
+              hint="2 空格缩进 · 语法实时校验"
+              testId={mode === 'create' ? 'deploy-yaml-create-yaml-fullscreen' : 'deploy-yaml-version-yaml-fullscreen'}
+            />
+            {showError && errorText ? (
+              <p role="alert" className="text-2xs text-danger-text">
+                {errorText}
+              </p>
+            ) : null}
+          </div>
+        </Dialog>
+      ) : null}
+
       <Field label="备注" hint="可空（≤500 字节）" error={errors.note}>
-        <AutoGrowTextarea
-          singleLine
-          rows={1}
+        <Input
           value={draft.note}
+          placeholder="如 调整副本数 / 切换端口"
           onChange={(e) => onChange({ ...draft, note: e.target.value })}
           data-testid={mode === 'create' ? 'deploy-yaml-create-note' : 'deploy-yaml-version-note'}
         />
       </Field>
     </div>
+  )
+}
+
+function DeployYamlVersionPreview({ entry, version }: { entry: DeployYamlEntry; version: DeployYamlVersion }) {
+  const [expanded, setExpanded] = useState(false)
+  const fileName = `${entry.model || `deploy-${entry.seq}`}-v${version.version}.yaml`.replace(/[^A-Za-z0-9._-]+/g, '_')
+  const downloadYaml = () => {
+    if (version.yaml === undefined) return
+    saveBlob(new Blob([version.yaml], { type: 'text/yaml;charset=utf-8' }), fileName)
+  }
+
+  return (
+    <>
+      <RelatedSkills
+        refLink={{ kind: 'deploy_yaml', ref: entry.id }}
+        className="flex flex-col gap-1.5 rounded-md border border-line-soft bg-surface-2 px-3 py-2"
+      />
+      {version.yaml !== undefined ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex justify-end">
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Download className="size-3.5" aria-hidden />}
+              onClick={downloadYaml}
+            >
+              下载 .yaml
+            </Button>
+          </div>
+          {!expanded ? (
+            <YamlEditor
+              value={version.yaml}
+              aria-label={`v${version.version} 部署 yaml`}
+              title={`values.yaml（v${version.version}）`}
+              rows={18}
+              readOnly
+              onExpand={() => setExpanded(true)}
+              testId="deploy-yaml-view"
+            />
+          ) : null}
+        </div>
+      ) : null}
+      {expanded && version.yaml !== undefined ? (
+        <Dialog
+          open
+          onClose={() => setExpanded(false)}
+          size="xl"
+          title={<span className="font-mono text-sm">#{entry.seq} · {entry.model} · v{version.version}</span>}
+          description={`${entry.framework} · ${entry.ucm} · ${entry.machine_type}`}
+          headerActions={
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Download className="size-3.5" aria-hidden />}
+              onClick={downloadYaml}
+            >
+              下载 .yaml
+            </Button>
+          }
+        >
+          <YamlEditor
+            value={version.yaml}
+            aria-label={`v${version.version} 部署 yaml（全屏）`}
+            title={`values.yaml（v${version.version}）`}
+            autoGrow={false}
+            readOnly
+            testId="deploy-yaml-view-fullscreen"
+          />
+        </Dialog>
+      ) : null}
+    </>
   )
 }
 
@@ -320,7 +554,11 @@ const deployYamlAdapter: LibraryWorkbenchAdapter<
       </span>
     </div>
   ),
-  list: () => api.listDeployYamls(),
+  list: async () => {
+    const items = await api.listDeployYamls()
+    recordMetaSuggestions(items)
+    return items
+  },
   get: async (id) => {
     const detail = await api.getDeployYaml(id)
     return { item: detail.entry, versions: detail.versions }
@@ -389,24 +627,7 @@ const deployYamlAdapter: LibraryWorkbenchAdapter<
   drawerDescription: (entry) =>
     `${entry.framework} · ${entry.ucm} · ${entry.machine_type} · 共 ${entry.version_count} 版`,
   renderDrawerMeta: ({ item }) => <DeployYamlAudit item={item} />,
-  renderVersion: (version, entry) => (
-    <>
-      <RelatedSkills
-        refLink={{ kind: 'deploy_yaml', ref: entry.id }}
-        className="flex flex-col gap-1.5 rounded-md border border-line-soft bg-surface-2 px-3 py-2"
-      />
-      {version.yaml !== undefined ? (
-        <YamlEditor
-          value={version.yaml}
-          aria-label={`v${version.version} 部署 yaml`}
-          title={`values.yaml（v${version.version}）`}
-          rows={18}
-          readOnly
-          testId="deploy-yaml-view"
-        />
-      ) : null}
-    </>
-  ),
+  renderVersion: (version, entry) => <DeployYamlVersionPreview entry={entry} version={version} />,
   renderDrawerFooter: ({ item, version, isPublished }) =>
     version === null ? undefined : <DeployYamlDrawerFooter item={item} version={version} isPublished={isPublished} />,
   createDialog: {

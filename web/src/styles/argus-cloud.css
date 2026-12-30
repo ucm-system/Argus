@@ -19,7 +19,7 @@ html[data-argus-bg='on'] {
   --color-card: oklch(0.996 0.006 245 / 0.72);
   --color-surface: oklch(0.996 0.006 245 / 0.72);
   --color-card-foreground: oklch(0.22 0.042 258);
-  --color-popover: oklch(0.994 0.008 245 / 0.94);
+  --color-popover: oklch(0.996 0.005 245 / 0.97);
   --color-popover-foreground: oklch(0.22 0.042 258);
   --color-muted: oklch(0.958 0.02 248 / 0.66);
   --color-surface-2: oklch(0.958 0.02 248 / 0.66);
@@ -85,7 +85,7 @@ html.dark[data-argus-bg='on'] {
   --color-card: oklch(0.215 0.034 256 / 0.74);
   --color-surface: oklch(0.215 0.034 256 / 0.74);
   --color-card-foreground: oklch(0.955 0.016 248);
-  --color-popover: oklch(0.225 0.036 256 / 0.94);
+  --color-popover: oklch(0.205 0.032 256 / 0.97);
   --color-popover-foreground: oklch(0.955 0.016 248);
   --color-muted: oklch(0.265 0.036 256 / 0.68);
   --color-surface-2: oklch(0.265 0.036 256 / 0.68);
@@ -188,6 +188,13 @@ html[data-argus-bg='on'] [data-argus-glass='card'] {
   box-shadow: var(--argus-glass-highlight), var(--shadow-xs);
 }
 
+/* 弹窗 / 抽屉 / 下拉 / Popover 浮层：保持高不透明度 + 强磨砂，杜绝底色文字透出 */
+html[data-argus-bg='on'] [data-argus-glass='overlay'],
+html[data-argus-bg='on'] [data-radix-popper-content-wrapper] > * {
+  backdrop-filter: blur(20px) saturate(1.16);
+  -webkit-backdrop-filter: blur(20px) saturate(1.16);
+}
+
 /* ---------------------------------------------------------------------------
    Codex-Pet 看板娘（精灵图 Canvas）：统一落位右下角，支持拖动与切换预置宠物。
    root 192×208 不缩放，负责定位与拖动坐标；内部的 scaler 按视口档位等比缩放，
@@ -204,6 +211,12 @@ html[data-argus-bg='on'] [data-argus-glass='card'] {
   height: 208px;
   pointer-events: none;
   user-select: none;
+  transition: opacity 150ms ease-out;
+}
+
+/* 弹窗或抽屉打开时看板娘柔和避让，不与前景模态内容抢视觉焦点 */
+body:has([role='dialog'][aria-modal='true']:not([data-state='closed'])) .argus-cloud-pet {
+  opacity: 0.22;
 }
 
 .argus-cloud-pet-scaler {

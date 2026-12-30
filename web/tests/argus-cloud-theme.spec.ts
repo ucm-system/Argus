@@ -56,15 +56,34 @@ async function openMenu(page: Page) {
   await expect(page.getByTestId('user-menu')).toBeVisible()
 }
 
-test('默认开启：浅色氛围背景（cover 不变形）+ 磨砂玻璃 + 保留侧栏字标 + Codex-Pet 看板娘就绪', async ({ page }) => {
+test('默认无背景 + 开启看板娘；开启背景后浅色氛围背景（cover 不变形）+ 磨砂玻璃 + 浮层高不透明度不透底', async ({ page }) => {
   await page.goto('/')
   const trigger = page.getByTestId('user-menu-trigger')
   await expect(trigger).toBeVisible()
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
 
+  // 默认：无背景 + 看板娘开启
   const state = await view(page)
-  expect(state).toEqual({ bg: 'on', mascot: 'on', saved: null })
+  expect(state).toEqual({ bg: 'off', mascot: 'on', saved: null })
+  const initialLayer = await layers(page)
+  expect(initialLayer.base.content).toBe('none')
+  expect(initialLayer.front.content).toBe('none')
 
+  await expect(page.getByTestId('sidebar-brand')).toBeVisible()
+  const petRoot = page.getByTestId('argus-cloud-pet-root')
+  await expect(petRoot).toBeVisible()
+  await expect(petRoot).toHaveAttribute('data-clip', 'idle')
+  await expect(petRoot).toHaveAttribute('data-pet-id', 'argus-chan')
+  await expect(petRoot).toHaveCSS('right', '18px')
+  await expect(petRoot.locator('canvas')).toBeVisible()
+
+  // 开启背景：氛围云空 + 磨砂玻璃生效
+  await openMenu(page)
+  await page.getByTestId('appearance-toggle-background').click()
+  await page.keyboard.press('Escape')
+
+  const onState = await view(page)
+  expect(onState.bg).toBe('on')
   const layer = await layers(page)
   expect(layer.base.content).not.toBe('none')
   expect(layer.base.backgroundImage).toContain('bg-light.webp')
@@ -88,14 +107,17 @@ test('默认开启：浅色氛围背景（cover 不变形）+ 磨砂玻璃 + 保
   expect(glass.header).toContain('blur(')
   expect(glass.card).toContain('blur(')
 
-  await expect(page.getByTestId('sidebar-brand')).toBeVisible()
-
-  const petRoot = page.getByTestId('argus-cloud-pet-root')
-  await expect(petRoot).toBeVisible()
-  await expect(petRoot).toHaveAttribute('data-clip', 'idle')
-  await expect(petRoot).toHaveAttribute('data-pet-id', 'argus-chan')
-  await expect(petRoot).toHaveCSS('right', '18px')
-  await expect(petRoot.locator('canvas')).toBeVisible()
+  // 验证浮层（命令面板 Dialog）在背景开启时带 blur 且不是 72% 透明的 bg-surface
+  await page.getByTestId('command-menu-trigger').click()
+  const cmd = page.locator('[data-command-menu]')
+  await expect(cmd).toBeVisible()
+  const overlayStyle = await cmd.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    return { bg: cs.backgroundColor, blur: cs.backdropFilter }
+  })
+  expect(overlayStyle.blur).toContain('blur(')
+  expect(overlayStyle.bg).not.toContain('0.72')
+  await page.keyboard.press('Escape')
 })
 
 test('两个开关互相独立，支持切换宠物，刷新后保持', async ({ page }) => {
@@ -106,7 +128,7 @@ test('两个开关互相独立，支持切换宠物，刷新后保持', async ({
   const bgToggle = page.getByTestId('appearance-toggle-background')
   const petToggle = page.getByTestId('appearance-toggle-mascot')
   await expect(menu.getByRole('menuitemcheckbox')).toHaveCount(2)
-  await expect(bgToggle).toHaveAttribute('aria-checked', 'true')
+  await expect(bgToggle).toHaveAttribute('aria-checked', 'false')
   await expect(petToggle).toHaveAttribute('aria-checked', 'true')
 
   // 宠物列表可见且默认选中 argus-chan
@@ -119,12 +141,14 @@ test('两个开关互相独立，支持切换宠物，刷新后保持', async ({
   await expect(selector.getByTestId('pet-option-clawd')).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByTestId('argus-cloud-pet-root')).toHaveAttribute('data-pet-id', 'clawd')
   expect(await view(page)).toEqual({
-    bg: 'on',
+    bg: 'off',
     mascot: 'on',
-    saved: { background: true, mascot: true, petId: 'clawd' },
+    saved: { background: false, mascot: true, petId: 'clawd' },
   })
 
-  // 1) 只关背景：原生底色回来，看板娘继续待机。
+  // 1) 开启背景再关掉：原生底色回来，看板娘继续待机。
+  await bgToggle.click()
+  await expect(bgToggle).toHaveAttribute('aria-checked', 'true')
   await bgToggle.click()
   await expect(bgToggle).toHaveAttribute('aria-checked', 'false')
   await expect(petToggle).toHaveAttribute('aria-checked', 'true')
@@ -185,7 +209,7 @@ test('首帧前就落好偏好：脚本尚未挂载时 html 已是关闭背景/�
   expect(layer.front.content).toBe('none')
 })
 
-test('持久化值损坏或不是布尔时回落到默认开启', async ({ page }) => {
+test('持久化值损坏或不是布尔时回落到默认（无背景 + 开启看板娘）', async ({ page }) => {
   await page.addInitScript((key) => {
     if (sessionStorage.getItem('__argusSeeded')) return
     sessionStorage.setItem('__argusSeeded', '1')
@@ -193,17 +217,17 @@ test('持久化值损坏或不是布尔时回落到默认开启', async ({ page 
   }, STORAGE_KEY)
   await page.goto('/')
   await expect(page.getByTestId('user-menu-trigger')).toBeVisible()
-  expect((await view(page)).bg).toBe('on')
+  expect((await view(page)).bg).toBe('off')
   expect((await view(page)).mascot).toBe('on')
   await expect(page.getByTestId('argus-cloud-pet-root')).toHaveAttribute('data-pet-id', 'argus-chan')
 
   await page.evaluate((key) => window.localStorage.setItem(key, JSON.stringify({ background: 'no', mascot: null })), STORAGE_KEY)
   await page.reload()
   await expect(page.getByTestId('user-menu-trigger')).toBeVisible()
-  expect((await view(page)).bg).toBe('on')
+  expect((await view(page)).bg).toBe('off')
   expect((await view(page)).mascot).toBe('on')
   await openMenu(page)
-  await expect(page.getByTestId('appearance-toggle-background')).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByTestId('appearance-toggle-background')).toHaveAttribute('aria-checked', 'false')
   await expect(page.getByTestId('appearance-toggle-mascot')).toHaveAttribute('aria-checked', 'true')
 })
 
@@ -238,7 +262,7 @@ test('统一外观菜单：主题与云端装扮同在用户菜单，键盘 rovi
   await expect(petToggle).toHaveAttribute('aria-checked', 'false')
   await expect(menu).toBeVisible()
   await expect(page.getByTestId('argus-cloud-pet-root')).toHaveCount(0)
-  await expect(bgToggle).toHaveAttribute('aria-checked', 'true')
+  await expect(bgToggle).toHaveAttribute('aria-checked', 'false')
 
   // Escape：关闭菜单并把焦点还回触发按钮
   await page.keyboard.press('Escape')
@@ -247,8 +271,12 @@ test('统一外观菜单：主题与云端装扮同在用户菜单，键盘 rovi
   await expect(menu).toHaveCount(0)
 })
 
-test('深色模式：专用星夜原画 + 仅轻度调暗看板娘自身、无光晕；浅色保持原色', async ({ page }) => {
+test('深色模式：开启背景后展示专用星夜原画 + 仅轻度调暗看板娘自身、无光晕；浅色保持原色', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' })
+  await page.addInitScript(
+    ({ key, value }) => window.localStorage.setItem(key, value),
+    { key: STORAGE_KEY, value: JSON.stringify({ background: true, mascot: true }) },
+  )
   await page.goto('/')
   const html = page.locator('html')
   await expect(html).toHaveClass(/dark/)
@@ -281,8 +309,12 @@ test('深色模式：专用星夜原画 + 仅轻度调暗看板娘自身、无�
   expect(petStyle?.filter).toBe('none')
 })
 
-test('窄屏：单层 cover 氛围背景平滑铺满，深色切星夜图', async ({ page }) => {
+test('窄屏：开启背景后单层 cover 氛围背景平滑铺满，深色切星夜图', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(
+    ({ key, value }) => window.localStorage.setItem(key, value),
+    { key: STORAGE_KEY, value: JSON.stringify({ background: true, mascot: true }) },
+  )
   await page.goto('/')
   const html = page.locator('html')
   const readBg = () =>

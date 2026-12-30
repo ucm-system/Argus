@@ -79,9 +79,11 @@ export interface LogOptions {
   /** attempt 序号；缺省取最新 attempt */
   attempt?: number
   stream?: 'stdout' | 'stderr'
-  /** 字节偏移，向上翻页用 */
+  /** 字节偏移，向上翻页用（与 tail_bytes 互斥） */
   offset?: number
-  /** 行数上限（服务端单次 ≤ 64 KiB） */
+  /** 从末尾往前偏移 N 字节开始读（与 offset 互斥） */
+  tail_bytes?: number
+  /** 字节上限（服务端单次 ≤ 64 KiB） */
   limit?: number
   follow?: boolean
 }

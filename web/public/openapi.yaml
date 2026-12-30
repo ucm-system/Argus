@@ -1401,14 +1401,26 @@ paths:
             format: int64
             minimum: 1
             maximum: 65536
+        - name: tail_bytes
+          in: query
+          required: false
+          description: 从日志末尾往前偏移 N 字节开始读取（自动跳到下一个完整行起点），与 `offset` 互斥；大日志用于直接查看末尾内容，后续仍可用响应头 `X-Log-Offset` 续读
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
       responses:
         '200':
           description: 日志文本
           headers:
             X-Request-Id:
               $ref: '#/components/headers/X-Request-Id'
+            X-Log-Start:
+              $ref: '#/components/headers/X-Log-Start'
             X-Log-Offset:
               $ref: '#/components/headers/X-Log-Offset'
+            X-Log-Size:
+              $ref: '#/components/headers/X-Log-Size'
             X-Log-Coverage:
               $ref: '#/components/headers/X-Log-Coverage'
           content:
@@ -1700,14 +1712,26 @@ paths:
             format: int64
             minimum: 1
             maximum: 65536
+        - name: tail_bytes
+          in: query
+          required: false
+          description: 从日志末尾往前偏移 N 字节开始读取（自动跳到下一个完整行起点），与 `offset` 互斥；大日志用于直接查看末尾内容，后续仍可用响应头 `X-Log-Offset` 续读
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
       responses:
         '200':
           description: 日志文本
           headers:
             X-Request-Id:
               $ref: '#/components/headers/X-Request-Id'
+            X-Log-Start:
+              $ref: '#/components/headers/X-Log-Start'
             X-Log-Offset:
               $ref: '#/components/headers/X-Log-Offset'
+            X-Log-Size:
+              $ref: '#/components/headers/X-Log-Size'
             X-Log-Coverage:
               $ref: '#/components/headers/X-Log-Coverage'
           content:
@@ -4774,8 +4798,18 @@ components:
       description: "建议的重试等待秒数（报告未生成、04 写操作降级）"
       schema:
         type: integer
+    X-Log-Start:
+      description: "本次返回起始处的字节偏移"
+      schema:
+        type: integer
+        format: int64
     X-Log-Offset:
       description: "本次返回结束处的字节偏移，下次用 `offset=` 从这里继续"
+      schema:
+        type: integer
+        format: int64
+    X-Log-Size:
+      description: "当前日志流总字节数，可用于判断超大日志并按 `tail_bytes` 跳转末尾"
       schema:
         type: integer
         format: int64

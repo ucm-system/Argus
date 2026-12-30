@@ -150,14 +150,15 @@ export function JsonlEditor({
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1500)
   }
+  const lineCount = value ? value.split('\n').length : 0
 
   return (
     <div
       className={cn(
-        'relative flex flex-col overflow-hidden rounded-lg border bg-surface',
+        'relative flex flex-col overflow-hidden rounded-xl border bg-popover shadow-xs',
         autoGrow ? 'resize-y min-h-28 max-h-[70vh]' : 'min-h-0 flex-1 max-h-none resize-none',
-        'transition-[border-color,box-shadow] duration-150 focus-within:shadow-[0_0_0_3px_var(--color-ring)]',
-        error ? 'border-danger focus-within:border-danger' : 'border-line focus-within:border-primary',
+        'transition-[border-color,box-shadow] duration-150 focus-within:ring-[3px] focus-within:ring-ring/30',
+        error ? 'border-danger focus-within:border-danger focus-within:ring-danger/20' : 'border-line focus-within:border-ring',
         className,
       )}
       ref={boxRef}
@@ -175,17 +176,17 @@ export function JsonlEditor({
         spellCheck={false}
       />
 
-      <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface-2 px-3 py-1.5">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2">
         <FileJson className="size-3.5 shrink-0 text-fg-3" aria-hidden />
         <span className="truncate font-mono text-xs font-medium text-fg">{title ?? ariaLabel ?? 'JSONL'}</span>
         <span className="ml-auto shrink-0 text-2xs tabular-nums text-fg-3" data-testid="jsonl-editor-cursor">
-          第 {cursor.line} 行，第 {cursor.col} 列
+          {lineCount > 0 ? `${lineCount} 行 · ` : ''}第 {cursor.line} 行，第 {cursor.col} 列
         </span>
         <button
           type="button"
           onClick={() => void copyValue()}
           aria-label={copied ? '已复制' : '复制'}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors duration-150 hover:bg-surface-3 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors duration-150 hover:bg-surface-3 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           {copied ? <Check className="size-3.5 text-success-text" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
         </button>
@@ -204,8 +205,8 @@ export function JsonlEditor({
           basicSetup={{
             lineNumbers: showLineNumbers,
             foldGutter: false,
-            highlightActiveLine: false,
-            highlightActiveLineGutter: false,
+            highlightActiveLine: true,
+            highlightActiveLineGutter: true,
             autocompletion: false,
             bracketMatching: true,
             closeBrackets: false,
@@ -222,7 +223,7 @@ export function JsonlEditor({
       </div>
 
       {error || hint ? (
-        <div className="flex shrink-0 items-center gap-2 border-t border-line bg-surface-2 px-3 py-1.5 text-2xs">
+        <div className="flex shrink-0 items-center gap-2 border-t border-line-soft bg-surface-2/60 px-3.5 py-1.5 text-2xs">
           {error ? <span className="text-danger-text">JSONL 校验失败：第 {error.line} 行</span> : null}
           {hint ? <span className="ml-auto truncate text-fg-3">{hint}</span> : null}
         </div>

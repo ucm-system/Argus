@@ -6,24 +6,37 @@ import type { ApiErrorBody, LogChunk } from '@/api/types'
 export const LOG_POLL_INTERVAL_MS = 3000
 
 /**
- * 页面上最多拼多少字节日志（与产物文本预览同一口径）。
- *
- * 日志端点单次 ≤64 KiB（C-7.5），前端必须按 offset 续读；但整份日志可能上百 MB，
- * 全量塞进 DOM 会卡死。2 MB 之外只给「打开完整文件」入口，并在面板上明确提示，
- * 不再像以前那样静默停在第一块 64 KiB。
+ * 页面内存里最多保留多少字节日志（2 MB）。
+ * 超过此大小时：
+ *  - 若服务端返回 X-Log-Size 且支持 tail_bytes，直接跳读末尾窗口（如 100 MB 日志直接看最后 512 KiB），
+ *    并允许用户按需「加载更早日志」或一键下载原始完整文件；
+ *  - 运行中持续增长超过 2 MB 时自动滑动丢弃最旧头部（保留最新 2 MB），不再卡死在开头 2 MB。
  */
 export const LOG_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
 
+/** 超大日志首次打开时默认拉取末尾多少字节（512 KiB ≈ 5k~8k 行，足以定位绝大多数报错） */
+export const LOG_TAIL_INITIAL_BYTES = 512 * 1024
+
+/** 每次点击「加载更早日志」往前多读多少字节 */
+export const LOG_LOAD_EARLIER_BYTES = 256 * 1024
+
 /** 服务端单次返回上限；收到满块说明后面还有，同一次轮询里继续追。 */
 const LOG_CHUNK_BYTES = 64 * 1024
+
+/** 终态续读时每累积多少字节刷一次 React state，避免 2 MB 触发 32 次连环全量解析 */
+const BATCH_FLUSH_BYTES = 256 * 1024
 
 export interface LogTailOptions {
   /** 流身份（Task + Attempt / Run + Pod）：变了就重置并重新拉首屏 */
   streamKey: string
   /** 只有运行中才轮询；终态只做首屏读取（避免长尾请求） */
   live: boolean
-  /** `offset` = 要从哪个游标之后继续读；首屏传 0（拿全量） */
+  /** `offset` = 要从哪个游标之后继续读；首屏传 0 */
   load: (offset: number) => Promise<LogChunk>
+  /** 可选：支持按 `tail_bytes` 直接跳读超大日志末尾 */
+  loadTail?: (tailBytes: number) => Promise<LogChunk>
+  /** 可选：支持按 `[offset, offset+limit]` 读取更早片段 */
+  loadRange?: (offset: number, limit: number) => Promise<LogChunk>
   intervalMs?: number
 }
 
@@ -37,17 +50,38 @@ export interface LogTailState {
   appended: number
   /** 最后一次成功拿到数据的时间（毫秒时间戳） */
   lastUpdatedAt: number | null
-  /** 日志超过 {@link LOG_PREVIEW_MAX_BYTES}，页面只加载了前 2 MB */
+  /** 日志超过 2 MB 或处于末尾窗口模式 */
   truncated: boolean
+  /** 服务端报告的日志总字节数（`X-Log-Size`，未知为 null） */
+  totalSize: number | null
+  /** 当前展示窗口在整份日志中的起始字节偏移（>0 说明正在查看末尾窗口） */
+  windowStart: number
+  /** 是否正在往前加载更早日志 */
+  loadingEarlier: boolean
+  /** 是否可继续往前加载更早日志 */
+  canLoadEarlier: boolean
+  /** 往前多加载一段更早日志 */
+  loadEarlier: () => Promise<void>
   reload: () => void
 }
 
 function joinChunk(previous: string, delta: string): string {
   if (!previous) return delta
   if (!delta) return previous
-  // offset 是原文游标：增量必须按原字节拼接，不能臆造换行。
-  // 尤其是 TQDM：下一块常以 \r 开头，插 \n 会把一次进度刷新拆成两行。
   return `${previous}${delta}`
+}
+
+/** 保持内存文本不超过 maxBytes：超限时从头部裁掉旧内容并对齐到下一行起点。 */
+function trimHeadToLimit(text: string, windowStart: number, maxBytes: number): { text: string; windowStart: number; trimmed: boolean } {
+  if (text.length <= maxBytes) return { text, windowStart, trimmed: false }
+  const excess = text.length - maxBytes
+  const cut = text.indexOf('\n', excess)
+  const drop = cut !== -1 && cut + 1 < text.length ? cut + 1 : excess
+  return {
+    text: text.slice(drop),
+    windowStart: windowStart + drop,
+    trimmed: true,
+  }
 }
 
 function countLines(chunk: string): number {
@@ -58,19 +92,14 @@ function nextOffsetOf(chunk: LogChunk, start: number): number {
   return typeof chunk.offset === 'number' ? chunk.offset : start + chunk.text.length
 }
 
-/**
- * 日志游标轮询（P0：运行中 Run 的日志面板不刷新）。
- *
- * 语义：
- *  1. **追加**而不是整块替换：首屏 `offset=0`，之后每次带上次的 `offset` 只取增量；
- *  2. 端点单次最多 64 KiB，所以**终态日志必须续读到 EOF**（最多 2 MB）——
- *     以前只读第一块，长日志会静默少掉大半（#206）；
- *  3. 运行中追历史积压时不按 3s 一块慢慢爬：同一轮里连续读满块，直到短块（EOF）或上限；
- *  4. 用 `useEffect` + 递归 `setTimeout`，**同一时刻只有一次请求在飞**；
- *     组件卸载 / 切页签 / `live` 翻 false 时清理定时器与结果写入；
- *  5. `live=false` 后不再轮询，但会把剩余部分补读完整，不丢尾块。
- */
-export function useLogTail({ streamKey, live, load, intervalMs = LOG_POLL_INTERVAL_MS }: LogTailOptions): LogTailState {
+export function useLogTail({
+  streamKey,
+  live,
+  load,
+  loadTail,
+  loadRange,
+  intervalMs = LOG_POLL_INTERVAL_MS,
+}: LogTailOptions): LogTailState {
   const [text, setText] = useState('')
   const [loading, setLoading] = useState(Boolean(streamKey))
   const [error, setError] = useState<ApiErrorBody | null>(null)
@@ -78,92 +107,161 @@ export function useLogTail({ streamKey, live, load, intervalMs = LOG_POLL_INTERV
   const [appended, setAppended] = useState(0)
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null)
   const [truncated, setTruncated] = useState(false)
-  /** 首屏完成前不启动轮询，避免和首屏用同一个 offset 抢读 */
+  const [totalSize, setTotalSize] = useState<number | null>(null)
+  const [windowStart, setWindowStart] = useState(0)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [ready, setReady] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
 
   const offsetRef = useRef(0)
+  const windowStartRef = useRef(0)
+  const textRef = useRef('')
   const loaderRef = useRef(load)
   loaderRef.current = load
-  /** effect 内读取当前 live，不把首屏 effect 绑到 live 上（Task 结束时不清空已看内容） */
+  const loadTailRef = useRef(loadTail)
+  loadTailRef.current = loadTail
+  const loadRangeRef = useRef(loadRange)
+  loadRangeRef.current = loadRange
   const liveRef = useRef(live)
   liveRef.current = live
-  /** 哪个流是「运行中被看到」的：只有它从 live → 结束才需要补读尾块 */
   const liveKeyRef = useRef<string | null>(null)
+  const streamKeyRef = useRef(streamKey)
+  streamKeyRef.current = streamKey
 
-  /**
-   * 从 `start` 连续读到 EOF（或 2 MB 上限）。
-   * 每块都带服务端 `offset`，所以按字节续读、不重不漏；返回累计文本与结束游标。
-   * 传 `onChunk` 时每块都回调（终态日志边读边渲染；中途失败也保留已读部分）。
-   */
-  const readToEnd = useCallback(async (start: number, onChunk?: (delta: string) => void) => {
-    let offset = start
-    let text = ''
-    let coverage: string | null = null
-    let truncated = false
-    for (;;) {
-      const chunk = await loaderRef.current(offset)
-      const next = nextOffsetOf(chunk, offset)
-      const advanced = next > offset
-      if (chunk.text && advanced) {
-        text += chunk.text
-        onChunk?.(chunk.text)
-      }
-      if (chunk.coverage) coverage = chunk.coverage
-      offset = next
-      if (!chunk.text || !advanced) break
-      if (offset >= LOG_PREVIEW_MAX_BYTES) {
-        truncated = true
-        break
-      }
-    }
-    return { text, offset, coverage, truncated }
+  const commitText = useCallback((nextText: string, nextWindowStart = windowStartRef.current) => {
+    textRef.current = nextText
+    windowStartRef.current = nextWindowStart
+    setText(nextText)
+    setWindowStart(nextWindowStart)
   }, [])
+
+  /** 从 `start` 连续读到 EOF（最多读取 `maxBytes` 字节），按批次刷 state 降低重解析次数。 */
+  const readToEnd = useCallback(
+    async (
+      start: number,
+      maxBytes: number,
+      onBatch?: (accumulated: string) => void,
+    ) => {
+      let offset = start
+      let acc = ''
+      let sinceFlush = 0
+      let cov: string | null = null
+      let size: number | null = null
+      let hitLimit = false
+      for (;;) {
+        const chunk = await loaderRef.current(offset)
+        const next = nextOffsetOf(chunk, offset)
+        const advanced = next > offset
+        if (chunk.coverage) cov = chunk.coverage
+        if (typeof chunk.totalSize === 'number') size = chunk.totalSize
+        if (chunk.text && advanced) {
+          acc += chunk.text
+          sinceFlush += chunk.text.length
+          if (sinceFlush >= BATCH_FLUSH_BYTES) {
+            sinceFlush = 0
+            onBatch?.(acc)
+          }
+        }
+        offset = next
+        if (!chunk.text || !advanced) break
+        if (acc.length >= maxBytes) {
+          hitLimit = true
+          break
+        }
+      }
+      if (sinceFlush > 0) onBatch?.(acc)
+      return { text: acc, offset, coverage: cov, totalSize: size, truncated: hitLimit }
+    },
+    [],
+  )
 
   /* ---------------------------------------------------------- 首屏 */
   useEffect(() => {
     if (!streamKey) {
-      setText('')
+      commitText('', 0)
       setLoading(false)
       setError(null)
       setCoverage(null)
       setAppended(0)
       setLastUpdatedAt(null)
       setTruncated(false)
+      setTotalSize(null)
+      setLoadingEarlier(false)
       setReady(false)
       return
     }
     let alive = true
     offsetRef.current = 0
-    setText('')
+    commitText('', 0)
     setLoading(true)
     setError(null)
     setCoverage(null)
     setAppended(0)
     setTruncated(false)
+    setTotalSize(null)
+    setLoadingEarlier(false)
     setReady(false)
 
     void (async () => {
       try {
-        if (liveRef.current) {
-          // 运行中：先读一块，其余交给轮询「读满块立即续读」追平；
-          // 这里不无限追，避免日志持续写入时首屏永远不结束。
-          const chunk = await loaderRef.current(0)
+        const first = await loaderRef.current(0)
+        if (!alive) return
+
+        const knownTotal = typeof first.totalSize === 'number' ? first.totalSize : null
+        if (knownTotal !== null) setTotalSize(knownTotal)
+
+        // 超大日志（如 100 MB）：直接跳到末尾窗口，而不是卡死在开头 2 MB
+        if (knownTotal !== null && knownTotal > LOG_PREVIEW_MAX_BYTES && loadTailRef.current) {
+          const tailFirst = await loadTailRef.current(LOG_TAIL_INITIAL_BYTES)
           if (!alive) return
-          offsetRef.current = nextOffsetOf(chunk, 0)
-          setText(chunk.text)
-          setCoverage(chunk.coverage ?? null)
-        } else {
-          // 终态：一次把全部历史读进来（≤2 MB），不再停在第一块 64 KiB。
-          // 边读边渲染：中途某一块失败时已读到的部分仍然留在面板上。
-          const result = await readToEnd(0, (delta) => {
-            if (alive) setText((previous) => joinChunk(previous, delta))
+          const tailStart = typeof tailFirst.start === 'number' ? tailFirst.start : Math.max(0, knownTotal - LOG_TAIL_INITIAL_BYTES)
+          const tailNext = nextOffsetOf(tailFirst, tailStart)
+          if (typeof tailFirst.totalSize === 'number') setTotalSize(tailFirst.totalSize)
+          if (tailFirst.coverage) setCoverage(tailFirst.coverage)
+
+          let acc = tailFirst.text
+          offsetRef.current = tailNext
+          commitText(acc, tailStart)
+          setTruncated(true)
+
+          // 继续读完末尾窗口到 EOF（≤ LOG_PREVIEW_MAX_BYTES）
+          if (tailFirst.text && tailNext > tailStart) {
+            const rest = await readToEnd(tailNext, Math.max(0, LOG_PREVIEW_MAX_BYTES - acc.length), (delta) => {
+              if (!alive) return
+              commitText(joinChunk(acc, delta), tailStart)
+            })
+            if (!alive) return
+            acc = joinChunk(acc, rest.text)
+            offsetRef.current = rest.offset
+            commitText(acc, tailStart)
+            if (rest.coverage) setCoverage(rest.coverage)
+            if (rest.totalSize !== null) setTotalSize(rest.totalSize)
+          }
+          setLoading(false)
+          setLastUpdatedAt(Date.now())
+          setReady(true)
+          return
+        }
+
+        const firstNext = nextOffsetOf(first, 0)
+        offsetRef.current = firstNext
+        commitText(first.text, 0)
+        setCoverage(first.coverage ?? null)
+
+        if (!liveRef.current && first.text && firstNext > 0) {
+          const rest = await readToEnd(firstNext, Math.max(0, LOG_PREVIEW_MAX_BYTES - first.text.length), (delta) => {
+            if (!alive) return
+            commitText(joinChunk(first.text, delta), 0)
           })
           if (!alive) return
-          offsetRef.current = result.offset
-          setCoverage(result.coverage)
-          setTruncated(result.truncated)
+          const full = joinChunk(first.text, rest.text)
+          offsetRef.current = rest.offset
+          commitText(full, 0)
+          if (rest.coverage) setCoverage(rest.coverage)
+          if (rest.totalSize !== null) setTotalSize(rest.totalSize)
+          setTruncated(rest.truncated || (rest.totalSize !== null && rest.offset < rest.totalSize))
         }
+
         setLoading(false)
         setLastUpdatedAt(Date.now())
         setReady(true)
@@ -178,7 +276,7 @@ export function useLogTail({ streamKey, live, load, intervalMs = LOG_POLL_INTERV
     return () => {
       alive = false
     }
-  }, [streamKey, reloadToken, readToEnd])
+  }, [streamKey, reloadToken, readToEnd, commitText])
 
   /* ---------------------------------------------------------- live → 终态：补读尾块 */
   useEffect(() => {
@@ -187,23 +285,25 @@ export function useLogTail({ streamKey, live, load, intervalMs = LOG_POLL_INTERV
       liveKeyRef.current = streamKey
       return
     }
-    // 只处理「同一个流从运行中结束」；切换到另一个终态 runner 时由首屏完整读取。
     if (liveKeyRef.current !== streamKey) return
-    // 首屏还没读完时先等着：ready 变 true 后这个 effect 会再跑一次，别提前把标记清掉。
     if (!ready) return
     liveKeyRef.current = null
 
     let alive = true
     void (async () => {
       try {
-        const result = await readToEnd(offsetRef.current, (delta) => {
-          if (!alive) return
-          setText((previous) => joinChunk(previous, delta))
-          setAppended((count) => count + countLines(delta))
-        })
+        const result = await readToEnd(offsetRef.current, LOG_PREVIEW_MAX_BYTES)
         if (!alive) return
         offsetRef.current = result.offset
+        if (result.text) {
+          const combined = joinChunk(textRef.current, result.text)
+          const bounded = trimHeadToLimit(combined, windowStartRef.current, LOG_PREVIEW_MAX_BYTES)
+          commitText(bounded.text, bounded.windowStart)
+          setAppended((count) => count + countLines(result.text))
+          if (bounded.trimmed) setTruncated(true)
+        }
         if (result.coverage) setCoverage(result.coverage)
+        if (result.totalSize !== null) setTotalSize(result.totalSize)
         if (result.truncated) setTruncated(true)
         setLastUpdatedAt(Date.now())
         setError(null)
@@ -215,9 +315,9 @@ export function useLogTail({ streamKey, live, load, intervalMs = LOG_POLL_INTERV
     return () => {
       alive = false
     }
-  }, [live, ready, streamKey, readToEnd])
+  }, [live, ready, streamKey, readToEnd, commitText])
 
-  /* ---------------------------------------------------------- 轮询（增量） */
+  /* ---------------------------------------------------------- 轮询（增量 + 滑动窗口） */
   useEffect(() => {
     if (!streamKey || !live || !ready) return
     let alive = true
@@ -225,31 +325,35 @@ export function useLogTail({ streamKey, live, load, intervalMs = LOG_POLL_INTERV
 
     const tick = async () => {
       let offset = offsetRef.current
+      let batchDelta = ''
+      let batchLines = 0
       try {
-        // 追平积压：满块就立刻续读（最多 8 块 / 轮），短块才是 EOF。
         for (let round = 0; round < 8 && alive; round += 1) {
-          if (offset >= LOG_PREVIEW_MAX_BYTES) {
-            setTruncated(true)
-            break
-          }
           const chunk = await loaderRef.current(offset)
           if (!alive) return
           const next = nextOffsetOf(chunk, offset)
           const received = next - offset
-          if (chunk.text) {
-            setText((previous) => joinChunk(previous, chunk.text))
-            setAppended((count) => count + countLines(chunk.text))
+          if (typeof chunk.totalSize === 'number') setTotalSize(chunk.totalSize)
+          if (chunk.coverage) setCoverage(chunk.coverage)
+          if (chunk.text && received > 0) {
+            batchDelta += chunk.text
+            batchLines += countLines(chunk.text)
           }
           offset = next
           offsetRef.current = next
-          if (chunk.coverage) setCoverage(chunk.coverage)
           setError(null)
           setLastUpdatedAt(Date.now())
           if (!chunk.text || received <= 0 || received < LOG_CHUNK_BYTES) break
         }
+        if (alive && batchDelta) {
+          const combined = joinChunk(textRef.current, batchDelta)
+          const bounded = trimHeadToLimit(combined, windowStartRef.current, LOG_PREVIEW_MAX_BYTES)
+          commitText(bounded.text, bounded.windowStart)
+          setAppended((count) => count + batchLines)
+          if (bounded.trimmed) setTruncated(true)
+        }
       } catch (e) {
         if (!alive) return
-        // 一次失败不打断后续轮询：保留已有日志，把错误挂出来让用户能手动重试
         setError(toApiError(e))
       } finally {
         if (alive) timer = setTimeout(() => void tick(), intervalMs)
@@ -261,9 +365,67 @@ export function useLogTail({ streamKey, live, load, intervalMs = LOG_POLL_INTERV
       alive = false
       if (timer !== null) clearTimeout(timer)
     }
-  }, [streamKey, live, ready, intervalMs, reloadToken])
+  }, [streamKey, live, ready, intervalMs, reloadToken, commitText])
+
+  /* ---------------------------------------------------------- 加载更早日志 */
+  const loadEarlier = useCallback(async () => {
+    const startNow = windowStartRef.current
+    const rangeLoader = loadRangeRef.current
+    if (loadingEarlier || startNow <= 0 || !rangeLoader) return
+    const keyAtStart = streamKeyRef.current
+    const targetStart = Math.max(0, startNow - LOG_LOAD_EARLIER_BYTES)
+    const wantBytes = startNow - targetStart
+    if (wantBytes <= 0) return
+
+    setLoadingEarlier(true)
+    try {
+      let cursor = targetStart
+      let prefix = ''
+      while (cursor < startNow) {
+        const chunkLimit = Math.min(LOG_CHUNK_BYTES, startNow - cursor)
+        const chunk = await rangeLoader(cursor, chunkLimit)
+        if (streamKeyRef.current !== keyAtStart) return
+        const next = nextOffsetOf(chunk, cursor)
+        if (!chunk.text || next <= cursor) break
+        prefix += chunk.text
+        cursor = next
+      }
+      if (streamKeyRef.current !== keyAtStart || !prefix) return
+      let actualStart = targetStart
+      if (targetStart > 0) {
+        const nl = prefix.indexOf('\n')
+        if (nl !== -1 && nl + 1 < prefix.length) {
+          prefix = prefix.slice(nl + 1)
+          actualStart = targetStart + nl + 1
+        }
+      }
+      commitText(joinChunk(prefix, textRef.current), actualStart)
+      if (actualStart === 0 && (totalSize === null || offsetRef.current >= totalSize)) {
+        setTruncated(false)
+      }
+    } catch (e) {
+      if (streamKeyRef.current === keyAtStart) setError(toApiError(e))
+    } finally {
+      if (streamKeyRef.current === keyAtStart) setLoadingEarlier(false)
+    }
+  }, [loadingEarlier, commitText, totalSize])
 
   const reload = useCallback(() => setReloadToken((token) => token + 1), [])
+  const canLoadEarlier = Boolean(loadRange && windowStart > 0 && text.length < LOG_PREVIEW_MAX_BYTES)
 
-  return { text, loading, error, coverage, appended, lastUpdatedAt, truncated, reload }
+  return {
+    text,
+    loading,
+    error,
+    coverage,
+    appended,
+    lastUpdatedAt,
+    truncated,
+    totalSize,
+    windowStart,
+    loadingEarlier,
+    canLoadEarlier,
+    loadEarlier,
+    reload,
+  }
 }

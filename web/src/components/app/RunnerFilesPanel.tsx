@@ -5,7 +5,7 @@ import { api } from '@/api'
 import type { Artifact, RunnerExecution } from '@/api/types'
 import { artifactViewKindOf } from '@/components/app/ArtifactViewer'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { Input, Select } from '@/components/ui/input'
 import { EmptyState } from '@/components/ui/states'
 import { Table, TableEmpty, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { fileViewerUrl } from '@/lib/file-viewer'
@@ -68,18 +68,17 @@ export function RunnerFilesPanel({ taskId, runner, artifacts }: { taskId: string
           placeholder={`在当前 Runner 的 ${files.length} 个文件中搜索…`}
           className="min-w-56 flex-1"
         />
-        <select
+        <Select
           aria-label="文件类型"
           value={kind}
           onChange={(event) => { setKind(event.target.value); setPage(1) }}
-          className="h-9 rounded-md border border-line bg-surface px-3 text-xs text-fg-2"
+          className="w-36 text-xs"
         >
           <option value="all">全部类型</option>
           <option value="result">结果</option><option value="log">日志</option>
           <option value="raw">原始数据</option><option value="export">导出参数</option><option value="other">其它</option>
-        </select>
+        </Select>
       </div>
-      <p className="text-xs text-fg-3">仅显示当前 Runner 的文件 · 路径已省略存储前缀</p>
       {filtered.length === 0 ? (
         <EmptyState title={files.length === 0 ? '当前 Runner 没有文件' : '没有匹配的文件'} />
       ) : (

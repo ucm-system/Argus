@@ -79,6 +79,7 @@ export function Drawer({
           <DialogPrimitive.Content
             forceMount
             ref={contentRef}
+            data-argus-glass="overlay"
             tabIndex={-1}
             inert={!open}
           /* 显式写出来：Radix 1.3.1 不设 aria-modal（它靠 hideOthers 给背景加 aria-hidden），
@@ -103,7 +104,7 @@ export function Drawer({
             target.focus()
           }}
           className={cn(
-            'fixed inset-y-0 z-50 flex w-full flex-col bg-surface shadow-overlay',
+            'fixed inset-y-0 z-50 flex w-full flex-col bg-popover shadow-overlay',
             side === 'right'
               ? 'right-0 border-l border-line data-[state=open]:animate-slide-in-right data-[state=closed]:animate-slide-out-right'
               : 'left-0 border-r border-line data-[state=open]:animate-slide-in data-[state=closed]:animate-slide-out',

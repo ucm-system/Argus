@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ChevronRight } from 'lucide-react'
+import {
+  ChevronRight,
+  FileText,
+  FolderUp,
+  Maximize2,
+  Minimize2,
+  Plus,
+  Trash2,
+} from 'lucide-react'
 import { api, toApiError } from '@/api'
 import type {
   Skill,
@@ -15,18 +23,23 @@ import {
   LibraryWorkbench,
   type LibraryWorkbenchAdapter,
 } from '@/components/app/library/LibraryWorkbench'
+import { SkillFileTree, skillFileIcon } from '@/components/app/SkillFileTree'
 import { AutoGrowTextarea, Field, Input, Select } from '@/components/ui/input'
 import { Badge, Tag } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { CopyButton } from '@/components/ui/copy-button'
+import { Dialog } from '@/components/ui/dialog'
 import { MarkdownView } from '@/components/ui/markdown-view'
+import { Segmented } from '@/components/ui/segmented'
 import { useToast } from '@/components/ui/toast'
+import { formatBytes } from '@/lib/download'
 import {
   SKILL_KIND_LABEL,
   SKILL_REF_KIND_LABEL,
   SKILL_STATUS_LABEL,
   splitSkillMarkdown,
 } from '@/lib/skills'
-import { copyText, formatDateTime, formatNumber } from '@/lib/utils'
+import { copyText, formatDateTime } from '@/lib/utils'
 import { importSkillZip } from '@/lib/skill-zip'
 import { MAX_SKILL_ZIP_BYTES } from '@/lib/zip'
 
@@ -348,6 +361,36 @@ function SkillZipFillButton({
   )
 }
 
+function isMarkdownPath(path: string): boolean {
+  return /\.(md|markdown)$/i.test(path)
+}
+
+function decodeUploadedLocalFile(buffer: ArrayBuffer): { content: string; encoding: 'utf-8' | 'base64' } {
+  const bytes = new Uint8Array(buffer)
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    if (!text.includes('\u0000')) return { content: text, encoding: 'utf-8' }
+  } catch {
+    /* 非 UTF-8 文本，按 base64 二进制保存 */
+  }
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return { content: btoa(binary), encoding: 'base64' }
+}
+
+function draftFileBytes(file: SkillFileDraft): number {
+  if (file.encoding === 'base64') {
+    return Math.max(
+      0,
+      Math.ceil((file.content.length * 3) / 4) - (file.content.endsWith('==') ? 2 : file.content.endsWith('=') ? 1 : 0),
+    )
+  }
+  return new TextEncoder().encode(file.content).length
+}
+
 export function SkillVersionFields({
   mode,
   draft,
@@ -360,124 +403,315 @@ export function SkillVersionFields({
   errors: Record<string, string>
 }) {
   const create = mode === 'create'
-  return (
-    <div className="flex flex-col gap-4">
-      <Field
-        label="SKILL.md（YAML frontmatter + Markdown 正文）"
-        required
-        error={errors.content}
-        hint="规范要求 frontmatter 里 name 等于 slug、description 必填（≤1024 字符）；只写 Markdown 正文时服务端会按 slug / 摘要自动补齐 frontmatter。正文原样保存，平台不把它当校验器。"
-      >
-        <AutoGrowTextarea
-          rows={14}
-          value={draft.content}
-          onChange={(e) => onChange({ ...draft, content: e.target.value })}
-          className="max-h-[60vh] font-mono text-xs leading-5"
-          placeholder={'---\nname: <slug>\ndescription: <这份 Skill 做什么、何时用>\n---\n\n# 标题\n\n## 检查清单\n- …'}
-          data-testid={create ? 'skill-create-content' : 'skill-version-content'}
+  const [mdMode, setMdMode] = useState<'edit' | 'split' | 'preview'>('edit')
+  const [mdExpanded, setMdExpanded] = useState(false)
+  const [selectedFileIdx, setSelectedFileIdx] = useState(0)
+  const localFileInputRef = useRef<HTMLInputElement>(null)
+  const mdLines = draft.content ? draft.content.split('\n').length : 0
+  const mdBytes = new TextEncoder().encode(draft.content).length
+
+  const activeFileIdx = draft.files.length === 0 ? -1 : Math.min(selectedFileIdx, draft.files.length - 1)
+
+  const handleUploadLocalFiles = async (fileList: FileList | null) => {
+    const picked = Array.from(fileList ?? [])
+    if (picked.length === 0) return
+    const nextFiles: SkillFileDraft[] = []
+    for (const file of picked) {
+      const { content, encoding } = decodeUploadedLocalFile(await file.arrayBuffer())
+      const cleanName = file.name.replace(/[^A-Za-z0-9._-]/g, '_')
+      const defaultDir =
+        encoding === 'base64'
+          ? 'assets'
+          : /\.(sh|py|js|ts|mjs|bash)$/i.test(cleanName)
+            ? 'scripts'
+            : /\.(md|markdown|txt)$/i.test(cleanName)
+              ? 'references'
+              : 'assets'
+      nextFiles.push(newFileDraft(`${defaultDir}/${cleanName}`, content, encoding))
+    }
+    const firstNewIdx = draft.files.length
+    onChange({ ...draft, files: [...draft.files, ...nextFiles] })
+    setSelectedFileIdx(firstNewIdx)
+    if (localFileInputRef.current) localFileInputRef.current.value = ''
+  }
+
+  const renderSkillMdWorkspace = (fullscreen: boolean) => (
+    <div
+      className={`flex min-w-0 flex-col overflow-hidden rounded-xl border bg-popover shadow-xs transition-[border-color,box-shadow] duration-150 focus-within:ring-[3px] focus-within:ring-ring/30 ${
+        fullscreen ? 'min-h-0 flex-1' : ''
+      } ${
+        errors.content ? 'border-danger focus-within:border-danger focus-within:ring-danger/20' : 'border-line focus-within:border-ring'
+      }`}
+    >
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2">
+        <FileText className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+        <span className="font-mono text-xs font-medium text-fg">SKILL.md</span>
+        <Segmented
+          ariaLabel="SKILL.md 编辑视图"
+          testId={fullscreen ? 'skill-md-mode-fullscreen' : 'skill-md-mode'}
+          value={mdMode}
+          onChange={setMdMode}
+          className="ml-2"
+          options={[
+            { value: 'edit', label: '编辑' },
+            { value: 'split', label: '分屏' },
+            { value: 'preview', label: '预览' },
+          ]}
         />
-      </Field>
+        <span className="ml-auto text-2xs tabular-nums text-fg-3">
+          {mdLines > 0 ? `${mdLines} 行 · ${formatBytes(mdBytes)}` : '空文档'}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          data-testid={fullscreen ? 'skill-md-collapse' : 'skill-md-expand'}
+          icon={fullscreen ? <Minimize2 className="size-3.5" aria-hidden /> : <Maximize2 className="size-3.5" aria-hidden />}
+          onClick={() => setMdExpanded(!fullscreen)}
+        >
+          {fullscreen ? '退出全屏' : '全屏编辑'}
+        </Button>
+        <CopyButton value={draft.content} label="复制" />
+      </div>
+
+      <div
+        className={`${fullscreen ? 'min-h-0 flex-1' : ''} ${
+          mdMode === 'split' ? 'grid lg:grid-cols-2 lg:divide-x lg:divide-line-soft' : 'flex flex-col'
+        }`}
+      >
+        {mdMode !== 'preview' ? (
+          fullscreen ? (
+            <textarea
+              value={draft.content}
+              onChange={(e) => onChange({ ...draft, content: e.target.value })}
+              aria-label="SKILL.md 全屏编辑"
+              aria-invalid={errors.content ? true : undefined}
+              className="h-full min-h-0 w-full flex-1 resize-none border-0 bg-transparent px-5 py-4 font-mono text-[13px] leading-[1.65] text-fg outline-none"
+              placeholder={'---\nname: <slug>\ndescription: <这份 Skill 做什么、何时用>\n---\n\n# 标题\n\n## 检查清单\n- …'}
+              data-testid="skill-md-fullscreen-content"
+            />
+          ) : (
+            <AutoGrowTextarea
+              id={create ? 'skill-create-content-input' : 'skill-version-content-input'}
+              rows={14}
+              value={draft.content}
+              onChange={(e) => onChange({ ...draft, content: e.target.value })}
+              aria-invalid={errors.content ? true : undefined}
+              className="max-h-[60vh] rounded-none border-0 bg-transparent px-4 py-3 font-mono text-[13px] leading-[1.65] shadow-none focus-visible:ring-0"
+              placeholder={'---\nname: <slug>\ndescription: <这份 Skill 做什么、何时用>\n---\n\n# 标题\n\n## 检查清单\n- …'}
+              data-testid={create ? 'skill-create-content' : 'skill-version-content'}
+            />
+          )
+        ) : null}
+        {mdMode !== 'edit' ? (
+          <div
+            data-testid={fullscreen ? 'skill-md-live-preview-fullscreen' : 'skill-md-live-preview'}
+            className={`${fullscreen ? 'min-h-0 flex-1' : 'max-h-[60vh] min-h-[16rem]'} overflow-y-auto bg-popover px-5 py-4`}
+          >
+            {draft.content.trim() ? (
+              <SkillDocument source={draft.content} />
+            ) : (
+              <p className="py-12 text-center text-xs text-fg-3">输入 SKILL.md 内容后可在此实时预览排版效果</p>
+            )}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+
+  const treeEntries = draft.files.map((file, index) => ({
+    index,
+    path: file.path,
+    sizeBytes: draftFileBytes(file),
+    encoding: file.encoding,
+    hasError: Boolean(errors[`file-path-${index}`]),
+  }))
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-1.5">
+        <label
+          htmlFor={create ? 'skill-create-content-input' : 'skill-version-content-input'}
+          className="text-xs font-medium text-fg-2"
+        >
+          SKILL.md（YAML frontmatter + Markdown 正文）
+          <span className="ml-0.5 text-danger-text">*</span>
+        </label>
+
+        {!mdExpanded ? renderSkillMdWorkspace(false) : null}
+        {errors.content ? (
+          <p role="alert" className="text-xs text-danger-text">
+            {errors.content}
+          </p>
+        ) : (
+          <p className="text-2xs leading-[16px] text-fg-3">
+            frontmatter 需含 name（等于 slug）与 description；若只写 Markdown 正文，服务端会自动补齐 frontmatter。
+          </p>
+        )}
+      </div>
+
+      {mdExpanded ? (
+        <Dialog
+          open
+          onClose={() => setMdExpanded(false)}
+          size="xl"
+          title={<span className="font-mono text-sm">SKILL.md · 全屏编辑</span>}
+          description="支持编辑、分屏与实时预览；按 Esc 或点击右上角退出全屏"
+        >
+          {renderSkillMdWorkspace(true)}
+        </Dialog>
+      ) : null}
 
       {create ? null : <SkillZipFillButton draft={draft} onChange={onChange} />}
 
-          {/* Agent Skills 规范包（D-93 / D-101）：scripts/ / references/ / assets/ 等附加文件，支持文本与二进制。 */}
+      {/* 附加文件工作台：左侧文件树 + 右侧编辑区 */}
       <div className="flex flex-col gap-2" data-testid="skill-files-editor">
-        <div className="flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <p className="text-xs font-medium text-fg-2">附加文件（scripts/ / references/ / assets/ …）</p>
-            <p className="text-2xs leading-[16px] text-fg-3">
-            Agent Skills 规范包的可选资源：脚本、引用文档、模板、图片等任意文件；文本直接编辑，二进制可通过 ZIP / 文件夹上传替换，按需加载。
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <p className="text-xs font-medium text-fg-2">附加文件</p>
+            <span className="text-2xs tabular-nums text-fg-3">
+              {draft.files.length > 0 ? `${draft.files.length} 个` : 'scripts/ · references/ · assets/'}
+            </span>
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            data-testid="skill-add-file"
-            onClick={() => onChange({ ...draft, files: [...draft.files, newFileDraft()] })}
-          >
-            添加文件
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <input
+              ref={localFileInputRef}
+              type="file"
+              multiple
+              className="sr-only"
+              aria-label="上传本地文件作为附加文件"
+              data-testid="skill-upload-local-files"
+              onChange={(event) => void handleUploadLocalFiles(event.target.files)}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              icon={<FolderUp className="size-3.5" aria-hidden />}
+              onClick={() => localFileInputRef.current?.click()}
+            >
+              上传文件
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              icon={<Plus className="size-3.5" aria-hidden />}
+              data-testid="skill-add-file"
+              onClick={() => {
+                const nextIndex = draft.files.length
+                onChange({ ...draft, files: [...draft.files, newFileDraft()] })
+                setSelectedFileIdx(nextIndex)
+              }}
+            >
+              添加文件
+            </Button>
+          </div>
         </div>
+
         {draft.files.length === 0 ? (
-          <p className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-2xs leading-[16px] text-fg-3">
-            只有 SKILL.md。可添加脚本（如 scripts/run.sh）、引用文档（references/REFERENCE.md）或模板（assets/…）。
+          <p className="rounded-xl border border-dashed border-line bg-surface-2/40 px-4 py-4 text-2xs text-fg-3">
+            当前只有 SKILL.md。可点击「上传文件」直接导入脚本、参考文档或图片，或点击「添加文件」在线编写。
           </p>
-        ) : null}
-        {draft.files.map((file, index) => (
-          <div
-            key={file.key}
-            className="flex flex-col gap-2 rounded-lg border border-line-soft bg-surface-2/40 p-3"
-            data-testid={`skill-file-${index}`}
-          >
-            <div className="flex items-end gap-2">
-              <Field
-                className="min-w-0 flex-1"
-                label="文件路径"
-                error={errors[`file-path-${index}`]}
-                hint="相对 Skill 根目录：scripts/run.sh、references/REFERENCE.md、assets/template.yaml（不能是 SKILL.md）"
-              >
-                <Input
-                  value={file.path}
-                  placeholder="scripts/run.sh"
-                  onChange={(e) =>
-                    onChange({
-                      ...draft,
-                      files: draft.files.map((f, i) => (i === index ? { ...f, path: e.target.value } : f)),
-                    })
-                  }
-                  data-testid={`skill-file-path-${index}`}
-                />
-              </Field>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                aria-label={`移除文件 ${index + 1}`}
-                data-testid={`skill-file-remove-${index}`}
-                onClick={() => onChange({ ...draft, files: draft.files.filter((_, i) => i !== index) })}
-              >
-                移除
-              </Button>
-            </div>
-            {file.encoding === 'base64' ? (
-              <div
-                className="rounded-md border border-line-soft bg-surface-2 px-3 py-2 text-2xs leading-5 text-fg-2"
-                data-testid={`skill-file-binary-${index}`}
-              >
-                二进制文件（base64，约{' '}
-                {Math.max(
-                  0,
-                  Math.ceil((file.content.length * 3) / 4) -
-                    (file.content.endsWith('==') ? 2 : file.content.endsWith('=') ? 1 : 0),
-                )}{' '}
-                字节）。此处不直接编辑二进制内容；可通过顶部 ZIP / 文件夹上传替换，或移除。
+        ) : (
+          <div className="grid min-h-[20rem] overflow-hidden rounded-xl border border-line bg-popover shadow-xs lg:grid-cols-[17rem_minmax(0,1fr)] lg:divide-x lg:divide-line-soft">
+            <div className="flex flex-col border-b border-line-soft bg-surface-2/35 lg:border-b-0">
+              <div className="border-b border-line-soft px-3 py-2 text-2xs font-medium text-fg-3">
+                文件树（{draft.files.length}）
               </div>
-            ) : (
-              <Field label="文件内容" hint="UTF-8 文本；脚本请写清用法 / 参数 / 失败退出方式">
-                <AutoGrowTextarea
-                  rows={4}
-                  value={file.content}
-                  onChange={(e) =>
-                    onChange({
-                      ...draft,
-                      files: draft.files.map((f, i) => (i === index ? { ...f, content: e.target.value } : f)),
-                    })
-                  }
-                  className="max-h-[40vh] font-mono text-xs leading-5"
-                  placeholder={'#!/usr/bin/env bash\nset -euo pipefail\n…'}
-                  data-testid={`skill-file-content-${index}`}
-                />
-              </Field>
-            )}
+              <SkillFileTree
+                entries={treeEntries}
+                selectedIndex={activeFileIdx}
+                onSelect={setSelectedFileIdx}
+                className="max-h-[28rem] flex-1 overflow-y-auto"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col">
+              {draft.files.map((file, index) => {
+                const active = index === activeFileIdx
+                const sizeBytes = draftFileBytes(file)
+                return (
+                  <div
+                    key={file.key}
+                    data-testid={`skill-file-${index}`}
+                    className={active ? 'flex min-w-0 flex-1 flex-col' : 'hidden'}
+                  >
+                    <div className="flex items-center gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2">
+                      {skillFileIcon(file.path, file.encoding)}
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs font-medium text-fg">
+                        {file.path.trim() || `未命名文件 #${index + 1}`}
+                      </span>
+                      {file.encoding === 'base64' ? <Tag>二进制</Tag> : null}
+                      <span className="shrink-0 text-2xs tabular-nums text-fg-3">{formatBytes(sizeBytes)}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="dangerGhost"
+                        aria-label={`移除文件 ${index + 1}`}
+                        data-testid={`skill-file-remove-${index}`}
+                        icon={<Trash2 className="size-3.5" aria-hidden />}
+                        onClick={() => {
+                          const nextFiles = draft.files.filter((_, i) => i !== index)
+                          onChange({ ...draft, files: nextFiles })
+                          setSelectedFileIdx(Math.max(0, Math.min(index, nextFiles.length - 1)))
+                        }}
+                      >
+                        移除
+                      </Button>
+                    </div>
+                    <div className="flex min-w-0 flex-1 flex-col gap-3 p-4">
+                      <Field label="文件路径" error={errors[`file-path-${index}`]}>
+                        <Input
+                          value={file.path}
+                          placeholder="如 scripts/run.sh、references/REFERENCE.md"
+                          onChange={(e) =>
+                            onChange({
+                              ...draft,
+                              files: draft.files.map((f, i) => (i === index ? { ...f, path: e.target.value } : f)),
+                            })
+                          }
+                          className="font-mono text-xs"
+                          data-testid={`skill-file-path-${index}`}
+                        />
+                      </Field>
+                      {file.encoding === 'base64' ? (
+                        <div
+                          className="rounded-md border border-line-soft bg-surface-2 px-3 py-2.5 text-2xs leading-5 text-fg-2"
+                          data-testid={`skill-file-binary-${index}`}
+                        >
+                          二进制文件（{formatBytes(sizeBytes)}）。支持通过顶部 ZIP / 文件夹或「上传文件」替换，也可直接移除。
+                        </div>
+                      ) : (
+                        <Field label="文件内容" className="min-h-0 flex-1">
+                          <AutoGrowTextarea
+                            rows={10}
+                            value={file.content}
+                            onChange={(e) =>
+                              onChange({
+                                ...draft,
+                                files: draft.files.map((f, i) => (i === index ? { ...f, content: e.target.value } : f)),
+                              })
+                            }
+                            className="max-h-[42vh] font-mono text-[13px] leading-[1.65]"
+                            placeholder={'#!/usr/bin/env bash\nset -euo pipefail\n…'}
+                            data-testid={`skill-file-content-${index}`}
+                          />
+                        </Field>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
           </div>
-        ))}
+        )}
       </div>
 
       <Field
         label="关联对象"
         error={errors.refs}
-        hint="每行一条：类型 | 引用 | 标签（标签可省略）。类型：deploy_yaml / issue / profile / dataset / url；不校验引用是否存在（Runner 关系请填上方「适用 Runner」）"
+        hint="每行一条：类型 | 引用 | 标签（可选），类型支持 deploy_yaml / issue / profile / dataset / url"
       >
         <AutoGrowTextarea
           rows={3}
@@ -489,7 +723,7 @@ export function SkillVersionFields({
         />
       </Field>
 
-      <Field label="变更说明" hint="可空；写清这一版改了什么，方便评审与回滚" error={errors.note}>
+      <Field label="变更说明" hint="可空；简述本版本改动，方便评审与回滚" error={errors.note}>
         <AutoGrowTextarea
           singleLine
           rows={1}
@@ -671,10 +905,17 @@ function SkillVersionView({
 }): ReactNode {
   const [tab, setTab] = useState<SkillViewTab>('preview')
   const [selectedPath, setSelectedPath] = useState('SKILL.md')
+  const [previewMode, setPreviewMode] = useState<'rendered' | 'raw'>('rendered')
+  const [fileViewMode, setFileViewMode] = useState<'raw' | 'rendered'>('raw')
   useEffect(() => {
     setTab('preview')
     setSelectedPath('SKILL.md')
+    setPreviewMode('rendered')
+    setFileViewMode('raw')
   }, [version.version])
+  useEffect(() => {
+    setFileViewMode('raw')
+  }, [selectedPath])
 
   const files = version.files ?? []
   const entries = [
@@ -709,7 +950,7 @@ function SkillVersionView({
             aria-selected={tab === item.key}
             data-testid={item.testId}
             onClick={() => setTab(item.key)}
-            className={`-mb-px border-b-2 px-2.5 py-2 text-xs transition-colors duration-150 ${
+            className={`-mb-px border-b-2 px-3 py-2 text-xs transition-colors duration-150 ${
               tab === item.key
                 ? 'border-primary font-medium text-fg'
                 : 'border-transparent text-fg-3 hover:text-fg-2'
@@ -724,11 +965,36 @@ function SkillVersionView({
         <div className="flex flex-col gap-3" data-testid="skill-preview-panel">
           {typeof version.content === 'string' ? (
             <div
-              className="rounded-xl border border-line-soft bg-surface px-4 py-2"
+              className="overflow-hidden rounded-xl border border-line bg-popover shadow-xs"
               data-testid="skill-version-view"
               data-version={version.version}
             >
-              <SkillDocument source={version.content} />
+              <div className="flex flex-wrap items-center gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2">
+                <FileText className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+                <span className="font-mono text-xs font-medium text-fg">SKILL.md</span>
+                <span className="text-2xs tabular-nums text-fg-3">{formatBytes(version.size_bytes)}</span>
+                <div className="ml-auto flex items-center gap-2">
+                  <Segmented
+                    ariaLabel="SKILL.md 展示模式"
+                    value={previewMode}
+                    onChange={setPreviewMode}
+                    options={[
+                      { value: 'rendered', label: '渲染' },
+                      { value: 'raw', label: '源码' },
+                    ]}
+                  />
+                  <CopyButton value={version.content} label="复制" />
+                </div>
+              </div>
+              {previewMode === 'rendered' ? (
+                <div className="px-5 py-4">
+                  <SkillDocument source={version.content} />
+                </div>
+              ) : (
+                <pre className="max-h-[36rem] overflow-auto px-4 py-3 font-mono text-[13px] leading-[1.65] text-fg">
+                  {version.content}
+                </pre>
+              )}
             </div>
           ) : null}
           {version.refs.length > 0 ? <SkillRefs refs={version.refs} /> : null}
@@ -736,55 +1002,83 @@ function SkillVersionView({
       ) : null}
 
       {tab === 'files' ? (
-        <div className="grid gap-3 sm:grid-cols-[18rem_minmax(0,1fr)]" data-testid="skill-files-panel">
-          <div className="flex flex-col gap-1" data-testid="skill-files">
-            {entries.map((entry, index) => (
-              <button
-                key={entry.path}
-                type="button"
-                onClick={() => setSelectedPath(entry.path)}
-                aria-pressed={selectedPath === entry.path}
-                data-testid={`skill-file-item-${index}`}
-                data-path={entry.path}
-                title={entry.path}
-                className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left transition-colors ${
-                  selectedPath === entry.path
-                    ? 'border-primary/40 bg-primary-weak text-fg'
-                    : 'border-line-soft bg-surface-2/40 text-fg-2 hover:border-line-strong'
-                }`}
-              >
-                <span className="truncate font-mono text-xs">{entry.path}</span>
-                <span className="shrink-0 text-2xs text-fg-3">{formatNumber(entry.size)} B</span>
-              </button>
-            ))}
+        <div
+          className="grid overflow-hidden rounded-xl border border-line bg-popover shadow-xs sm:grid-cols-[17rem_minmax(0,1fr)] sm:divide-x sm:divide-line-soft"
+          data-testid="skill-files-panel"
+        >
+          <div className="flex flex-col border-b border-line-soft bg-surface-2/35 sm:border-b-0">
+            <div className="border-b border-line-soft px-3 py-2 text-2xs font-medium text-fg-3">
+              文件树（{entries.length}）
+            </div>
+            <SkillFileTree
+              entries={entries.map((entry, index) => ({
+                index,
+                path: entry.path,
+                sizeBytes: entry.size,
+                encoding: entry.encoding,
+              }))}
+              selectedIndex={Math.max(0, entries.findIndex((entry) => entry.path === selectedPath))}
+              onSelect={(idx) => {
+                const hit = entries[idx]
+                if (hit) setSelectedPath(hit.path)
+              }}
+              testIdPrefix="skill-files"
+              itemTestIdPrefix="skill-file-item"
+              className="max-h-[34rem] flex-1 overflow-y-auto"
+            />
           </div>
           {selected ? (
             <div
-              className="flex min-w-0 flex-col rounded-lg border border-line-soft bg-surface"
+              className="flex min-w-0 flex-col bg-popover"
               data-testid="skill-file-preview-panel"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2">
+                {skillFileIcon(selected.path, selected.encoding)}
                 <span
-                  className="break-all font-mono text-xs text-fg-2"
+                  className="min-w-0 break-all font-mono text-xs font-medium text-fg"
                   data-testid="skill-file-preview-path"
                 >
                   {selected.path}
                 </span>
-                <span className="font-mono text-2xs text-fg-3" title={selected.sha256}>
-                  sha256 {selected.sha256.slice(0, 12)}… · {formatNumber(selected.size)} B
+                <span className="font-mono text-2xs tabular-nums text-fg-3" title={selected.sha256}>
+                  {formatBytes(selected.size)} · {selected.sha256.slice(0, 10)}
                 </span>
+                <div className="ml-auto flex items-center gap-1.5">
+                  {selected.encoding !== 'base64' && isMarkdownPath(selected.path) ? (
+                    <Segmented
+                      ariaLabel="文件视图模式"
+                      value={fileViewMode}
+                      onChange={setFileViewMode}
+                      options={[
+                        { value: 'raw', label: '源码' },
+                        { value: 'rendered', label: '渲染' },
+                      ]}
+                    />
+                  ) : null}
+                  {selected.encoding !== 'base64' ? (
+                    <CopyButton value={selected.content} label="复制" />
+                  ) : null}
+                </div>
               </div>
               {selected.encoding === 'base64' ? (
-                <div className="flex flex-col gap-2 p-3 text-xs leading-5 text-fg-2" data-testid="skill-file-preview">
+                <div className="flex flex-col gap-2 p-4 text-xs leading-5 text-fg-2" data-testid="skill-file-preview">
                   <p className="font-medium text-fg">二进制文件</p>
                   <p>
-                    大小 {formatNumber(selected.size)} B。平台已完整保存原始字节（base64 传输）；二进制内容不在浏览器里按文本预览，请下载 Skill ZIP 后查看或使用。
+                    大小 {formatBytes(selected.size)}。二进制内容不在浏览器里按文本预览，请下载 Skill ZIP 后查看或使用。
                   </p>
                   <p className="break-all font-mono text-2xs text-fg-3">sha256 {selected.sha256}</p>
                 </div>
+              ) : fileViewMode === 'rendered' && isMarkdownPath(selected.path) ? (
+                <div className="max-h-[32rem] overflow-auto px-5 py-4" data-testid="skill-file-preview">
+                  {selected.path === 'SKILL.md' ? (
+                    <SkillDocument source={selected.content} />
+                  ) : (
+                    <MarkdownView source={selected.content} />
+                  )}
+                </div>
               ) : (
                 <pre
-                  className="max-h-[28rem] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-2xs leading-[18px] text-fg-2"
+                  className="max-h-[32rem] overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-[13px] leading-[1.65] text-fg"
                   data-testid="skill-file-preview"
                 >
                   {selected.content || '（空文件）'}
@@ -807,23 +1101,23 @@ function SkillVersionView({
                 data-testid={`skill-history-item-${v.version}`}
                 aria-current={isCurrent ? 'true' : undefined}
                 onClick={() => onSelectVersion(v.version)}
-                className={`flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                className={`flex flex-col items-start gap-1.5 rounded-xl border px-4 py-3 text-left transition-colors ${
                   isCurrent
-                    ? 'border-primary/40 bg-primary-weak'
-                    : 'border-line-soft bg-surface-2/40 hover:border-line-strong'
+                    ? 'border-primary/40 bg-primary-weak shadow-[inset_2px_0_0_var(--color-primary)]'
+                    : 'border-line bg-popover hover:border-line-strong hover:bg-surface-2/60'
                 }`}
               >
-                <span className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs font-medium text-fg">v{v.version}</span>
+                <span className="flex w-full flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs font-semibold text-fg">v{v.version}</span>
                   {isPublishedVersion ? <Badge tone="ok">已发布</Badge> : <Tag>历史版本</Tag>}
                   {isCurrent ? <Tag>正在查看</Tag> : null}
-                  <span className="text-2xs text-fg-3">
+                  <span className="ml-auto text-2xs tabular-nums text-fg-3">
                     {formatDateTime(v.created_at)} · {v.created_by}
                   </span>
                 </span>
                 <span className="text-xs text-fg-2">{v.note || '（无变更说明）'}</span>
-                <span className="text-2xs text-fg-3">
-                  {formatNumber(v.size_bytes)} B · sha256 {v.sha256.slice(0, 12)}…
+                <span className="font-mono text-2xs tabular-nums text-fg-3">
+                  {formatBytes(v.size_bytes)} · sha256 {v.sha256.slice(0, 10)}
                   {(v.files?.length ?? 0) > 0 ? ` · ${v.files.length} 个附加文件` : ''}
                 </span>
               </button>

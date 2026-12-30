@@ -253,13 +253,20 @@ export const realApi: Api = {
       `/tasks/${encodeURIComponent(taskId)}/runners/${seq}/logs${qs({
         attempt: opts.attempt,
         stream: opts.stream,
-        offset: opts.offset,
+        offset: opts.tail_bytes ? undefined : opts.offset,
+        tail_bytes: opts.tail_bytes,
         limit: opts.limit,
         follow: opts.follow ? 1 : undefined,
       })}`,
       { headers: { Accept: 'text/plain' } },
     )
-    return { text: text.text, offset: text.offset, coverage: text.coverage }
+    return {
+      text: text.text,
+      offset: text.offset,
+      start: text.start,
+      totalSize: text.totalSize,
+      coverage: text.coverage,
+    }
   },
 
   getRunnerProgress(taskId: string, seq: number, query: { attempt?: number } = {}): Promise<RunnerProgressResponse> {

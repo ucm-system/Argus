@@ -11,9 +11,9 @@ import {
 /**
  * Argus 云端少女装扮（与浅色/深色主题正交）。
  *
- * 两个独立开关，**默认都开启**：
- *  - background：浅色/深色各一张专用云端原画（直接铺满 + 半透明界面材质）；
- *  - mascot：悬浮透明动画看板娘（点击回应、空闲约 16 秒举镜查看一次）。
+ * 两个独立开关，默认无背景、开启看板娘：
+ *  - background（默认关闭）：浅色/深色各一张专用云端原画（直接铺满 + 半透明界面材质）；
+ *  - mascot（默认开启）：悬浮透明动画看板娘（点击回应、空闲约 16 秒举镜查看一次）。
  *
  * 偏好写在 `localStorage['argus:cloud-appearance']`（JSON）。`index.html` 有一段同样的
  * pre-paint 脚本在 React 挂载前把 `data-argus-bg` / `data-argus-mascot` 落到 `<html>`，
@@ -36,9 +36,9 @@ export const APPEARANCE_STORAGE_KEY = 'argus:cloud-appearance'
 
 export const DEFAULT_PET_ID = 'argus-chan'
 
-export const DEFAULT_APPEARANCE: ArgusAppearance = { background: true, mascot: true, petId: DEFAULT_PET_ID }
+export const DEFAULT_APPEARANCE: ArgusAppearance = { background: false, mascot: true, petId: DEFAULT_PET_ID }
 
-/** 解析持久化偏好：缺省 / 损坏 / 非布尔值都回落到默认开启。 */
+/** 解析持久化偏好：缺省 / 损坏 / 非布尔值都回落到默认配置（无背景 + 开启看板娘）。 */
 export function parseAppearance(raw: string | null): ArgusAppearance {
   if (!raw) return DEFAULT_APPEARANCE
   try {
@@ -46,8 +46,8 @@ export function parseAppearance(raw: string | null): ArgusAppearance {
     if (!value || typeof value !== 'object') return DEFAULT_APPEARANCE
     const record = value as Record<string, unknown>
     return {
-      background: typeof record.background === 'boolean' ? record.background : true,
-      mascot: typeof record.mascot === 'boolean' ? record.mascot : true,
+      background: typeof record.background === 'boolean' ? record.background : DEFAULT_APPEARANCE.background,
+      mascot: typeof record.mascot === 'boolean' ? record.mascot : DEFAULT_APPEARANCE.mascot,
       petId: typeof record.petId === 'string' && record.petId.trim() ? record.petId.trim() : DEFAULT_PET_ID,
     }
   } catch {

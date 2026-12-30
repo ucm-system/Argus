@@ -169,27 +169,33 @@ export function YamlEditor({
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1500)
   }
+  const lineCount = value ? value.split('\n').length : 0
 
   return (
     <div
       className={cn(
-        'relative flex flex-col overflow-hidden rounded-lg border bg-surface',
+        'relative flex flex-col overflow-hidden rounded-xl border bg-popover shadow-xs',
         // 用户拖拽改高度：`resize-y` 是 CSS 原生把手，`min-h` 兜住拖太小、`max-h` 防止拖到遮住页面
         autoGrow ? 'resize-y min-h-28 max-h-[70vh]' : 'min-h-0 flex-1 max-h-none resize-none',
-        'transition-[border-color,box-shadow] duration-150 focus-within:shadow-[0_0_0_3px_var(--color-ring)]',
-        error ? 'border-danger focus-within:border-danger' : 'border-line focus-within:border-primary',
+        'transition-[border-color,box-shadow] duration-150 focus-within:ring-[3px] focus-within:ring-ring/30',
+        error ? 'border-danger focus-within:border-danger focus-within:ring-danger/20' : 'border-line focus-within:border-ring',
         className,
       )}
       ref={boxRef}
       data-testid={testId ?? 'yaml-editor'}
       data-yaml-error={error ? `${error.line}:${error.col}` : undefined}
     >
-      {/* block-start 工具条（对齐 shadcn InputGroup block-start）：文件名 + 光标位置 + 复制 */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface-2 px-3 py-1.5">
+      {/* block-start 工具条：与日志/文件预览同一视觉骨架 */}
+      <div className="flex shrink-0 items-center gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2">
         <FileCode className="size-3.5 shrink-0 text-fg-3" aria-hidden />
         <span className="truncate font-mono text-xs font-medium text-fg">{title ?? ariaLabel ?? 'YAML'}</span>
+        {readOnly ? (
+          <span className="shrink-0 rounded-sm border border-line-soft bg-surface-2 px-1.5 py-0.5 text-2xs leading-none text-fg-3">
+            只读
+          </span>
+        ) : null}
         <span className="ml-auto shrink-0 text-2xs tabular-nums text-fg-3" data-testid="yaml-editor-cursor">
-          第 {cursor.line} 行，第 {cursor.col} 列
+          {lineCount > 0 ? `${lineCount} 行 · ` : ''}第 {cursor.line} 行，第 {cursor.col} 列
         </span>
         {onExpand ? (
           <button
@@ -197,7 +203,7 @@ export function YamlEditor({
             onClick={onExpand}
             aria-label="展开 YAML 编辑器"
             data-testid="yaml-editor-expand"
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors duration-150 hover:bg-surface-3 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors duration-150 hover:bg-surface-3 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
           >
             <Maximize2 className="size-3.5" aria-hidden />
           </button>
@@ -206,7 +212,7 @@ export function YamlEditor({
           type="button"
           onClick={() => void copyValue()}
           aria-label={copied ? '已复制 YAML' : '复制 YAML'}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors duration-150 hover:bg-surface-3 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-3 transition-colors duration-150 hover:bg-surface-3 hover:text-fg focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           {copied ? <Check className="size-3.5 text-success-text" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
         </button>
@@ -214,30 +220,30 @@ export function YamlEditor({
 
       {/* 编辑区：撑满工具条之间的空间（`min-h-0` 才能让 flex 子项正常收缩） */}
       <div className="min-h-0 flex-1">
-      <CodeMirror
-        value={value}
-        onChange={(next) => onChange?.(next)}
+        <CodeMirror
+          value={value}
+          onChange={(next) => onChange?.(next)}
           height="100%"
           style={{ height: '100%' }}
-        className="h-full"
-        placeholder={placeholder}
-        theme={isDark ? 'dark' : 'light'}
-        editable={!readOnly}
-        readOnly={readOnly}
-        // 默认的 indentWithTab 会插 "\t"（YAML 里是非法缩进），改用上面的 YAML_KEYMAP
-        indentWithTab={false}
-        basicSetup={{
-          lineNumbers: showLineNumbers,
-          foldGutter: false,
-          highlightActiveLine: false,
-          highlightActiveLineGutter: false,
-          autocompletion: false,
-          bracketMatching: false,
-          closeBrackets: false,
-          highlightSelectionMatches: false,
-          searchKeymap: false,
-        }}
-        extensions={extensions}
+          className="h-full"
+          placeholder={placeholder}
+          theme={isDark ? 'dark' : 'light'}
+          editable={!readOnly}
+          readOnly={readOnly}
+          // 默认的 indentWithTab 会插 "\t"（YAML 里是非法缩进），改用上面的 YAML_KEYMAP
+          indentWithTab={false}
+          basicSetup={{
+            lineNumbers: showLineNumbers,
+            foldGutter: false,
+            highlightActiveLine: !readOnly,
+            highlightActiveLineGutter: !readOnly,
+            autocompletion: false,
+            bracketMatching: false,
+            closeBrackets: false,
+            highlightSelectionMatches: false,
+            searchKeymap: false,
+          }}
+          extensions={extensions}
           onCreateEditor={(view) => {
             viewRef.current = view
             setMounted(true)
@@ -247,7 +253,7 @@ export function YamlEditor({
       </div>
 
       {error || hint ? (
-        <div className="flex shrink-0 items-center gap-2 border-t border-line bg-surface-2 px-3 py-1.5 text-2xs">
+        <div className="flex shrink-0 items-center gap-2 border-t border-line-soft bg-surface-2/60 px-3.5 py-1.5 text-2xs">
           {error ? <span className="text-danger-text">YAML 解析失败：第 {error.line} 行，第 {error.col} 列</span> : null}
           {hint ? <span className="ml-auto truncate text-fg-3">{hint}</span> : null}
         </div>

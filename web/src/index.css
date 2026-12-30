@@ -113,7 +113,7 @@
   --color-chart-5: oklch(0.769 0.188 70.08);
 
   /* 底 / 面 / 线（旧名别名） */
-  --color-canvas: oklch(0.972 0.002 255); /* 页面底 / 外壳底（极浅的冷灰，白纸面从它上面浮起来） */
+  --color-canvas: oklch(0.968 0.003 255); /* 页面底 / 外壳底（微冷浅灰，白纸面从它上面利落浮起） */
   --color-surface: var(--color-card); /* 卡片、页头、侧栏 */
   --color-surface-2: var(--color-muted); /* 表头、代码块、内嵌块 */
   --color-surface-3: oklch(0.955 0 0); /* 分段控件轨道、骨架 */
@@ -178,7 +178,7 @@
   --color-embed: oklch(1 0 0);
 
   /* ---------- 阴影：只有两级（静置面 = 1px 发丝 + 一层很轻的落影） ---------- */
-  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.04), 0 1px 1px -1px oklch(0 0 0 / 0.03);
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.05), 0 1px 3px -1px oklch(0 0 0 / 0.04);
   --shadow-overlay: 0 10px 30px -6px oklch(0 0 0 / 0.18), 0 2px 8px -2px oklch(0 0 0 / 0.08);
 
   /* ---------- 动效：一律 150ms ease-out，不超 200ms ---------- */

@@ -1,14 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { api } from '@/api'
+import { toApiError } from '@/api/client'
 import type { DeployPod, RunnerExecution, TaskDetail } from '@/api/types'
 import { DeployLogsPanel } from '@/components/app/DeployLogsPanel'
 import { LogViewer, isLogNotReady } from '@/components/app/LogViewer'
 import { RunnerProgressCard } from '@/components/app/RunnerProgressCard'
 import { Segmented } from '@/components/ui/segmented'
+import { useToast } from '@/components/ui/toast'
 import { useInterval } from '@/hooks/useInterval'
 import { useLogTail } from '@/hooks/useLogTail'
 import { useRunnerProgress } from '@/hooks/useRunnerProgress'
 import { useAsync } from '@/hooks/useAsync'
+import { formatBytes, saveBlob } from '@/lib/download'
 import { podPendingEvents, podPendingLines } from '@/lib/runner-pod'
 import { fileViewerUrl } from '@/lib/file-viewer'
 
@@ -16,7 +19,9 @@ import { fileViewerUrl } from '@/lib/file-viewer'
 export const DEPLOY_PODS_POLL_INTERVAL_MS = 5_000
 
 export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runner: RunnerExecution; live: boolean }) {
+  const toast = useToast()
   const [source, setSource] = useState<'runner' | 'pods'>('runner')
+  const [downloading, setDownloading] = useState(false)
   const isDeploy = runner.role === 'deploy'
   const runnerLive = live && (runner.status === 'running' || runner.status === 'preparing')
   const progress = useRunnerProgress({ taskId: task.id, seq: runner.seq, live: runnerLive })
@@ -24,6 +29,8 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
     streamKey: `${task.id}:${runner.seq}`,
     live: runnerLive && (!isDeploy || source === 'runner'),
     load: (offset) => api.getRunnerLogs(task.id, runner.seq, { offset }),
+    loadTail: (tail_bytes) => api.getRunnerLogs(task.id, runner.seq, { tail_bytes }),
+    loadRange: (offset, limit) => api.getRunnerLogs(task.id, runner.seq, { offset, limit }),
   })
   const notReady = isLogNotReady(logs.error)
   const pod = useAsync(
@@ -43,6 +50,20 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
   const pollingDeploy = live && isDeploy
   useInterval(() => void deploy.reload(), pollingDeploy ? DEPLOY_PODS_POLL_INTERVAL_MS : null)
   const logPath = runner.log_ref ?? ''
+  const downloadRunnerLog = useCallback(async () => {
+    if (!logPath || downloading) return
+    setDownloading(true)
+    try {
+      const blob = await api.downloadFile(task.id, logPath)
+      const fileName = logPath.split('/').pop() || `${runner.name}.stdout.log`
+      saveBlob(blob, fileName)
+      toast({ title: `已开始下载（${formatBytes(blob.size)}）`, tone: 'ok' })
+    } catch (e) {
+      toast({ title: '下载失败', description: toApiError(e).message, tone: 'err' })
+    } finally {
+      setDownloading(false)
+    }
+  }, [downloading, logPath, runner.name, task.id, toast])
   const deployDoc = deploy.data?.deploy ?? task.deploy ?? null
   const deployPods = (deploy.data?.pods ?? []) as DeployPod[]
   return (
@@ -70,6 +91,13 @@ export function RunnerLogPanel({ task, runner, live }: { task: TaskDetail; runne
           lastUpdatedAt={logs.lastUpdatedAt}
           appended={logs.appended}
           truncated={logs.truncated}
+          totalSize={logs.totalSize}
+          windowStart={logs.windowStart}
+          canLoadEarlier={logs.canLoadEarlier}
+          loadingEarlier={logs.loadingEarlier}
+          onLoadEarlier={() => void logs.loadEarlier()}
+          onDownload={logPath ? () => void downloadRunnerLog() : undefined}
+          downloading={downloading}
           onRetry={logs.reload}
           source={{ label: 'stdout.log', href: logPath ? fileViewerUrl(task.id, { path: logPath, seq: runner.seq }, window.location.search) : undefined, testId: 'runner-log-link' }}
           expandTitle={`${runner.name} · 日志`}

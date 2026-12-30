@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Download } from 'lucide-react'
+import { Download, FileJson, FileSpreadsheet, Globe } from 'lucide-react'
 import { api } from '@/api'
 import { toApiError } from '@/api/client'
 import type { ApiErrorBody, Artifact } from '@/api/types'
 import { Button, buttonClassName } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog } from '@/components/ui/dialog'
+import { Segmented } from '@/components/ui/segmented'
 import { Banner, LoadingBlock } from '@/components/ui/states'
 import { Table, TBody, TD, TH, THead, TR, TableWrap } from '@/components/ui/table'
 import { LogViewer } from '@/components/app/LogViewer'
@@ -245,10 +246,12 @@ export function ArtifactPreviewBody({
   const [content, setContent] = useState<LoadedContent | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<ApiErrorBody | null>(null)
+  const [jsonView, setJsonView] = useState<'tree' | 'raw'>('tree')
 
   useEffect(() => {
     setContent(null)
     setError(null)
+    setJsonView('tree')
     if (!previewable) return
     let alive = true
     setLoading(true)
@@ -308,34 +311,61 @@ export function ArtifactPreviewBody({
       }
       if (parseError != null || parsed === undefined) {
         return (
-          <div className="flex flex-col gap-2">
+          <div className={cn('flex flex-col gap-2', stretch && 'min-h-0 flex-1')}>
             <Banner tone="warn" title="不是合法 JSON，按文本展示">
               {parseError}
             </Banner>
-            <pre className="max-h-[24rem] overflow-auto rounded-md border border-line-soft bg-surface px-3 py-2 font-mono text-2xs leading-[18px] text-fg-2">
+            <pre className={cn('overflow-auto rounded-xl border border-line bg-popover px-3.5 py-2.5 font-mono text-[13px] leading-[1.65] text-fg-2 shadow-xs', stretch ? 'min-h-0 flex-1' : 'max-h-[24rem]')}>
               {content.text}
             </pre>
           </div>
         )
       }
+      const prettyJson = jsonView === 'raw' ? JSON.stringify(parsed, null, 2) : ''
       return (
-        <div className="flex flex-col gap-2">
-          {/* 树形视图没法整体选中复制（折叠节点不在 DOM 里），原文复制就交给这个按钮——
-              result.json 是最常被预览的产物，此前整个 JSON 预览没有任何复制入口（用户反馈）。 */}
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-2xs text-fg-3">树形折叠仅供浏览，复制以原文为准</p>
-            <CopyButton value={content.text ?? ''} label="复制 JSON 原文" testId="artifact-json-copy" />
+        <div
+          className={cn(
+            'flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-popover shadow-xs',
+            stretch && 'min-h-0 flex-1',
+          )}
+        >
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2">
+            <FileJson className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+            <Segmented
+              ariaLabel="JSON 视图模式"
+              testId="artifact-json-mode"
+              value={jsonView}
+              onChange={setJsonView}
+              options={[
+                { value: 'tree', label: '树形' },
+                { value: 'raw', label: '原文' },
+              ]}
+            />
+            <div className="ml-auto flex items-center gap-2">
+              <CopyButton value={content.text ?? ''} label="复制 JSON 原文" testId="artifact-json-copy" />
+            </div>
           </div>
-          <div
-            data-testid="artifact-json-tree"
-            className={cn(
-              // JSON 是结构化数据而非终端日志：浅色表面 + 细边框，键值沿用控制面语义色。
-              'overflow-auto rounded-md border border-line-soft bg-surface px-3 py-2',
-              stretch ? 'min-h-0 flex-1' : 'max-h-[26rem]',
-            )}
-          >
-            <JsonNode value={parsed} depth={0} />
-          </div>
+          {jsonView === 'tree' ? (
+            <div
+              data-testid="artifact-json-tree"
+              className={cn(
+                'overflow-auto px-4 py-3 text-[13px]',
+                stretch ? 'min-h-0 flex-1' : 'max-h-[26rem]',
+              )}
+            >
+              <JsonNode value={parsed} depth={0} />
+            </div>
+          ) : (
+            <pre
+              data-testid="artifact-json-raw"
+              className={cn(
+                'overflow-auto px-4 py-3 font-mono text-[13px] leading-[1.65] text-fg',
+                stretch ? 'min-h-0 flex-1' : 'max-h-[26rem]',
+              )}
+            >
+              {prettyJson}
+            </pre>
+          )}
         </div>
       )
     }
@@ -344,21 +374,38 @@ export function ArtifactPreviewBody({
       const parsed = parseCsv(content.text ?? '')
       if (parsed.headers.length === 0 && parsed.rows.length === 0) {
         return (
-          <pre className="max-h-[24rem] overflow-auto rounded-md bg-terminal px-3 py-2 font-mono text-2xs leading-[18px] text-log-muted">
+          <pre className="max-h-[24rem] overflow-auto rounded-xl border border-line bg-terminal px-4 py-3 font-mono text-[13px] leading-[1.65] text-log-muted">
             {content.text}
           </pre>
         )
       }
       return (
-        <div data-testid="artifact-csv-table" className={cn('flex flex-col gap-2', stretch && 'min-h-0 flex-1')}>
+        <div
+          data-testid="artifact-csv-table"
+          className={cn(
+            'flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-popover shadow-xs',
+            stretch && 'min-h-0 flex-1',
+          )}
+        >
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2">
+            <FileSpreadsheet className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+            <p data-testid="artifact-csv-summary" className="text-2xs tabular-nums text-fg-3">
+              {parsed.headers.length} 列 × {parsed.rows.length} 行
+              {parsed.truncated ? `（仅显示前 ${parsed.rows.length} 行，完整数据请下载）` : ''}
+              {parsed.headers.length > 8 ? ' · 可横向滚动' : ''}
+            </p>
+            <div className="ml-auto flex items-center gap-2">
+              <CopyButton value={content.text ?? ''} label="复制 CSV 原文" testId="artifact-csv-copy" />
+            </div>
+          </div>
           <TableWrap
             className={cn(
-              'overflow-auto rounded-md border border-line-soft',
+              'overflow-auto',
               stretch ? 'min-h-0 flex-1' : 'max-h-[26rem]',
             )}
           >
             <Table>
-              <THead className="sticky top-0 z-10 bg-surface">
+              <THead className="sticky top-0 z-10 bg-popover">
                 <TR className="hover:bg-transparent">
                   <TH className="w-10">#</TH>
                   {parsed.headers.map((header, index) => (
@@ -374,7 +421,6 @@ export function ArtifactPreviewBody({
                       const value = row[colIndex] ?? ''
                       return (
                         <TD key={colIndex} className="max-w-[16rem] text-2xs">
-                          {/* 单行不折行：数字 / 时间戳按字符折断会把整行撑高（#210）；长文本省略并给 title */}
                           <span className="block max-w-[16rem] truncate" title={value || undefined}>
                             {value}
                           </span>
@@ -386,31 +432,28 @@ export function ArtifactPreviewBody({
               </TBody>
             </Table>
           </TableWrap>
-          <div className="flex items-center justify-between gap-2">
-            <p data-testid="artifact-csv-summary" className="text-2xs text-fg-3">
-              {parsed.headers.length} 列 × {parsed.rows.length} 行
-              {parsed.truncated ? `（仅显示前 ${parsed.rows.length} 行，完整数据请下载）` : ''}
-              {parsed.headers.length > 8 ? ' · 可横向滚动' : ''}
-            </p>
-            {/* 表格里没有可供全选的文本层：复制原文（CSV 行）走这里，与 JSON 预览同一入口 */}
-            <CopyButton value={content.text ?? ''} label="复制 CSV 原文" testId="artifact-csv-copy" />
-          </div>
         </div>
       )
     }
 
     if (kind === 'html') {
       return (
-        <div className="flex flex-col gap-2">
-          <Banner tone="info" title="安全预览（脚本已禁用）">
-            脚本不会运行，也无法读取当前页面的数据。
-          </Banner>
+        <div
+          className={cn(
+            'flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-popover shadow-xs',
+            stretch && 'min-h-0 flex-1',
+          )}
+        >
+          <div className="flex shrink-0 items-center gap-2 border-b border-line-soft bg-surface-2/60 px-3.5 py-2 text-xs text-fg-2">
+            <Globe className="size-3.5 shrink-0 text-fg-3" aria-hidden />
+            <span className="font-medium text-fg">安全预览（脚本已禁用）</span>
+          </div>
           <iframe
             data-testid="artifact-html-frame"
             sandbox=""
             srcDoc={content.text ?? ''}
             title={artifact.path}
-            className={cn('w-full rounded-md border border-line bg-embed', stretch ? 'h-[calc(100vh-14rem)]' : 'h-[26rem]')}
+            className={cn('w-full bg-embed', stretch ? 'min-h-0 flex-1' : 'h-[26rem]')}
           />
         </div>
       )
@@ -422,10 +465,11 @@ export function ArtifactPreviewBody({
         text={content.text ?? ''}
         stretch={stretch}
         ended
+        source={{ label: artifact.path.split('/').pop() ?? artifact.path }}
         testIdPrefix="artifact-preview"
       />
     )
-  }, [artifact, kind, overLimit, error, content, taskId])
+  }, [artifact, kind, overLimit, error, content, taskId, stretch, jsonView])
 
   if (loading) return <LoadingBlock label="加载产物…" />
   return body
@@ -461,15 +505,6 @@ export function ArtifactViewerDialog({
               kind !== 'binary' && !overLimit ? ` · 预览上限 ${formatPreviewLimit()}` : ''
             }`
           : undefined
-      }
-      footer={
-        artifact ? (
-          <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-3">
-            <span>{kindLabel(kind)}</span>
-            <span className="font-mono">{humanSize(artifact.size_bytes)}</span>
-
-          </div>
-        ) : null
       }
       headerActions={
         artifact ? <ArtifactDownloadButton taskId={taskId} artifact={artifact} /> : null

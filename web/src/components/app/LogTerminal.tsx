@@ -1,5 +1,6 @@
 import type { HTMLAttributes, ReactNode } from 'react'
 import { ArrowDown } from 'lucide-react'
+import { useTheme } from '@/hooks/use-theme'
 import type { AnsiLine, AnsiSegment, AnsiStyle } from '@/lib/ansi-log'
 import type { LogViewPrefs } from '@/lib/log-view-prefs'
 import { cn } from '@/lib/utils'
@@ -87,11 +88,13 @@ export function LogTerminalFrame({
   children,
   ...rest
 }: HTMLAttributes<HTMLDivElement> & { prefs: LogViewPrefs }) {
+  const { isDark } = useTheme()
+  const effectiveTheme = prefs.theme === 'auto' ? (isDark ? 'argus-dark' : 'github-light') : prefs.theme
   return (
     <div
       {...rest}
-      data-log-theme={prefs.theme}
-      data-theme={prefs.theme}
+      data-log-theme={effectiveTheme}
+      data-theme={effectiveTheme}
       data-log-wrap={prefs.wrap ? 'on' : 'off'}
       className={cn('log-terminal font-mono', className)}
       style={{ fontSize: `${prefs.fontSize}px`, lineHeight: `${Math.round(prefs.fontSize * 1.65)}px` }}

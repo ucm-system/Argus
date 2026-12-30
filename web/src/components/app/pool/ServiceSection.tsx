@@ -54,6 +54,7 @@ function ServiceCard({
   return (
     <article
       data-testid="pool-service-row"
+      data-argus-glass="card"
       onClick={() => onOpen(service.name)}
       className={cn(
         'group relative flex min-w-0 cursor-pointer flex-col gap-3 rounded-xl border border-line bg-surface p-4 text-left text-fg shadow-xs outline-none',
