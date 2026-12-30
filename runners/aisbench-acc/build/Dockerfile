@@ -130,6 +130,9 @@ v = getattr(m, '__version__', ''); \
 print('ais_bench', v, 'python', sys.version.split()[0]); \
 sys.exit(0 if v.startswith('3.1') and sys.version_info[:2] == (3, 12) else 1)"; \
     python -c "import ast; [ast.parse(open(p, encoding='utf-8').read(), p) for p in ('/runner/run_acc.py', '/runner/argus_progress.py')]"; \
+    python -c "import tempfile, os; from mmengine.config import Config; \
+fd, p = tempfile.mkstemp(suffix='.py'); os.write(fd, b\"_K = __import__('os').environ.get('ENDPOINT_API_KEY', 'ok')\\n\"); os.close(fd); \
+cfg = Config.fromfile(p); os.unlink(p); assert cfg['_K'] == 'ok', cfg"; \
     test -x /runner/run.sh; \
     test -w /tmp/aisbench-ws; \
     test -w /workspace/output; \
