@@ -358,10 +358,17 @@ export async function requestText(path: string, init: HttpInit = {}): Promise<Lo
   try {
     const res = sent.res
     const text = await readBody(sent)
-    const offset = Number(res.headers.get('X-Log-Offset') ?? '')
+    const offsetRaw = res.headers.get('X-Log-Offset')
+    const startRaw = res.headers.get('X-Log-Start')
+    const sizeRaw = res.headers.get('X-Log-Size')
+    const offset = offsetRaw !== null && offsetRaw !== '' ? Number(offsetRaw) : Number.NaN
+    const start = startRaw !== null && startRaw !== '' ? Number(startRaw) : Number.NaN
+    const totalSize = sizeRaw !== null && sizeRaw !== '' ? Number(sizeRaw) : Number.NaN
     return {
       text,
       ...(Number.isFinite(offset) ? { offset } : {}),
+      ...(Number.isFinite(start) ? { start } : {}),
+      ...(Number.isFinite(totalSize) ? { totalSize } : {}),
       coverage: res.headers.get('X-Log-Coverage'),
     }
   } finally {
@@ -372,6 +379,8 @@ export async function requestText(path: string, init: HttpInit = {}): Promise<Lo
 export interface LogText {
   text: string
   offset?: number
+  start?: number
+  totalSize?: number
   coverage: string | null
 }
 

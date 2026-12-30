@@ -10,7 +10,8 @@ export function LazyDrawerFallback({ label }: { label: string }) {
       role="status"
       aria-live="polite"
       data-testid="pool-drawer-loading"
-      className="fixed inset-y-0 right-0 z-50 flex w-[min(42rem,100vw)] flex-col border-l border-line bg-surface shadow-overlay"
+      data-argus-glass="overlay"
+      className="fixed inset-y-0 right-0 z-50 flex w-[min(42rem,100vw)] flex-col border-l border-line bg-popover shadow-overlay"
     >
       <LoadingBlock label={label} />
     </div>

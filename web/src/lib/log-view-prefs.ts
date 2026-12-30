@@ -13,6 +13,7 @@ export const LOG_VIEW_THEMES = [
   { id: 'argus-dark', label: 'Argus 深色' },
   { id: 'github-light', label: 'GitHub 浅色' },
   { id: 'solarized-dark', label: 'Solarized 深色' },
+  { id: 'auto', label: '跟随站点主题' },
 ] as const
 
 export type LogViewThemeId = (typeof LOG_VIEW_THEMES)[number]['id']

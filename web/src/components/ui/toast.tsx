@@ -40,12 +40,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <>
       {children}
       <Toaster
-        position="bottom-right"
+        position="top-right"
         closeButton
         visibleToasts={4}
         duration={4000}
         gap={8}
-        offset={16}
+        offset={{ top: 64, right: 16 }}
         toastOptions={{
           classNames: {
             /* toast 面 = 墨色：浅色档是深底浅字，深色档翻成浅底深字（`ink` / `ink-fg` 一起翻），

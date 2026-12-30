@@ -82,7 +82,7 @@ func TestRunnerReadableHelpersRejectEscapingSymlink(t *testing.T) {
 	if got := pickLogFiles(tfs, logsDir, "stderr", rr); len(got) != 0 {
 		t.Errorf("pickLogFiles(stderr) = %v，逃逸 symlink 不得成为日志来源", got)
 	}
-	data, _, err := readLogFiles(tfs, []string{filepath.Join(logsDir, "stdout.log")}, 0, 1024, 0)
+	data, _, _, err := readLogFiles(tfs, []string{filepath.Join(logsDir, "stdout.log")}, 0, 1024, 0, 0)
 	if err != nil || len(data) != 0 {
 		t.Errorf("readLogFiles = %q, %v；逃逸 symlink 应读不到内容", data, err)
 	}

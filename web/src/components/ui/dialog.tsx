@@ -8,7 +8,7 @@ const SIZES = {
   sm: 'max-w-sm',
   md: 'max-w-lg',
   lg: 'max-w-2xl',
-  xl: 'max-w-[1400px]',
+  xl: 'inset-0 left-0 top-0 h-screen w-screen max-h-none max-w-none translate-x-0 translate-y-0 rounded-none border-0',
 } as const
 
 export interface DialogProps {
@@ -97,6 +97,7 @@ export function Dialog({
           <RadixDialog.Content
             forceMount
             ref={contentRef}
+            data-argus-glass="overlay"
             tabIndex={-1}
             /* 退场中的面板已经不可交互：inert 让它从读屏与 Tab 序列里消失，
                避免"关了还能被 Tab 到 / 被读屏念出来" */
@@ -133,13 +134,14 @@ export function Dialog({
               if (!dismissible) event.preventDefault()
             }}
             className={cn(
-              'fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-3rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2',
-              /* 不加 outline-none：`initialFocus="panel"` 时焦点就落在面板上，键盘用户需要看得见焦点在哪
-                 （鼠标打开时 :focus-visible 不匹配，不会多出一圈框） */
-              'flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-overlay',
+              'fixed z-50 flex flex-col overflow-hidden bg-popover shadow-overlay',
+              size === 'xl'
+                ? SIZES.xl
+                : cn(
+                    'left-1/2 top-1/2 max-h-[calc(100vh-3rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-line',
+                    SIZES[size],
+                  ),
               'data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
-              SIZES[size],
-              size === 'xl' && 'h-[calc(100vh-3rem)]',
             )}
           >
             <header className="flex items-start gap-3 border-b border-line-soft px-6 py-4">

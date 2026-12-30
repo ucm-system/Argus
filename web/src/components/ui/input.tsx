@@ -1,4 +1,5 @@
 import { cloneElement, forwardRef, isValidElement, useCallback, useId, useLayoutEffect, useRef } from 'react'
+import { ChevronDown } from 'lucide-react'
 import type {
   ChangeEvent,
   InputHTMLAttributes,
@@ -103,9 +104,22 @@ export const AutoGrowTextarea = forwardRef<HTMLTextAreaElement, AutoGrowTextarea
 
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cn(FIELD, 'h-9 cursor-pointer pr-2', className)} {...rest}>
-      {children}
-    </select>
+    <span className={cn('relative inline-flex w-full min-w-0 items-center', className)}>
+      <select
+        className={cn(
+          FIELD,
+          'h-9 w-full cursor-pointer appearance-none bg-popover/90 pr-8 [&_option]:bg-popover [&_option]:text-fg',
+          className,
+        )}
+        {...rest}
+      >
+        {children}
+      </select>
+      <ChevronDown
+        className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-fg-3"
+        aria-hidden
+      />
+    </span>
   )
 }
 

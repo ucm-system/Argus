@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, Cloud, Sparkles } from 'lucide-react'
+import { SwitchThumb } from '@/components/ui/switch'
 import { useArgusAppearance } from '@/hooks/use-argus-appearance'
 import { loadCodexPetCatalog, resolvePet, type CodexPetManifest } from '@/lib/codex-pet'
 import { cn } from '@/lib/utils'
@@ -18,34 +20,21 @@ function AppearanceToggle({
   onToggle: () => void
 }) {
   return (
-    <button
-      type="button"
-      role="menuitemcheckbox"
-      aria-checked={checked}
+    <DropdownMenu.CheckboxItem
+      checked={checked}
       data-testid={testId}
-      onClick={onToggle}
-      className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none"
+      onSelect={(event) => {
+        event.preventDefault()
+        onToggle()
+      }}
+      className="flex w-full cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1.5 text-left outline-none transition-colors data-[highlighted]:bg-surface-2"
     >
       <span aria-hidden className={cn('shrink-0', checked ? 'text-primary' : 'text-fg-3')}>
         {icon}
       </span>
       <span className="min-w-0 flex-1 text-xs text-fg-2">{label}</span>
-      <span
-        aria-hidden
-        data-state={checked ? 'on' : 'off'}
-        className={cn(
-          'relative h-[18px] w-8 shrink-0 rounded-full border transition-colors duration-150',
-          checked ? 'border-primary bg-primary' : 'border-line-strong bg-surface-3',
-        )}
-      >
-        <span
-          className={cn(
-            'absolute left-0.5 top-1/2 size-3 -translate-y-1/2 rounded-full bg-popover shadow-xs transition-transform duration-150',
-            checked ? 'translate-x-4' : 'translate-x-0',
-          )}
-        />
-      </span>
-    </button>
+      <SwitchThumb checked={checked} />
+    </DropdownMenu.CheckboxItem>
   )
 }
 
@@ -88,7 +77,7 @@ export function ArgusAppearanceOptions() {
   }, [petId])
 
   return (
-    <div role="group" aria-label="云端少女装扮" data-testid="appearance-options" className="flex flex-col">
+    <DropdownMenu.Group aria-label="外观装扮" data-testid="appearance-options" className="flex flex-col">
       <AppearanceToggle
         label="背景"
         icon={<Cloud className="size-3.5" />}
@@ -105,35 +94,39 @@ export function ArgusAppearanceOptions() {
       />
       {mascot && pets.length > 1 ? (
         <>
-          <div className="my-1 h-px bg-line-soft" />
-          <div role="group" aria-label="宠物" data-testid="pet-selector" className="flex flex-col">
-            <p className="px-2 py-1 text-2xs text-fg-3">宠物</p>
+          <DropdownMenu.Separator className="my-1 h-px bg-line-soft" />
+          <DropdownMenu.RadioGroup
+            value={activeId}
+            onValueChange={(next) => {
+              setActiveId(next)
+              setPetId(next)
+            }}
+            aria-label="宠物"
+            data-testid="pet-selector"
+            className="flex flex-col"
+          >
+            <DropdownMenu.Label className="px-2 py-1 text-2xs text-fg-3">宠物</DropdownMenu.Label>
             <div className="max-h-44 overflow-y-auto">
               {pets.map((pet) => {
                 const selected = pet.id === activeId
                 return (
-                  <button
+                  <DropdownMenu.RadioItem
                     key={pet.id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={selected}
+                    value={pet.id}
                     data-testid={`pet-option-${pet.id}`}
-                    onClick={() => {
-                      setActiveId(pet.id)
-                      setPetId(pet.id)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-xs text-fg-2 transition-colors hover:bg-surface-2 hover:text-fg focus-visible:bg-surface-2 focus-visible:outline-none"
+                    onSelect={(event) => event.preventDefault()}
+                    className="flex w-full cursor-pointer select-none items-center gap-2 rounded-sm px-2 py-1 text-left text-xs text-fg-2 outline-none transition-colors data-[highlighted]:bg-surface-2 data-[highlighted]:text-fg"
                   >
                     <PetThumb pet={pet} />
                     <span className="min-w-0 flex-1 truncate">{pet.displayName}</span>
                     {selected ? <Check className="ml-auto size-3.5 shrink-0 text-primary-text" aria-hidden /> : null}
-                  </button>
+                  </DropdownMenu.RadioItem>
                 )
               })}
             </div>
-          </div>
+          </DropdownMenu.RadioGroup>
         </>
       ) : null}
-    </div>
+    </DropdownMenu.Group>
   )
 }

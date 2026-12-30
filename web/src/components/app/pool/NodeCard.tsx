@@ -260,6 +260,7 @@ export function NodeCard({ node, poolType, onOpen }: NodeCardProps) {
     <button
       type="button"
       data-testid={`pool-node-card-${node.name}`}
+      data-argus-glass="card"
       data-ready={node.ready ? 'true' : 'false'}
       data-util={util.ratio == null ? undefined : Math.round(util.ratio * 1000) / 1000}
       aria-label={`查看节点 ${node.name} 详情：${node.ready ? '已就绪' : '未就绪'}${node.ip ? `，IP ${node.ip}` : ''}，总体利用率 ${util.label}${acceleratorSummary ? `，${acceleratorSummary}` : ''}`}

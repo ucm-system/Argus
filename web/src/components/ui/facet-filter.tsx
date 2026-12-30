@@ -127,7 +127,7 @@ export function FacetFilter({ label, selected, buckets, renderValue, onApply, wi
           sideOffset={4}
           align="start"
           className={cn(
-            'z-50 flex w-64 flex-col overflow-hidden rounded-lg border border-line bg-surface text-fg shadow-overlay',
+            'z-50 flex w-64 flex-col overflow-hidden rounded-lg border border-line bg-popover text-fg shadow-overlay',
             'data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out data-[state=closed]:pointer-events-none',
             widthClass,
           )}

@@ -63,9 +63,32 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 		return
 	}
 
-	offset := int64(atoiDefault(q.Get("offset"), 0))
-	if offset < 0 {
-		offset = 0
+	rawOffset := strings.TrimSpace(q.Get("offset"))
+	rawTailBytes := strings.TrimSpace(q.Get("tail_bytes"))
+	if rawOffset != "" && rawTailBytes != "" {
+		fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
+			"offset 与 tail_bytes 不能同时指定", nil, false)
+		return
+	}
+
+	var offset int64
+	if rawOffset != "" {
+		parsed, err := strconv.ParseInt(rawOffset, 10, 64)
+		if err != nil || parsed < 0 {
+			offset = 0
+		} else {
+			offset = parsed
+		}
+	}
+	var tailBytes int64
+	if rawTailBytes != "" {
+		parsed, err := strconv.ParseInt(rawTailBytes, 10, 64)
+		if err != nil || parsed <= 0 {
+			fail(w, r, http.StatusBadRequest, domain.CodeValidationError,
+				"tail_bytes 必须为正整数", nil, false)
+			return
+		}
+		tailBytes = parsed
 	}
 	limit := atoiDefault(q.Get("limit"), maxLogChunk)
 	if limit <= 0 || limit > maxLogChunk {
@@ -101,7 +124,7 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 		return
 	}
 
-	data, start, err := readLogFiles(tfs, files, offset, limit, 0)
+	data, start, total, err := readLogFiles(tfs, files, offset, limit, 0, tailBytes)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -111,7 +134,9 @@ func (s *Server) serveRunnerLogs(w http.ResponseWriter, r *http.Request, rr *sto
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// X-Log-Offset = 本次返回的**结束处**字节偏移（openapi headers 定义）：
 	// 客户端下次直接用 offset= 这个值续读，不重读也不跳过。
+	w.Header().Set("X-Log-Start", strconv.FormatInt(start, 10))
 	w.Header().Set("X-Log-Offset", strconv.FormatInt(start+int64(len(data)), 10))
+	w.Header().Set("X-Log-Size", strconv.FormatInt(total, 10))
 	// 日志区间需要采集时间；拿不到就不编，留空。
 	w.Header().Set("X-Log-Coverage", "")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
@@ -260,8 +285,9 @@ func usableLogFile(tfs *taskfs.FS, path string) bool {
 }
 
 // readLogFiles 把一组文件当成一条连续的字节流来读。
-// tail>0 时先从尾部找最后 N 行的起点，再从该起点读 limit 字节。
-func readLogFiles(tfs *taskfs.FS, files []string, offset int64, limit, tail int) ([]byte, int64, error) {
+// tail>0 时先从尾部找最后 N 行的起点；tailBytes>0 时从 max(0, total-tailBytes) 开始
+// （若落在文件中间则对齐到下一个换行符，避免切半行或拆断 UTF-8），再从该起点读 limit 字节。
+func readLogFiles(tfs *taskfs.FS, files []string, offset int64, limit, tail int, tailBytes int64) ([]byte, int64, int64, error) {
 	sizes := make([]int64, len(files))
 	var total int64
 	for i, f := range files {
@@ -274,13 +300,20 @@ func readLogFiles(tfs *taskfs.FS, files []string, offset int64, limit, tail int)
 		total += info.Size()
 	}
 	if total == 0 {
-		return nil, 0, nil
+		return nil, 0, 0, nil
 	}
 
 	start := offset
 	if tail > 0 {
 		start = tailStartOffset(tfs, files, sizes, tail)
 		if start < 0 {
+			start = 0
+		}
+	} else if tailBytes > 0 {
+		if total > tailBytes {
+			start = total - tailBytes
+			start = alignToNextLine(tfs, files, sizes, total, start)
+		} else {
 			start = 0
 		}
 	}
@@ -292,7 +325,7 @@ func readLogFiles(tfs *taskfs.FS, files []string, offset int64, limit, tail int)
 		want = total - start
 	}
 	if want <= 0 {
-		return nil, start, nil
+		return nil, start, total, nil
 	}
 
 	buf := make([]byte, want)
@@ -319,23 +352,50 @@ func readLogFiles(tfs *taskfs.FS, files []string, offset int64, limit, tail int)
 		}
 		fh, _, err := tfs.Open(f)
 		if err != nil {
-			return nil, start, err
+			return nil, start, total, err
 		}
 		if _, err := fh.Seek(from, io.SeekStart); err != nil {
 			_ = fh.Close()
-			return nil, start, err
+			return nil, start, total, err
 		}
 		n, err := io.ReadFull(fh, buf[read:read+(to-from)])
 		_ = fh.Close()
 		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, start, err
+			return nil, start, total, err
 		}
 		read += int64(n)
 		if read >= want {
 			break
 		}
 	}
-	return buf[:read], start, nil
+	return buf[:read], start, total, nil
+}
+
+// alignToNextLine 在 tail_bytes 切入文件中间时向前最多探测 4 KiB，对齐到下一个完整行起点，
+// 避免展示半行或截断多字节 UTF-8 字符；找不到换行符则保留原 start。
+func alignToNextLine(tfs *taskfs.FS, files []string, sizes []int64, total, start int64) int64 {
+	if start <= 0 || start >= total {
+		return start
+	}
+	probeLen := int64(4 << 10)
+	if start+probeLen > total {
+		probeLen = total - start
+	}
+	probe := make([]byte, probeLen)
+	n, err := readAtVirtual(tfs, files, sizes, start, probe)
+	if err != nil || n <= 0 {
+		return start
+	}
+	for i := 0; i < n; i++ {
+		if probe[i] == '\n' {
+			next := start + int64(i) + 1
+			if next < total {
+				return next
+			}
+			return start
+		}
+	}
+	return start
 }
 
 // tailStartOffset 从尾部往前扫，找到最后 n 行的起点（跨文件连续字节流）。

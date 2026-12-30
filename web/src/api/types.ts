@@ -1202,10 +1202,12 @@ export interface EventHistoryPage {
 
 /* ================================================================ 日志 / 身份 / 元信息 */
 
-/** 日志读取结果（`text/plain` + `X-Log-Offset` / `X-Log-Coverage` 响应头）。 */
+/** 日志读取结果（`text/plain` + `X-Log-Start` / `X-Log-Offset` / `X-Log-Size` / `X-Log-Coverage` 响应头）。 */
 export interface LogChunk {
   text: string
   offset?: number
+  start?: number
+  totalSize?: number
   coverage?: string | null
 }
 

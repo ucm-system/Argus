@@ -132,27 +132,37 @@ export function createEditorTheme(prefix: EditorPrefix) {
   return EditorView.theme({
     '&': {
       height: '100%',
-      fontSize: '12px',
-      lineHeight: '1.7',
+      fontSize: '13px',
+      lineHeight: '1.65',
       backgroundColor: 'transparent',
       color: 'var(--color-fg)',
     },
     '&.cm-focused': { outline: 'none' },
-    '.cm-scroller': { fontFamily: 'var(--font-mono)', overflow: 'auto', backgroundColor: 'var(--color-surface)' },
-    '.cm-content': { padding: '8px 0', caretColor: 'var(--color-fg)' },
-    '.cm-line': { padding: '0 10px' },
+    '.cm-scroller': { fontFamily: 'var(--font-mono)', overflow: 'auto', backgroundColor: 'var(--color-popover)' },
+    '.cm-content': { padding: '10px 0', caretColor: 'var(--color-primary)' },
+    '.cm-line': { padding: '0 12px' },
+    '.cm-activeLine': { backgroundColor: 'color-mix(in oklab, var(--color-primary) 6%, transparent)' },
+    '.cm-activeLineGutter': {
+      backgroundColor: 'color-mix(in oklab, var(--color-primary) 10%, transparent)',
+      color: 'var(--color-fg)',
+    },
     /* gutter / 行号同样会被 @uiw 主题自带的底色盖掉（深色主题给的是偏蓝的深灰），
        用同一招收回令牌 */
     '&.cm-editor .cm-gutters': {
-      backgroundColor: 'var(--color-surface-3)',
+      backgroundColor: 'var(--color-surface-2)',
       color: 'var(--color-fg-3)',
       border: 'none',
       borderRight: '1px solid var(--color-line-soft)',
     },
-    '&.cm-editor .cm-lineNumbers .cm-gutterElement': { padding: '0 6px 0 8px', minWidth: '24px', fontSize: '12px' },
+    '&.cm-editor .cm-lineNumbers .cm-gutterElement': {
+      padding: '0 8px 0 10px',
+      minWidth: '28px',
+      fontSize: '12px',
+      fontVariantNumeric: 'tabular-nums',
+    },
     [`.cm-${prefix}-error-gutter`]: { width: '14px' },
     [`.cm-${prefix}-error-gutter .cm-gutterElement`]: { display: 'grid', placeItems: 'center', padding: 0 },
-    [`.cm-${prefix}-error-dot`]: { color: 'var(--color-danger)', fontSize: '9px', lineHeight: '1.7' },
+    [`.cm-${prefix}-error-dot`]: { color: 'var(--color-danger)', fontSize: '9px', lineHeight: '1.65' },
     [`.cm-${prefix}-error-line`]: { backgroundColor: 'var(--color-danger-weak)' },
     [`.cm-${prefix}-error-mark`]: {
       textDecoration: 'underline wavy var(--color-danger)',
@@ -163,7 +173,7 @@ export function createEditorTheme(prefix: EditorPrefix) {
        它自带的白底 / 深灰底会盖掉上面的透明底。`&.cm-editor` 多一个类名、specificity 高一档，
        让底色与文字始终跟仓库令牌走（两档主题都不靠 @uiw 的自带底色）。 */
     '&.cm-editor': {
-      backgroundColor: 'var(--color-surface)',
+      backgroundColor: 'var(--color-popover)',
       color: 'var(--color-fg)',
     },
   })

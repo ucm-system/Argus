@@ -1,5 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { Download } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Banner, ErrorState } from '@/components/ui/states'
 import { Dialog } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -8,8 +10,11 @@ import { LogToolbar } from '@/components/app/LogToolbar'
 import { LogReaderControls, useLogFilterShortcut, type LogLevelFilter } from '@/components/app/LogReaderControls'
 import { AnsiLineContent, AnsiText, LogLineRow, LogNewLinesButton, LogTerminalFrame } from '@/components/app/LogTerminal'
 import type { ApiErrorBody } from '@/api/types'
+import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { useFollowScroll } from '@/hooks/useFollowScroll'
+import { useVirtualRows } from '@/hooks/useVirtualRows'
 import { parseAnsiLines, sliceAnsiSegments } from '@/lib/ansi-log'
+import { formatBytes } from '@/lib/download'
 import { logMarkerTone } from '@/lib/log-markers'
 import { isTqdmProgressLine, countFoldedRevisions } from '@/lib/log-text'
 import { useLogViewPrefs } from '@/lib/log-view-prefs'
@@ -74,10 +79,13 @@ export function LogViewer({
   testIdPrefix = 'log',
   /** 日志超过 2 MB，只加载了前 2 MB（见 useLogTail）；给完整文件入口，不静默截断 */
   truncated = false,
-  /**
-   * 日志还没就绪时「在等什么」（#D）：Pod 名 / 命名空间 / 阶段 / 阻塞原因。
-   * 后端返回 `log_not_ready` 时渲染成黄色等待态（不是红色错误），把这些信息一并给出。
-   */
+  totalSize = null,
+  windowStart = 0,
+  canLoadEarlier = false,
+  loadingEarlier = false,
+  onLoadEarlier,
+  onDownload,
+  downloading = false,
   pending = null,
   expandTitle,
   expandDescription,
@@ -104,8 +112,17 @@ export function LogViewer({
   testIdPrefix?: string
   /** 等待 Pod 就绪的说明（标题 + 可选的 Pod 定位信息行 + 最近事件） */
   pending?: { title: string; lines?: string[]; events?: string[] } | null
-  /** 只加载了前 2 MB（服务端单次 64 KiB，页面已续读；更大请打开完整文件） */
+  /** 日志超过 2 MB 或处于末尾窗口模式 */
   truncated?: boolean
+  /** 完整日志总字节数（用于大日志提示） */
+  totalSize?: number | null
+  /** 当前展示窗口的起始字节偏移（>0 表示末尾窗口） */
+  windowStart?: number
+  canLoadEarlier?: boolean
+  loadingEarlier?: boolean
+  onLoadEarlier?: () => void
+  onDownload?: () => void
+  downloading?: boolean
   /** 展开弹窗的标题；缺省用日志文件名（多 Runner 时调用方补上 Runner 名） */
   expandTitle?: ReactNode
   /** 展开弹窗的说明（覆盖区间 / 实时状态）；缺省按 coverage + live/ended 拼一句 */
@@ -114,6 +131,7 @@ export function LogViewer({
   const toast = useToast()
   const [prefs] = useLogViewPrefs()
   const [filter, setFilter] = useState('')
+  const debouncedFilter = useDebouncedValue(filter, 120)
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>('all')
   const filterRef = useRef<HTMLInputElement>(null)
   const parsed = useMemo(() => parseAnsiLines(text), [text])
@@ -135,12 +153,12 @@ export function LogViewer({
   }, [classifiedLines])
   // 筛选 / 级别 / 字号 / 换行 / 行号变化或新日志到达时，跟随中的面板都重新贴底；暂停时不动视口。
   const follow = useFollowScroll(
-    `${filter}\u0000${levelFilter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}\u0000${text}`,
+    `${debouncedFilter}\u0000${levelFilter}\u0000${prefs.fontSize}\u0000${prefs.wrap}\u0000${prefs.lineNumbers}\u0000${text.length}`,
     lines.length > 0,
     appended,
   )
-  const hasFilter = filter !== ''
-  const query = filter.toLowerCase()
+  const hasFilter = debouncedFilter !== ''
+  const query = debouncedFilter.toLowerCase()
   const visibleLines = useMemo(() => {
     return classifiedLines.filter(({ line, kind, markerTone }) => {
       if (levelFilter === 'error' && (markerTone || (kind !== 'error' && kind !== 'gap'))) return false
@@ -153,22 +171,40 @@ export function LogViewer({
   const visibleCount = visibleLines.length
   const lineNumberWidthCh = Math.max(2, String(totalLines).length)
   const notReady = isLogNotReady(error)
-  /**
-   * 「展开」打开的是弹窗（#203）：内嵌面板不再取消高度上限把整页撑长。
-   * 注意展开态下只渲染弹窗里那一份终端——不保留内嵌副本，避免长日志渲染两遍。
-   */
+  const virtual = useVirtualRows({
+    scrollerRef: follow.ref,
+    count: visibleCount,
+    estimateRowHeight: Math.round(prefs.fontSize * 1.65),
+  })
+  const renderedLines = virtual.virtualized
+    ? visibleLines.slice(virtual.startIndex, virtual.endIndex)
+    : visibleLines
   const [expanded, setExpanded] = useState(false)
   const dialogOpen = expanded && !stretch
 
-  /**
-   * 弹窗内容在 Radix Portal 的第二次 commit 才挂上（Portal 先 `mounted=false`，layout effect 再置 true），
-   * 父组件的 effect 拿到 ref 时还是 null；用回调 ref 在容器**挂载那一刻**贴底，
-   * 避免大窗从第 1 行开始、要等下一轮日志才跳到底。
-   */
   const attachScroller = useCallback((node: HTMLDivElement | null) => {
     follow.ref.current = node
-    if (node) node.scrollTop = node.scrollHeight
-  }, [follow.ref])
+    if (node) {
+      node.scrollTop = node.scrollHeight
+      virtual.sync()
+    }
+  }, [follow.ref, virtual.sync])
+
+  const scrollToTop = useCallback(() => {
+    const node = follow.ref.current
+    if (!node) return
+    follow.setFollowing(false)
+    node.scrollTop = 0
+    virtual.sync()
+  }, [follow, virtual])
+
+  const scrollToBottom = useCallback(() => {
+    const node = follow.ref.current
+    if (!node) return
+    node.scrollTop = node.scrollHeight
+    if (live) follow.resume()
+    virtual.sync()
+  }, [follow, live, virtual])
 
   /**
    * 关闭弹窗时展开按钮是重新挂载的（内嵌面板在展开态被卸载），Dialog 的「焦点还给触发元素」
@@ -205,16 +241,46 @@ export function LogViewer({
         <Banner
           tone="warn"
           data-testid={`${testIdPrefix}-truncated`}
-          title="日志较大，这里只加载了前 2 MB"
+          title={
+            windowStart > 0
+              ? `日志较大${totalSize ? `（共 ${formatBytes(totalSize)}）` : ''}，当前展示末尾 ${formatBytes(text.length)}`
+              : '日志较大，这里只加载了前 2 MB'
+          }
           actions={
-            source?.href ? (
-              <Link to={source.href} className="text-xs font-medium text-primary-text hover:underline">
-                打开完整日志
-              </Link>
-            ) : undefined
+            <div className="flex flex-wrap items-center gap-2">
+              {canLoadEarlier && onLoadEarlier ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={loadingEarlier}
+                  data-testid={`${testIdPrefix}-load-earlier`}
+                  onClick={onLoadEarlier}
+                >
+                  加载更早日志
+                </Button>
+              ) : null}
+              {onDownload ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={downloading}
+                  icon={<Download className="size-3.5" aria-hidden />}
+                  data-testid={`${testIdPrefix}-download`}
+                  onClick={onDownload}
+                >
+                  下载完整日志
+                </Button>
+              ) : source?.href ? (
+                <Link to={source.href} className="text-xs font-medium text-primary-text hover:underline">
+                  打开完整日志
+                </Link>
+              ) : null}
+            </div>
           }
         >
-          完整原文请查看 {source?.label ?? '日志文件'}。
+          {windowStart > 0
+            ? '已自动定位到末尾便于排查最新输出，支持继续往前翻看或下载原始完整文件。'
+            : `完整原文请查看 ${source?.label ?? '日志文件'}。`}
         </Banner>
       ) : null}
 
@@ -280,7 +346,7 @@ export function LogViewer({
           ) : null}
           <div
             className={cn(
-              'flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xs',
+              'flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-popover shadow-xs',
               (stretch || dialogOpen) && 'min-h-0 flex-1',
             )}
           >
@@ -300,7 +366,20 @@ export function LogViewer({
                 onCopy={text ? () => void copyAll() : undefined}
                 expanded={expanded}
                 onToggleExpand={stretch ? undefined : dialogOpen ? closeDialog : () => setExpanded(true)}
-              />
+              >
+                {onDownload && !truncated ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={downloading}
+                    icon={<Download className="size-3.5" aria-hidden />}
+                    data-testid={`${testIdPrefix}-download`}
+                    onClick={onDownload}
+                  >
+                    下载 .log
+                  </Button>
+                ) : null}
+              </LogToolbar>
 
               <LogReaderControls
                 testIdPrefix={testIdPrefix}
@@ -312,6 +391,8 @@ export function LogViewer({
                 onLevelFilterChange={setLevelFilter}
                 levelCounts={levelCounts}
                 inputRef={filterRef}
+                onScrollTop={scrollToTop}
+                onScrollBottom={scrollToBottom}
               />
             </div>
 
@@ -355,8 +436,12 @@ export function LogViewer({
               ) : (
                 <div
                   ref={attachScroller}
-                  onScroll={follow.onScroll}
+                  onScroll={() => {
+                    follow.onScroll()
+                    virtual.onScroll()
+                  }}
                   data-testid={`${testIdPrefix}-scroller`}
+                  data-virtualized={virtual.virtualized ? 'true' : 'false'}
                   className={cn(
                     'overflow-auto px-4 py-3',
                     stretch || dialogOpen
@@ -368,7 +453,8 @@ export function LogViewer({
                   role="log"
                   aria-live="off"
                 >
-                  {visibleLines.map(({ line, index, kind, markerTone }) => {
+                  {virtual.topSpacerPx > 0 ? <div style={{ height: virtual.topSpacerPx }} aria-hidden /> : null}
+                  {renderedLines.map(({ line, index, kind, markerTone }) => {
                     const lineNumber = index + 1
                     const lineNumberTestId = `${testIdPrefix}-line-no`
                     if (markerTone) {
@@ -392,7 +478,7 @@ export function LogViewer({
                         >
                           <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
                           <span className="whitespace-pre-wrap break-all">
-                            <AnsiLineContent line={line} highlight={filter} />
+                            <AnsiLineContent line={line} highlight={debouncedFilter} />
                           </span>
                           <span className="h-px flex-1 bg-terminal-fg/10" aria-hidden />
                         </LogLineRow>
@@ -420,14 +506,15 @@ export function LogViewer({
                         {match ? (
                           <>
                             <span className="mr-2 text-log-muted">{match[0].trim()}</span>
-                            <AnsiText segments={sliceAnsiSegments(line.segments, match[0].length)} highlight={filter} />
+                            <AnsiText segments={sliceAnsiSegments(line.segments, match[0].length)} highlight={debouncedFilter} />
                           </>
                         ) : (
-                          <AnsiLineContent line={line} highlight={filter} />
+                          <AnsiLineContent line={line} highlight={debouncedFilter} />
                         )}
                       </LogLineRow>
                     )
                   })}
+                  {virtual.bottomSpacerPx > 0 ? <div style={{ height: virtual.bottomSpacerPx }} aria-hidden /> : null}
                 </div>
               )}
               {follow.unread > 0 ? (

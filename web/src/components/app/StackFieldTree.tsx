@@ -161,7 +161,7 @@ export function StackFieldTree({
         <DropdownMenuPrimitive.Content
           align="end"
           sideOffset={4}
-          className="z-50 min-w-36 rounded-md border border-line bg-surface p-1 shadow-overlay"
+          className="z-50 min-w-36 rounded-md border border-line bg-popover p-1 shadow-overlay"
         >
           <DropdownMenuPrimitive.Label className="px-2 py-1 text-2xs text-fg-3">
             类型（切换会重置这个字段的值）
