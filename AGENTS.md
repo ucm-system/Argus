@@ -18,6 +18,13 @@ Argus：面向 LLM 服务的云原生测试编排平台。控制面、Web、CLI/
 - CI（`.github/workflows/ci.yml` 与 `release.yml` PR `build-only`）已按变更路径触发；`web` 快档 `test:fast` 只留核心冒烟，全量回归由 `web-regression.yml` 每日夜间与 `main` push 兜底。
 - 通用 README、runbook 与技能写可复现步骤，不记录个人绝对路径、临时 Task ID、密钥 preview、固定事故现场或某台机器的私有工具配置。历史证据只留在明确标注的 release/research/验收快照中。
 
+## Runner 与脱敏红线
+
+- **严禁将内网信息入库**：代码、配置默认值、测试、文档与 PR 正文中不得写入真实内网域名、内网/集群 IP、代理账号、员工工号、个人分支或本机绝对路径；示例统一使用 `*.example.internal` 与 RFC 5737 IP（`192.0.2.x` / `198.51.100.x`）。内网设施（如 `sweBenchService.imagePrefix`、`runners.imagePrefixMap`、`genet.baseURL`、`observe.genet.url`）一律通过私有 `values-<env>.yaml` 注入。
+- **`RUNNER_VERSION_PINNED`（§5.7）**：修改任何会进入 Runner 镜像构建上下文的文件（含 `runner.yaml`、`description`、`placeholder` 以及被 `COPY` 进镜像的 `tool/tests/*`）都必须同步递增 `runner.yaml.version` 与 `image` tag，避免触发 `runner.yml` 时撞上已发布 tag。
+- **`runner.yaml` 字段约束**：`description` 不超过 1,600 字符（CI 强校验）。
+- **Python 3.12 + `mmengine 0.10.7`**：`mmengine` 会将顶层 `import os` 误改写为 `LazyObject`，导致 `os.environ.get(...)` 抛 `RuntimeError`。所有生成给 `mmengine` 的模型配置模板一律使用 `__import__("os").environ.get(...)`。
+
 ## 前端 UI 变更（ui-deslop）
 
 - 新增或修改用户可见的前端界面前，先按 [`oxmumu3/ui-deslop`](https://github.com/oxmumu3/ui-deslop/blob/main/skills/ui-deslop/SKILL.md) 的 `skills/ui-deslop/SKILL.md` 做只读 UI 体检：扫描实际入口（样式、组件、文案；跳过 `node_modules/dist/build/tests` 等），按 `S1–S8` / `C1–C3` 输出带 `file:line` 的编号发现与豁免项；除非用户明确要求直接修改，先等用户选择要修的条目，再只对批准项做最小化、可回滚的修改。
