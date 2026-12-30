@@ -1294,7 +1294,7 @@ class AppApiTests(CoreTestBase):
         pod_name = view["pod_name"]
         self.assertEqual(len(self.backend.rollout_created), 1)
         spec = self.backend.rollout_created[0]
-        self.assertEqual(spec.image, "registry.example.internal/swebench/sweb.eval.x86_64.demo_1776_repo-1:latest")
+        self.assertEqual(spec.image, "swebench/sweb.eval.x86_64.demo_1776_repo-1:latest")
         self.assertEqual(spec.pod_name, pod_name)
         # idempotent create reuses the deterministic pod
         self.assertEqual(self.client.post("/v1/rollout-sessions", json=body, headers=hdr).status_code, 202)

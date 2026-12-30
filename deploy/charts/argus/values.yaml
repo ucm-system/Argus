@@ -497,7 +497,8 @@ sweBenchService:
   # 服务调参（环境变量见 tools/swe-bench-service/README.md）
   datasetName: SWE-bench_Verified
   datasetRevision: 78f471bf655a3137b2e8a75af1501690ec009ec3
-  imagePrefix: "registry.example.internal/"
+  # 私有/内网 SWE-bench 镜像仓前缀（末尾保留 /）；请在私有 values-<env>.yaml 中覆盖。
+  imagePrefix: ""
   imagePullPolicy: IfNotPresent
   imagePullSecrets: ""        # 逗号分隔的 worker imagePullSecrets 名称
   maxConcurrentPods: 500

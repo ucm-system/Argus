@@ -38,7 +38,7 @@ DEFAULT_SPLIT = "test"
 DEFAULT_STEP_LIMIT = 50
 MAX_DATASET_BYTES = 256 * 1024 * 1024
 BUNDLED_DATASET_PATH = "/runner/data/swe-bench-verified.parquet"
-DEFAULT_IMAGE_PREFIX = "registry.example.internal/"
+DEFAULT_IMAGE_PREFIX = ""
 CANCEL_EVENT = threading.Event()
 LOG_LOCK = threading.Lock()
 

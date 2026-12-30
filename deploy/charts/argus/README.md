@@ -87,7 +87,7 @@ Chart 会在**渲染期**直接失败并给出中文原因，不会让你部署�
 | `config.env` / `config.authMode` | `prod` / `oidc` | 生产别用 dev；无 discovery 的企业 IdP 用 `oauth2` |
 | `config.deployProvider` | `genet` | `mock` 只用于本地（进程内假 Genet，genet-deploy 的联调接入点；与 mock-deploy 无关） |
 | `mockLlm.enabled` | `true` | 内置 mock LLM 服务（D-85 起为 GPT-Zero：镜像 `argus-mock-llm` 发版期自上游钉 ref 构建，`mockLlm.port=8090` / `healthPath=/health`，调参走 `GPTZERO_*` env）：mock-deploy 的缺省接入点。D-80 起是**平台常驻组件**（默认开启）；关掉后 mock-deploy 需自填 `url` 或 Task env `AG_ENDPOINT_URL`。Service 名固定 `mock-llm`（release namespace 内，:18080） |
-| `sweBenchService.enabled` | `false` | 可选内置 SWE-bench 独立执行服务。开启需配置 `sweBenchService.namespace`（独立 worker namespace，不能等于 release namespace）、`state.existingClaim`、`serviceTokenSecret`；镜像走 `image.repository/tag/digest`。数据集默认使用镜像内置 Verified parquet（约 6.3 MB），`dataset.existingClaim` 仅在覆盖自定义数据集时设置；`imagePrefix` 默认 `registry.example.internal/`。Service 名固定 `swe-bench-service:8080`，服务/实例 Pod 在 worker namespace；详见下文 |
+| `sweBenchService.enabled` | `false` | 可选内置 SWE-bench 独立执行服务。开启需配置 `sweBenchService.namespace`（独立 worker namespace，不能等于 release namespace）、`state.existingClaim`、`serviceTokenSecret`；镜像走 `image.repository/tag/digest`。数据集默认使用镜像内置 Verified parquet（约 6.3 MB），`dataset.existingClaim` 仅在覆盖自定义数据集时设置；`imagePrefix` 默认 `""`（私有/内网镜像仓前缀请在 `values-<env>.yaml` 中覆盖，末尾保留 `/`）。Service 名固定 `swe-bench-service:8080`，服务/实例 Pod 在 worker namespace；详见下文 |
 | `config.deployTimeout` | `72h` | 部署总窗口，取值 `1h..7d`（`K-6`） |
 | `config.maxGlobalConcurrency` | `20` | 全局并发 Task 上限（超出排队，不拒绝） |
 | `persistence.existingClaim` | `""` | 生产建议给（NFS/CSI 的 RWX claim） |

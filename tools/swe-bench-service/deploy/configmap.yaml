@@ -9,8 +9,8 @@ data:
   SWEBENCH_DATASET_REVISION: 78f471bf655a3137b2e8a75af1501690ec009ec3
   SWEBENCH_NAMESPACE: argus-swe
   SWEBENCH_DATA_DIR: /var/lib/swebench-service
-  # 默认内网 SWE-bench 镜像仓；末尾保留 /。可改成其他 proxy/镜像仓前缀。
-  SWEBENCH_IMAGE_PREFIX: "registry.example.internal/"
+  # SWE-bench 镜像仓前缀（末尾保留 /）；请在私有覆盖配置或 Helm values 中设置。
+  SWEBENCH_IMAGE_PREFIX: ""
   SWEBENCH_IMAGE_PULL_POLICY: IfNotPresent
   SWEBENCH_IMAGE_PULL_SECRETS: ""
   SWEBENCH_MAX_CONCURRENT_PODS: "500"

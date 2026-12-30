@@ -76,7 +76,7 @@ class Settings:
     dataset_revision: str = "78f471bf655a3137b2e8a75af1501690ec009ec3"
     namespace: str = "argus-swe"
     service_token: str = ""
-    image_prefix: str = "registry.example.internal/"
+    image_prefix: str = ""
     image_pull_policy: str = "IfNotPresent"
     image_pull_secrets: tuple[str, ...] = ()
     data_dir: str = "/var/lib/swebench-service"
