@@ -827,7 +827,9 @@ class DegradedAndCredentialTests(unittest.TestCase):
         text = aisbench.render_model_config(cfg, 4, 8, 0.0)
         self.assertNotIn(self.CANARY, text,
                          "ais_bench 模型配置里出现了明文 key（会被收进产物/临时文件）")
-        self.assertIn('os.environ.get("ENDPOINT_API_KEY"', text,
+        self.assertNotIn('import os', text,
+                         "mmengine 0.10.7 在 Python 3.11+ 下会把顶层 import os 改写成 LazyObject（issue #2）")
+        self.assertIn('__import__("os").environ.get("ENDPOINT_API_KEY"', text,
                       "模型配置应从环境变量读 key")
 
     def test_api_key_comes_from_env(self):
