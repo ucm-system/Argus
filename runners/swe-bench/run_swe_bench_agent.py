@@ -29,7 +29,7 @@ import metrics_collector
 import prompt_profiles
 
 RUNNER_NAME = "swe-bench"
-RUNNER_VERSION = "0.5.8"
+RUNNER_VERSION = "0.5.9"
 SCHEMA_VERSION = "2.0"
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -152,7 +152,7 @@ def load_params(path: Path | None) -> dict[str, Any]:
 def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
     allowed = {
         "dataset_path", "split", "instance_ids", "limit",
-        "step_limit", "request_timeout_seconds", "max_tokens", "temperature", "include_usage", "image_prefix",
+        "step_limit", "request_timeout_seconds", "instance_timeout_seconds", "max_tokens", "temperature", "include_usage", "image_prefix",
         "prompt_profile", "prompt_seed", "metrics_info",
         "evaluate", "dataset", "dataset_revision", "max_parallel", "rollout_parallel", "eval_timeout_seconds",
         "poll_interval_seconds", "eval_request_timeout_seconds", "download_logs",
@@ -229,6 +229,7 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
         "limit": _int_param(raw, "limit", 0, 0, 100000),
         "step_limit": _int_param(raw, "step_limit", DEFAULT_STEP_LIMIT, 1, 1000),
         "request_timeout_seconds": _int_param(raw, "request_timeout_seconds", 600, 1, 7200),
+        "instance_timeout_seconds": _int_param(raw, "instance_timeout_seconds", 1800, 0, 86400),
         "max_tokens": _int_param(raw, "max_tokens", 0, 0, 200000),
         "temperature": float(temperature),
         "include_usage": include_usage,
@@ -565,9 +566,9 @@ def _run_instances(
         tokenizer_path=env_cfg.get("model_path", ""),
         prompt_seed=int(params.get("prompt_seed", 0)),
     )
-    if params.get("prompt_profile", "default") != "default":
-        base_agent_cfg["system_template"] = expanded_sys_prompt
-        base_config["agent"] = base_agent_cfg
+    # Always apply so offline_rules.md is injected even for prompt_profile=default (Issue #13).
+    base_agent_cfg["system_template"] = expanded_sys_prompt
+    base_config["agent"] = base_agent_cfg
     log(
         f"提示词档位：prompt_profile={params.get('prompt_profile', 'default')} "
         f"prompt_seed={params.get('prompt_seed', 0)} system_prompt_tokens≈{system_prompt_tokens}",
@@ -607,6 +608,29 @@ def _run_instances(
         f"评测阶段并发={params['max_parallel']}",
         log_dir,
     )
+
+    active_envs_lock = threading.Lock()
+    active_envs: set[Any] = set()
+    cleanup_stop = threading.Event()
+
+    def close_all_active_envs() -> None:
+        with active_envs_lock:
+            snapshot = list(active_envs)
+        for active_env in snapshot:
+            try:
+                active_env.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _cancel_watcher() -> None:
+        while not cleanup_stop.is_set():
+            if cancel_event.wait(timeout=0.5):
+                log("收到取消信号，立即删除所有活跃 rollout Pod", log_dir)
+                close_all_active_envs()
+                return
+
+    watcher_thread = threading.Thread(target=_cancel_watcher, name="swe-cancel-cleanup", daemon=True)
+    watcher_thread.start()
 
     def run_one(index: int, instance: dict[str, Any]) -> dict[str, Any]:
         iid = instance["instance_id"]
@@ -661,11 +685,17 @@ def _run_instances(
                 image_prefix=params["image_prefix"],
                 timeout=params["request_timeout_seconds"],
                 request_timeout=params["eval_request_timeout_seconds"],
+                cancel_event=cancel_event,
+                instance_timeout_seconds=params.get("instance_timeout_seconds", 1800),
             )
+            with active_envs_lock:
+                active_envs.add(env)
             agent = DefaultAgent(model, env, **agent_cfg)
             try:
                 info = agent.run(instance["problem_statement"])
             finally:
+                with active_envs_lock:
+                    active_envs.discard(env)
                 close = getattr(env, "close", None)
                 if callable(close):
                     try:
@@ -733,6 +763,8 @@ def _run_instances(
                 log("收到取消信号，停止等待未开始实例", log_dir)
                 break
     finally:
+        cleanup_stop.set()
+        close_all_active_envs()
         executor.shutdown(wait=True, cancel_futures=True)
 
     predictions: list[dict[str, Any]] = []

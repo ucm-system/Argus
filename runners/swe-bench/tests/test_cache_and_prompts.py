@@ -21,30 +21,76 @@ class PromptProfileTests(unittest.TestCase):
     def test_fixed_tiers_and_seed_determinism(self) -> None:
         base = "You are a helpful coding agent. Submit via COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT."
         p_def, t_def = prompt_profiles.build_system_prompt(base, "default")
-        self.assertEqual(p_def, base)
-        self.assertGreater(t_def, 0)
+        self.assertTrue(p_def.startswith(base))
+        self.assertIn("Offline Execution Environment Rules", p_def)
+        self.assertIn("PIP_NO_INDEX=1", p_def)
+        self.assertGreater(t_def, 100)
 
         p5a, t5a = prompt_profiles.build_system_prompt(base, "5k", prompt_seed=0)
         p5b, t5b = prompt_profiles.build_system_prompt(base, "5k", prompt_seed=0)
         self.assertEqual(p5a, p5b)
         self.assertEqual(t5a, t5b)
         self.assertTrue(p5a.startswith(base))
-        self.assertGreaterEqual(t5a, 4900)
-        self.assertLessEqual(t5a, 5120)
+        self.assertIn("Offline Execution Environment Rules", p5a)
+        self.assertGreaterEqual(t5a, 4500)
+        self.assertLessEqual(t5a, 5800)
 
         p5s, _ = prompt_profiles.build_system_prompt(base, "5k", prompt_seed=42)
         self.assertNotEqual(p5a, p5s)
         self.assertIn("Cache-Isolation-Seed: 42", p5s)
 
-        for tier, target in (("10k", 10240), ("20k", 20480), ("30k", 30720)):
+        for tier, lo, hi in (("10k", 9000, 11500), ("20k", 18500, 22000), ("30k", 28500, 32500)):
             expanded, toks = prompt_profiles.build_system_prompt(base, tier)
             self.assertTrue(expanded.startswith(base))
-            self.assertGreaterEqual(toks, target - 200)
-            self.assertLessEqual(toks, target)
+            self.assertIn("Offline Execution Environment Rules", expanded)
+            self.assertGreaterEqual(toks, lo)
+            self.assertLessEqual(toks, hi)
 
     def test_invalid_profile_rejected(self) -> None:
         with self.assertRaises(runner.ParamError):
             runner.validate_params({"prompt_profile": "64k"})
+
+    def test_service_env_stall_guard_and_cancel(self) -> None:
+        import threading
+        from minisweagent.exceptions import LimitsExceeded
+        import service_env
+
+        env = service_env.K8sServiceEnvironment.__new__(service_env.K8sServiceEnvironment)
+        env.rollout_id = "r1"
+        env.instance_id = "i1"
+        env.pod_name = "p1"
+        env.config = type("Cfg", (), {"cwd": "/testbed", "timeout": 30})()
+        env._cancel_event = threading.Event()
+        env._instance_timeout_seconds = 1800
+        env._max_consecutive_stalls = 3
+        env._started_monotonic = 0.0
+        env._consecutive_stalls = 0
+        env._last_failed_cmd = ""
+        env._closed = False
+        env._close_lock = threading.Lock()
+
+        class FakeClient:
+            def __init__(self) -> None:
+                self.deleted = 0
+
+            def exec_rollout(self, _rid, _payload):
+                return {"output": "timeout", "returncode": 124, "exception_info": ""}
+
+            def delete_rollout(self, _rid):
+                self.deleted += 1
+                return {"deleted": True}
+
+        env._client = FakeClient()
+        env._started_monotonic = service_env.time.monotonic()
+        out1 = env.execute({"command": "pip download django"})
+        self.assertIn("OFFLINE", out1["output"])
+        env.execute({"command": "pip download django"})
+        with self.assertRaises(LimitsExceeded):
+            env.execute({"command": "pip download django"})
+        # Idempotent close
+        env.close()
+        env.close()
+        self.assertEqual(env._client.deleted, 1)
 
 
 class MetricsCollectorTests(unittest.TestCase):

@@ -212,6 +212,15 @@ def render_rollout_pod_body(spec: RolloutPodSpec, settings: Settings) -> dict[st
         # through the service's K8s exec endpoint.
         "command": ["/bin/bash", "-lc", "sleep infinity"],
         "workingDir": "/testbed",
+        # Issue #13: rollout Pods have no external internet access. Make pip/uv
+        # fail fast with a clear offline error instead of hanging until command timeout.
+        "env": [
+            {"name": "PIP_NO_INDEX", "value": "1"},
+            {"name": "PIP_DISABLE_PIP_VERSION_CHECK", "value": "1"},
+            {"name": "PIP_TIMEOUT", "value": "3"},
+            {"name": "PIP_RETRIES", "value": "0"},
+            {"name": "UV_OFFLINE", "value": "1"},
+        ],
         "resources": {"requests": requests, "limits": limits},
     }
     pod_spec: dict[str, Any] = {
