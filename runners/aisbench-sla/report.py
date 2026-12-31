@@ -424,8 +424,9 @@ def _kpis(summary, table):
          f"FAIL {len(judged) - len(passing)} · 降级 {sum(1 for r in rows if r.get('degraded'))}"),
     ]
     parts = ['<div class="kpis">']
-    for label, value, hint in tiles:
-        parts.append(f'<div class="kpi"><span class="kpi-label">{html.escape(label)}</span>'
+    for idx, (label, value, hint) in enumerate(tiles):
+        cls = "kpi primary" if idx < 2 else "kpi"
+        parts.append(f'<div class="{cls}"><span class="kpi-label">{html.escape(label)}</span>'
                      f'<span class="kpi-value">{html.escape(value)}</span>'
                      f'<span class="kpi-hint">{html.escape(hint)}</span></div>')
     parts.append("</div>")
@@ -485,7 +486,13 @@ def _context_grid(summary):
 
 _STYLE = """
 :root{--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--bg:#f8fafc;--accent:#2563eb;
---good:#047857;--bad:#b91c1c}
+--good:#047857;--bad:#b91c1c;--card:#ffffff;--th:#f1f5f9;--rowhead:#f8fafc;
+--hover:#f0f9ff;--code:#f1f5f9;--over-bg:#fef2f2;--chosen-bg:#ecfdf5;--grid:#eef2f7}
+@media(prefers-color-scheme:dark){
+:root{--ink:#e2e8f0;--muted:#94a3b8;--line:#334155;--bg:#0f172a;--accent:#60a5fa;
+--good:#34d399;--bad:#f87171;--card:#1e293b;--th:#1e293b;--rowhead:#0f172a;
+--hover:#1e3a5f;--code:#334155;--over-bg:#450a0a;--chosen-bg:#064e3b;--grid:#334155}
+}
 *{box-sizing:border-box}
 body{font:13px/1.5 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);
 margin:0;background:var(--bg)}
@@ -496,41 +503,42 @@ h3{font-size:13px;margin:14px 0 5px;font-weight:600}
 .badge{display:inline-block;padding:1px 9px;border-radius:999px;font-weight:600;font-size:11px}
 .badge.ok{background:#dcfce7;color:#166534}.badge.bad{background:#fee2e2;color:#991b1b}
 .muted{color:var(--muted)}
-.bad-text{color:#991b1b;font-size:12px}
+.bad-text{color:var(--bad);font-size:12px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:14px 0}
-.kpi{background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px 12px;
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;
 display:flex;flex-direction:column;gap:2px}
+.kpi.primary{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
 .kpi-label{font-size:11px;color:var(--muted)}
 .kpi-value{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums}
 .kpi-hint{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-table{border-collapse:collapse;width:100%;background:#fff;font-size:12.5px}
+table{border-collapse:collapse;width:100%;background:var(--card);font-size:12.5px}
 th,td{border:1px solid var(--line);padding:5px 9px;text-align:right;white-space:nowrap}
-th{background:#f1f5f9;text-align:center;font-weight:600;white-space:normal;line-height:1.3}
-th.rowhead{text-align:left;background:#f8fafc}
-tbody tr:hover{background:#f0f9ff}
+th{background:var(--th);text-align:center;font-weight:600;white-space:normal;line-height:1.3}
+th.rowhead{text-align:left;background:var(--rowhead)}
+tbody tr:hover{background:var(--hover)}
 td.n{font-variant-numeric:tabular-nums}
-td.missing{color:#cbd5e1;text-align:center}
-td.over{background:#fef2f2;color:var(--bad);font-weight:650}
-tr.chosen{background:#ecfdf5;outline:2px solid #059669;outline-offset:-2px}
+td.missing{color:var(--muted);text-align:center}
+td.over{background:var(--over-bg);color:var(--bad);font-weight:650}
+tr.chosen{background:var(--chosen-bg);outline:2px solid var(--good);outline-offset:-2px}
 .sub{display:block;font-weight:400;color:var(--muted);font-size:10px;line-height:1.2}
-.thr{display:block;font-weight:400;color:#b91c1c;font-size:10px}
+.thr{display:block;font-weight:400;color:var(--bad);font-size:10px}
 .v-pass{background:#dcfce7;color:#166534;padding:1px 8px;border-radius:999px;font-weight:600}
 .v-fail{background:#fee2e2;color:#991b1b;padding:1px 8px;border-radius:999px;font-weight:600}
 .v-unknown{color:var(--muted)}
 .degraded{color:#b45309;font-weight:600;cursor:help;font-size:11px}
-.tablewrap{overflow:auto;border:1px solid var(--line);background:#fff}
+.tablewrap{overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--card)}
 .tablewrap.tight{max-height:none}
 .tablewrap thead th{position:sticky;top:0;z-index:1}
-td.sum,th.sum{background:#f8fafc;font-weight:650}
+td.sum,th.sum{background:var(--rowhead);font-weight:650}
 .table-note{color:var(--muted);font-size:11.5px;margin:6px 0}
 .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px}
-.chart{background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.chart{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
 .chart svg{width:100%;height:auto;display:block}
-.grid{stroke:#eef2f7;stroke-width:1}
+.grid{stroke:var(--grid);stroke-width:1}
 .line{fill:none;stroke-width:2;stroke-linejoin:round}
-.threshold{stroke:#b91c1c;stroke-width:1.4;stroke-dasharray:6 4}
-.threshold-text{fill:#b91c1c}
-.fail-ring{fill:#fff;stroke:#b91c1c;stroke-width:2.2}
+.threshold{stroke:var(--bad);stroke-width:1.4;stroke-dasharray:6 4}
+.threshold-text{fill:var(--bad)}
+.fail-ring{fill:var(--card);stroke:var(--bad);stroke-width:2.2}
 .tick{font-size:10px;fill:var(--muted)}
 .chips{display:flex;flex-wrap:wrap;gap:2px 12px;margin:2px 0 6px}
 .chip{font-size:10.5px;color:var(--muted);display:inline-flex;align-items:center;gap:3px}
@@ -539,18 +547,19 @@ td.sum,th.sum{background:#f8fafc;font-weight:650}
 .unit{color:var(--muted);font-weight:400;font-size:11px;margin-left:4px}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
 gap:0 22px;margin:6px 0 12px}
-.grid2 div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed #eef2f7;
+.grid2 div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed var(--line);
 padding:4px 0;font-size:12px}
 .grid2 span:first-child{color:var(--muted);white-space:nowrap}
 .grid2 span:last-child{font-variant-numeric:tabular-nums;text-align:right}
 ul.notes{margin:6px 0;padding-left:20px}
 ul.notes li{margin:3px 0;font-size:12px}
-code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:12px}
 footer{margin-top:26px;color:var(--muted);font-size:11.5px;border-top:1px solid var(--line);
 padding-top:10px}
 .overview th,.overview td{white-space:normal;text-align:left;vertical-align:top}
 .overview td.n{text-align:right;font-variant-numeric:tabular-nums}
 .overview td.sla{font-size:11.5px}
+@media(max-width:620px){main{padding:12px}.kpi-value{font-size:16px}}
 """
 
 

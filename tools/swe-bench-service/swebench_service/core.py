@@ -275,7 +275,7 @@ class SweBenchCore:
             evaluation = {
                 "id": evaluation_id,
                 "request_hash": request_hash,
-                "phase": "queued" if has_pending else "succeeded",
+                "phase": "queued",
                 "dataset_name": dataset["name"],
                 "dataset_revision": dataset["revision"],
                 "split": dataset["split"],
@@ -287,7 +287,7 @@ class SweBenchCore:
                 "created_at": now,
                 "updated_at": now,
                 "started_at": None,
-                "finished_at": None if has_pending else now,
+                "finished_at": None,
             }
             self.store.create_evaluation(evaluation, instance_rows)
             if not has_pending:
@@ -1020,7 +1020,11 @@ class SweBenchCore:
 
     def _finalize_evaluation(self, evaluation_id: str, now: float) -> None:
         evaluation = self.store.get_evaluation(evaluation_id)
-        if evaluation is None or evaluation["phase"] in TERMINAL_PHASES:
+        if evaluation is None:
+            return
+        if evaluation["phase"] in {"failed", "canceled"}:
+            return
+        if evaluation["phase"] == "succeeded" and evaluation.get("report_json"):
             return
         instances = self.store.list_instances(evaluation_id)
         if any(i["state"] in {"pending", "running"} for i in instances):

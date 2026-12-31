@@ -2,9 +2,8 @@
 """Self-contained human-facing result.html for swe-bench.
 
 No CDN, external CSS/fonts, or JavaScript: the Argus report iframe may run
-with a strict sandbox. The report is derived from result.json plus the raw
-perf-proxy summary/request records and mini-swe-agent trajectories. It is an
-observation surface only; a failure here must never take down result.json.
+with a strict sandbox. Highlights cache hit rate (usage + server /metrics),
+request length & turn trends, LLM latency/throughput, and SWE-bench quality.
 """
 from __future__ import annotations
 
@@ -16,56 +15,65 @@ from typing import Any
 
 _STYLE = """
 :root{--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--bg:#f8fafc;--accent:#2563eb;
---good:#047857;--bad:#b91c1c;--warn:#b45309;--band:#eef2ff;--card:#fff}
+--accent-soft:#dbeafe;--good:#047857;--good-bg:#dcfce7;--bad:#b91c1c;--bad-bg:#fee2e2;
+--warn:#b45309;--warn-bg:#fef3c7;--card:#ffffff;--th:#f1f5f9;--rowhead:#f8fafc;
+--hover:#f0f9ff;--code:#f1f5f9;--bar:#2563eb;--bar2:#059669}
+@media(prefers-color-scheme:dark){
+:root{--ink:#e2e8f0;--muted:#94a3b8;--line:#334155;--bg:#0f172a;--accent:#60a5fa;
+--accent-soft:#1e3a5f;--good:#34d399;--good-bg:#064e3b;--bad:#f87171;--bad-bg:#7f1d1d;
+--warn:#fbbf24;--warn-bg:#78350f;--card:#1e293b;--th:#1e293b;--rowhead:#0f172a;
+--hover:#1e3a5f;--code:#334155;--bar:#60a5fa;--bar2:#34d399}
+}
 *{box-sizing:border-box}
 body{font:13px/1.5 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);
 margin:0;background:var(--bg)}
-main{max-width:1180px;margin:0 auto;padding:20px}
-h1{font-size:19px;margin:0 0 6px}
-h2{font-size:15px;margin:22px 0 8px;padding-bottom:5px;border-bottom:1px solid var(--line)}
-h3{font-size:13px;margin:14px 0 5px;font-weight:600}
-.badge{display:inline-block;padding:1px 9px;border-radius:999px;font-weight:600;font-size:11px}
-.badge.ok{background:#dcfce7;color:#166534}.badge.bad{background:#fee2e2;color:#991b1b}
+main{max-width:1200px;margin:0 auto;padding:20px}
+h1{font-size:19px;margin:0 0 6px;letter-spacing:-0.01em}
+h2{font-size:15px;margin:20px 0 8px;padding-bottom:5px;border-bottom:1px solid var(--line)}
+h3{font-size:13px;margin:14px 0 6px;font-weight:600}
+.badge{display:inline-block;padding:2px 9px;border-radius:999px;font-weight:600;font-size:11px}
+.badge.ok{background:var(--good-bg);color:var(--good)}.badge.bad{background:var(--bad-bg);color:var(--bad)}
 .muted{color:var(--muted)}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin:14px 0}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;
 display:flex;flex-direction:column;gap:2px;min-width:0}
+.kpi.primary{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
 .kpi-label{font-size:11px;color:var(--muted)}
 .kpi-value{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
 .kpi-hint{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-table{border-collapse:collapse;width:100%;background:#fff;font-size:12.5px}
-th,td{border:1px solid var(--line);padding:5px 9px;text-align:right;white-space:nowrap}
-th{background:#f1f5f9;text-align:center;font-weight:600}
-th.rowhead{text-align:left;background:#f8fafc}
-tbody tr:hover{background:#f0f9ff}
+table{border-collapse:collapse;width:100%;background:var(--card);font-size:12.5px}
+th,td{border:1px solid var(--line);padding:5px 8px;text-align:right;white-space:nowrap}
+th{background:var(--th);text-align:center;font-weight:600}
+th.rowhead{text-align:left;background:var(--rowhead)}
+tbody tr:hover{background:var(--hover)}
 td.n,th.n{font-variant-numeric:tabular-nums}
 td.left,th.left{text-align:left}
 td.wrap{white-space:normal;word-break:break-word}
-td.missing{color:#cbd5e1;text-align:center}
-.tablewrap{overflow:auto;border:1px solid var(--line);background:#fff;margin:8px 0}
+td.missing{color:var(--muted);text-align:center}
+.tablewrap{overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--card);margin:8px 0}
 .tablewrap.tall{max-height:520px}
 .tablewrap thead th{position:sticky;top:0;z-index:1}
 .sub{display:block;font-weight:400;color:var(--muted);font-size:10px;line-height:1.2}
 .table-note{color:var(--muted);font-size:11.5px;margin:6px 0}
-details{background:#fff;border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:0 12px}
+details{background:var(--card);border:1px solid var(--line);border-radius:8px;margin:10px 0;padding:0 12px}
 summary{cursor:pointer;padding:9px 0;font-weight:600;font-size:13px}
-summary .muted{font-weight:400}
-details.section>summary{font-size:15px;font-weight:650;padding:11px 0}
-details.section[open]>summary{border-bottom:1px solid var(--line);margin-bottom:6px}
-details.section .tablewrap{margin-top:4px}
-.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));
-gap:0 22px;margin:6px 0 12px}
-.grid2 div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed #eef2f7;
-padding:4px 0;font-size:12px}
+details.section>summary{font-size:14.5px;font-weight:650;padding:10px 0}
+details.section[open]>summary{border-bottom:1px solid var(--line);margin-bottom:8px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:0 22px;margin:6px 0 10px}
+.grid2 div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed var(--line);padding:4px 0;font-size:12px}
 .grid2 span:first-child{color:var(--muted)}
 .grid2 span:last-child{font-variant-numeric:tabular-nums;text-align:right;word-break:break-all}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin:8px 0}
+.chart-box{border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--bg)}
+.chart-title{font-size:12px;font-weight:600;margin-bottom:6px;color:var(--ink)}
 ul.notes{margin:6px 0;padding-left:20px}
 ul.notes li{margin:3px 0;font-size:12px}
-code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:11.5px}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
-footer{margin-top:26px;color:var(--muted);font-size:11.5px;border-top:1px solid var(--line);padding-top:10px}
-.tag{display:inline-block;padding:1px 6px;border-radius:4px;background:#f1f5f9;font-size:11px}
-.tag.ok{background:#dcfce7;color:#166534}.tag.warn{background:#fef3c7;color:#92400e}
+footer{margin-top:24px;color:var(--muted);font-size:11.5px;border-top:1px solid var(--line);padding-top:10px}
+.tag{display:inline-block;padding:1px 6px;border-radius:4px;background:var(--code);font-size:11px}
+.tag.ok{background:var(--good-bg);color:var(--good)}.tag.warn{background:var(--warn-bg);color:var(--warn)}
+.tag.bad{background:var(--bad-bg);color:var(--bad)}
 @media(max-width:620px){main{padding:12px}.kpi-value{font-size:16px}}
 """
 
@@ -85,10 +93,10 @@ def _fmt(value: Any, digits: int = 2) -> str:
     return html.escape(str(value))
 
 
-def _ms(value: Any) -> str:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
+def _pct(ratio: Any, digits: int = 2) -> str:
+    if not isinstance(ratio, (int, float)) or isinstance(ratio, bool) or ratio != ratio:
         return "—"
-    return f"{_fmt(float(value), 2)} ms"
+    return f"{_fmt(float(ratio) * 100.0, digits)}%"
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -155,6 +163,7 @@ def _metric_rows(summary: dict[str, Any]) -> str:
         ("E2E", "e2e_ms", "ms"),
         ("Decode 时间", "decode_ms", "ms"),
         ("相邻 token chunk 间隔（avg）", "inter_chunk_avg_ms", "ms"),
+        ("Prefill 吞吐", "prefill_tps", "tok/s"),
         ("输出吞吐", "output_tps", "tok/s"),
     ]
     body: list[str] = []
@@ -185,7 +194,284 @@ def _metric_rows(summary: dict[str, Any]) -> str:
     )
 
 
-def _instance_rows(output_dir: Path, records: list[dict[str, Any]], result: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+def _length_rows(summary: dict[str, Any]) -> str:
+    metrics = summary.get("metrics") if isinstance(summary.get("metrics"), dict) else {}
+    tokens = summary.get("tokens") if isinstance(summary.get("tokens"), dict) else {}
+    rows = [
+        ("输入长度（input_tokens）", "input_tokens", "tokens", tokens.get("input_tokens")),
+        ("缓存命中（cached_tokens）", "cached_tokens", "tokens", tokens.get("cached_tokens")),
+        ("未命中输入（uncached_input）", "uncached_input_tokens", "tokens", None),
+        ("输出长度（output_tokens）", "output_tokens", "tokens", tokens.get("output_tokens")),
+        ("总长度（total_tokens）", "total_tokens", "tokens", None),
+        ("单请求命中率（usage）", "cache_hit_rate", "%", None),
+    ]
+    body: list[str] = []
+    for label, key, unit, total_val in rows:
+        entry = metrics.get(key)
+        if not isinstance(entry, dict):
+            continue
+        is_pct = key == "cache_hit_rate"
+        fmt = _pct if is_pct else (lambda v: _fmt(v, 1))
+        body.append(
+            "<tr>"
+            f'<th class="rowhead">{html.escape(label)}<span class="sub">{html.escape(unit)}</span></th>'
+            f'<td class="n">{fmt(entry.get("avg"))}</td>'
+            f'<td class="n">{fmt(entry.get("p50"))}</td>'
+            f'<td class="n">{fmt(entry.get("p90"))}</td>'
+            f'<td class="n">{fmt(entry.get("p95"))}</td>'
+            f'<td class="n">{fmt(entry.get("p99"))}</td>'
+            f'<td class="n">{fmt(entry.get("min"))}</td>'
+            f'<td class="n">{fmt(entry.get("max"))}</td>'
+            f'<td class="n">{_fmt(total_val, 0) if total_val is not None else "—"}</td>'
+            f'<td class="n">{_fmt(entry.get("count"), 0)}</td>'
+            "</tr>"
+        )
+    if not body:
+        return ""
+    return (
+        '<div class="tablewrap"><table><thead><tr>'
+        '<th class="left">长度与命中分布<span class="sub">单位</span></th>'
+        '<th>Avg</th><th>P50</th><th>P90</th><th>P95</th><th>P99</th><th>Min</th><th>Max</th><th>Sum</th><th>N</th>'
+        "</tr></thead><tbody>" + "".join(body) + "</tbody></table></div>"
+    )
+
+
+def _svg_turn_bar_chart(
+    title: str,
+    turns: list[tuple[str, float | None]],
+    *,
+    color: str,
+    unit: str,
+    is_pct: bool = False,
+) -> str:
+    points = [(t, v) for t, v in turns if isinstance(v, (int, float))]
+    if len(points) < 2:
+        return ""
+    # Cap displayed bars for readability on very long trajectories
+    if len(points) > 25:
+        points = points[:25]
+    max_val = 1.0 if is_pct else max((v for _, v in points), default=1.0)
+    if max_val <= 0:
+        max_val = 1.0
+    width, height = 460, 150
+    pad_l, pad_r, pad_t, pad_b = 44, 12, 14, 26
+    plot_w = width - pad_l - pad_r
+    plot_h = height - pad_t - pad_b
+    n = len(points)
+    slot = plot_w / n
+    bar_w = max(4.0, min(22.0, slot * 0.65))
+    bars: list[str] = []
+    labels: list[str] = []
+    for i, (t, val) in enumerate(points):
+        bh = max(1.0, (val / max_val) * plot_h)
+        x = pad_l + i * slot + (slot - bar_w) / 2
+        y = pad_t + plot_h - bh
+        tip = f"Turn {t}: {_pct(val) if is_pct else _fmt(val, 0)} {'' if is_pct else unit}".strip()
+        bars.append(
+            f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" rx="2" fill="{color}">'
+            f"<title>{html.escape(tip)}</title></rect>"
+        )
+        if n <= 12 or i % max(1, n // 10) == 0 or i == n - 1:
+            lx = pad_l + i * slot + slot / 2
+            labels.append(
+                f'<text x="{lx:.1f}" y="{height - 8}" text-anchor="middle" font-size="10" fill="var(--muted)">T{html.escape(t)}</text>'
+            )
+    top_label = "100%" if is_pct else _fmt(max_val, 0)
+    mid_label = "50%" if is_pct else _fmt(max_val / 2, 0)
+    svg = (
+        f'<svg viewBox="0 0 {width} {height}" width="100%" style="display:block;max-width:{width}px">'
+        f'<line x1="{pad_l}" y1="{pad_t}" x2="{width - pad_r}" y2="{pad_t}" stroke="var(--line)" stroke-dasharray="3,3"/>'
+        f'<line x1="{pad_l}" y1="{pad_t + plot_h / 2:.1f}" x2="{width - pad_r}" y2="{pad_t + plot_h / 2:.1f}" stroke="var(--line)" stroke-dasharray="3,3"/>'
+        f'<line x1="{pad_l}" y1="{pad_t + plot_h}" x2="{width - pad_r}" y2="{pad_t + plot_h}" stroke="var(--line)"/>'
+        f'<text x="{pad_l - 6}" y="{pad_t + 4}" text-anchor="end" font-size="10" fill="var(--muted)">{html.escape(top_label)}</text>'
+        f'<text x="{pad_l - 6}" y="{pad_t + plot_h / 2 + 4:.1f}" text-anchor="end" font-size="10" fill="var(--muted)">{html.escape(mid_label)}</text>'
+        f'<text x="{pad_l - 6}" y="{pad_t + plot_h + 3}" text-anchor="end" font-size="10" fill="var(--muted)">0</text>'
+        + "".join(bars)
+        + "".join(labels)
+        + "</svg>"
+    )
+    return f'<div class="chart-box"><div class="chart-title">{html.escape(title)}</div>{svg}</div>'
+
+
+def _turn_section_html(summary: dict[str, Any]) -> str:
+    by_turn = summary.get("by_turn") if isinstance(summary.get("by_turn"), dict) else {}
+    if not by_turn:
+        return ""
+    ordered = sorted(by_turn.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999999)
+    len_chart = _svg_turn_bar_chart(
+        "各轮次平均输入长度（tokens）",
+        [(t, d.get("avg_input_tokens")) for t, d in ordered if isinstance(d, dict)],
+        color="var(--bar)",
+        unit="tok",
+    )
+    hit_chart = _svg_turn_bar_chart(
+        "各轮次缓存命中率（usage）",
+        [(t, d.get("weighted_hit_rate")) for t, d in ordered if isinstance(d, dict)],
+        color="var(--bar2)",
+        unit="%",
+        is_pct=True,
+    )
+    charts = f'<div class="charts">{len_chart}{hit_chart}</div>' if (len_chart or hit_chart) else ""
+    rows: list[str] = []
+    for t, data in ordered[:50]:
+        if not isinstance(data, dict):
+            continue
+        rows.append(
+            "<tr>"
+            f'<th class="rowhead">Turn {html.escape(t)}</th>'
+            f'<td class="n">{_fmt(data.get("requests"), 0)}</td>'
+            f'<td class="n">{_fmt(data.get("avg_input_tokens"), 1)}</td>'
+            f'<td class="n">{_fmt(data.get("avg_output_tokens"), 1)}</td>'
+            f'<td class="n">{_pct(data.get("weighted_hit_rate"))}</td>'
+            f'<td class="n">{_fmt(data.get("ttft_p50_ms"))}</td>'
+            f'<td class="n">{_fmt(data.get("tpot_p50_ms"))}</td>'
+            "</tr>"
+        )
+    table = (
+        '<div class="tablewrap tall"><table><thead><tr>'
+        '<th class="left">轮次</th><th>请求数</th><th>平均输入 tok</th><th>平均输出 tok</th>'
+        '<th>命中率</th><th>TTFT P50 ms</th><th>TPOT P50 ms</th>'
+        "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
+    )
+    return charts + table
+
+
+def _cache_section_html(summary: dict[str, Any], server_cache: dict[str, Any]) -> str:
+    parts: list[str] = []
+    cache = summary.get("cache") if isinstance(summary.get("cache"), dict) else {}
+    if isinstance(cache.get("weighted_hit_rate"), (int, float)):
+        rows = [
+            (
+                "全部请求（usage 加权）",
+                cache.get("reported_requests"),
+                cache.get("total_input_tokens"),
+                cache.get("total_cached_tokens"),
+                cache.get("weighted_hit_rate"),
+                ((summary.get("metrics") or {}).get("ttft_ms") or {}).get("p50"),
+            )
+        ]
+        for label, key in (("首轮（Turn 1 · 共享前缀）", "first_turn"), ("后续轮次（Turn 2+ · 多轮增量）", "followup_turns")):
+            b = cache.get(key)
+            if isinstance(b, dict) and b.get("requests"):
+                rows.append((
+                    label,
+                    b.get("cache_reported_requests"),
+                    b.get("total_input_tokens"),
+                    b.get("total_cached_tokens"),
+                    b.get("weighted_hit_rate"),
+                    b.get("ttft_p50_ms"),
+                ))
+        trs = "".join(
+            "<tr>"
+            f'<th class="rowhead">{html.escape(label)}</th>'
+            f'<td class="n">{_fmt(n, 0)}</td>'
+            f'<td class="n">{_fmt(inp, 0)}</td>'
+            f'<td class="n">{_fmt(hit, 0)}</td>'
+            f'<td class="n"><b>{_pct(rate)}</b></td>'
+            f'<td class="n">{_fmt(ttft)}</td>'
+            "</tr>"
+            for label, n, inp, hit, rate, ttft in rows
+        )
+        parts.append(
+            "<h3>请求级缓存命中（API usage）</h3>"
+            '<div class="tablewrap"><table><thead><tr>'
+            '<th class="left">范围</th><th>上报请求数</th><th>输入 tokens</th>'
+            '<th>命中 tokens</th><th>加权命中率</th><th>TTFT P50 ms</th>'
+            "</tr></thead><tbody>" + trs + "</tbody></table></div>"
+        )
+
+    overall = server_cache.get("overall") if isinstance(server_cache.get("overall"), dict) else {}
+    endpoints = server_cache.get("endpoints") if isinstance(server_cache.get("endpoints"), list) else []
+    has_server_hit = isinstance(overall.get("hbm_hit_rate"), (int, float)) or isinstance(overall.get("external_hit_rate"), (int, float))
+    if has_server_hit:
+        ep_trs: list[str] = []
+        for ep in endpoints:
+            if not isinstance(ep, dict):
+                continue
+            ep_trs.append(
+                "<tr>"
+                f'<td class="left"><code>{html.escape(str(ep.get("endpoint") or "—"))}</code></td>'
+                f'<td class="left">{html.escape(str(ep.get("backend") or "unknown"))}</td>'
+                f'<td class="n">{_pct(ep.get("hbm_hit_rate"))}</td>'
+                f'<td class="n">{_pct(ep.get("external_hit_rate"))}</td>'
+                f'<td class="n">{_fmt(ep.get("hit_tokens"), 0)}</td>'
+                f'<td class="n">{_fmt(ep.get("query_tokens"), 0)}</td>'
+                "</tr>"
+            )
+        if len(endpoints) > 1:
+            ep_trs.append(
+                "<tr>"
+                '<th class="rowhead">合计</th>'
+                f'<td class="left">{html.escape(str(overall.get("backend") or "—"))}</td>'
+                f'<td class="n"><b>{_pct(overall.get("hbm_hit_rate"))}</b></td>'
+                f'<td class="n"><b>{_pct(overall.get("external_hit_rate"))}</b></td>'
+                f'<td class="n">{_fmt(overall.get("hit_tokens"), 0)}</td>'
+                f'<td class="n">{_fmt(overall.get("query_tokens"), 0)}</td>'
+                "</tr>"
+            )
+        parts.append(
+            "<h3>服务端前缀缓存命中（/metrics 前后差分）</h3>"
+            '<div class="tablewrap"><table><thead><tr>'
+            '<th class="left">端点</th><th class="left">后端</th>'
+            '<th>HBM 命中率</th><th>External 命中率</th><th>命中 tokens</th><th>查询 tokens</th>'
+            "</tr></thead><tbody>" + "".join(ep_trs) + "</tbody></table></div>"
+        )
+
+    ucm = server_cache.get("ucm") if isinstance(server_cache.get("ucm"), dict) else {}
+    if ucm:
+        ucm_labels = [
+            ("ucm_hbm", "Connector HBM"),
+            ("ucm", "UCM"),
+            ("miss", "未命中"),
+            ("total", "Total"),
+            ("cache", "Cache"),
+            ("posix", "Posix"),
+            ("yuanrong_dram", "YuanRong DRAM"),
+            ("yuanrong_ssd", "YuanRong SSD"),
+        ]
+        ucm_trs = "".join(
+            f'<tr><th class="rowhead">{html.escape(lbl)}</th><td class="n">{_pct(ucm.get(k))}</td></tr>'
+            for k, lbl in ucm_labels
+            if isinstance(ucm.get(k), (int, float))
+        )
+        if ucm_trs:
+            parts.append(
+                "<h3>UCM 分层命中率</h3>"
+                '<div class="tablewrap"><table><thead><tr><th class="left">层级</th><th>命中率</th></tr></thead>'
+                "<tbody>" + ucm_trs + "</tbody></table></div>"
+            )
+
+    stores = server_cache.get("stores") if isinstance(server_cache.get("stores"), list) else []
+    if stores:
+        st_trs = "".join(
+            "<tr>"
+            f'<td class="left">{html.escape(str(r.get("store") or "—"))}</td>'
+            f'<td class="left">{html.escape(str(r.get("tier") or "—"))}</td>'
+            f'<td class="n">{_pct(r.get("hit_rate"))}</td>'
+            f'<td class="n">{_fmt(r.get("hits"), 0)}</td>'
+            f'<td class="n">{_fmt(r.get("queries"), 0)}</td>'
+            "</tr>"
+            for r in stores
+            if isinstance(r, dict)
+        )
+        parts.append(
+            "<h3>存储层命中率（Key / Get 级）</h3>"
+            '<div class="tablewrap"><table><thead><tr>'
+            '<th class="left">Store</th><th class="left">层级</th><th>命中率</th><th>命中数</th><th>请求数</th>'
+            "</tr></thead><tbody>" + st_trs + "</tbody></table></div>"
+        )
+
+    if not parts:
+        return ""
+    return '<details class="section" open><summary>缓存命中率</summary>' + "".join(parts) + "</details>"
+
+
+def _instance_rows(
+    output_dir: Path,
+    records: list[dict[str, Any]],
+    result: dict[str, Any],
+    eval_instances: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
     predictions: dict[str, dict[str, Any]] = {}
     pred_path = output_dir / "predictions.jsonl"
     if pred_path.is_file():
@@ -197,7 +483,16 @@ def _instance_rows(output_dir: Path, records: list[dict[str, Any]], result: dict
                         predictions[str(item.get("instance_id"))] = item
         except (OSError, json.JSONDecodeError):
             pass
-    failed = {str(x.get("instance_id")): str(x.get("error") or "") for x in (result.get("metadata") or {}).get("failed_instances") or [] if isinstance(x, dict)}
+    eval_by_id = {
+        str(item.get("instance_id")): str(item.get("outcome") or item.get("state") or "")
+        for item in eval_instances
+        if isinstance(item, dict) and item.get("instance_id")
+    }
+    failed = {
+        str(x.get("instance_id")): str(x.get("error") or "")
+        for x in (result.get("metadata") or {}).get("failed_instances") or []
+        if isinstance(x, dict)
+    }
     by_instance: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
         iid = rec.get("instance_id")
@@ -208,26 +503,36 @@ def _instance_rows(output_dir: Path, records: list[dict[str, Any]], result: dict
         if iid not in ids:
             ids.append(iid)
     if not ids:
-        return '<p class="table-note">尚无实例明细（未产生 predictions 或代理明细）。</p>', []
+        return '<p class="table-note">尚无实例明细。</p>', []
     rows: list[str] = []
     for iid in ids:
         recs = by_instance.get(iid, [])
         ttfts = [float(r["ttft_ms"]) for r in recs if isinstance(r.get("ttft_ms"), (int, float))]
         tpots = [float(r["tpot_ms"]) for r in recs if isinstance(r.get("tpot_ms"), (int, float))]
-        tokens = [int(r["output_tokens"]) for r in recs if isinstance(r.get("output_tokens"), (int, float))]
+        in_toks = [int(r["input_tokens"]) for r in recs if isinstance(r.get("input_tokens"), (int, float))]
+        out_toks = [int(r["output_tokens"]) for r in recs if isinstance(r.get("output_tokens"), (int, float))]
+        c_in = sum(int(r["input_tokens"]) for r in recs if isinstance(r.get("input_tokens"), (int, float)) and r["input_tokens"] > 0 and isinstance(r.get("cached_tokens"), (int, float)))
+        c_hit = sum(int(r["cached_tokens"]) for r in recs if isinstance(r.get("input_tokens"), (int, float)) and r["input_tokens"] > 0 and isinstance(r.get("cached_tokens"), (int, float)))
+        hit_rate = (c_hit / c_in) if c_in > 0 else None
+        avg_in = (sum(in_toks) / len(in_toks)) if in_toks else None
         trajectory = output_dir / "raw" / "agent" / f"{_safe_iid(iid)}.traj.json"
         exit_status = ""
         if trajectory.is_file():
             traj = _read_json(trajectory)
             exit_status = str((traj.get("info") or {}).get("exit_status") or "")
         if iid in failed:
-            outcome = _tag("failed", "warn")
+            outcome = _tag("failed", "bad")
         elif exit_status == "Submitted":
             outcome = _tag("submitted", "ok")
         elif iid in predictions:
-            outcome = _tag(exit_status or "finished")
+            outcome = _tag(exit_status or "finished", "warn" if exit_status == "LimitsExceeded" else "")
         else:
             outcome = _tag("no prediction")
+        eval_badge = "—"
+        if iid in eval_by_id and eval_by_id[iid]:
+            ev = eval_by_id[iid]
+            cls = "ok" if ev == "resolved" else ("warn" if ev in {"empty_patch", "unresolved"} else "bad")
+            eval_badge = _tag(ev, cls)
         patch = predictions.get(iid, {}).get("model_patch")
         patch_bytes = len(patch.encode("utf-8")) if isinstance(patch, str) else None
         traj_cell = (
@@ -239,18 +544,22 @@ def _instance_rows(output_dir: Path, records: list[dict[str, Any]], result: dict
             "<tr>"
             f'<td class="left"><code>{html.escape(iid)}</code></td>'
             f"<td>{outcome}</td>"
+            f"<td>{eval_badge}</td>"
             f'<td class="n">{_fmt(len(recs), 0)}</td>'
+            f'<td class="n">{_fmt(avg_in, 1)}</td>'
+            f'<td class="n">{_pct(hit_rate)}</td>'
             f'<td class="n">{_fmt(_median(ttfts))}</td>'
             f'<td class="n">{_fmt(_median(tpots))}</td>'
-            f'<td class="n">{_fmt(sum(tokens) if tokens else None, 0)}</td>'
+            f'<td class="n">{_fmt(sum(out_toks) if out_toks else None, 0)}</td>'
             f'<td class="n">{_fmt(patch_bytes, 0)}</td>'
-            f'<td>{traj_cell}</td>'
+            f"<td>{traj_cell}</td>"
             "</tr>"
         )
     table = (
         '<div class="tablewrap"><table><thead><tr>'
-        '<th class="left">Instance</th><th>状态</th><th>模型请求</th><th>TTFT P50 ms</th>'
-        '<th>TPOT P50 ms</th><th>输出 tokens</th><th>patch bytes</th><th>轨迹</th>'
+        '<th class="left">Instance</th><th>解题状态</th><th>评测结果</th><th>请求数</th>'
+        '<th>平均输入 tok</th><th>命中率</th><th>TTFT P50 ms</th>'
+        '<th>TPOT P50 ms</th><th>输出 tok</th><th>patch bytes</th><th>轨迹</th>'
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
     )
     return table, [{"iid": iid} for iid in ids]
@@ -258,65 +567,68 @@ def _instance_rows(output_dir: Path, records: list[dict[str, Any]], result: dict
 
 def _request_rows(records: list[dict[str, Any]], limit: int = 200) -> str:
     if not records:
-        return '<p class="table-note">没有逐请求明细（raw/llm-requests.jsonl 不存在或为空）。</p>'
+        return '<p class="table-note">没有逐请求明细。</p>'
     rows: list[str] = []
     for rec in records[:limit]:
         error = rec.get("error_type") or ""
         status = rec.get("status")
         status_cell = _fmt(status, 0) + (f" {_tag(str(error), 'warn')}" if error else "")
-        source = rec.get("token_count_source") or "—"
         rows.append(
             "<tr>"
             f'<td class="left"><code>{html.escape(str(rec.get("instance_id") or "—"))}</code></td>'
-            f'<td class="left">{html.escape(str(rec.get("api") or "—"))}</td>'
-            f'<td class="left">{html.escape(str(rec.get("model") or "—"))}</td>'
-            f'<td>{_fmt(rec.get("stream"))}</td>'
-            f'<td>{status_cell}</td>'
+            f'<td class="n">{_fmt(rec.get("turn"), 0) if rec.get("turn") is not None else "—"}</td>'
+            f"<td>{status_cell}</td>"
+            f'<td class="n">{_fmt(rec.get("input_tokens"), 0)}</td>'
+            f'<td class="n">{_fmt(rec.get("cached_tokens"), 0)}</td>'
+            f'<td class="n">{_pct(rec.get("cache_hit_rate"))}</td>'
+            f'<td class="n">{_fmt(rec.get("output_tokens"), 0)}</td>'
             f'<td class="n">{_fmt(rec.get("ttft_ms"))}</td>'
-            f'<td class="n">{_fmt(rec.get("ttft_visible_ms"))}</td>'
-            f'<td class="n">{_fmt(rec.get("ttft_reasoning_ms"))}</td>'
             f'<td class="n">{_fmt(rec.get("tpot_ms"))}</td>'
             f'<td class="n">{_fmt(rec.get("e2e_ms"))}</td>'
-            f'<td class="n">{_fmt(rec.get("output_tokens"), 0)}</td>'
-            f'<td class="left">{html.escape(str(source))}</td>'
+            f'<td class="left">{html.escape(str(rec.get("token_count_source") or "—"))}</td>'
             "</tr>"
         )
-    more = f'<p class="table-note">仅显示前 {limit}/{len(records)} 条；完整明细见 <a href="raw/llm-requests.jsonl">raw/llm-requests.jsonl</a>。</p>' if len(records) > limit else ""
+    more = (
+        f'<p class="table-note">显示前 {limit}/{len(records)} 条；完整明细见 <a href="raw/llm-requests.jsonl">raw/llm-requests.jsonl</a>。</p>'
+        if len(records) > limit
+        else ""
+    )
     return (
         '<div class="tablewrap tall"><table><thead><tr>'
-        '<th class="left">Instance</th><th class="left">API</th><th class="left">Model</th>'
-        '<th>Stream</th><th>Status</th><th>TTFT</th><th>TTFT visible</th><th>TTFT reasoning</th>'
-        '<th>TPOT</th><th>E2E</th><th>Output tokens</th><th class="left">Token source</th>'
+        '<th class="left">Instance</th><th>Turn</th><th>Status</th>'
+        '<th>Input tok</th><th>Cached tok</th><th>命中率</th><th>Output tok</th>'
+        '<th>TTFT ms</th><th>TPOT ms</th><th>E2E ms</th><th class="left">Token source</th>'
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>" + more
     )
 
 
-def _workload_rows(result: dict[str, Any]) -> str:
+def _workload_rows(result: dict[str, Any], summary: dict[str, Any]) -> str:
     workload = result.get("workload") if isinstance(result.get("workload"), dict) else {}
     metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+    conc = summary.get("concurrency") if isinstance(summary.get("concurrency"), dict) else {}
     items: list[tuple[str, Any]] = [
         ("任务 ID", result.get("task_id")),
         ("模型", workload.get("model") or metadata.get("model")),
         ("模型入口", workload.get("served_url")),
         ("数据集", workload.get("dataset_path")),
-        ("Split", workload.get("split")),
-        ("环境", workload.get("environment_class") or "k8s (swe-bench-service)"),
+        ("提示词档位", workload.get("prompt_profile")),
+        ("Prompt seed", workload.get("prompt_seed") if workload.get("prompt_seed") else None),
+        ("System prompt tokens", _fmt(workload.get("system_prompt_tokens"), 0) if workload.get("system_prompt_tokens") else None),
+        ("Metrics 后端", workload.get("metrics_backend")),
         ("实例 total / completed / submitted / failed", f'{_fmt(workload.get("instances_total"), 0)} / {_fmt(workload.get("instances_completed"), 0)} / {_fmt(workload.get("instances_submitted"), 0)} / {_fmt(workload.get("instances_failed"), 0)}'),
         ("Step limit", workload.get("step_limit")),
         ("Rollout / 评测并发", f'{_fmt(workload.get("rollout_parallel"), 0)} / {_fmt(workload.get("max_parallel"), 0)}' if workload.get("rollout_parallel") is not None else None),
+        ("实测 / 峰值并发", f'{_fmt(conc.get("measured"))} / {_fmt(conc.get("peak"), 0)}' if conc.get("peak") is not None else None),
+        ("QPS / 总吞吐", f'{_fmt(conc.get("qps"))} req/s · {_fmt(conc.get("total_tps"))} tok/s' if conc.get("qps") is not None else None),
         ("Include usage", workload.get("include_usage")),
         ("Tokenizer", workload.get("tokenizer") or metadata.get("tokenizer_path")),
         ("Agent", f'{metadata.get("agent") or "mini-swe-agent"} {metadata.get("agent_version") or ""}'.strip()),
-        ("性能汇总可用", metadata.get("perf_summary_available")),
-        ("性能请求明细数", metadata.get("perf_requests_count")),
     ]
     parts = []
     for label, value in items:
-        if value is None or value == "":
+        if value is None or value == "" or value == "—":
             continue
-        parts.append(
-            f'<div><span>{html.escape(label)}</span><span>{html.escape(str(value))}</span></div>'
-        )
+        parts.append(f"<div><span>{html.escape(label)}</span><span>{html.escape(str(value))}</span></div>")
     return "".join(parts)
 
 
@@ -325,6 +637,7 @@ def write_result_html(
     result: dict[str, Any],
     summary: dict[str, Any] | None = None,
     records: list[dict[str, Any]] | None = None,
+    server_cache: dict[str, Any] | None = None,
 ) -> Path:
     """Write result.html next to result.json and return its path."""
     output_dir = Path(out)
@@ -332,59 +645,131 @@ def write_result_html(
         summary = _read_json(output_dir / "raw" / "llm-summary.json")
     if records is None:
         records = _read_records(output_dir / "raw" / "llm-requests.jsonl")
+    if server_cache is None:
+        server_cache = _read_json(output_dir / "raw" / "server-cache-metrics.json")
     eval_summary = _read_json(output_dir / "raw" / "results.json")
     eval_instances = _read_records(output_dir / "raw" / "instances.jsonl")
     status = str(result.get("status") or "unknown")
     status_cls = "ok" if status == "succeeded" else "bad"
+
     metrics = summary.get("metrics") if isinstance(summary.get("metrics"), dict) else {}
     tokens = summary.get("tokens") if isinstance(summary.get("tokens"), dict) else {}
+    cache = summary.get("cache") if isinstance(summary.get("cache"), dict) else {}
+    conc = summary.get("concurrency") if isinstance(summary.get("concurrency"), dict) else {}
+    overall_srv = server_cache.get("overall") if isinstance(server_cache.get("overall"), dict) else {}
+
     total = summary.get("total_requests")
-    error_count = summary.get("error_requests")
-    error_rate = summary.get("error_rate")
-    ttft = metrics.get("ttft_ms") if isinstance(metrics.get("ttft_ms"), dict) else {}
-    tpot = metrics.get("tpot_ms") if isinstance(metrics.get("tpot_ms"), dict) else {}
-    e2e = metrics.get("e2e_ms") if isinstance(metrics.get("e2e_ms"), dict) else {}
     if total is None:
         total = len(records)
+    error_count = summary.get("error_requests")
+    ttft = metrics.get("ttft_ms") if isinstance(metrics.get("ttft_ms"), dict) else {}
+    tpot = metrics.get("tpot_ms") if isinstance(metrics.get("tpot_ms"), dict) else {}
+    in_stat = metrics.get("input_tokens") if isinstance(metrics.get("input_tokens"), dict) else {}
+    out_stat = metrics.get("output_tokens") if isinstance(metrics.get("output_tokens"), dict) else {}
     workload = result.get("workload") if isinstance(result.get("workload"), dict) else {}
-    instances = workload.get("instances_completed")
-    submitted = workload.get("instances_submitted")
-    failed = workload.get("instances_failed")
-    tiles = [
-        ("实例完成 / 提交", f"{_fmt(instances, 0)} / {_fmt(submitted, 0)}", f"失败 {_fmt(failed, 0)}"),
-        ("模型请求数", _fmt(total, 0), f"错误 {_fmt(error_count, 0)}" if total else "代理汇总不可用"),
-        ("错误率", f"{_fmt(float(error_rate) * 100, 2)}%" if isinstance(error_rate, (int, float)) else "—", "全部被观测请求"),
-        ("TTFT P50 / P95", f"{_fmt(ttft.get('p50'))} / {_fmt(ttft.get('p95'))} ms", "首个任意 token-bearing 输出"),
-        ("TPOT P50 / P95", f"{_fmt(tpot.get('p50'))} / {_fmt(tpot.get('p95'))} ms", "(e2e − ttft)/(output_tokens − 1)"),
-        ("E2E P50 / P95", f"{_fmt(e2e.get('p50'))} / {_fmt(e2e.get('p95'))} ms", "streaming tool calls"),
-        ("输出 tokens", _fmt(tokens.get("output_tokens"), 0), f"input {_fmt(tokens.get('input_tokens'), 0)}"),
-        ("Runner 耗时", _fmt(result.get("duration_ms"), 0) + " ms", str(result.get("finished_at") or "")),
-    ]
+    instances_completed = workload.get("instances_completed")
+    avg_turns = (total / instances_completed) if isinstance(total, int) and isinstance(instances_completed, int) and instances_completed > 0 else None
+
+    tiles: list[tuple[str, str, str, bool]] = []
+    if isinstance(cache.get("weighted_hit_rate"), (int, float)):
+        tiles.append((
+            "缓存命中率（Usage）",
+            _pct(cache.get("weighted_hit_rate")),
+            f"cached {_fmt(cache.get('total_cached_tokens'), 0)} / {_fmt(cache.get('total_input_tokens'), 0)} tok",
+            True,
+        ))
+    if isinstance(overall_srv.get("hbm_hit_rate"), (int, float)) or isinstance(overall_srv.get("external_hit_rate"), (int, float)):
+        srv_val = _pct(overall_srv.get("hbm_hit_rate"))
+        if isinstance(overall_srv.get("external_hit_rate"), (int, float)):
+            srv_val += f" / {_pct(overall_srv.get('external_hit_rate'))}"
+        tiles.append((
+            "服务端命中率（HBM / Ext）",
+            srv_val,
+            f"backend {overall_srv.get('backend') or '—'}",
+            True,
+        ))
     if eval_summary:
         eval_total = eval_summary.get("total_instances")
 
-        def pct(key: str) -> str:
+        def epct(key: str) -> str:
             num = eval_summary.get(key)
             if isinstance(num, (int, float)) and not isinstance(num, bool) and isinstance(eval_total, (int, float)) and eval_total > 0:
                 return f"{num / eval_total * 100:g}%"
             return "—"
 
-        tiles.insert(1, ("SWE-bench resolved", pct("resolved_instances"),
-                         f"resolved {_fmt(eval_summary.get('resolved_instances'), 0)} / {_fmt(eval_total, 0)}"))
-        tiles.insert(2, ("完成率 / 空补丁", f"{pct('completed_instances')} / {pct('empty_patch_instances')}",
-                         f"infra {pct('infra_failure_instances')} · error {_fmt(eval_summary.get('error_instances'), 0)}"))
+        tiles.append((
+            "SWE-bench Resolved",
+            epct("resolved_instances"),
+            f"resolved {_fmt(eval_summary.get('resolved_instances'), 0)}/{_fmt(eval_total, 0)} · 空补丁 {epct('empty_patch_instances')}",
+            True,
+        ))
+    tiles.extend([
+        (
+            "模型请求数",
+            _fmt(total, 0),
+            (f"均值 {_fmt(avg_turns, 1)} 轮/实例 · 错误 {_fmt(error_count, 0)}" if avg_turns is not None else f"错误 {_fmt(error_count, 0)}"),
+            False,
+        ),
+        (
+            "平均请求长度",
+            f"{_fmt(in_stat.get('avg'), 0)} / {_fmt(out_stat.get('avg'), 0)} tok",
+            f"输入 P95 {_fmt(in_stat.get('p95'), 0)} · 总输入 {_fmt(tokens.get('input_tokens'), 0)}",
+            False,
+        ),
+        (
+            "TTFT P50 / P95",
+            f"{_fmt(ttft.get('p50'))} / {_fmt(ttft.get('p95'))} ms",
+            f"avg {_fmt(ttft.get('avg'))} ms",
+            False,
+        ),
+        (
+            "TPOT P50 / P95",
+            f"{_fmt(tpot.get('p50'))} / {_fmt(tpot.get('p95'))} ms",
+            f"avg {_fmt(tpot.get('avg'))} ms",
+            False,
+        ),
+    ])
+    if conc.get("total_tps") is not None or conc.get("peak") is not None:
+        tiles.append((
+            "总吞吐 / 峰值并发",
+            f"{_fmt(conc.get('total_tps'), 1)} tok/s",
+            f"实测并发 {_fmt(conc.get('measured'))} · 峰值 {_fmt(conc.get('peak'), 0)}",
+            False,
+        ))
+    else:
+        tiles.append((
+            "Runner 耗时",
+            _fmt(result.get("duration_ms"), 0) + " ms",
+            f"实例 {_fmt(instances_completed, 0)} / {_fmt(workload.get('instances_submitted'), 0)}",
+            False,
+        ))
+
     kpis = "".join(
-        f'<div class="kpi"><span class="kpi-label">{html.escape(label)}</span>'
+        f'<div class="kpi{" primary" if primary else ""}"><span class="kpi-label">{html.escape(label)}</span>'
         f'<span class="kpi-value">{html.escape(value)}</span>'
         f'<span class="kpi-hint">{html.escape(hint)}</span></div>'
-        for label, value, hint in tiles
+        for label, value, hint, primary in tiles
     )
-    instance_table, instance_ids = _instance_rows(output_dir, records, result)
+
+    cache_section = _cache_section_html(summary, server_cache)
+    length_table = _length_rows(summary)
+    turn_html = _turn_section_html(summary)
+    length_section = (
+        '<details class="section" open><summary>请求长度与轮次趋势</summary>'
+        + length_table
+        + turn_html
+        + "</details>"
+        if (length_table or turn_html)
+        else ""
+    )
+
+    instance_table, instance_ids = _instance_rows(output_dir, records, result, eval_instances)
     instance_count = len(instance_ids)
     instance_section = (
         f'<details class="section"{" open" if instance_count <= 20 else ""}>'
         f"<summary>实例（{instance_count}）</summary>{instance_table}</details>"
     )
+
     eval_section = ""
     if eval_summary:
         eval_count = len(eval_instances)
@@ -408,7 +793,8 @@ def write_result_html(
             '<th class="left">Instance</th><th class="left">评测结果</th><th class="left">failure_reason</th>'
             '<th>infra_failure</th><th>测试耗时 ms</th><th>排队 ms</th><th>attempts</th>'
             "</tr></thead><tbody>" + "".join(eval_rows) + "</tbody></table></div>"
-            if eval_rows else '<p class="table-note">评测没有逐实例记录。</p>'
+            if eval_rows
+            else '<p class="table-note">评测没有逐实例记录。</p>'
         )
         eval_metrics_rows = []
         for label, key in (
@@ -417,49 +803,27 @@ def write_result_html(
             ("infra failure 率", "infra_failure_rate"),
             ("空补丁率", "empty_patch_rate"),
         ):
-            value = next((m.get("value") for m in result.get("metrics", [])
-                          if isinstance(m, dict) and m.get("name") == key), None)
-            eval_metrics_rows.append(
-                f'<tr><th class="rowhead">{label}</th><td class="n">{_fmt(float(value) * 100, 2) + "%" if isinstance(value, (int, float)) else "—"}</td></tr>'
+            value = next(
+                (m.get("value") for m in result.get("metrics", []) if isinstance(m, dict) and m.get("name") == key),
+                None,
             )
+            eval_metrics_rows.append(f'<tr><th class="rowhead">{label}</th><td class="n">{_pct(value)}</td></tr>')
         eval_section = (
             f'<details class="section"{" open" if eval_count <= 20 else ""}>'
             f"<summary>SWE-bench 质量评测（{eval_count} 个实例）</summary>"
-            '<p class="table-note">同一 Runner 在 rollout 后自动提交 predictions.jsonl 给 swe-bench-service，'
-            '由服务在 K8s 实例 Pod 中运行官方测试。未通过测试是质量结果，不是 Runner 失败。</p>'
-            '<div class="grid2"><div class="tablewrap tight" style="border:0"><table><tbody>'
+            '<div class="grid2"><div class="tablewrap" style="border:0"><table><tbody>'
             + "".join(eval_metrics_rows)
-            + "</tbody></table></div></div>" + eval_table
+            + "</tbody></table></div></div>"
+            + eval_table
             + "</details>"
         )
-    notes = [x.strip() for x in str(result.get("notes") or "").split(";") if x.strip()]
-    error = result.get("error") if isinstance(result.get("error"), dict) else None
-    notes_html = ""
-    if error:
-        notes_html += f'<li><b>{html.escape(str(error.get("code") or "ERROR"))}</b>：{html.escape(str(error.get("message") or ""))}</li>'
-    if not summary:
-        notes_html += '<li>未读取到性能代理汇总（raw/llm-summary.json 不存在或不可用）；无法展示 LLM 性能指标。</li>'
-    notes_html += "".join(f"<li>{html.escape(note)}</li>" for note in notes)
-    notes_section = (
-        f'<details class="section" open><summary>说明</summary><ul class="notes">{notes_html}</ul></details>'
-        if notes_html else ""
+
+    perf_section = (
+        f'<details class="section" open><summary>LLM API 性能（{len(records)} 个请求）</summary>'
+        + (_metric_rows(summary) if summary else '<p class="table-note">没有性能汇总。</p>')
+        + "</details>"
     )
-    model_table = ""
-    by_model = summary.get("by_model") if isinstance(summary.get("by_model"), dict) else {}
-    if len(by_model) > 1:
-        model_rows = []
-        for model, data in sorted(by_model.items()):
-            mttft = ((data.get("metrics") or {}).get("ttft_ms") or {}) if isinstance(data, dict) else {}
-            mtpot = ((data.get("metrics") or {}).get("tpot_ms") or {}) if isinstance(data, dict) else {}
-            model_rows.append(
-                f"<tr><td class=\"left\">{html.escape(str(model))}</td><td>{_fmt(data.get('total_requests'), 0)}</td>"
-                f"<td>{_fmt(data.get('error_rate'))}</td><td>{_fmt(mttft.get('p50'))}</td><td>{_fmt(mtpot.get('p50'))}</td></tr>"
-            )
-        model_table = (
-            '<h3>按模型</h3><div class="tablewrap"><table><thead><tr><th class="left">Model</th>'
-            '<th>请求</th><th>错误率</th><th>TTFT P50 ms</th><th>TPOT P50 ms</th></tr></thead><tbody>'
-            + "".join(model_rows) + "</tbody></table></div>"
-        )
+
     request_count = len(records)
     request_section = (
         f'<details class="section"{" open" if request_count <= 20 else ""}>'
@@ -467,43 +831,51 @@ def write_result_html(
         + _request_rows(records)
         + "</details>"
     )
-    perf_section = (
-        f'<details class="section" open><summary>LLM API 性能（{len(records)} 个被代理请求）</summary>'
-        '<p class="table-note">TTFT = 首个 token-bearing 事件（content、reasoning 或 tool_calls）；'
-        'TPOT 只在流式且 output_tokens &gt; 1 时可计算。— 表示缺失，不造 0。单位：ms（吞吐除外）。</p>'
-        + (_metric_rows(summary) if summary else '<p class="table-note">没有性能汇总。</p>')
-        + model_table
-        + "</details>"
-    )
+
     workload_section = (
         '<details class="section" open><summary>负载口径与运行信息</summary>'
-        '<div class="grid2">' + _workload_rows(result) + "</div></details>"
+        '<div class="grid2">' + _workload_rows(result, summary) + "</div></details>"
     )
+
+    notes = [x.strip() for x in str(result.get("notes") or "").split(";") if x.strip()]
+    error = result.get("error") if isinstance(result.get("error"), dict) else None
+    notes_html = ""
+    if error:
+        notes_html += f'<li><b>{html.escape(str(error.get("code") or "ERROR"))}</b>：{html.escape(str(error.get("message") or ""))}</li>'
+    notes_html += "".join(f"<li>{html.escape(note)}</li>" for note in notes)
+    notes_section = (
+        f'<details class="section" open><summary>说明</summary><ul class="notes">{notes_html}</ul></details>'
+        if notes_html
+        else ""
+    )
+
+    profile_tag = workload.get("prompt_profile")
+    profile_meta = f" · prompt={html.escape(str(profile_tag))}" if profile_tag else ""
     html_doc = "".join(
         [
             '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
-            "<title>SWE-bench · 解题、评测与 LLM API 性能报告</title><style>",
+            "<title>SWE-bench · 缓存性能与质量评测报告</title><style>",
             _STYLE,
             "</style></head><body><main>",
-            "<h1>SWE-bench · 解题、评测与 LLM API 性能报告</h1>",
+            "<h1>SWE-bench · 缓存性能与质量评测报告</h1>",
             f'<p><span class="badge {status_cls}">{html.escape(status)}</span> '
             f'<span class="muted">task={html.escape(str(result.get("task_id") or "local"))} · '
             f'attempt={html.escape(str(result.get("attempt_no") or "?"))} · '
-            f'runner_seq={html.escape(str(result.get("runner_seq") or "?"))} · '
-            f'runner v{html.escape(str((result.get("runner") or {}).get("version") or "?"))} · '
+            f'runner v{html.escape(str((result.get("runner") or {}).get("version") or "?"))}'
+            f"{profile_meta} · "
             f'duration {_fmt(result.get("duration_ms"), 0)} ms · '
-            f'{_fmt(len(records), 0)} 个要求被代理记录的模型请求</span></p>',
+            f'{_fmt(len(records), 0)} requests</span></p>',
             f'<div class="kpis">{kpis}</div>',
+            cache_section,
+            length_section,
+            perf_section,
             instance_section,
             eval_section,
-            perf_section,
             request_section,
             workload_section,
             notes_section,
-            '<footer>自包含报告：数据来自 result.json、raw/llm-summary.json、raw/llm-requests.jsonl、'
-            'raw/results.json、raw/instances.jsonl、predictions.jsonl 与 raw/agent；无 CDN/JS/外部字体依赖。'
-            '质量评测与 LLM 性能指标由同一个 swe-bench Runner 产出。</footer>',
+            "<footer>数据来源：result.json · raw/llm-summary.json · raw/llm-requests.jsonl · raw/server-cache-metrics.json · raw/results.json</footer>",
             "</main></body></html>",
         ]
     )

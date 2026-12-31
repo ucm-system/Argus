@@ -355,6 +355,7 @@ def build_record(
     stream_chunk_count: int,
     upstream_headers: bool = False,
     tokenizer=None,
+    request_text: str | None = None,
 ) -> dict[str, Any]:
     e2e_ms = _now_ms(started_perf, finished_perf)
 
@@ -366,6 +367,14 @@ def build_record(
     ttft_content = first_ms(state.first_content)
     ttft_reasoning = first_ms(state.first_reasoning)
     is_stream = bool(state.stream)
+    prompt_tokens = state.prompt_tokens
+    input_token_count_source = "usage" if prompt_tokens is not None else "missing"
+    if prompt_tokens is None and tokenizer is not None and request_text:
+        try:
+            prompt_tokens = int(tokenizer(request_text))
+            input_token_count_source = "tokenizer"
+        except Exception:
+            prompt_tokens = None
     completion_tokens = state.completion_tokens
     token_count_source = "usage" if completion_tokens is not None else "missing"
     if completion_tokens is None and tokenizer is not None:
@@ -376,6 +385,16 @@ def build_record(
                 token_count_source = "tokenizer"
             except Exception:
                 completion_tokens = None
+    total_tokens = (
+        prompt_tokens + completion_tokens
+        if prompt_tokens is not None and completion_tokens is not None
+        else None
+    )
+    cache_hit_rate = None
+    uncached_input_tokens = None
+    if state.cached_tokens is not None and prompt_tokens is not None and prompt_tokens > 0:
+        cache_hit_rate = rounded(max(0.0, min(1.0, state.cached_tokens / prompt_tokens)), 6)
+        uncached_input_tokens = max(0, prompt_tokens - state.cached_tokens)
     tpot = None
     if (
         is_stream
@@ -394,6 +413,9 @@ def build_record(
         and decode_ms > 0
     ):
         output_tps = (completion_tokens - 1) / (decode_ms / 1000.0)
+    prefill_tps = None
+    if prompt_tokens is not None and prompt_tokens > 0 and ttft_any is not None and ttft_any > 0:
+        prefill_tps = prompt_tokens / (ttft_any / 1000.0)
     record: dict[str, Any] = {
         "request_id": request_id,
         "route_id": _route_hash(route_token),
@@ -416,16 +438,21 @@ def build_record(
         "e2e_ms": rounded(e2e_ms),
         "decode_ms": decode_ms,
         "output_tps": rounded(output_tps, 3),
+        "prefill_tps": rounded(prefill_tps, 3),
         "inter_chunk_ms": state.inter_chunk_ms,
         "inter_chunk_avg_ms": rounded(
             sum(state.inter_chunk_ms) / len(state.inter_chunk_ms) if state.inter_chunk_ms else None
         ),
         "inter_chunk_count": len(state.inter_chunk_ms),
-        "input_tokens": state.prompt_tokens,
+        "input_tokens": prompt_tokens,
         "output_tokens": completion_tokens,
+        "total_tokens": total_tokens,
         "cached_tokens": state.cached_tokens,
+        "uncached_input_tokens": uncached_input_tokens,
+        "cache_hit_rate": cache_hit_rate,
         "reasoning_tokens": state.reasoning_tokens,
         "token_count_source": token_count_source,
+        "input_token_count_source": input_token_count_source,
         "finish_reason": state.finish_reason,
         "tool_call_count": state.tool_call_count,
         "started_at": _iso_now(started_perf),
