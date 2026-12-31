@@ -25,9 +25,11 @@ if str(RUNNER_DIR) not in sys.path:
     sys.path.insert(0, str(RUNNER_DIR))
 
 import evaluation
+import metrics_collector
+import prompt_profiles
 
 RUNNER_NAME = "swe-bench"
-RUNNER_VERSION = "0.5.7"
+RUNNER_VERSION = "0.5.8"
 SCHEMA_VERSION = "2.0"
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -151,12 +153,30 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
     allowed = {
         "dataset_path", "split", "instance_ids", "limit",
         "step_limit", "request_timeout_seconds", "max_tokens", "temperature", "include_usage", "image_prefix",
+        "prompt_profile", "prompt_seed", "metrics_info",
         "evaluate", "dataset", "dataset_revision", "max_parallel", "rollout_parallel", "eval_timeout_seconds",
         "poll_interval_seconds", "eval_request_timeout_seconds", "download_logs",
     }
     unknown = sorted(set(raw) - allowed)
     if unknown:
         raise ParamError(f"不支持的参数：{', '.join(unknown)}")
+    prompt_profile = raw.get("prompt_profile", "default")
+    if prompt_profile in (None, ""):
+        prompt_profile = "default"
+    if not isinstance(prompt_profile, str) or prompt_profile.strip().lower() not in prompt_profiles.PROMPT_PROFILE_TARGETS:
+        allowed_profiles = ", ".join(prompt_profiles.PROMPT_PROFILE_TARGETS)
+        raise ParamError(f"prompt_profile 必须是 {allowed_profiles} 之一，得到 {prompt_profile!r}")
+    prompt_profile = prompt_profile.strip().lower()
+    prompt_seed = _int_param(raw, "prompt_seed", 0, 0, 2147483647)
+    metrics_info_raw = raw.get("metrics_info")
+    metrics_info: list[str] = []
+    if metrics_info_raw is not None:
+        if not isinstance(metrics_info_raw, list) or any(not isinstance(x, str) or not x.strip() for x in metrics_info_raw):
+            raise ParamError("metrics_info 必须是非空字符串数组（每项为 URL 或 host:port）")
+        try:
+            metrics_info = [metrics_collector.normalize_metrics_endpoint(x) for x in metrics_info_raw]
+        except ValueError as exc:
+            raise ParamError(str(exc)) from exc
     dataset_path = raw.get("dataset_path", BUNDLED_DATASET_PATH)
     if dataset_path in (None, ""):
         dataset_path = BUNDLED_DATASET_PATH
@@ -213,6 +233,9 @@ def validate_params(raw: dict[str, Any]) -> dict[str, Any]:
         "temperature": float(temperature),
         "include_usage": include_usage,
         "image_prefix": image_prefix,
+        "prompt_profile": prompt_profile,
+        "prompt_seed": prompt_seed,
+        "metrics_info": metrics_info,
         "evaluate": evaluate,
         "dataset": dataset.strip(),
         "dataset_revision": dataset_revision.strip(),
@@ -426,23 +449,31 @@ def build_llm_metrics(summary: dict[str, Any] | None, model_name: str) -> list[d
     labels = {"model": model_name, "source": "perf_proxy"}
     metrics: list[dict[str, Any]] = []
     names = {
-        "ttft_ms": "llm_ttft",
-        "ttft_visible_ms": "llm_ttft_visible",
-        "ttft_content_ms": "llm_ttft_content",
-        "ttft_reasoning_ms": "llm_ttft_reasoning",
-        "tpot_ms": "llm_tpot",
-        "e2e_ms": "llm_e2e",
-        "decode_ms": "llm_decode",
-        "output_tps": "llm_output_tps",
-        "inter_chunk_avg_ms": "llm_inter_chunk_avg",
+        "ttft_ms": ("llm_ttft", "ms"),
+        "ttft_visible_ms": ("llm_ttft_visible", "ms"),
+        "ttft_content_ms": ("llm_ttft_content", "ms"),
+        "ttft_reasoning_ms": ("llm_ttft_reasoning", "ms"),
+        "tpot_ms": ("llm_tpot", "ms"),
+        "e2e_ms": ("llm_e2e", "ms"),
+        "decode_ms": ("llm_decode", "ms"),
+        "output_tps": ("llm_output_tps", "tokens/s"),
+        "prefill_tps": ("llm_prefill_tps", "tokens/s"),
+        "inter_chunk_avg_ms": ("llm_inter_chunk_avg", "ms"),
+        "input_tokens": ("llm_input_tokens", "tokens"),
+        "output_tokens": ("llm_output_tokens", "tokens"),
+        "total_tokens": ("llm_total_tokens", "tokens"),
+        "cached_tokens": ("llm_cached_tokens", "tokens"),
+        "cache_hit_rate": ("llm_cache_hit_rate", "ratio"),
     }
     stats = (("p50", "p50"), ("p90", "p90"), ("p95", "p95"), ("p99", "p99"), ("avg", "mean"), ("min", "min"), ("max", "max"))
-    for field, name in names.items():
+    for field, (name, unit) in names.items():
         entry = (summary.get("metrics") or {}).get(field)
         if not isinstance(entry, dict):
             continue
-        unit = "tokens/s" if field == "output_tps" else "ms"
         for source_stat, statistic in stats:
+            # For cache_hit_rate, weighted ratio is emitted below as mean; keep p50/p95/max per-request.
+            if field == "cache_hit_rate" and statistic == "mean":
+                continue
             value = entry.get(source_stat)
             if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
                 metric: dict[str, Any] = {
@@ -455,6 +486,40 @@ def build_llm_metrics(summary: dict[str, Any] | None, model_name: str) -> list[d
                 if isinstance(entry.get("count"), int):
                     metric["sample_size"] = entry["count"]
                 metrics.append(metric)
+    cache = summary.get("cache") if isinstance(summary.get("cache"), dict) else {}
+    weighted_hit = cache.get("weighted_hit_rate")
+    if isinstance(weighted_hit, (int, float)) and not isinstance(weighted_hit, bool) and math.isfinite(weighted_hit):
+        metrics.append({
+            "name": "llm_cache_hit_rate",
+            "value": float(weighted_hit),
+            "unit": "ratio",
+            "statistic": "mean",
+            "sample_size": cache.get("reported_requests"),
+            "labels": dict(labels),
+        })
+    for scope_key in ("first_turn", "followup_turns"):
+        bucket = cache.get(scope_key)
+        if isinstance(bucket, dict) and isinstance(bucket.get("weighted_hit_rate"), (int, float)):
+            metrics.append({
+                "name": "llm_cache_hit_rate",
+                "value": float(bucket["weighted_hit_rate"]),
+                "unit": "ratio",
+                "statistic": "mean",
+                "sample_size": bucket.get("cache_reported_requests"),
+                "labels": {**labels, "scope": scope_key},
+            })
+    conc = summary.get("concurrency") if isinstance(summary.get("concurrency"), dict) else {}
+    for key, mname, unit, stat in (
+        ("measured", "measured_concurrency", "requests", "mean"),
+        ("peak", "peak_concurrency", "requests", "max"),
+        ("qps", "qps", "requests/s", "mean"),
+        ("input_tps", "input_token_throughput", "tokens/s", "mean"),
+        ("output_tps", "output_token_throughput", "tokens/s", "mean"),
+        ("total_tps", "total_token_throughput", "tokens/s", "mean"),
+    ):
+        val = conc.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            metrics.append({"name": mname, "value": float(val), "unit": unit, "statistic": stat, "labels": dict(labels)})
     total = summary.get("total_requests")
     if isinstance(total, int):
         metrics.append({"name": "llm_requests", "value": total, "unit": "requests", "statistic": "count", "labels": dict(labels), "sample_size": total})
@@ -492,6 +557,35 @@ def _run_instances(
         raise ExecutorUnavailable(f"mini-swe-agent 运行时不可用：{exc}") from exc
 
     base_config = get_config_from_spec("swebench.yaml")
+    base_agent_cfg = dict(base_config.get("agent") or {})
+    base_sys_prompt = str(base_agent_cfg.get("system_template") or "")
+    expanded_sys_prompt, system_prompt_tokens = prompt_profiles.build_system_prompt(
+        base_sys_prompt,
+        params.get("prompt_profile", "default"),
+        tokenizer_path=env_cfg.get("model_path", ""),
+        prompt_seed=int(params.get("prompt_seed", 0)),
+    )
+    if params.get("prompt_profile", "default") != "default":
+        base_agent_cfg["system_template"] = expanded_sys_prompt
+        base_config["agent"] = base_agent_cfg
+    log(
+        f"提示词档位：prompt_profile={params.get('prompt_profile', 'default')} "
+        f"prompt_seed={params.get('prompt_seed', 0)} system_prompt_tokens≈{system_prompt_tokens}",
+        log_dir,
+    )
+
+    metrics_endpoints, metrics_source = metrics_collector.resolve_metrics_endpoints(
+        params.get("metrics_info"), env_cfg["upstream_url"]
+    )
+    collector = (
+        metrics_collector.MetricsCollector(metrics_endpoints, source=metrics_source)
+        if metrics_endpoints
+        else None
+    )
+    if collector is not None:
+        log(f"采集服务端 /metrics 测前快照（source={metrics_source} endpoints={metrics_endpoints}）", log_dir)
+        collector.snapshot_before()
+
     raw_agent = output_dir / "raw" / "agent"
     raw_agent.mkdir(parents=True, exist_ok=True)
     predictions: list[dict[str, Any]] = []
@@ -658,6 +752,23 @@ def _run_instances(
     with pred_path.open("w", encoding="utf-8") as fh:
         for row in predictions:
             fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    server_cache_summary: dict[str, Any] | None = None
+    if collector is not None:
+        collector.snapshot_after()
+        server_cache_summary = collector.summary()
+        try:
+            (output_dir / "raw").mkdir(parents=True, exist_ok=True)
+            (output_dir / "raw" / "server-cache-metrics.json").write_text(
+                json.dumps(server_cache_summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            ov = server_cache_summary.get("overall") or {}
+            log(
+                f"服务端 /metrics 测后汇总：backend={ov.get('backend')} "
+                f"hbm_hit_rate={ov.get('hbm_hit_rate')} external_hit_rate={ov.get('external_hit_rate')}",
+                log_dir,
+            )
+        except OSError as exc:
+            log(f"写入 server-cache-metrics.json 失败（不影响结果）：{exc}", log_dir)
     summary, records = _fetch_perf(env_cfg, context, output_dir, log_dir)
     return {
         "completed": completed,
@@ -667,6 +778,8 @@ def _run_instances(
         "agent_version": getattr(minisweagent, "__version__", "unknown"),
         "perf_summary": summary,
         "perf_records": records,
+        "system_prompt_tokens": system_prompt_tokens,
+        "server_cache_summary": server_cache_summary,
     }
 
 
@@ -854,7 +967,9 @@ def main(argv: list[str] | None = None) -> int:
             finish_result(output_dir, context, status="failed", error=_error("CANCELED", "收到取消信号"), metrics=[], workload={"dataset_path": params["dataset_path"], "instances_total": len(instances), "instances_completed": run["completed"]}, notes="实例被取消，已停止后续实例。", metadata={"agent_version": run["agent_version"]}, started_monotonic=started_monotonic)
             return EXIT_CANCELED
         summary, records = run.get("perf_summary"), run.get("perf_records")
+        server_cache = run.get("server_cache_summary")
         metrics = build_llm_metrics(summary, env_cfg["model_name"])
+        metrics.extend(metrics_collector.build_server_cache_metrics(server_cache, env_cfg["model_name"]))
         workload = {
             "dataset_path": params["dataset_path"],
             "split": params["split"],
@@ -862,6 +977,11 @@ def main(argv: list[str] | None = None) -> int:
             "served_url": env_cfg["upstream_url"],
             "upstream_url": env_cfg["upstream_url"],
             "perf_proxy": "embedded",
+            "prompt_profile": params["prompt_profile"],
+            "prompt_seed": params["prompt_seed"],
+            "system_prompt_tokens": run.get("system_prompt_tokens"),
+            "metrics_info": params["metrics_info"] or None,
+            "metrics_backend": ((server_cache or {}).get("overall") or {}).get("backend") if server_cache else None,
             "instances_total": len(instances),
             "instances_completed": run["completed"],
             "instances_submitted": run["submitted"],
@@ -937,6 +1057,8 @@ def main(argv: list[str] | None = None) -> int:
             except evaluation.ServiceHTTPError as exc:
                 if exc.status in {400, 401, 403, 422}:
                     code_, exit_code = "VALIDATION_ERROR", EXIT_USAGE
+                elif exc.status == 409:
+                    code_, exit_code = "INTERNAL_ERROR", EXIT_FAILED
                 else:
                     code_, exit_code = "EXECUTOR_UNAVAILABLE", EXIT_FAILED
                 notes_parts.append("swe-bench-service 请求失败")

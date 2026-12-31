@@ -680,5 +680,112 @@ class RealStreamingTests(unittest.TestCase):
                 self.assertFalse(thread.is_alive(), "uvicorn test servers did not stop")
 
 
+class CacheAndLengthSummaryTests(unittest.TestCase):
+    def test_cache_hit_rate_length_by_turn_and_concurrency(self):
+        from perf_proxy.store import TraceStore
+
+        with tempfile.TemporaryDirectory() as td:
+            store = TraceStore(Path(td) / "requests.jsonl")
+            # Turn 1: 1000 input, 200 cached (20% hit), 100 output
+            s1 = ObserverState(api="openai_chat", stream=True, started_perf=100.0, model="m1")
+            s1.prompt_tokens = 1000
+            s1.cached_tokens = 200
+            s1.completion_tokens = 100
+            s1.first_any = 100.2
+            r1 = build_record(
+                s1,
+                started_perf=100.0,
+                finished_perf=101.0,
+                request_id="req1",
+                route_token="",
+                context={"task_id": "t1", "instance_id": "i1", "turn": "1"},
+                method="POST",
+                path="/v1/chat/completions",
+                api="openai_chat",
+                stream_requested=True,
+                status=200,
+                error_type="",
+                request_bytes=4000,
+                response_bytes=500,
+                stream_chunk_count=10,
+            )
+            r1["started_at"] = "2026-12-31T00:00:00.000000Z"
+            r1["finished_at"] = "2026-12-31T00:00:02.000000Z"
+            self.assertAlmostEqual(r1["cache_hit_rate"], 0.2, places=5)
+            self.assertEqual(r1["total_tokens"], 1100)
+            self.assertEqual(r1["uncached_input_tokens"], 800)
+
+            # Turn 2 overlapping with Turn 1: 3000 input, 2400 cached (80% hit), 200 output
+            s2 = ObserverState(api="openai_chat", stream=True, started_perf=100.5, model="m1")
+            s2.prompt_tokens = 3000
+            s2.cached_tokens = 2400
+            s2.completion_tokens = 200
+            s2.first_any = 100.6
+            r2 = build_record(
+                s2,
+                started_perf=100.5,
+                finished_perf=102.5,
+                request_id="req2",
+                route_token="",
+                context={"task_id": "t1", "instance_id": "i1", "turn": "2"},
+                method="POST",
+                path="/v1/chat/completions",
+                api="openai_chat",
+                stream_requested=True,
+                status=200,
+                error_type="",
+                request_bytes=12000,
+                response_bytes=800,
+                stream_chunk_count=20,
+            )
+            r2["started_at"] = "2026-12-31T00:00:01.000000Z"
+            r2["finished_at"] = "2026-12-31T00:00:03.000000Z"
+            store.append(r1)
+            store.append(r2)
+
+            summary = store.summarize({"task_id": "t1"})
+            self.assertEqual(summary["metrics"]["input_tokens"]["avg"], 2000.0)
+            self.assertEqual(summary["metrics"]["input_tokens"]["min"], 1000.0)
+            self.assertEqual(summary["metrics"]["input_tokens"]["max"], 3000.0)
+            # Weighted hit rate: (200 + 2400) / (1000 + 3000) = 0.65
+            self.assertAlmostEqual(summary["cache"]["weighted_hit_rate"], 0.65, places=5)
+            self.assertEqual(summary["cache"]["reported_requests"], 2)
+            self.assertAlmostEqual(summary["cache"]["first_turn"]["weighted_hit_rate"], 0.2, places=5)
+            self.assertAlmostEqual(summary["cache"]["followup_turns"]["weighted_hit_rate"], 0.8, places=5)
+            self.assertEqual(summary["by_turn"]["1"]["avg_input_tokens"], 1000.0)
+            self.assertEqual(summary["by_turn"]["2"]["avg_input_tokens"], 3000.0)
+            self.assertEqual(summary["concurrency"]["peak"], 2)
+            self.assertGreater(summary["concurrency"]["measured"], 1.0)
+
+    def test_input_tokenizer_fallback_when_usage_missing(self):
+        s = ObserverState(api="openai_chat", stream=True, started_perf=10.0, model="m1")
+        s.first_any = 10.1
+        s.output_text_parts.append("hello world")
+        rec = build_record(
+            s,
+            started_perf=10.0,
+            finished_perf=10.5,
+            request_id="req3",
+            route_token="",
+            context={},
+            method="POST",
+            path="/v1/chat/completions",
+            api="openai_chat",
+            stream_requested=True,
+            status=200,
+            error_type="",
+            request_bytes=100,
+            response_bytes=50,
+            stream_chunk_count=2,
+            tokenizer=lambda text: len(text.split()),
+            request_text="one two three four five",
+        )
+        self.assertEqual(rec["input_tokens"], 5)
+        self.assertEqual(rec["input_token_count_source"], "tokenizer")
+        self.assertEqual(rec["output_tokens"], 2)
+        self.assertEqual(rec["total_tokens"], 7)
+        self.assertIsNone(rec["cache_hit_rate"])
+
+
 if __name__ == "__main__":
     unittest.main()

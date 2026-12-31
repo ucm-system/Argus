@@ -261,6 +261,27 @@ class CoreTestBase(unittest.TestCase):
 
 
 class CoreFlowTests(CoreTestBase):
+    def test_all_empty_patch_submit_immediately_finalizes_with_report(self) -> None:
+        """Issue #11: all-empty-patch submit must populate report_json instead of 409."""
+        body = self.payload(
+            "eval-all-empty",
+            "demo__repo-1",
+            "demo__repo-2",
+            patches={"demo__repo-1": "", "demo__repo-2": "   \n"},
+        )
+        view = self.core.submit(body, idempotency_key="eval-all-empty")
+        self.assertEqual(view["phase"], "succeeded")
+        self.assertEqual(view["counts"]["total"], 2)
+        self.assertEqual(view["counts"]["pending"], 0)
+        self.assertEqual(view["counts"]["empty_patch"], 2)
+        self.assertIsNotNone(view["finished_at"])
+        report = self.core.get_report("eval-all-empty")
+        self.assertEqual(report["total_instances"], 2)
+        self.assertEqual(report["resolved_instances"], 0)
+        self.assertEqual(report["empty_patch_instances"], 2)
+        self.assertEqual(report["completed_instances"], 0)
+        self.assertEqual(len(self.backend.created), 0)
+
     def test_default_max_parallel_omitted_starts_four_concurrent_jobs(self) -> None:
         # Default max_parallel is 4 and must really launch 4 isolated Jobs in
         # one reconcile tick when the payload omits max_parallel.

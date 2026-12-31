@@ -1,19 +1,19 @@
 name: swe-bench
-version: 0.5.7
+version: 0.5.8
 display_name: SWE-bench 解题、评测与 LLM 性能
 description: |
-  一个 Runner 完成 SWE-bench 解题与质量评测：Runner 内置性能代理（仅监听本机回环）记录每条模型请求的 TTFT/TPOT/ITL/E2E 与 token 用量，mini-swe-agent 在实例 Pod 中解题并产出 predictions.jsonl；随后同一 Runner 把 predictions.jsonl 交给 swe-bench-service，在 Kubernetes 中逐实例运行官方测试并判分，实时显示评测进度并收集各实例日志/报告，把 resolved_rate/completed_rate/infra_failure_rate 等质量指标与 llm_* 性能指标写入同一份 result.json。无需单独部署性能代理或第二个 Runner。
+  单 Runner 完成 SWE-bench 解题、官方评测与缓存/LLM 性能观测：内置性能代理记录逐请求 TTFT/TPOT/E2E、请求长度分布与 usage 缓存命中率，并在 rollout 前后自动抓取服务端 `/metrics`（vLLM/SGLang/UCM/MemCache/Mooncake，支持 `metrics_info` 自定义多端点），产出统一 `result.json` 与 `result.html`。
 
-  输入单行 JSONL：`dataset_path` 默认使用镜像内置 Verified parquet（也可指定 JSONL/parquet/目录）；可选 `split`、`instance_ids`、`limit`、`step_limit`、`request_timeout_seconds`、`max_tokens`、`temperature`、`include_usage`、`image_prefix`（默认留空，由服务端 `SWEBENCH_IMAGE_PREFIX` 决定）。始终通过 swe-bench-service 在每实例 K8s Pod 内执行 rollout 命令；rollout 阶段按实例并发（`rollout_parallel`，0=跟随 `max_parallel`，默认 4）。质量评测默认 `evaluate=true`，可选 `dataset`/`dataset_revision`/`max_parallel`/`rollout_parallel`/`eval_timeout_seconds`/`poll_interval_seconds`/`eval_request_timeout_seconds`/`download_logs`；`evaluate=false` 只解题不评测。模型入口/模型名由 `AG_SERVED_URL`/`AG_SERVED_MODEL_NAME` 提供，`AG_MODEL_PATH` 为可用 tokenizer；service 地址与 token 由管理员统一维护（用户创建 Task 不感知/不填 env/secrets），模型鉴权可选 `ENDPOINT_API_KEY`，内嵌性能代理无需单独部署。
+  输入单行 JSONL：默认使用镜像内置 Verified parquet；支持 `prompt_profile`（`default`/`5k`/`10k`/`20k`/`30k`）与 `prompt_seed` 扩展共享系统提示词压测长上下文缓存，支持 `metrics_info` 指定服务端指标端点（省略时自动探测 `AG_SERVED_URL` 同端口 `/metrics`）；其他可选 `split`、`instance_ids`、`limit`、`step_limit`、`request_timeout_seconds`、`max_tokens`、`temperature`、`include_usage`、`image_prefix`、`rollout_parallel`、`max_parallel`、`evaluate`、`dataset`、`dataset_revision`、`eval_timeout_seconds`、`poll_interval_seconds`、`eval_request_timeout_seconds`、`download_logs`。
 
-  产物：`result.json`（metrics 同时含 llm_ttft/llm_tpot/llm_e2e 等性能指标与 resolved_rate/completed_rate/infra_failure_rate/empty_patch_rate/instance_duration 等质量指标）、`result.html`（自包含报告：KPI、性能与评测指标、实例/逐请求明细、运行信息）、`predictions.jsonl`、`raw/agent/`、`raw/perf-proxy/`、`raw/llm-summary.json`、`raw/llm-requests.jsonl`、`raw/results.json`、`raw/instances.jsonl`、`raw/logs/`、`raw/logs-live/`、`logs/runner.log`。性能代理不可达时仍完成解题/评测，但 notes 标注无 llm_* 指标。
+  产物：`result.json`（含 `llm_*`、`llm_cache_hit_rate`、`hit_rate`、`store_hit_rate`、`resolved_rate` 等）、`result.html`（缓存命中率、请求长度/轮次趋势、性能分位、实例与逐请求明细）、`predictions.jsonl`、`raw/` 与 `logs/runner.log`。
 
 role: test
 on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
 input_cardinality: single
-image: ghcr.io/ucm-system/argus-runner-swe-bench:0.5.7
+image: ghcr.io/ucm-system/argus-runner-swe-bench:0.5.8
 
 resources:
   cpu: "2"
@@ -87,6 +87,23 @@ parameters:
     default: true
     description: "OpenAI 请求是否带 stream_options.include_usage=true；false 时由性能代理本地 tokenizer 回退计数（若已配置）。"
     example: true
+  - name: prompt_profile
+    type: string
+    required: false
+    default: default
+    description: "系统提示词长度档位（用于长上下文缓存性能测试）：default（原生）、5k、10k、20k、30k。非 default 档位使用本地 tokenizer 精准扩展共享参考手册到目标 token 数。"
+    example: "10k"
+  - name: prompt_seed
+    type: integer
+    required: false
+    default: 0
+    description: "提示词缓存隔离种子（0=默认确定性前缀；>0 插入确定性盐值，同 seed 复用缓存、不同 seed 隔离缓存）。"
+    example: 0
+  - name: metrics_info
+    type: array
+    required: false
+    description: "服务端 /metrics 命中率采集端点列表（URL 或 host:port）；省略时自动探测 AG_SERVED_URL 同端口 /metrics，自动识别 vLLM/SGLang/UCM/MemCache/Mooncake，抓取失败不中断任务。"
+    example: ["http://192.0.2.10:8000/metrics"]
   - name: evaluate
     type: boolean
     required: false

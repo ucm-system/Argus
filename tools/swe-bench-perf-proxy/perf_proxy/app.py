@@ -81,6 +81,42 @@ def _response_headers(response: httpx.Response, request_id: str) -> list[tuple[s
     return result
 
 
+def _extract_request_text(payload: dict[str, Any]) -> str:
+    """Extract prompt text from OpenAI/Anthropic request JSON for tokenizer fallback."""
+    parts: list[str] = []
+    system = payload.get("system")
+    if isinstance(system, str) and system:
+        parts.append(system)
+    messages = payload.get("messages")
+    if isinstance(messages, list):
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+            if isinstance(content, str) and content:
+                parts.append(content)
+            elif isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict) and isinstance(item.get("text"), str):
+                        parts.append(item["text"])
+            tool_calls = msg.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for tc in tool_calls:
+                    if isinstance(tc, dict):
+                        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                        if isinstance(fn.get("name"), str):
+                            parts.append(fn["name"])
+                        if isinstance(fn.get("arguments"), str):
+                            parts.append(fn["arguments"])
+    prompt = payload.get("prompt")
+    if isinstance(prompt, str) and prompt:
+        parts.append(prompt)
+    inp = payload.get("input")
+    if isinstance(inp, str) and inp:
+        parts.append(inp)
+    return "\n".join(parts)
+
+
 def _request_headers(request: Request, config: ProxyConfig) -> dict[str, str]:
     headers: dict[str, str] = {}
     for key, value in request.headers.items():
@@ -182,6 +218,7 @@ def create_app(config: ProxyConfig, *, http_client: httpx.AsyncClient | None = N
         model = ""
         stream_requested = False
         body = b""
+        request_text: str | None = None
         finished_local = {"done": False}
 
         def emit(
@@ -210,6 +247,7 @@ def create_app(config: ProxyConfig, *, http_client: httpx.AsyncClient | None = N
                 response_bytes=response_bytes,
                 stream_chunk_count=stream_chunk_count,
                 tokenizer=tokenizer,
+                request_text=request_text,
             )
             finished_local["done"] = True
             store.append(rec)
@@ -247,6 +285,8 @@ def create_app(config: ProxyConfig, *, http_client: httpx.AsyncClient | None = N
                         model = value["model"]
                         state.model = model
                     stream_requested = bool(value.get("stream", False))
+                    if tokenizer is not None:
+                        request_text = _extract_request_text(value)
 
             upstream_url = config.upstream_url.rstrip("/") + fwd_path
             if request.url.query:

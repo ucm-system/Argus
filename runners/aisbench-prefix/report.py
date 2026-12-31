@@ -587,17 +587,17 @@ def _kpis(groups):
     if ucm != "—":
         hint += f" · UCM {ucm}"
     tiles = [
-        ("实验组 / 并发点", f"{len(groups)} 组 · {len(rows)} 点",
-         "各组并发阶梯可以不同，逐组见下表"),
+        ("命中率区间 HBM", hbm, hint, True),
         ("峰值输出吞吐", "—" if not peak else f"{_fmt(round(peak[0], 1))} tok/s",
-         "—" if not peak else peak[1]),
+         "—" if not peak else peak[1], True),
         ("最低 TTFT avg", "—" if not best_ttft else f"{_fmt(round(best_ttft[0], 1))} ms",
-         "—" if not best_ttft else best_ttft[1]),
-        ("命中率区间 HBM", hbm, hint),
+         "—" if not best_ttft else best_ttft[1], True),
+        ("实验组 / 并发点", f"{len(groups)} 组 · {len(rows)} 点",
+         "各组并发阶梯见下表", False),
     ]
     parts = ['<div class="kpis">']
-    for label, value, hint in tiles:
-        parts.append(f'<div class="kpi"><span class="kpi-label">{html.escape(label)}</span>'
+    for label, value, hint, primary in tiles:
+        parts.append(f'<div class="kpi{" primary" if primary else ""}"><span class="kpi-label">{html.escape(label)}</span>'
                      f'<span class="kpi-value">{html.escape(value)}</span>'
                      f'<span class="kpi-hint">{html.escape(hint)}</span></div>')
     parts.append("</div>")
@@ -606,7 +606,13 @@ def _kpis(groups):
 
 _STYLE = """
 :root{--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--bg:#f8fafc;--accent:#2563eb;
---good:#047857;--bad:#b91c1c;--band:#eef2ff}
+--good:#047857;--bad:#b91c1c;--band:#eef2ff;--card:#ffffff;--th:#f1f5f9;--rowhead:#f8fafc;
+--hover:#f0f9ff;--code:#f1f5f9;--heat:#dbeafe;--win-bg:#ecfdf5;--band-line:#c7d2fe}
+@media(prefers-color-scheme:dark){
+:root{--ink:#e2e8f0;--muted:#94a3b8;--line:#334155;--bg:#0f172a;--accent:#60a5fa;
+--good:#34d399;--bad:#f87171;--band:#1e293b;--card:#1e293b;--th:#1e293b;--rowhead:#0f172a;
+--hover:#1e3a5f;--code:#334155;--heat:#1e3a5f;--win-bg:#064e3b;--band-line:#475569}
+}
 *{box-sizing:border-box}
 body{font:13px/1.5 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);
 margin:0;background:var(--bg)}
@@ -618,51 +624,53 @@ h3{font-size:13px;margin:14px 0 5px;font-weight:600}
 .badge.ok{background:#dcfce7;color:#166534}.badge.bad{background:#fee2e2;color:#991b1b}
 .muted{color:var(--muted)}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin:14px 0}
-.kpi{background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px 12px;
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;
 display:flex;flex-direction:column;gap:2px}
+.kpi.primary{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
 .kpi-label{font-size:11px;color:var(--muted)}
 .kpi-value{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums}
 .kpi-hint{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-table{border-collapse:collapse;width:100%;background:#fff;font-size:12.5px}
+table{border-collapse:collapse;width:100%;background:var(--card);font-size:12.5px}
 th,td{border:1px solid var(--line);padding:5px 9px;text-align:right;white-space:nowrap}
-th{background:#f1f5f9;text-align:center;font-weight:600}
-th.rowhead{text-align:left;background:#f8fafc}
-tbody tr:hover{background:#f0f9ff}
+th{background:var(--th);text-align:center;font-weight:600}
+th.rowhead{text-align:left;background:var(--rowhead)}
+tbody tr:hover{background:var(--hover)}
 td.n,th.n{font-variant-numeric:tabular-nums}
-td.missing{color:#cbd5e1;text-align:center}
-td.win{background:#ecfdf5;color:var(--good);font-weight:650}
-td.sum,th.sum{background:#f8fafc;font-weight:650}
-tr.band th{background:var(--band);text-align:left;border-top:2px solid #c7d2fe}
+td.missing{color:var(--muted);text-align:center}
+td.win{background:var(--win-bg);color:var(--good);font-weight:650}
+td.sum,th.sum{background:var(--rowhead);font-weight:650}
+tr.band th{background:var(--band);text-align:left;border-top:2px solid var(--band-line)}
 .band-title{font-weight:650}
-.band-params{margin-left:10px;font-weight:400;color:#334155;font-size:11px}
+.band-params{margin-left:10px;font-weight:400;color:var(--muted);font-size:11px}
 .band-note{margin-left:10px;font-weight:400;color:var(--muted);font-size:11px}
 .sub{display:block;font-weight:400;color:var(--muted);font-size:10px;line-height:1.2}
 .dot{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;
 vertical-align:middle}
-.tablewrap{overflow:auto;border:1px solid var(--line);background:#fff}
+.tablewrap{overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--card)}
 .tablewrap.tall{max-height:520px}
 .tablewrap thead th{position:sticky;top:0;z-index:1}
 table.main th{white-space:normal;line-height:1.3;padding:5px 7px}
 table.main td{padding:5px 7px}
-td.heat{background-image:linear-gradient(to left,#dbeafe,#dbeafe);background-repeat:no-repeat;
+td.heat{background-image:linear-gradient(to left,var(--heat),var(--heat));background-repeat:no-repeat;
 background-position:right center}
 td.heat span{position:relative}
 .table-note{color:var(--muted);font-size:11.5px;margin:6px 0}
-details{background:#fff;border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:0 12px}
+details{background:var(--card);border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:0 12px}
 summary{cursor:pointer;padding:9px 0;font-weight:600;font-size:13px}
 summary .muted{font-weight:400}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));
 gap:0 22px;margin:6px 0 12px}
-.grid2 div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed #eef2f7;
+.grid2 div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed var(--line);
 padding:4px 0;font-size:12px}
 .grid2 span:first-child{color:var(--muted)}
 .grid2 span:last-child{font-variant-numeric:tabular-nums}
 .grid2 .diff{color:#b45309}
 ul.notes{margin:6px 0;padding-left:20px}
 ul.notes li{margin:3px 0;font-size:12px}
-code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px}
+code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:12px}
 footer{margin-top:26px;color:var(--muted);font-size:11.5px;border-top:1px solid var(--line);
 padding-top:10px}
+@media(max-width:620px){main{padding:12px}.kpi-value{font-size:16px}}
 """
 
 

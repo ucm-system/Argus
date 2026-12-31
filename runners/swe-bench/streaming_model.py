@@ -30,6 +30,11 @@ class StreamingLitellmModel(LitellmModel):
     def _query(self, messages: list[dict[str, str]], **kwargs):
         options = dict(self.config.model_kwargs | kwargs)
         options.pop("stream", None)
+        turn = getattr(self, "_swe_turn", 0) + 1
+        self._swe_turn = turn
+        extra_headers = dict(options.get("extra_headers") or {})
+        extra_headers["X-Swe-Turn"] = str(turn)
+        options["extra_headers"] = extra_headers
         stream = litellm.completion(
             model=self.config.model_name,
             messages=messages,
