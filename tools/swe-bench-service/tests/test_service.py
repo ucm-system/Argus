@@ -1428,6 +1428,23 @@ class KubernetesClientIsolationTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_rollout_pod_injects_offline_pip_env(self):
+        spec = RolloutPodSpec(
+            rollout_id="r-offline",
+            rollout_hash="abcd1234",
+            instance_id="django__django-12039",
+            instance_hash="efgh5678",
+            image="swebench/sweb.eval.x86_64.django_1776_django-12039:latest",
+            pod_name="swe-rollout-abcd1234",
+            timeout_seconds=600,
+        )
+        pod = render_rollout_pod_body(spec, Settings(service_token="tok"))
+        env_map = {item["name"]: item["value"] for item in pod["spec"]["containers"][0].get("env", [])}
+        self.assertEqual(env_map.get("PIP_NO_INDEX"), "1")
+        self.assertEqual(env_map.get("PIP_DISABLE_PIP_VERSION_CHECK"), "1")
+        self.assertEqual(env_map.get("PIP_RETRIES"), "0")
+        self.assertEqual(env_map.get("UV_OFFLINE"), "1")
+
     def test_settings_from_env_and_validate(self):
         import os
         old = dict(os.environ)

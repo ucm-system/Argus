@@ -1,5 +1,5 @@
 name: swe-bench
-version: 0.5.8
+version: 0.5.9
 display_name: SWE-bench 解题、评测与 LLM 性能
 description: |
   单 Runner 完成 SWE-bench 解题、官方评测与缓存/LLM 性能观测：内置性能代理记录逐请求 TTFT/TPOT/E2E、请求长度分布与 usage 缓存命中率，并在 rollout 前后自动抓取服务端 `/metrics`（vLLM/SGLang/UCM/MemCache/Mooncake，支持 `metrics_info` 自定义多端点），产出统一 `result.json` 与 `result.html`。
@@ -13,7 +13,7 @@ on_failure: continue
 entry: ["/runner/run.sh"]
 input_format: jsonl
 input_cardinality: single
-image: ghcr.io/ucm-system/argus-runner-swe-bench:0.5.8
+image: ghcr.io/ucm-system/argus-runner-swe-bench:0.5.9
 
 resources:
   cpu: "2"
@@ -69,6 +69,12 @@ parameters:
     default: 600
     description: "单次模型 HTTP 请求超时（秒）。"
     example: 600
+  - name: instance_timeout_seconds
+    type: integer
+    required: false
+    default: 1800
+    description: "单个实例 rollout 总时间预算（秒，0..86400，0=不限）；超时或连续 5 次命令超时/无进展重复失败时自动中止该实例，避免拖住整个任务。"
+    example: 1800
   - name: max_tokens
     type: integer
     required: false
@@ -91,7 +97,7 @@ parameters:
     type: string
     required: false
     default: default
-    description: "系统提示词长度档位（用于长上下文缓存性能测试）：default（原生）、5k、10k、20k、30k。非 default 档位使用本地 tokenizer 精准扩展共享参考手册到目标 token 数。"
+    description: "预置静态系统提示词档位：default（原生+离线环境规则）、5k、10k、20k、30k（分别加载内置 prompts/{5k,10k,20k,30k}.md 工程手册，所有档位均注入离线禁止联网规则）。"
     example: "10k"
   - name: prompt_seed
     type: integer

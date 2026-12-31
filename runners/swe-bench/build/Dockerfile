@@ -38,6 +38,7 @@ RUN set -eux; \
     rm -f /tmp/requirements.txt
 
 COPY runners/swe-bench/run.sh runners/swe-bench/run_swe_bench_agent.py runners/swe-bench/streaming_model.py runners/swe-bench/report.py runners/swe-bench/evaluation.py runners/swe-bench/service_env.py runners/swe-bench/embedded_proxy.py runners/swe-bench/prompt_profiles.py runners/swe-bench/metrics_collector.py /runner/
+COPY runners/swe-bench/prompts /runner/prompts
 COPY runners/swe-bench/data /runner/data
 COPY tools/swe-bench-perf-proxy/perf_proxy /runner/perf_proxy
 RUN set -eux; \
